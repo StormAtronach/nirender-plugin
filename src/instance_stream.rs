@@ -215,6 +215,11 @@ struct Instance {
     /// The frame in which the engine's main sorted queue took the shape (`queue_blend`), or
     /// [`u32::MAX`].
     queued: u32,
+    /// The number of the main view list's send ([`ShownList`]) in which the shape got its last
+    /// place in the main view's flush, or 0 (W636).
+    place_send: u32,
+    /// The same for a place that its draw wrote (`write_place`), not its skipped display.
+    draw_place_send: u32,
     /// Its environment map and fog map at its last note of the material: the address and
     /// the version of each ([`EffectWatch`]). Another version means another material.
     effect_versions: [(usize, u32); 2],
@@ -584,6 +589,8 @@ impl Instance {
             effect_versions: [(0, 0); 2],
             sorted_blend: false,
             queued: u32::MAX,
+            place_send: 0,
+            draw_place_send: 0,
             points,
         }
     }
@@ -1821,7 +1828,7 @@ pub unsafe fn draw(
         if posed {
             note_display(t, shape);
         }
-        write_place(mt, t, id, posed, queued);
+        write_place(mt, t, shape, id, posed, queued);
         return true;
     }
     capture::instance_draw(id, ambient, effects, fog, lights, bones, bone_count, queued);
@@ -1831,12 +1838,28 @@ pub unsafe fn draw(
     true
 }
 
-/// The place of a table draw in a scene of [`Route::Places`]: every displayed shape has its
-/// place, also at this draw (the first one, or one after a change), which does not go through
-/// `skipped_display`. A skinned instance whose bones failed (`posed` false) writes none, and is
-/// counted.
-unsafe fn write_place(mt: &MainThread, t: &mut Tables, id: u32, posed: bool, queued: bool) {
+/// The place of a table draw (the first one, or one after a change), which does not go through
+/// `skipped_display`. In a scene of [`Route::Places`] every displayed shape has its place. In a
+/// scene of the main view's list ([`lists_main_view`]) a draw of the flush (`queued`) has its
+/// place there, as `flush_place` gives it from the next display on: the helper does not draw a
+/// listed blend without one (W636). The helper draws a blend at each of its places, so this
+/// place goes only to a shape that has none in the send in progress, and `flush_place` adds
+/// none to it in that send. A read of the back buffer starts a new send, whose picture needs
+/// its own place. A skinned instance whose bones failed (`posed` false) writes none, and is
+/// counted in a scene of [`Route::Places`].
+unsafe fn write_place(mt: &MainThread, t: &mut Tables, shape: usize, id: u32, posed: bool, queued: bool) {
     if t.scene_route != Route::Places {
+        if !lists_main_view(t.scene_kind, t.scene_route) || !posed || !queued {
+            return;
+        }
+        let send = t.shown.send;
+        let Some(instance) = t.instances.get_mut(&shape).filter(|i| i.place_send != send) else {
+            return;
+        };
+        instance.place_send = send;
+        instance.draw_place_send = send;
+        capture::instance_queued(id);
+        QUEUE_COUNTS.get(mt)[1] += 1;
         return;
     }
     if !posed {
@@ -2330,11 +2353,19 @@ pub unsafe fn queued_now(mt: &MainThread, shape: usize) -> bool {
 
 /// Writes the place of a retained shape in the flush of the engine's main sorted queue
 /// (`INSTANCE_QUEUED`). `own` is false for a shape the flush displays without a queue entry
-/// of its own.
+/// of its own. A shape whose draw wrote its place in the same send of the main view's list gets
+/// no second one (`write_place`).
 pub unsafe fn flush_place(mt: &MainThread, shape: usize, own: bool) {
     let mut tables_open = tables(mt);
     let t = &mut *tables_open;
-    let Some(instance) = t.instances.get(&shape) else { return };
+    let main_send = lists_main_view(t.scene_kind, t.scene_route).then_some(t.shown.send);
+    let Some(instance) = t.instances.get_mut(&shape) else { return };
+    if let Some(send) = main_send {
+        if instance.draw_place_send == send {
+            return;
+        }
+        instance.place_send = send;
+    }
     capture::instance_queued(instance.id);
     QUEUE_COUNTS.get(mt)[if own { 1 } else { 2 }] += 1;
 }
@@ -3693,6 +3724,11 @@ mod tests {
 
     /// A draw of the retained shape, with the values of [`ListTest`].
     unsafe fn table_draw(mt: &MainThread, shape: usize, id: u32) -> bool {
+        table_draw_from(mt, shape, id, false)
+    }
+
+    /// As [`table_draw`], in the flush of the engine's main sorted queue with `queued`.
+    unsafe fn table_draw_from(mt: &MainThread, shape: usize, id: u32, queued: bool) -> bool {
         draw(
             mt,
             shape,
@@ -3706,8 +3742,37 @@ mod tests {
             &[],
             &[],
             0,
-            false,
+            queued,
         )
+    }
+
+    /// A shape of [`ListTest`] as `consider` leaves a new one for its first draw: its instance
+    /// has no values and no record, and the shape has no mark. Its alpha property blends, and
+    /// the engine sorts it. The memory of its properties must live as long as the shape is used.
+    unsafe fn new_sorted_blend(mt: &MainThread, shape: usize) -> [Vec<u32>; 2] {
+        let mut alpha = vec![0u32; 0x20];
+        let mut property_state = vec![0u32; 0x20];
+        wr::<u16>(alpha.as_mut_ptr() as usize, PROPERTY_FLAGS, ALPHA_BLEND);
+        wr(
+            property_state.as_mut_ptr() as usize,
+            PS::propAlpha,
+            alpha.as_mut_ptr() as usize,
+        );
+        wr(shape, GEOMETRY_PROPERTY_STATE, property_state.as_mut_ptr() as usize);
+        assert!(alpha_sorts(rd(rd(shape, GEOMETRY_PROPERTY_STATE), PS::propAlpha)));
+        let mut tables_open = tables(mt);
+        let t = &mut *tables_open;
+        let instance = t.instances.get_mut(&shape).unwrap();
+        instance.filled = false;
+        instance.sent = false;
+        mark(shape, false);
+        [alpha, property_state]
+    }
+
+    /// The ids of the places in the queue among the records of `capture::test_record_tags`.
+    fn places(records: &[(u32, u32)]) -> Vec<u32> {
+        let queued = records.iter().filter(|record| record.0 == capture::tag::INSTANCE_QUEUED);
+        queued.map(|record| record.1).collect()
     }
 
     /// The ids of the main view's send in progress.
@@ -3933,12 +3998,164 @@ mod tests {
             scene_begin(&mt, SCENE_WORLD, 0, Route::Places, 2);
             let places = *VIEW_PLACES.get(&mt);
             let left_out = tables(&mt).places_without_bones;
-            write_place(&mt, &mut tables(&mt), 79, false, false);
+            write_place(&mt, &mut tables(&mt), test.shapes[0], 79, false, false);
             assert_eq!(*VIEW_PLACES.get(&mt), places);
             assert_eq!(tables(&mt).places_without_bones, left_out + 1);
-            write_place(&mt, &mut tables(&mt), 79, true, false);
+            write_place(&mt, &mut tables(&mt), test.shapes[0], 79, true, false);
             assert_eq!(*VIEW_PLACES.get(&mt), places + 1);
             assert_eq!(tables(&mt).places_without_bones, left_out + 1);
+            test.end(&mt);
+            capture::test_record_deletes(false);
+            crate::shadow::restore_main_thread(before);
+        }
+    }
+
+    /// The first draw of a new sorted blend in the flush, in the world or the water scene, sends
+    /// its record, joins the main view's list and then writes its place in that flush: the
+    /// helper does not draw a listed blend without one (W636). The next frame has no place of
+    /// its own until the engine displays the shape again, and then it has one.
+    #[test]
+    fn the_first_draw_of_a_sorted_blend_in_the_flush_writes_its_place() {
+        let _turn = crate::main_thread::TestTurn::take();
+        unsafe {
+            let before = crate::shadow::main_thread_for_test();
+            let mt = MainThread::claim();
+            capture::test_record_deletes(true);
+            for (kind, id) in [(SCENE_WORLD, 82), (SCENE_WATER, 83)] {
+                let test = ListTest::new(&mt, &[id]);
+                let a = test.shapes[0];
+                let _properties = new_sorted_blend(&mt, a);
+                scene_begin(&mt, kind, 0, Route::Main, 1);
+                let records = tables(&mt).records;
+                capture::test_record_tags(true);
+                assert!(table_draw_from(&mt, a, id, true));
+                let written = capture::test_record_tags(true);
+                assert_eq!(tables(&mt).records, records + 1, "kind {kind}: its first record");
+                assert_ne!(rd::<u16>(a, FLAGS) & RETAINED_BIT, 0, "kind {kind}");
+                assert_eq!(listed_ids(&mt), [id], "kind {kind}: the helper takes it as displayed");
+                assert_eq!(places(&written), [id], "kind {kind}: its place in this frame's flush");
+                let at = |tag| written.iter().position(|&record| record == (tag, id)).unwrap();
+                assert!(at(capture::tag::INSTANCE) < at(capture::tag::INSTANCE_QUEUED), "kind {kind}");
+
+                assert_eq!(take_shown_list(&mt), Some(vec![id]));
+                {
+                    let mut t = tables(&mt);
+                    t.frame = t.frame.wrapping_add(1);
+                }
+                assert!(!queued_now(&mt, a), "kind {kind}");
+                scene_begin(&mt, kind, 0, Route::Main, 1);
+                assert!(places(&capture::test_record_tags(true)).is_empty(), "kind {kind}");
+                note_queued(&mt, a);
+                assert!(queued_now(&mt, a), "kind {kind}");
+                flush_place(&mt, a, true);
+                assert_eq!(places(&capture::test_record_tags(false)), [id], "kind {kind}");
+                test.end(&mt);
+            }
+            capture::test_record_deletes(false);
+            crate::shadow::restore_main_thread(before);
+        }
+    }
+
+    /// A shape gets one place when its first draw in the flush and a display of it in the same
+    /// frame both could write one: a display from its own entry of the queue or under a node
+    /// that the queue took, another draw, and a display before the draw. The water scene of the
+    /// same frame adds none. After a read of the back buffer, the next picture has its own.
+    #[test]
+    fn a_first_draw_and_a_display_in_the_same_send_give_one_place() {
+        let _turn = crate::main_thread::TestTurn::take();
+        unsafe {
+            let before = crate::shadow::main_thread_for_test();
+            let mt = MainThread::claim();
+            capture::test_record_deletes(true);
+            let test = ListTest::new(&mt, &[88, 89]);
+            let (a, b) = (test.shapes[0], test.shapes[1]);
+            let _properties = (new_sorted_blend(&mt, a), new_sorted_blend(&mt, b));
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Main, 1);
+            capture::test_record_tags(true);
+            assert!(table_draw_from(&mt, a, 88, true));
+            flush_place(&mt, a, false);
+            note_queued(&mt, a);
+            flush_place(&mt, a, true);
+            assert!(table_draw_from(&mt, a, 88, true));
+            scene_end(&mt);
+            scene_begin(&mt, SCENE_WATER, 0, Route::Main, 1);
+            flush_place(&mt, a, false);
+            assert!(table_draw_from(&mt, a, 88, true));
+            assert_eq!(places(&capture::test_record_tags(true)), [88]);
+
+            flush_place(&mt, b, false);
+            assert!(table_draw_from(&mt, b, 89, true));
+            assert_eq!(places(&capture::test_record_tags(true)), [89]);
+
+            send_shown_list(&mt);
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Main, 1);
+            capture::test_record_tags(true);
+            flush_place(&mt, a, true);
+            assert!(table_draw_from(&mt, b, 89, true));
+            assert_eq!(places(&capture::test_record_tags(false)), [88, 89]);
+            test.end(&mt);
+            capture::test_record_deletes(false);
+            crate::shadow::restore_main_thread(before);
+        }
+    }
+
+    /// The place of a first draw stands where the flush displays the shape, between the places
+    /// of the blends that the queue took as table shapes. Each has one place.
+    #[test]
+    fn the_place_of_a_first_draw_keeps_the_order_of_the_flush() {
+        let _turn = crate::main_thread::TestTurn::take();
+        unsafe {
+            let before = crate::shadow::main_thread_for_test();
+            let mt = MainThread::claim();
+            capture::test_record_deletes(true);
+            let test = ListTest::new(&mt, &[84, 85, 86]);
+            let (a, new, c) = (test.shapes[0], test.shapes[1], test.shapes[2]);
+            let _properties = new_sorted_blend(&mt, new);
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Main, 1);
+            for shape in [c, a] {
+                note_queued(&mt, shape);
+            }
+            capture::test_record_tags(true);
+            flush_place(&mt, a, true);
+            assert!(table_draw_from(&mt, new, 85, true));
+            flush_place(&mt, c, true);
+            assert_eq!(places(&capture::test_record_tags(false)), [84, 85, 86]);
+            test.end(&mt);
+            capture::test_record_deletes(false);
+            crate::shadow::restore_main_thread(before);
+        }
+    }
+
+    /// A draw of the main view's kinds writes no place in the queue when the flush does not
+    /// draw it, or when its bones failed. A draw in another kind of scene or on the engine's
+    /// path writes none, and a draw in a scene of [`Route::Places`] writes one.
+    #[test]
+    fn only_a_posed_draw_of_the_flush_writes_a_place_in_the_queue() {
+        use crate::link::{SCENE_FIRST_PERSON, SCENE_UI};
+        let _turn = crate::main_thread::TestTurn::take();
+        unsafe {
+            let before = crate::shadow::main_thread_for_test();
+            let mt = MainThread::claim();
+            capture::test_record_deletes(true);
+            let test = ListTest::new(&mt, &[87]);
+            let a = test.shapes[0];
+            let _properties = new_sorted_blend(&mt, a);
+            capture::test_record_tags(true);
+            for kind in [SCENE_WORLD, SCENE_WATER] {
+                scene_begin(&mt, kind, 0, Route::Main, 1);
+                assert!(table_draw(&mt, a, 87));
+                write_place(&mt, &mut tables(&mt), a, 87, false, true);
+            }
+            for kind in [SCENE_FIRST_PERSON, SCENE_UI] {
+                scene_begin(&mt, kind, 0, Route::Main, 0);
+                assert!(table_draw_from(&mt, a, 87, true));
+            }
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Engine(ENGINE_PATH_SCENES.len()), 3);
+            assert!(!table_draw_from(&mt, a, 87, true));
+            assert!(places(&capture::test_record_tags(true)).is_empty());
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Places, 2);
+            assert!(table_draw_from(&mt, a, 87, true));
+            assert_eq!(places(&capture::test_record_tags(false)), [87]);
             test.end(&mt);
             capture::test_record_deletes(false);
             crate::shadow::restore_main_thread(before);
