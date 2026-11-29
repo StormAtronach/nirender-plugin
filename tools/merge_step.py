@@ -28,6 +28,36 @@ build place, under a label that does not go ahead of the queue, and never the ga
 ref move and no close line. The log is <tree>/target/quick-<commit10>.log (then -2, -3), not on E:, so a worker can run
 it while a game runs (D297).
 
+THE TEXT LANE (W638, the owner's D667: a small text change must not hold the slots for 30 minutes). A merge check of
+text files only runs one stage, `checks`, which compiles nothing, so it takes no slot: no tests, no docs build, no set, no
+gate. The lane starts by itself when all of this holds (text_lane_stop), and else the check is the full round, with a
+line that says why when each path has the name of a text file:
+- each changed path is a *.md file or a README.txt, as a plain file. Another .txt can be data (gate-packs.txt);
+- no Rust code of the two repos compiles one of them in (include!, include_str!, include_bytes!, also over several lines)
+  or names a .md of them in a string (xtask, which copies the shipped texts, does not count). The list of the helper's
+  sources is known at the base (helper_gate_paths), and none of them is in it. docs/core-mods.md is compiled into a test
+  of the helper, so a change of it is a full round;
+- --base is the commit of refs/merge-step/<branch>. With an older base, a code change and its revert cancel in the diff,
+  and the revert never had a check;
+- a pair passed with the base (tips_for), and no option of the full round is given.
+A comment-only merge is not in the lane: a doc comment changes what the docs stage compiles, and no tool here shows that
+only comments changed (check_comments_only.py drops the white space in strings too). It has no full round either: the
+Coordinator merges it by hand, after the Reviewer's read that only comments changed and the worker's QUICK PASS at
+that exact head (the owner's D799, which extends D667).
+The lane holds no slot, so it asks the E: gate (slot.py e-ok) itself: before its stage, as a timing run must not have
+work beside it, and again before it writes to E:. It waits for the gate; with --no-wait it stops with exit code 3. Its
+stage writes to a file on C: first. A pass moves refs/merge-step/<branch> and writes the close lines. The pair keeps the
+sibling's commit that passed with the base, as the sibling's HEAD had no check with this commit, and the sibling's own ref
+stays. It deploys nothing: a line names the changed texts that can be in a set. A later round of the gate can need to make
+its base set, as a text commit of render-link has no set.
+What the lane does not see:
+- a timing run that starts while its stage runs: the E: gate is asked before and after the stage, not during it;
+- a gate path: a text there takes the lane too, as no code reads it. On 2026-11-29 there were 4: the README.md of
+  tools/hook-fixtures, and the README.txt files of core, core-mods and XEshaders in render-link's shader assets;
+- a reader of another form: include_dir!, a file name built from parts (also in a macro of ours, or with format!), a list
+  of files by their extension, and a README.txt that the code reads by its name at run time. The search has no rule for
+  that name: MGEXEgui/src/plugins.rs names "readme.txt" in a test, and each README.txt would then be a full round.
+
 <repo> is the tree of nirender-plugin or MGE-XE-G7-render-link, at <commit> and with no tracked change. There is no
 trial merge: the tool refuses another tree state. It takes the build slot for the whole of its work and releases it. It
 waits in the queue of that slot; with --no-wait it stops with exit code 3. --dry-run prints the stages and takes nothing.
@@ -2095,6 +2125,175 @@ def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, 
     return 0
 
 
+# The text lane (W638).
+TEXT_LANE = "the text lane"
+TEXT_STAGE = "checks"
+TEXT_FILE = re.compile(r"(?:^|/)(?:[^/]+\.md|readme\.txt)$", re.IGNORECASE)
+PLAIN_FILE_MODES = ("000000", "100644")
+# The lines of the Rust code that can read a text: an include macro with the lines after it (its path can stand on one
+# of them), and a string that ends in .md. xtask names the shipped texts to copy them.
+TEXT_READER = r'include(_str|_bytes)?!|\.md"'
+TEXT_READER_LINES = 6
+TEXT_READER_FILES = ("*.rs", ":(exclude)xtask/*")
+INCLUDE_MACRO = re.compile(r"include(?:_str|_bytes)?!")
+# The texts that can be in a set: xtask's copy_readme, and the folders that the dist takes or that a deploy reads.
+SHIPPED_TEXTS = {"plugin": ("mod/",), "mge": ("README.md", "RENDERER.md", "mgeHost64/POST_SHADERS.md", "assets/", "ports/")}
+
+
+def text_names(paths):
+    """True when there are paths and each has the name of a text file."""
+    return bool(paths) and all(TEXT_FILE.search(path) for path in paths)
+
+
+def not_plain_files(repo, older, newer):
+    """The paths of the diff that are not a plain file on both sides (a link, a submodule, a program file)."""
+    raw = git(repo, "diff", "--raw", "-z", "--no-renames", older, newer).split("\0")
+    entries = [entry for entry in zip(raw[0::2], raw[1::2]) if entry[0]]
+    return [path for modes, path in entries if not set(modes.lstrip(":").split()[:2]) <= set(PLAIN_FILE_MODES)]
+
+
+def text_reader_blocks(repo, commit):
+    """The blocks of lines of the Rust code at `commit` that can read a text (TEXT_READER), or None when git fails."""
+    done = subprocess.run(["git", "-C", repo, "grep", "-h", "-I", "-E", "-A", str(TEXT_READER_LINES), TEXT_READER, commit, "--", *TEXT_READER_FILES],
+                          capture_output=True, env=git_env())
+    # git grep: 0 with lines, 1 with none; any other code is a fault.
+    if done.returncode not in (0, 1):
+        return None
+    return re.split(r"(?m)^--$", done.stdout.decode("utf-8", "replace"))
+
+
+def read_by_code(path, blocks):
+    """True when a block can read the text at `path`, by its file name: the name in a block with an include macro, or a
+    .md name at the end of a string. The folder does not count, so two files of one name are one (the safe side)."""
+    name = path.rsplit("/", 1)[-1].lower()
+    in_string = re.compile(r'(?:^|[/\\"])%s"' % re.escape(name), re.MULTILINE)
+    for block in blocks:
+        low = block.lower()
+        if INCLUDE_MACRO.search(low) and name in low:
+            return True
+        if name.endswith(".md") and in_string.search(low):
+            return True
+    return False
+
+
+def text_lane_stop(kind, repo, base, commit, paths, last_passed, helper_paths):
+    """(None, the sibling's commit of the pair) when the merge check of base..commit can use the text lane, else (why
+    not, None). `last_passed` is the commit of refs/merge-step/<branch>. `helper_paths` are the helper's source files of
+    this repo (helper_gate_paths). None, a list that is not known, stops the lane, as it plans the gate in stages_for."""
+    others = [path for path in paths if not TEXT_FILE.search(path)]
+    if others or not paths:
+        return "not a text file: %s" % (others[0] if others else "no path"), None
+    if last_passed != base:
+        return "the base %s is not the last commit that passed (%s)" % (base[:10], last_passed[:10] if last_passed else "none"), None
+    odd = not_plain_files(repo, base, commit)
+    if odd:
+        return "not a plain file: %s" % odd[0], None
+    sibling = sibling_of(kind, repo)
+    if not os.path.isdir(sibling):
+        return "no sibling %s, whose code can read the texts" % sibling, None
+    for tree, at in ((repo, commit), (sibling, "HEAD")):
+        blocks = text_reader_blocks(tree, at)
+        if blocks is None:
+            return "the code of %s cannot be read for its texts" % os.path.basename(tree), None
+        read = [path for path in paths if read_by_code(path, blocks)]
+        if read:
+            return "the code of %s compiles in or names %s" % (os.path.basename(tree), read[0]), None
+    if helper_paths is None:
+        return "the list of the helper's sources is not known at the base %s" % base[:10], None
+    listed = [path for path in paths if path in helper_paths]
+    if listed:
+        return "%s is a source of the helper" % listed[0], None
+    tips, why = tips_for(kind, repo, base)
+    if tips is None:
+        return "no pair passed with the base: %s" % why, None
+    return None, tips["mge" if kind == "plugin" else "plugin"]
+
+
+def full_round_option(args):
+    """The first option of `args` that asks for a part of the full round, or None: the text lane then does not start."""
+    given = (("--baseline", args.baseline != BASELINE), ("--sibling-base", args.sibling_base), ("--mwse", args.mwse), ("--evidence", args.evidence),
+             ("--gate-list", args.gate_list), (LIGHT_FLAG, args.light))
+    return next((name for name, value in given if value), None)
+
+
+def e_gate_opens(gate, no_wait, sleep=time.sleep):
+    """Waits until the E: gate says yes. False with `no_wait` when it says no."""
+    said = None
+    while True:
+        open_now, line = gate()
+        if open_now:
+            return True
+        if line != said:
+            say("%s waits for the E: gate: %s" % (TEXT_LANE, line))
+            said = line
+        if no_wait:
+            return False
+        sleep(WAIT_SECONDS)
+
+
+def text_round(kind, repo, branch, base, commit, paths, sibling_commit, no_wait=False, dry_run=False, stages=None, gate=sets.e_gate,
+               sleep=time.sleep, closes=CLOSES_FILE, log_folder=LOG_FOLDER):
+    """The text lane's check of base..commit (see the module's text), after text_lane_stop. `sibling_commit` is the
+    sibling's commit that passed with the base. The exit code: 0 a pass, 1 a failure, 3 when --no-wait finds the E: gate
+    closed (nothing is then written)."""
+    name, sibling = os.path.basename(repo), sibling_of(kind, repo)
+    passed_ref = "refs/merge-step/%s" % branch
+    if stages is None:
+        plugin, mge = (repo, sibling) if kind == "plugin" else (sibling, repo)
+        stages = [stage for stage in fast_stages(kind, plugin, mge, base) if stage[0] == TEXT_STAGE]
+    merges, warning = closing_merges(repo, base, commit)
+    shipped = [path for path in paths if touches([path], SHIPPED_TEXTS[kind])]
+    lines = ["%s: %s %s from %s, %d text files: %s" % (TEXT_LANE, name, commit[:10], base[:10], len(paths), ", ".join(paths)),
+             "stages: %s; no slot, no set, no gate and no deploy" % ", ".join(stage for stage, _, _ in stages)]
+    if shipped:
+        lines.append("not deployed, the next set has it: %s" % ", ".join(shipped))
+    lines += ([warning] if warning else []) + unread_item_lines(merges)
+    for line in lines:
+        say(line)
+    if dry_run:
+        return 0
+    if not e_gate_opens(gate, no_wait, sleep):
+        return 3
+    with tempfile.TemporaryDirectory(prefix="merge-step-text-") as folder:
+        first_log = os.path.join(folder, "stages.log")
+        with open(first_log, "w", encoding="utf-8", errors="replace") as log:
+            results = run_stages(stages, log)
+        with open(first_log, encoding="utf-8", errors="replace") as log:
+            output = log.read()
+    if not e_gate_opens(gate, no_wait, sleep):
+        say("%s: the stages ran, and nothing is kept: run it again" % TEXT_LANE)
+        return 3
+    log_path = log_path_of(commit, log_folder)
+    summary = summary_line(results, log_path)
+    cites = cite_lines(kind, base, commit)
+    with open(log_path, "a", encoding="utf-8", errors="replace") as log:
+        log.write("".join(line + "\n" for line in lines) + output + "\n== %s\n" % summary + "".join(line + "\n" for line in cites))
+    for line in [summary] + cites:
+        say(line)
+    old = resolve(repo, passed_ref)
+    stays = "%s: %s stays at %s" % (name, passed_ref, old[:10] if old else "nothing")
+    if not results or not all(results):
+        ref_say(log_path, "%s: a stage did not pass" % stays)
+        return 1
+    # The stage read the working tree, and another check can pass while this one waits.
+    changed = git(repo, "status", "--porcelain", "--untracked-files=no")
+    if resolve(repo, "HEAD") != commit or changed or old != base:
+        ref_say(log_path, "FAIL %s: %s: the tree or the ref moved during the check" % (TEXT_LANE, stays))
+        return 1
+    keep_pass(kind, repo, passed_ref, commit, sibling, None, log_path, why="%s passed" % TEXT_LANE)
+    keep_pair(kind, sibling, commit, sibling_commit)
+    ref_say(log_path, "the pair of %s: %s in the sibling %s: %s, the commit that passed with the base" % (
+        TEXT_LANE, pair_ref(kind, commit), os.path.basename(sibling), sibling_commit[:10]))
+    when = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    written = close_after(results, BASELINE, merges, lambda merges, column: write_closes(closes, when, name, merges, column, log_path),
+                          extra=[TEXT_LANE, frame_map_of(cites)])
+    if written:
+        say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), closes))
+    elif written == []:
+        say("closes: nothing to write (no new item in the subjects of %d merge(s))" % len(merges))
+    return 0
+
+
 # The files of a cargo dep-info file: its home is build_set.py, whose drift test of the part inputs reads them too.
 dep_info_paths = build_set.dep_info_paths
 
@@ -2714,6 +2913,177 @@ def self_test_base_pair(root):
     assert tips("plugin", plugin, t2)[:2] == ({"plugin": t2, "mge": r3}, None)
 
 
+def self_test_text_lane(root):
+    """W638: the text lane on scratch repos. Each refused case is one change of a check that the lane takes (text_lane_stop
+    of t0..t1). Then the round: the gate before the stage and before the writes, the ref, the pair, the closes."""
+    folder = os.path.join(root, "text-lane")
+    plugin, mge = os.path.join(folder, PLUGIN_NAME), os.path.join(folder, MGE_NAME)
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+    def run(tree, *args):
+        subprocess.run(["git", "-C", tree, *args], check=True, capture_output=True, env=git_env())
+
+    def commit(tree, subject, files=()):
+        for path, content in dict(files).items():
+            full = os.path.join(tree, *path.split("/"))
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="ascii", newline="\n") as file:
+                file.write(content)
+            run(tree, "add", path)
+        run(tree, *author, "commit", "-q", "--allow-empty", "-m", subject)
+        return resolve(tree, "HEAD")
+
+    assert text_names(["README.md", "docs/a.MD", "assets/x/README.txt"])
+    for path in ("tools/gate-packs.txt", "src/a.rs", "a.md.rs", "readme.txt.bak", "xreadme.txt"):
+        assert not text_names([path]) and not text_names(["README.md", path]), path
+    assert not text_names([])
+
+    for tree in (plugin, mge):
+        os.makedirs(tree)
+        run(tree, "init", "-q", "-b", "master")
+    code = {"host/src/shader.wgsl": "", "src/lib.rs": 'fn a() {}\nconst A: &str = include_str!("one.md");\n',
+            # The path of an include macro on a later line, and a text that the code reads at run time.
+            "src/b.rs": 'const B: &str = include_str!(\n    concat!(\n        env!("X"),\n        "/docs/two.md"\n    )\n);\n',
+            "src/c.rs": 'fn c() { std::fs::read_to_string(root.join("three.md")); }\n',
+            # xtask names the texts that it ships: no reader.
+            "xtask/src/main.rs": 'const R: &str = "README.md";\n'}
+    t0 = commit(plugin, "code", code)
+    r0 = commit(mge, "code", {"mgeHost64/src/renderer.rs": 'let page = include_str!("../../docs/core-mods.md");\n'})
+    r1 = commit(mge, "later, with no check")
+    assert repo_kind(plugin) == "plugin" and repo_kind(mge) == "mge"
+    keep_pair("plugin", mge, t0, r0)
+    t1 = commit(plugin, "Merge: a text (W77)", {"README.md": "a\n", "mod/README.txt": "b\n"})
+
+    def stop(base, at, last_passed=None, helper_paths=()):
+        return text_lane_stop("plugin", plugin, base, at, changed_paths(plugin, base, at), last_passed or base, helper_paths)
+
+    def stop_of(files):
+        """The lane's answer for one commit of `files` on t1's parent t0, with the other facts as they are."""
+        run(plugin, "checkout", "-q", "-b", "try", t0)
+        at = commit(plugin, "try", files)
+        answer = stop(t0, at)
+        run(plugin, "checkout", "-q", "master")
+        run(plugin, "branch", "-q", "-D", "try")
+        return answer
+
+    assert stop(t0, t1) == (None, r0), stop(t0, t1)
+    for files, why in (({"README.md": "x\n", "tools/gate-packs.txt": "x\n"}, "not a text file: tools/gate-packs.txt"),
+                       ({"README.md": "x\n", "src/lib.rs": "// a comment\n"}, "not a text file: src/lib.rs"),
+                       ({"one.md": "x\n"}, "compiles in or names one.md"),
+                       ({"docs/two.md": "x\n"}, "compiles in or names docs/two.md"),
+                       ({"three.md": "x\n"}, "compiles in or names three.md"),
+                       ({"docs/core-mods.md": "x\n"}, "the code of %s compiles in or names docs/core-mods.md" % MGE_NAME)):
+        answer = stop_of(files)
+        assert answer[1] is None and why in answer[0], (files, answer)
+    assert stop_of({"docs/four.md": "x\n"}) == (None, r0), "a text that no code reads"
+    assert stop(t0, t1, helper_paths=["README.md"]) == ("README.md is a source of the helper", None)
+    # A list that is not known stops the lane (the null: an empty list that is known does not).
+    assert stop(t0, t1, helper_paths=None) == ("the list of the helper's sources is not known at the base %s" % t0[:10], None)
+    assert stop(t0, t1, helper_paths=()) == (None, r0)
+    unknown = helper_gate_paths("plugin", plugin, t0, os.path.join(folder, "no-list.txt"))[0]
+    assert unknown is None and stop(t0, t1, helper_paths=unknown)[1] is None, "the answer of helper_gate_paths with no list"
+    # A link in the place of the text: the name is right, the mode is not.
+    run(plugin, "checkout", "-q", "-b", "link", t0)
+    blob = subprocess.run(["git", "-C", plugin, "hash-object", "-w", "--stdin"], input=b"src/lib.rs", capture_output=True, check=True,
+                          env=git_env()).stdout.decode("ascii").strip()
+    run(plugin, "update-index", "--add", "--cacheinfo", "120000,%s,link.md" % blob)
+    run(plugin, *author, "commit", "-q", "-m", "a link")
+    assert stop(t0, resolve(plugin, "HEAD")) == ("not a plain file: link.md", None)
+    run(plugin, "checkout", "-q", "-f", "master")
+    # The base: no pass yet, and a base older than the last pass. A code change and its revert cancel in the diff from
+    # the older base (the null), and the revert never had a check.
+    assert text_lane_stop("plugin", plugin, t0, t1, ["README.md"], None, ()) == ("the base %s is not the last commit that passed (none)" % t0[:10], None)
+    run(plugin, "checkout", "-q", "-b", "revert", t0)
+    passed = commit(plugin, "a code change that passed", {"src/d.rs": "fn d() {}\n"})
+    run(plugin, "rm", "-q", "src/d.rs")
+    reverted = commit(plugin, "its revert, and a text", {"README.md": "c\n"})
+    assert changed_paths(plugin, t0, reverted) == ["README.md"], "the revert hides in the diff"
+    assert "is not the last commit that passed (%s)" % passed[:10] in stop(t0, reverted, last_passed=passed)[0]
+    keep_pair("plugin", mge, passed, r0)
+    assert "not a text file: src/d.rs" in stop(passed, reverted)[0], "with the right base, the revert shows"
+    run(plugin, "checkout", "-q", "master")
+    # No pair for the base, and no sibling.
+    run(mge, "update-ref", "-d", pair_ref("plugin", t0))
+    assert "no pair passed with the base" in stop(t0, t1)[0]
+    keep_pair("plugin", mge, t0, r0)
+    os.rename(mge, mge + "-away")
+    assert "no sibling" in stop(t0, t1)[0]
+    os.rename(mge + "-away", mge)
+    # An option of the full round: the lane does not start.
+    plain = dict(baseline=BASELINE, sibling_base=None, mwse=None, evidence=None, gate_list=None, light=False)
+    assert full_round_option(types.SimpleNamespace(**plain)) is None
+    for name, value, option in (("baseline", "x", "--baseline"), ("sibling_base", "x", "--sibling-base"), ("mwse", "x", "--mwse"),
+                                ("evidence", ["x"], "--evidence"), ("gate_list", "x", "--gate-list"), ("light", True, LIGHT_FLAG)):
+        assert full_round_option(types.SimpleNamespace(**{**plain, name: value})) == option
+
+    # The round. The ref of each repo is at its last pass; the sibling's HEAD (r1) had no check.
+    closes, logs, ran = os.path.join(folder, "closes.tsv"), os.path.join(folder, "logs"), os.path.join(folder, "ran.txt")
+    run(plugin, "update-ref", "refs/merge-step/master", t0)
+    run(mge, "update-ref", "refs/merge-step/master", r0)
+    good = [(TEXT_STAGE, plugin, [sys.executable, "-I", "-c", "open(%r, 'a').write('x'); print('the stage says this')" % ran])]
+    bad = [(TEXT_STAGE, plugin, [sys.executable, "-I", "-c", "raise SystemExit(1)"])]
+
+    def lane(answers=(), stages=good, **kwargs):
+        """(exit code, output, the waits) of a round; the E: gate gives `answers`, then yes."""
+        left, waits = list(answers), []
+        gate = lambda: (left.pop(0) if left else True, "a timing run holds the game")  # noqa: E731
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            code = text_round("plugin", plugin, "master", t0, t1, ["README.md", "mod/README.txt"], r0, stages=stages, gate=gate,
+                              sleep=waits.append, closes=closes, log_folder=logs, **kwargs)
+        return code, said.getvalue(), len(waits)
+
+    def untouched():
+        return (resolve(plugin, "refs/merge-step/master") == t0 and resolve(mge, pair_ref("plugin", t1)) is None and not os.path.exists(closes))
+
+    code, said, _ = lane(dry_run=True)
+    assert code == 0 and "not deployed, the next set has it: mod/README.txt" in said and "no slot" in said, said
+    assert untouched() and not os.path.exists(ran) and not os.path.exists(logs), "a dry run does nothing"
+    # A closed gate before the stage: no stage. Closed after it: the stage ran, and nothing is on E:.
+    code, said, _ = lane([False], no_wait=True)
+    assert code == 3 and not os.path.exists(ran) and not os.path.exists(logs) and untouched(), said
+    code, said, _ = lane([True, False], no_wait=True)
+    assert code == 3 and os.path.exists(ran) and not os.path.exists(logs) and untouched() and "nothing is kept" in said, said
+    # A failing stage, and a ref that another check moved during the stage: no ref, no pair and no close; the log says it.
+    code, said, _ = lane(stages=bad)
+    assert code == 1 and untouched() and "stays at %s: a stage did not pass" % t0[:10] in said, said
+    # A stage has the environment of this process: in a git hook, a plain git call would go to the hook's repository.
+    mover = "import os, subprocess, sys\nsys.exit(subprocess.call(%r, env={name: value for name, value in os.environ.items() if not name.startswith('GIT_')}))" % (
+        ["git", "-C", plugin, "update-ref", "refs/merge-step/master", t1],)
+    move = [(TEXT_STAGE, plugin, [sys.executable, "-I", "-c", mover])]
+    code, said, _ = lane(stages=move)
+    assert code == 1 and "moved during the check" in said and resolve(mge, pair_ref("plugin", t1)) is None and not os.path.exists(closes), said
+    run(plugin, "update-ref", "refs/merge-step/master", t0)
+    edit = [(TEXT_STAGE, plugin, [sys.executable, "-I", "-c", "open('README.md', 'a').write('z')"])]
+    code, said, _ = lane(stages=edit)
+    assert code == 1 and "moved during the check" in said and untouched(), said
+    run(plugin, "checkout", "-q", "README.md")
+    # The pass, after a wait of two answers: the ref, the pair of the base (not the sibling's HEAD), the sibling's own
+    # ref as it was, the stage's output in the log, and the close.
+    code, said, waits = lane([False, False, True])
+    assert code == 0 and waits == 2 and said.count("waits for the E: gate") == 1, (code, waits, said)
+    assert resolve(plugin, "refs/merge-step/master") == t1, said
+    assert resolve(mge, pair_ref("plugin", t1)) == r0 != resolve(mge, "HEAD") == r1, said
+    assert resolve(mge, "refs/merge-step/master") == r0, "the sibling's ref stays"
+    assert tips_for("plugin", plugin, t1)[0] == {"plugin": t1, "mge": r0}, "the next base pair"
+    with open(closes, encoding="ascii") as file:
+        rows = [line.split("\t") for line in file.read().splitlines()]
+    assert len(rows) == 2 and rows[1][1] == "W77" and rows[1][3] == t1[:10] and TEXT_LANE in rows[1][4] and "PASS 1 of 1: checks" in rows[1][4], rows
+    with open(rows[1][5], encoding="utf-8") as file:
+        log = file.read()
+    assert "the stage says this" in log and "PASS checks" in log and "moves from %s to %s: %s passed" % (t0[:10], t1[:10], TEXT_LANE) in log, log
+    assert "this round's pair" not in log and r0[:10] in log, log
+
+    # main() starts the lane by itself (a dry run here; the ref is back at the base).
+    run(plugin, "update-ref", "refs/merge-step/master", t0)
+    argv, sys.argv = sys.argv, ["merge_step.py", plugin, t1, "--base", t0, "--dry-run"]
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            code = main()
+    finally:
+        sys.argv = argv
+    assert code == 0 and "%s: %s %s from %s, 2 text files" % (TEXT_LANE, PLUGIN_NAME, t1[:10], t0[:10]) in said.getvalue(), said.getvalue()
+
+
 def self_test_pair(root):
     """W531, verdict 650: the pair check on scratch repos. A merge of feat/x in one repo; the sibling's feat/x not in its
     HEAD stops the round, and in HEAD names the pair (the null: the check is not always a stop). No sibling branch of
@@ -3088,6 +3458,7 @@ def self_test():
         self_test_second_parent(root)
         self_test_pair(root)
         self_test_base_pair(root)
+        self_test_text_lane(root)
         # The set of the commits under test and the round's MWSE commit: the maker in the round's take (--in-hold, C2), in
         # the plugin's tree; the deploy and the gate name its folder (C3).
         full = under_test("plugin", "a" * 40, "b" * 40)
@@ -4699,6 +5070,23 @@ def main():
         say("FAIL the base: %s" % problem)
         return 1
     paths = changed_paths(repo, base, commit)
+    if kind and text_names(paths):
+        option = full_round_option(args)
+        why, sibling_commit = ("%s is given" % option, None) if option else text_lane_stop(
+            kind, repo, base, commit, paths, last_passed, helper_gate_paths(kind, repo, base)[0])
+        if why is None:
+            sibling = sibling_of(kind, repo)
+            stop = tree_problem(kind, repo, [], git(repo, "rev-parse", "HEAD"), commit, bool(git(repo, "status", "--porcelain", "--untracked-files=no")))
+            if stop:
+                say("FAIL the tree: %s" % stop)
+                return 1
+            pair, pair_stop = pair_check(repo, sibling, first_parent_path(repo, base, commit), passed=args.no_pair_check)
+            for line in pair:
+                say(line)
+            if pair_stop:
+                return 1
+            return text_round(kind, repo, branch, base, commit, paths, sibling_commit, args.no_wait, args.dry_run)
+        say("%s is not used, so this is the full round: %s" % (TEXT_LANE, why))
     baseline = os.path.abspath(args.baseline)
     commits = under_test(kind, commit, resolve(sibling_of(kind, repo), "HEAD") if kind and os.path.isdir(sibling_of(kind, repo)) else None)
     # W616 part 1: the set, the deploy and the helper sources take the commits of the set; the closes and the refs stay
