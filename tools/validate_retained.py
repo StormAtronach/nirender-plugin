@@ -100,9 +100,12 @@ name with no accepted picture fails before the replays. Every other check of the
 stray accepted picture, the objects, the tour's own pairs and their KNOWN_STOPS). The verdict names the file
 and its md5. With --accept or --accept-new it is refused. Two more line forms are for the stage fade (W611):
 "<capture> fade-on|fade-off" plans a difference between the base set and the round's set in that capture's
-pictures at that value, and "cost <capture> fade-on|fade-off <reason>" plans a rise of the cost at that value.
-The same rules hold: a change or a rise that the list does not name fails, and a listed one that did not come
-fails. The baseline stage and accept-list ignore these lines: the stage fade keeps no pictures.
+pictures at that value, and "cost <capture> fade-on|fade-off <bound> [<bound>] <reason>" plans a rise of the cost
+at that value. A bound is "gpu+<ms>" or "busy+<ms>": the largest rise of the median of the GPU frame or of the busy
+time that the line plans (W654), for example "cost narsis fade-off gpu+0.73 the fix binds more lights". A line has one
+or both; a line with no bound is refused. A rise over its bound fails, and so does a rise of a part that the line does
+not bound. The same rules hold: a change or a rise that the list does not name fails, and a listed one that did not
+come fails. The baseline stage and accept-list ignore these lines: the stage fade keeps no pictures.
 
 --disable-mod NAME switches a mod of the profile off for the runs (an A/B of a mod). Both arms have the
 instance's distant land: the runner keeps MGE XE from a rebuild of it in a run that changes what the game loads
@@ -116,6 +119,7 @@ tour step pins no weather, and the tour stage names its weather as not pinned. -
 leaves the game's weather, not pinned, and the line names it.
 """
 import argparse
+import collections
 import contextlib
 import hashlib
 import io
@@ -153,11 +157,17 @@ GATE_LIST = set()
 GATE_LIST_NOTE = []
 CHANGED = []
 # W611: the fade lines of the gate list (`read_gate_lines`), for the stage `fade`: GATE_FADE holds (capture, value) of
-# the planned picture changes, GATE_COST {(capture, value): reason} of the planned cost rises. The value is True for
+# the planned picture changes, GATE_COST {(capture, value): CostPlan} of the planned cost rises. The value is True for
 # the fade on.
 GATE_FADE = set()
 GATE_COST = {}
 FADE_WORDS = {True: "fade-on", False: "fade-off"}
+# W654: a planned cost rise of a cost line: the largest rise of each part that it names, in ms ({part: bound}, the parts
+# of COST_PARTS' values), and the reason.
+CostPlan = collections.namedtuple("CostPlan", "bounds reason")
+# The word of a part in a cost line ("gpu+0.73"), and the part's name in the stage's lines (`judge_cost`).
+COST_PARTS = {"gpu": "GPU frame", "busy": "busy"}
+COST_BOUND = re.compile(r"(gpu|busy)\+(\d+(?:\.\d+)?)")
 # A fixture is a file "XE Mod <name>.wgsl" of the folder; the README of the folder is not one.
 HOOK_FIXTURE_NAME = re.compile(r"XE Mod .+\.wgsl")
 # A hook of a fixture: a function at the start of a line whose name does not start with `mod_` (a helper of the file).
@@ -997,8 +1007,14 @@ def self_test_fade_stage():
             passed, said, code = stage(folder, plant(costs=dearer))
             assert not passed and code == 1 and "FAIL narsis at the fade-off: a rise above the limit, and the gate list plans none: narsis at the fade-off, GPU frame: base 2.000, now 2.500 ms (+0.500" in said, said
             assert "ok   narsis at the fade-on: no rise above the limit" in said, said
-            passed, said, _code = stage(folder, plant(costs=dearer), costs={("narsis", False): "the fix binds more lights"})
-            assert passed and "ok   narsis at the fade-off: a rise; listed: a planned rise (the fix binds more lights)" in said, said
+            planned = CostPlan({"GPU frame": 0.73}, "the fix binds more lights")
+            passed, said, _code = stage(folder, plant(costs=dearer), costs={("narsis", False): planned})
+            assert passed and "ok   narsis at the fade-off: the GPU frame rose by +0.500 ms, within the planned bound +0.730; listed: a planned rise (the fix binds more lights)" in said, said
+            # W654: a rise over its bound fails, and so does a rise of a part that the line does not bound.
+            passed, said, _code = stage(folder, plant(costs=dearer), costs={("narsis", False): CostPlan({"GPU frame": 0.4}, "why")})
+            assert not passed and "FAIL narsis at the fade-off: the GPU frame rose by +0.500 ms, over the planned bound +0.400 (why): narsis at the fade-off, GPU frame: base 2.000" in said, said
+            passed, said, _code = stage(folder, plant(costs=dearer), costs={("narsis", False): CostPlan({"busy": 1.0}, "why")})
+            assert not passed and "FAIL narsis at the fade-off: a rise of the GPU frame, and the cost line bounds only the busy (why): " in said, said
             passed, said, _code = stage(folder, plant(costs=lambda arm, value: (2.09, 1.0) if arm == "now" else (2.0, 1.0)))
             assert passed, said
             passed, said, _code = stage(folder, plant(costs=lambda arm, value: (2.0, 1.2) if arm == "now" else (2.0, 1.0)))
@@ -1062,10 +1078,10 @@ def self_test_fade_stage():
             assert rank_rise([1.0] * 12, [2.0] * 12)[:2] == (144, 144) and rank_rise([1.0] * 12, [2.0] * 12)[2] < 0.001
             assert rank_rise([1.0] * 12, [1.0] * 12) == (72.0, 144, 1.0)
             # A planned rise that did not come fails; a cost line of another capture fails before any replay.
-            passed, said, _code = stage(folder, plant(), costs={("narsis", False): "x"})
+            passed, said, _code = stage(folder, plant(), costs={("narsis", False): CostPlan({"GPU frame": 1.0}, "x")})
             assert not passed and "FAIL narsis at the fade-off: no rise, and the gate list plans one (x): the planned rise did not come" in said, said
             tool = plant()
-            passed, said, _code = stage(folder, tool, costs={("a", False): "x"})
+            passed, said, _code = stage(folder, tool, costs={("a", False): CostPlan({"GPU frame": 1.0}, "x")})
             assert not passed and "this stage measures the cost of narsis only" in said and tool.calls == [], said
             # A cost replay with no gpu line (no MGE_XE_GPU_TIME in the build) is NOT RUN, never a pass.
             passed, said, code = stage(folder, plant(costs=lambda arm, value: "mark a: 14 frames, busy 1.0 ms for each frame:\nmark b: 14 frames, busy 1.0 ms for each frame:\n"))
@@ -1625,7 +1641,7 @@ def self_test_gate_list(stage, plant, grey, other, prefixes):
         assert not passed and "FAIL the gate list names c.png, which has no accepted picture" in said and prefixes == [], said
         # The accept: a gate with the list, then accept-list. A picture that a second replay does not give again copies
         # nothing. W611: the list's fade lines are no pictures: the gate and accept-list take only the other lines.
-        path, md5 = with_list(folder, "a-last.png", "a fade-off", "cost narsis fade-off the fix is dearer")
+        path, md5 = with_list(folder, "a-last.png", "a fade-off", "cost narsis fade-off gpu+0.5 the fix is dearer")
         assert GATE_LIST == {"a-last.png"}, GATE_LIST
         assert stage(folder, change)[0]
         turns = iter([{1: grey, 29: grey}])
@@ -1665,10 +1681,14 @@ def self_test_gate_list(stage, plant, grey, other, prefixes):
                              ("narsis.png\nnarsis.png\n", "named twice"), ("tour/a/b.png\n", "is no picture"), ("narsis.txt\n", "is no picture"),
                              ("../accepted/x.png\n", "is no picture"), ("# nothing\n", "names no picture"),
                              # W611: the fade lines are read and are no names; a list of fade lines only is a list.
-                             ("narsis.png\nnarsis fade-off\ncost narsis fade-on a reason\n", {"narsis.png"}), ("narsis fade-off\n", set()),
+                             ("narsis.png\nnarsis fade-off\ncost narsis fade-on gpu+0.5 a reason\n", {"narsis.png"}), ("narsis fade-off\n", set()),
                              ("narsis fade-up\n", "is no picture"), ("narsis.nircap fade-off\n", "is no fade line"),
                              ("cost narsis fade-off\n", "is no cost line"), ("cost narsis off why\n", "is no cost line"),
-                             ("narsis fade-off\nnarsis fade-off\n", "named twice"), ("cost a fade-on x\ncost a fade-on y\n", "named twice"),
+                             # W654: a cost line has a bound and a reason, and bounds a part once.
+                             ("cost narsis fade-off the fix\n", "has no bound"), ("cost narsis fade-off gpu+0.5\n", "has no reason"),
+                             ("cost narsis fade-off gpu+0.5 gpu+0.7 why\n", "bounds the GPU frame twice"),
+                             ("cost narsis fade-off gpu0.5 why\n", "has no bound"), ("cost narsis fade-off gpu+-1 why\n", "has no bound"),
+                             ("narsis fade-off\nnarsis fade-off\n", "named twice"), ("cost a fade-on gpu+1 x\ncost a fade-on busy+1 y\n", "named twice"),
                              ("narsis.png extra\n", "is no picture")):
             with open(listed, "w", encoding="utf-8") as file:
                 file.write(text)
@@ -1678,9 +1698,11 @@ def self_test_gate_list(stage, plant, grey, other, prefixes):
                 found = str(error)
             assert found == wanted if isinstance(wanted, set) else wanted in found, (text, found)
         with open(listed, "w", encoding="utf-8") as file:
-            file.write("a.png\na fade-off # the fix\ncost narsis fade-off the fix binds fewer lights\ncost narsis fade-on two words\n")
+            file.write("a.png\na fade-off # the fix\ncost narsis fade-off gpu+0.73 the fix binds fewer lights\ncost narsis fade-on busy+0.2 gpu+1 two words\n")
         names, fades, costs, _md5 = read_gate_lines(listed)
-        assert names == {"a.png"} and fades == {("a", False)} and costs == {("narsis", False): "the fix binds fewer lights", ("narsis", True): "two words"}, (names, fades, costs)
+        assert names == {"a.png"} and fades == {("a", False)} and costs == {
+            ("narsis", False): CostPlan({"GPU frame": 0.73}, "the fix binds fewer lights"),
+            ("narsis", True): CostPlan({"busy": 0.2, "GPU frame": 1.0}, "two words")}, (names, fades, costs)
         try:
             read_gate_list(os.path.join(folder, "none.txt"))
             raise AssertionError("a missing list was read")
@@ -1959,8 +1981,10 @@ def read_gate_lines(path):
       other folder in it. The replay gate passes its change, and accept-list accepts it.
     - "<capture> fade-on" or "<capture> fade-off" (W611): the stage `fade` passes a difference between the base set and
       the round's set in the pictures of <capture>.nircap at that value. The set holds (capture, True for fade-on).
-    - "cost <capture> fade-on|fade-off <reason>" (W611): the stage `fade` passes a rise of the cost at that value. The
-      dict holds {(capture, True for fade-on): reason}.
+    - "cost <capture> fade-on|fade-off <bound> [<bound>] <reason>" (W611, W654): the stage `fade` passes a rise of the
+      cost at that value, up to its bound. A bound is "gpu+<ms>" (the GPU frame) or "busy+<ms>" (the helper's busy time),
+      the largest rise of the median of that part; a line has one or both. The dict holds {(capture, True for fade-on):
+      CostPlan({part: ms}, reason)}.
     No stage accepts a fade line: the stage `fade` keeps no pictures."""
     if not os.path.isfile(path):
         raise ValueError("the gate list %s is no file" % path)
@@ -1974,12 +1998,24 @@ def read_gate_lines(path):
         words = entry.split()
         where = "the gate list %s, line %d" % (path, number)
         if words[0] == "cost" and len(words) >= 2:
+            form = "cost <capture> fade-on|fade-off <bound> [<bound>] <reason>, a bound gpu+<ms> or busy+<ms>"
             if len(words) < 4 or not capture_word(words[1]) or words[2] not in FADE_WORDS.values():
-                raise ValueError("%s: %r is no cost line (cost <capture> fade-on|fade-off <reason>)" % (where, entry))
+                raise ValueError("%s: %r is no cost line (%s)" % (where, entry, form))
+            bounds, rest = {}, words[3:]
+            while rest and COST_BOUND.fullmatch(rest[0]):
+                word, ms = COST_BOUND.fullmatch(rest[0]).groups()
+                if COST_PARTS[word] in bounds:
+                    raise ValueError("%s: %r bounds the %s twice" % (where, entry, COST_PARTS[word]))
+                bounds[COST_PARTS[word]] = float(ms)
+                rest = rest[1:]
+            if not bounds:
+                raise ValueError("%s: %r has no bound: a planned rise names how far it may go (%s)" % (where, entry, form))
+            if not rest:
+                raise ValueError("%s: %r has no reason (%s)" % (where, entry, form))
             key = (words[1], words[2] == FADE_WORDS[True])
             if key in costs:
                 raise ValueError("%s: the cost of %s %s is named twice" % (where, words[1], words[2]))
-            costs[key] = " ".join(words[3:])
+            costs[key] = CostPlan(bounds, " ".join(rest))
             continue
         if len(words) == 2 and words[1] in FADE_WORDS.values():
             if not capture_word(words[0]):
@@ -1993,7 +2029,7 @@ def read_gate_lines(path):
         rest = name[len(TOUR_PREFIX):] if name.startswith(TOUR_PREFIX) else name[len(HOOKS_PREFIX):] if name.startswith(HOOKS_PREFIX) else name
         if not rest.endswith(".png") or "/" in rest or "\\" in rest or rest.startswith(".") or len(words) != 1:
             raise ValueError("%s: %r is no picture of the baseline folder (<file>.png, tour/<file>.png or hooks/<file>.png) and no fade "
-                             "line (<capture> fade-on|fade-off, cost <capture> fade-on|fade-off <reason>)" % (where, name))
+                             "line (<capture> fade-on|fade-off, cost <capture> fade-on|fade-off <bound> <reason>)" % (where, name))
         if name in names:
             raise ValueError("%s: %s is named twice" % (where, name))
         names.add(name)
@@ -2789,7 +2825,8 @@ def game_running():
 
 def judge_cost(name, word, times):
     """W644: the cost of `name` at the fade `word` from the rounds `times` {"base": [(GPU frame, busy)], "now": [...]}:
-    (the table's lines, the lines of the rises, the parts that are unclear). A part is a rise when its median is above
+    (the table's lines, the rises as (part, line, the rise of the median in ms), the parts that are unclear). A part is
+    a rise when its median is above
     the limit and the rounds show it (rank_rise, p at most FADE_COST_P). A median above the limit whose rounds do not show
     it is unclear, not a pass: two slow rounds of six in the base cap the count at 24 of 36 pairs (p 0.197), whatever the
     rise (the Reviewer, verdict 792)."""
@@ -2804,7 +2841,7 @@ def judge_cost(name, word, times):
             name, word, part, base, now, now - base, len(base_values), max(base_values) - min(base_values), max(now_values) - min(now_values), limit,
             above, pairs, p)
         if now > limit and p <= FADE_COST_P:
-            rises.append(line)
+            rises.append((part, line, now - base))
         elif now > limit:
             line += " (above the limit; the rounds do not show a rise: p above %g)" % FADE_COST_P
             unclear.append(part)
@@ -2851,20 +2888,32 @@ def fade_cost(capture, out, mge_build, base_build, roots):
             print("       %s at the %s: the median of the %s is above the limit, and %d rounds of each set do not show a rise: %d more "
                   "rounds of each" % (name, word, " and the ".join(unclear), len(times["base"]), FADE_COST_ROUNDS), flush=True)
         table.extend(lines)
-        reason = GATE_COST.get((name, value))
+        plan = GATE_COST.get((name, value))
         for line in lines:
             print("       " + line, flush=True)
-        if rises and reason is not None:
-            check(True, "%s at the %s: a rise; listed: a planned rise (%s)" % (name, word, reason))
+        if rises and plan is None:
+            passed &= check(False, "%s at the %s: a rise above the limit, and the gate list plans none: %s" % (
+                name, word, "; ".join(line for _part, line, _rise in rises)))
         elif rises:
-            passed &= check(False, "%s at the %s: a rise above the limit, and the gate list plans none: %s" % (name, word, "; ".join(rises)))
+            # W654: each rise against the bound of its part in the cost line.
+            for part, line, rise in rises:
+                bound = plan.bounds.get(part)
+                if bound is None:
+                    passed &= check(False, "%s at the %s: a rise of the %s, and the cost line bounds only the %s (%s): %s" % (
+                        name, word, part, " and the ".join(sorted(plan.bounds)), plan.reason, line))
+                elif rise > bound:
+                    passed &= check(False, "%s at the %s: the %s rose by %+.3f ms, over the planned bound +%.3f (%s): %s" % (
+                        name, word, part, rise, bound, plan.reason, line))
+                else:
+                    check(True, "%s at the %s: the %s rose by %+.3f ms, within the planned bound +%.3f; listed: a planned rise (%s)" % (
+                        name, word, part, rise, bound, plan.reason))
         elif unclear:
             passed &= not_run("%s at the %s: the median of the %s is above the limit, and %d rounds of each set can not tell a rise from "
                               "the noise (p above %g): a person judges the lines above" % (name, word, " and the ".join(unclear), len(times["base"]),
                                                                                           FADE_COST_P))
-        elif reason is not None:
+        elif plan is not None:
             passed &= check(False, "%s at the %s: no rise, and the gate list plans one (%s): the planned rise did not come, or the list is "
-                            "wrong" % (name, word, reason))
+                            "wrong" % (name, word, plan.reason))
         else:
             check(True, "%s at the %s: no rise above the limit" % (name, word))
     running = game_running()
