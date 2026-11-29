@@ -1543,6 +1543,22 @@ def take_game_now(slots, what, minutes):
     return False
 
 
+def renew_build(slots, what, minutes):
+    """A new lease of the round's build side from now (W617): for each stage of phase A, and for phase B after the game
+    was taken at once. A busy state is asked again, as in take_slot (verdict 837, 4.1). A slot.py with no renew is not
+    asked."""
+    renew = getattr(slots, "renew", None)
+    if renew is None:
+        return
+    while True:
+        try:
+            renew("build", minutes=minutes, who=what)
+            return
+        except slots.StateBusy as error:
+            say("the state of the slots is busy, and I ask again: %s" % error)
+            time.sleep(WAIT_SECONDS)
+
+
 def move_to_phase_b(slots, what, log, no_wait, held):
     """The move from phase A to phase B (W617; D208): the game slot at once, beside the build side that the round
     holds; else the round releases the build side and takes both, with a wait in which it holds nothing. `held` is
@@ -1550,6 +1566,9 @@ def move_to_phase_b(slots, what, log, no_wait, held):
     verdict(log, "phase A ended at %s; phase B asks the game slot" % time.strftime("%H:%M:%S"))
     if take_game_now(slots, what, GAME_SLOT_MINUTES):
         held["now"] = "both"
+        # The build side gets the lease of a take of both: with phase A's lease, a long phase B would leave its places
+        # to another session's take (verdict 837, 4.2).
+        renew_build(slots, what, GAME_SLOT_MINUTES)
         verdict(log, "phase B: the game slot taken at once at %s" % time.strftime("%H:%M:%S"))
         return None
     release_slot(slots, "build", what)
@@ -1684,9 +1703,7 @@ def run_round(slots, stages, what, log_path, no_wait, baseline=None):
                 if two_phases and held["now"] == "build":
                     # The lease of phase A runs while its stages run: a timing game cannot start during a build hold
                     # whose lease is in force (verdict 690, 5.7).
-                    renew = getattr(slots, "renew", None)
-                    if renew is not None:
-                        renew("build", minutes=SLOT_MINUTES, who=what)
+                    renew_build(slots, what, SLOT_MINUTES)
                     return keep_holds(slots, what, "build-whole", log)
                 return keep_holds(slots, what, held["now"], log)
 
@@ -4121,6 +4138,9 @@ def self_test():
                 text = log.read()
             assert "== phase A: the whole build side taken at" in text and "== phase B: the game slot taken at once at" in text, text
             assert holders() == [], "a pass of two phases releases both"
+            with open(os.path.join(state, "history.log"), encoding="utf-8") as history:
+                renews = [line for line in history if "renew" in line and "merge_step: x a1a1a1a1a1" in line]
+            assert any("lease %g min" % GAME_SLOT_MINUTES in line for line in renews), renews
             # The game is held by another session at the move: the round releases the build side and takes both; with
             # --no-wait that take does not pass, phase B is NOT RUN, and the round holds nothing at its end.
             as_session(other_session)
