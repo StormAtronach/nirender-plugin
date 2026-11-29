@@ -34,8 +34,9 @@ gate. The lane starts by itself when all of this holds (text_lane_stop), and els
 line that says why when each path has the name of a text file:
 - each changed path is a *.md file or a README.txt, as a plain file. Another .txt can be data (gate-packs.txt);
 - no Rust code of the two repos compiles one of them in (include!, include_str!, include_bytes!, also over several lines)
-  or names a .md of them in a string (xtask, which copies the shipped texts, does not count), and none is in the helper
-  sources list. docs/core-mods.md is compiled into a test of the helper, so a change of it is a full round;
+  or names a .md of them in a string (xtask, which copies the shipped texts, does not count). The list of the helper's
+  sources is known at the base (helper_gate_paths), and none of them is in it. docs/core-mods.md is compiled into a test
+  of the helper, so a change of it is a full round;
 - --base is the commit of refs/merge-step/<branch>. With an older base, a code change and its revert cancel in the diff,
   and the revert never had a check;
 - a pair passed with the base (tips_for), and no option of the full round is given.
@@ -49,6 +50,13 @@ stage writes to a file on C: first. A pass moves refs/merge-step/<branch> and wr
 sibling's commit that passed with the base, as the sibling's HEAD had no check with this commit, and the sibling's own ref
 stays. It deploys nothing: a line names the changed texts that can be in a set. A later round of the gate can need to make
 its base set, as a text commit of render-link has no set.
+What the lane does not see:
+- a timing run that starts while its stage runs: the E: gate is asked before and after the stage, not during it;
+- a gate path: a text there takes the lane too, as no code reads it. On 2026-11-29 there were 4: the README.md of
+  tools/hook-fixtures, and the README.txt files of core, core-mods and XEshaders in render-link's shader assets;
+- a reader of another form: include_dir!, a file name built from parts (also in a macro of ours, or with format!), a list
+  of files by their extension, and a README.txt that the code reads by its name at run time. The search has no rule for
+  that name: MGEXEgui/src/plugins.rs names "readme.txt" in a test, and each README.txt would then be a full round.
 
 <repo> is the tree of nirender-plugin or MGE-XE-G7-render-link, at <commit> and with no tracked change. There is no
 trial merge: the tool refuses another tree state. It takes the build slot for the whole of its work and releases it. It
@@ -2168,10 +2176,10 @@ def read_by_code(path, blocks):
     return False
 
 
-def text_lane_stop(kind, repo, base, commit, paths, last_passed, helper_paths=None):
+def text_lane_stop(kind, repo, base, commit, paths, last_passed, helper_paths):
     """(None, the sibling's commit of the pair) when the merge check of base..commit can use the text lane, else (why
-    not, None). `last_passed` is the commit of refs/merge-step/<branch>; `helper_paths` are the helper's source files of
-    this repo, when they are known."""
+    not, None). `last_passed` is the commit of refs/merge-step/<branch>. `helper_paths` are the helper's source files of
+    this repo (helper_gate_paths). None, a list that is not known, stops the lane, as it plans the gate in stages_for."""
     others = [path for path in paths if not TEXT_FILE.search(path)]
     if others or not paths:
         return "not a text file: %s" % (others[0] if others else "no path"), None
@@ -2190,7 +2198,9 @@ def text_lane_stop(kind, repo, base, commit, paths, last_passed, helper_paths=No
         read = [path for path in paths if read_by_code(path, blocks)]
         if read:
             return "the code of %s compiles in or names %s" % (os.path.basename(tree), read[0]), None
-    listed = [path for path in paths if path in (helper_paths or ())]
+    if helper_paths is None:
+        return "the list of the helper's sources is not known at the base %s" % base[:10], None
+    listed = [path for path in paths if path in helper_paths]
     if listed:
         return "%s is a source of the helper" % listed[0], None
     tips, why = tips_for(kind, repo, base)
@@ -2944,8 +2954,8 @@ def self_test_text_lane(root):
     keep_pair("plugin", mge, t0, r0)
     t1 = commit(plugin, "Merge: a text (W77)", {"README.md": "a\n", "mod/README.txt": "b\n"})
 
-    def stop(base, at, last_passed=None, repo=plugin, kind="plugin", **kwargs):
-        return text_lane_stop(kind, repo, base, at, changed_paths(repo, base, at), last_passed or base, **kwargs)
+    def stop(base, at, last_passed=None, helper_paths=()):
+        return text_lane_stop("plugin", plugin, base, at, changed_paths(plugin, base, at), last_passed or base, helper_paths)
 
     def stop_of(files):
         """The lane's answer for one commit of `files` on t1's parent t0, with the other facts as they are."""
@@ -2967,6 +2977,11 @@ def self_test_text_lane(root):
         assert answer[1] is None and why in answer[0], (files, answer)
     assert stop_of({"docs/four.md": "x\n"}) == (None, r0), "a text that no code reads"
     assert stop(t0, t1, helper_paths=["README.md"]) == ("README.md is a source of the helper", None)
+    # A list that is not known stops the lane (the null: an empty list that is known does not).
+    assert stop(t0, t1, helper_paths=None) == ("the list of the helper's sources is not known at the base %s" % t0[:10], None)
+    assert stop(t0, t1, helper_paths=()) == (None, r0)
+    unknown = helper_gate_paths("plugin", plugin, t0, os.path.join(folder, "no-list.txt"))[0]
+    assert unknown is None and stop(t0, t1, helper_paths=unknown)[1] is None, "the answer of helper_gate_paths with no list"
     # A link in the place of the text: the name is right, the mode is not.
     run(plugin, "checkout", "-q", "-b", "link", t0)
     blob = subprocess.run(["git", "-C", plugin, "hash-object", "-w", "--stdin"], input=b"src/lib.rs", capture_output=True, check=True,
@@ -2977,7 +2992,7 @@ def self_test_text_lane(root):
     run(plugin, "checkout", "-q", "-f", "master")
     # The base: no pass yet, and a base older than the last pass. A code change and its revert cancel in the diff from
     # the older base (the null), and the revert never had a check.
-    assert text_lane_stop("plugin", plugin, t0, t1, ["README.md"], None) == ("the base %s is not the last commit that passed (none)" % t0[:10], None)
+    assert text_lane_stop("plugin", plugin, t0, t1, ["README.md"], None, ()) == ("the base %s is not the last commit that passed (none)" % t0[:10], None)
     run(plugin, "checkout", "-q", "-b", "revert", t0)
     passed = commit(plugin, "a code change that passed", {"src/d.rs": "fn d() {}\n"})
     run(plugin, "rm", "-q", "src/d.rs")
