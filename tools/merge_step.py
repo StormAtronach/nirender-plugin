@@ -2115,6 +2115,45 @@ def base_set_lines(stages):
     return list(BASE_SET_NOTE) if any(name == BASE_STAGE for name, _, _ in stages) else []
 
 
+# W616 part 1 (D657): the lines of the round's pair when a commit of it is a merge with the tree of its second parent
+# (set_pair). The plan prints them, and the log and the close line carry them.
+SET_NOTE = []
+
+
+def set_commit(repo, commit):
+    """The commit of `repo` whose set serves `commit` (W616 part 1): the second parent of a merge with the same tree,
+    else `commit`. The --no-ff merge of a branch that merged master's tip has the branch's tree, and the set of the
+    branch is the build of that tree. A commit that git cannot read keeps the build of `commit`, as before W616.
+    (commit, the line, or None when it is `commit`)."""
+    done = subprocess.run(["git", "-C", repo, "rev-list", "--parents", "-n", "1", commit], capture_output=True, text=True, env=git_env())
+    parents = done.stdout.split()[1:] if done.returncode == 0 else []
+    if len(parents) != 2:
+        return commit, None
+    tree = git(repo, "rev-parse", commit + "^{tree}")
+    if git(repo, "rev-parse", parents[1] + "^{tree}") != tree:
+        return commit, None
+    return parents[1], "set: the merge %s of %s has the tree %s of its second parent %s" % (
+        commit[:10], os.path.basename(os.path.normpath(repo)), tree[:10], parents[1][:10])
+
+
+def set_lines(stages):
+    """SET_NOTE when the round has the set stage, for the log and the close line."""
+    return list(SET_NOTE) if any(name == SET_STAGE for name, _, _ in stages) else []
+
+
+def set_pair(pair, plugin_repo, mge_repo):
+    """The pair {"plugin": sha, "mge": sha} whose set serves `pair`: set_commit for each repo. (pair, the lines);
+    (None, []) without a pair."""
+    if not pair:
+        return pair, []
+    found, lines = {}, []
+    for key, repo in (("plugin", plugin_repo), ("mge", mge_repo)):
+        found[key], line = set_commit(repo, pair[key])
+        if line:
+            lines.append(line)
+    return found, lines
+
+
 def planned_stages(kind, repo, paths, baseline, commits, base, sibling_base=None, mwse_commit=None, label=None, mwse_why=None, reuse_base=False,
                    note=None):
     """The stages of a check of `paths` from `base`, as main() runs them: with the replay gate, also the base set of
@@ -2139,11 +2178,20 @@ def planned_stages(kind, repo, paths, baseline, commits, base, sibling_base=None
     tips, why = tips_for(kind, repo, base, sibling_base, pair_lines)
     if why:
         return stages, None, why
+    # The base pair's set is the set of a second parent with the same tree too (W616 part 1).
+    plugin = repo if kind == "plugin" else sibling_of(kind, repo)
+    mge = repo if kind == "mge" else sibling_of(kind, repo)
+    mapped, base_lines = set_pair(tips, plugin, mge)
+    if base_lines and not os.path.isdir(set_folder_of(round_set(mapped, mwse_commit))) and os.path.isdir(set_folder_of(round_set(tips, mwse_commit))):
+        # A set kept from before W616 has the name of the merge: it serves, and nothing is built for the base.
+        pair_lines.append("base set: the pair has the kept set %s; the set of the second parents is not there" % sets.set_name(round_set(tips, mwse_commit)))
+    else:
+        tips = mapped
+        pair_lines += ["base " + line for line in base_lines]
     if not reuse_base:
         return plan(tips), tips, None
     # The base set may be the set of an equal-parts ancestor (W567 part C): in the round's own plan (main), and in the
     # plan of the sibling's own check (move_sibling_ref), which would take the same set (W370: the stages must match).
-    plugin = repo if kind == "plugin" else sibling_of(kind, repo)
     base_commits, line = equal_parts_base(plugin, tips, mwse_commit)
     if note is not None:
         note[:] = pair_lines + ([line] if line else [])
@@ -2350,6 +2398,49 @@ def self_test_equal_parts(root):
     finally:
         globals().update(real)
         del BASE_SET_NOTE[:]
+
+
+def self_test_second_parent(root):
+    """W616 part 1: a --no-ff merge of an up-to-date branch gives the branch's commit; with master moved, a commit that
+    is no merge, or a merge with another tree, it gives the merge."""
+    repo = os.path.join(root, "second-parent")
+    os.makedirs(repo)
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+    def run(*args):
+        subprocess.run(["git", "-C", repo, *author, *args], check=True, capture_output=True, env=git_env())
+        return resolve(repo, "HEAD")
+
+    def change(path, text):
+        with open(os.path.join(repo, path), "w", encoding="ascii") as file:
+            file.write(text)
+        run("add", path)
+        return run("commit", "-q", "-m", path + " " + text)
+
+    run("init", "-q", "-b", "master")
+    first = change("a.txt", "1\n")
+    run("checkout", "-q", "-b", "work")
+    branch = change("b.txt", "1\n")
+    run("checkout", "-q", "master")
+    merge = run("merge", "-q", "--no-ff", "-m", "merge work", "work")
+    found, line = set_commit(repo, merge)
+    assert found == branch and line == "set: the merge %s of second-parent has the tree %s of its second parent %s" % (
+        merge[:10], git(repo, "rev-parse", merge + "^{tree}")[:10], branch[:10]), (found, line)
+    assert set_commit(repo, branch) == (branch, None) and set_commit(repo, first) == (first, None)
+    # Master moved after the branch's last merge: the merge has a tree of its own, and the round builds it.
+    run("checkout", "-q", "work")
+    branch_two = change("b.txt", "2\n")
+    run("checkout", "-q", "master")
+    change("a.txt", "2\n")
+    moved = run("merge", "-q", "--no-ff", "-m", "merge work again", "work")
+    assert set_commit(repo, moved) == (moved, None), set_commit(repo, moved)
+    pair, lines = set_pair({"plugin": merge, "mge": moved}, repo, repo)
+    assert pair == {"plugin": branch, "mge": moved} and len(lines) == 1 and branch_two != branch, (pair, lines)
+    assert set_pair(None, repo, repo) == (None, [])
+    del SET_NOTE[:]
+    SET_NOTE[:] = ["set: x"]
+    assert set_lines([(SET_STAGE, repo, [])]) == ["set: x"] and set_lines([("checks", repo, [])]) == []
+    del SET_NOTE[:]
 
 
 def self_test_base_pair(root):
@@ -2859,6 +2950,7 @@ def self_test():
         self_test_gate_list(root, plugin)
         self_test_light(root, plugin, mge)
         self_test_equal_parts(root)
+        self_test_second_parent(root)
         self_test_pair(root)
         self_test_base_pair(root)
         # The set of the commits under test and the round's MWSE commit: the maker in the round's take (--in-hold, C2), in
@@ -4435,6 +4527,13 @@ def main():
     paths = changed_paths(repo, base, commit)
     baseline = os.path.abspath(args.baseline)
     commits = under_test(kind, commit, resolve(sibling_of(kind, repo), "HEAD") if kind and os.path.isdir(sibling_of(kind, repo)) else None)
+    # W616 part 1: the set, the deploy and the helper sources take the commits of the set; the closes and the refs stay
+    # by `commit`.
+    if commits:
+        pair_repos = (repo, sibling_of(kind, repo)) if kind == "plugin" else (sibling_of(kind, repo), repo)
+        commits, SET_NOTE[:] = set_pair(commits, *pair_repos)
+    else:
+        SET_NOTE[:] = []
     if kind:
         say(helper_gate_paths(kind, repo, base)[1])
     what = "merge_step: %s %s" % (os.path.basename(repo), commit[:10])
@@ -4490,6 +4589,9 @@ def main():
     say("%s %s, sibling %s%s, baseline %s: %d changed paths from %s; stages: %s" % (os.path.basename(repo), commit[:10], sibling_hash, sibling_base_note, baseline, len(paths), base[:10], ", ".join(name for name, _, _ in stages)))
     if any(name == SET_STAGE for name, _, _ in stages):
         say("the round's set: %s (MWSE %s, %s)" % (set_folder_of(round_set(commits, mwse_commit)), mwse_commit[:10], "--mwse" if args.mwse else "the installs' records"))
+        SET_NOTE[:] = ["%s: the round uses the set %s" % (line, sets.set_name(round_set(commits, mwse_commit))) for line in SET_NOTE]
+        for line in SET_NOTE:
+            say(line)
     if any(name == BASE_STAGE for name, _, _ in stages):
         for line in BASE_SET_NOTE:
             say(line)
@@ -4522,7 +4624,7 @@ def main():
             say(line)
             log.write(line + "\n")
         # Said before the round; in the log too, beside the close that it explains.
-        for line in unread + base_set_lines(stages) + pair:
+        for line in unread + set_lines(stages) + base_set_lines(stages) + pair:
             log.write(line + "\n")
     # close_after is the one gate of the closing lines: a failed stage or a pass against another folder writes none. A batch
     # of merges with one check closes the item of each merge on the first-parent path (D183).
@@ -4533,7 +4635,7 @@ def main():
     still = open_deploy_lines(deploys_open(plugin_repo, mge_repo))
     written = close_after(results, baseline, merges,
                           lambda merges, stages: write_closes(CLOSES_FILE, when, os.path.basename(repo), merges, stages, log_path),
-                          extra=[frame_map_of(cites)] + still[:1] + gate_list_close(stages) + base_set_lines(stages))
+                          extra=[frame_map_of(cites)] + still[:1] + gate_list_close(stages) + set_lines(stages) + base_set_lines(stages))
     if written:
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), CLOSES_FILE))
     elif written == []:

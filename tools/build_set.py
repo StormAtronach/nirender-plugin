@@ -1373,7 +1373,7 @@ def rename_test():
 
 def self_test():
     rename_test()
-    commits ={"nirender": "6d1b214" + "a" * 33, "render-link": "d9741db" + "b" * 33, "mwse": "89198b53" + "c" * 32}
+    commits = {"nirender": "6d1b214" + "a" * 33, "render-link": "d9741db" + "b" * 33, "mwse": "89198b53" + "c" * 32}
     yes = lambda: (True, "e-ok: yes")  # noqa: E731
     session = lambda: "test (id)"  # noqa: E731
     with tempfile.TemporaryDirectory(prefix="build-set-") as scratch:
