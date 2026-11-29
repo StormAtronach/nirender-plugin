@@ -395,7 +395,7 @@ def main():
     switched = os.path.join(tempfile.mkdtemp(prefix="nirender-play-"), "mgeXE.toml")
     open(switched, "w", encoding="utf-8").write("".join(line + chr(10) for line in lines))
 
-    # The set's files, as the runner stages them (F-T-8); with --reference the same files with the switch off.
+    # The set's files, as the runner stages them (F-T-8).
     mods = [(harness.RUN_MOD_PREFIX + "config", {"Root/mgeXE.toml": switched}), (harness.RUN_MOD_PREFIX + "MGE XE", mge_files)]
 
     if plugin_files or args.livecoding:
