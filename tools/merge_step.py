@@ -32,10 +32,14 @@ it while a game runs (D297).
 trial merge: the tool refuses another tree state. It takes the build slot for the whole of its work and releases it. It
 waits in the queue of that slot; with --no-wait it stops with exit code 3. --dry-run prints the stages and takes nothing.
 
-When a stage needs the game slot (the replay gate, the instance A/B, deploy rest: GAME_STAGES), the check takes the game slot and the whole
-build side in one take, slot.py's `take both` (a lease of 4 hours), for the whole check (the owner's D161, D183). It never
-holds one of them while it waits for the other (the owner's D208, after the deadlock of 14:37 on 2026-11-10): it waits in
-both queues and holds nothing until both are free. A check with no such stage leaves the game slot free, so a game can run
+When a stage needs the game slot (the replay gate, the instance A/B, deploy rest: GAME_STAGES), the check runs in two
+phases (W617, split_phases). Phase A, the build work before the first such stage (the fast stages, the set, the helper
+sources, the base set), holds the whole build side only. At the move to phase B, the check takes the game slot when it is
+free at once; else it releases the build side and takes both with slot.py's `take both` (a lease of 4 hours). Phase B holds
+the game and the whole build side to the end. A check with no build work before its first stage of the game takes both
+in one take, for the whole check (the owner's D161, D183). It never holds one of them while it waits for the other (the
+owner's D208, after the deadlock of 14:37 on 2026-11-10): it waits in both queues and holds nothing until both are free.
+A check with no such stage leaves the game slot free, so a game can run
 beside it: none of its stages may then name a path on E: (a set, a copy to E:\\nirender-keep), and the tool refuses
 such a stage list (only its own log and closes.tsv, small appends, go to E: then). The slots are released on every exit
 path: a pass, a failing stage, an exception and Ctrl-C. While the stages run, a thread notes the game slot's work each
@@ -1078,14 +1082,15 @@ def clear_pictures(folder):
                     os.remove(entry.path)
 
 
-def run_stages(stages, log, note_stage=lambda: None):
+def run_stages(stages, log, note_stage=lambda name: None):
     """The stages in their order, up to the first one that does not pass (W567 part B): each stage after it is NOT RUN,
     with the name of that stage, and the round fails. A WITHHELD stage counts as passed, so the round goes on, but the
     stages that take a set that was not made are NOT RUN. The fast stages come first (`fast_stages`), so a fault of the
     code stops the round before the set, the deploy and the gate.
     `note_stage` runs before each stage that runs: the hold of the build slot lapses after 15 minutes with
-    no compile seen, and a round can pass that with a stage that does not compile. It returns False when the holds could
-    not be taken again: the stage is then NOT RUN, and counts as not passed."""
+    no compile seen, and a round can pass that with a stage that does not compile. It takes the stage's name (the move
+    to phase B, W617). It returns False when the holds could not be taken again, or a text that says why the stage
+    cannot run: the stage is then NOT RUN, and counts as not passed."""
     results = {}
     # Whether each set stage made its set: only a PASS did (a WITHHELD set stage made none).
     made = {}
@@ -1119,8 +1124,9 @@ def run_stages(stages, log, note_stage=lambda: None):
             continue
         if name in ("replay gate", ORDER_STAGE, LIGHT_STAGE):
             clear_pictures(command[command.index("--now") + 1])
-        if note_stage() is False:
-            results[name] = not_run(name, "the slot hold of this run ended and was not taken again")
+        noted_stage = note_stage(name)
+        if noted_stage is False or isinstance(noted_stage, str):
+            results[name] = not_run(name, noted_stage if isinstance(noted_stage, str) else "the slot hold of this run ended and was not taken again")
             stopped_by = name
             continue
         results[name] = run_stage(name, folder, command, log)
@@ -1411,10 +1417,12 @@ EVIDENCE_PATH = re.compile(r"(?i)(?:^|=)(?:e:|/e/)")
 
 def evidence_problem(stages):
     """Why these stages may not run as one round, as a text, or None. A round with no stage of GAME_STAGES leaves the game
-    slot free, so a game can run beside it, and none of its stages may then write to E: (the Coordinator's D183): a base
-    build or a copy to E:\\nirender-keep belongs in a round that holds the game slot. A stage counts as a writer when its
-    folder or an argument of its command is a path on E:. The log and the closes file of this tool are small appends,
-    and they stay allowed."""
+    slot free, so a game can run beside it. A stage of a round with no game hold writes to E: only behind the E: gate
+    (`slot.py e-ok`, the owner's D297): an E: write waits while a timing run holds the game. The maker asks the gate
+    before each phase of its writes, so the set and the base set of a round's phase A (W617) write to E: with no game
+    hold. A round with no stage of GAME_STAGES makes no set, and no stage of it may write to E:. A stage counts as a
+    writer when its folder or an argument of its command is a path on E:. The log and the closes file of this tool are
+    small appends, and they stay allowed."""
     if needs_game(stages):
         return None
     for name, folder, command in stages:
@@ -1488,6 +1496,71 @@ def take_build(slots, what, no_wait, options=None):
 # The slots of a take of both (slot.py, D208).
 SLOTS_OF_BOTH = ("game", "build")
 
+# W617 (designs/w616-merge-check-speed-2026-11-23.md, section 3): a round with a stage of the game runs in two phases.
+# Phase A, the build work, holds the whole build side only; phase B starts at the first stage of these names and holds
+# the game and the whole build side.
+PHASE_B_FIRST = GAME_STAGES + (GAME_FOLDER_STAGE, ACCEPT_LIST_STAGE)
+
+
+def split_phases(stages):
+    """(phase A, phase B) of a round's stages (W617): phase B from the first stage of PHASE_B_FIRST on."""
+    for index, (name, _, _) in enumerate(stages):
+        if name in PHASE_B_FIRST:
+            return stages[:index], stages[index:]
+    return stages, []
+
+
+def phase_problem(stages):
+    """Why the stages may not run in two phases, as a text, or None (W617, verdict 690, 5.3). Between the phases,
+    another round's phase A can check out other commits in the maker trees, so no stage of phase B may read them: a
+    stage of phase B whose folder or an argument names a maker tree is refused."""
+    trees = [os.path.normcase(os.path.normpath(maker_tree(repo))) for repo in build_set.TREE_NAMES]
+    for name, folder, command in split_phases(stages)[1]:
+        for text in (folder, *command):
+            path = os.path.normcase(os.path.normpath(str(text)))
+            named = [tree for tree in trees if path == tree or path.startswith(tree + os.sep)]
+            if named:
+                return "the stage %r of phase B names the maker tree %s, which another round can change between the phases" % (name, named[0])
+    return None
+
+
+def take_game_now(slots, what, minutes):
+    """The game slot for phase B (W617) when a take passes at once: a take that must wait while the round holds the
+    build side is a hold and wait (D208). True when the round holds it; else the round keeps no place in its queue."""
+    while True:
+        try:
+            reply = slots.take("game", what, minutes=minutes, **take_options(slots, None))
+            break
+        except slots.StateBusy as error:
+            say("the state of the slots is busy, and I ask again: %s" % error)
+            time.sleep(WAIT_SECONDS)
+    if reply.code == slots.DONE:
+        say(reply.text)
+        return True
+    if reply.code != slots.REFUSED:
+        slots.leave("game", what)
+    say("the game slot is not free at once: %s" % reply.text.splitlines()[0])
+    return False
+
+
+def move_to_phase_b(slots, what, log, no_wait, held):
+    """The move from phase A to phase B (W617; D208): the game slot at once, beside the build side that the round
+    holds; else the round releases the build side and takes both, with a wait in which it holds nothing. `held` is
+    {"now": the slot that the round holds, or None}. None when the round holds both, else why not."""
+    verdict(log, "phase A ended at %s; phase B asks the game slot" % time.strftime("%H:%M:%S"))
+    if take_game_now(slots, what, GAME_SLOT_MINUTES):
+        held["now"] = "both"
+        verdict(log, "phase B: the game slot taken at once at %s" % time.strftime("%H:%M:%S"))
+        return None
+    release_slot(slots, "build", what)
+    held["now"] = None
+    verdict(log, "phase B: the build side released at %s; the round takes both, and holds nothing while it waits" % time.strftime("%H:%M:%S"))
+    if not take_slot(slots, "both", what, no_wait, minutes=GAME_SLOT_MINUTES):
+        return "the take of both for phase B did not pass"
+    held["now"] = "both"
+    verdict(log, "phase B: both taken at %s" % time.strftime("%H:%M:%S"))
+    return None
+
 
 def round_slot(stages):
     """The take of a round: "both" (the game and the whole build side in one take) when a stage needs the game, else
@@ -1555,7 +1628,8 @@ def keep_holds(slots, what, slot, log):
     # The build work of the places of this run, as the hook and the tool checks of slot.py note it: a hold of another run
     # gets no note.
     slots.note_holder_build(owner, time.time())
-    wanted = {"both": [("game", 1), ("build", len(slots.units_of("build")))], "game": [("game", 1)]}.get(slot, [("build", 1)])
+    whole = [("build", len(slots.units_of("build")))]
+    wanted = {"both": [("game", 1)] + whole, "game": [("game", 1)], "build-whole": whole}.get(slot, [("build", 1)])
     for part, needed in wanted:
         held = places_held(slots, part, what)
         if held is None or held >= needed:
@@ -1568,20 +1642,55 @@ def keep_holds(slots, what, slot, log):
     return True
 
 
-def run_round(slots, stages, what, log_path, no_wait):
+def run_round(slots, stages, what, log_path, no_wait, baseline=None):
     """The stages of one round with the slots of `round_slot` held, released on every exit path: a failing stage, an
-    exception and Ctrl-C. (results, summary), or None when the take did not give the slots."""
-    problem = evidence_problem(stages)
+    exception and Ctrl-C. A round of both with build work before its first stage of the game runs in two phases (W617,
+    split_phases): phase A under the whole build side, then the move (move_to_phase_b), then phase B under both. With
+    `baseline`, phase B checks the baseline again first (baseline_problem). (results, summary), or None when the take did
+    not give the slots."""
+    problem = evidence_problem(stages) or phase_problem(stages)
     if problem:
         raise ValueError("merge_step refuses the round: %s" % problem)
     slot = round_slot(stages)
+    phase_a, phase_b = split_phases(stages)
+    two_phases = slot == "both" and bool(phase_a) and bool(phase_b)
     if slot == "build":
         say("the stages need no game slot: the game stays free for the game runs (D183)")
-    if not take_slot(slots, slot, what, no_wait, minutes=GAME_SLOT_MINUTES if slot == "both" else SLOT_MINUTES):
+    if two_phases:
+        say("phase A (%d stages of build work) holds the whole build side; phase B (from %s on) holds the game too (W617)" % (len(phase_a), phase_b[0][0]))
+        taken = take_slot(slots, "build", what, no_wait, {"whole": True}, minutes=SLOT_MINUTES)
+    else:
+        taken = take_slot(slots, slot, what, no_wait, minutes=GAME_SLOT_MINUTES if slot == "both" else SLOT_MINUTES)
+    if not taken:
         return None
+    held = {"now": "build" if two_phases else slot}
     try:
-        with game_hold_noted(slots) if slot == "both" else contextlib.nullcontext(), open(log_path, "w", encoding="utf-8", errors="replace") as log:
-            results = run_stages(stages, log, lambda: keep_holds(slots, what, slot, log))
+        with contextlib.ExitStack() as stack:
+            log = stack.enter_context(open(log_path, "w", encoding="utf-8", errors="replace"))
+            if held["now"] == "both":
+                stack.enter_context(game_hold_noted(slots))
+            if two_phases:
+                verdict(log, "phase A: the whole build side taken at %s" % time.strftime("%H:%M:%S"))
+
+            def note_stage(name):
+                if two_phases and held["now"] == "build" and name == phase_b[0][0]:
+                    why = move_to_phase_b(slots, what, log, no_wait, held)
+                    if why:
+                        return why
+                    stack.enter_context(game_hold_noted(slots))
+                    problem = baseline_problem(stages, baseline) if baseline else None
+                    if problem:
+                        return "the baseline at the start of phase B: %s" % problem
+                if two_phases and held["now"] == "build":
+                    # The lease of phase A runs while its stages run: a timing game cannot start during a build hold
+                    # whose lease is in force (verdict 690, 5.7).
+                    renew = getattr(slots, "renew", None)
+                    if renew is not None:
+                        renew("build", minutes=SLOT_MINUTES, who=what)
+                    return keep_holds(slots, what, "build-whole", log)
+                return keep_holds(slots, what, held["now"], log)
+
+            results = run_stages(stages, log, note_stage)
             # In the log before it closes: the last line of a kept log is the round's verdict. The console gets it after the slot's line.
             summary = summary_line(results, log_path)
             log.write("\n== %s\n" % summary)
@@ -1589,7 +1698,8 @@ def run_round(slots, stages, what, log_path, no_wait):
         try:
             remove_gate_game(stages)
         finally:
-            release_slot(slots, slot, what)
+            if held["now"] is not None:
+                release_slot(slots, held["now"], what)
     return results, summary
 
 
@@ -3269,6 +3379,15 @@ def self_test():
         gate_names = [name for name, _, _ in stages_for("plugin", plugin, ["host/src/material.rs"])]
         assert gate_names.index(SET_STAGE) + 1 == gate_names.index(HELPER_SOURCES_STAGE) == gate_names.index(DEPLOY_STAGE) - 1
         assert gate_names.index(DEPLOY_STAGE) + 1 == gate_names.index(GAME_FOLDER_STAGE) == gate_names.index("replay gate") - 1
+        # W617: phase A ends with the build work, and phase B starts at the deploy; no stage of the game is in phase A,
+        # and no stage of phase B names a maker tree.
+        gate_plan = stages_for("plugin", plugin, ["host/src/material.rs"])
+        a_names, b_names = ([name for name, _, _ in part] for part in split_phases(gate_plan))
+        assert a_names[-1] == HELPER_SOURCES_STAGE and b_names[0] == DEPLOY_STAGE and not set(a_names) & set(GAME_STAGES), (a_names, b_names)
+        assert phase_problem(gate_plan) is None and split_phases(gate_plan[:2]) == (gate_plan[:2], [])
+        in_tree = phase_problem([("a", root, good), (DEPLOY_STAGE, root, good), ("reads a tree", os.path.join(maker_tree("render-link"), "target"), good)])
+        assert in_tree and "'reads a tree' of phase B names the maker tree" in in_tree, in_tree
+        assert phase_problem([(DEPLOY_STAGE, root, good), ("a sibling name", maker_tree("nirender") + "-old", good)]) is None
         assert DEPLOY_STAGE not in [name for name, _, _ in stages_for("mge", mge, ["xtask/src/main.rs"])], "a build of the dist alone is not deployed"
         assert DEPLOY_STAGE not in [name for name, _, _ in stages_for("plugin", plugin, ["tools/x.py"])]
 
@@ -3309,7 +3428,7 @@ def self_test():
         # Each stage that runs notes the slot's work, and a gate that does not run does not.
         notes = []
         with open(os.path.join(root, "log4.txt"), "w", encoding="utf-8") as log:
-            run_stages([("a", root, good), (SET_STAGE, root, bad), gate_stage], log, lambda: notes.append(1))
+            run_stages([("a", root, good), (SET_STAGE, root, bad), gate_stage], log, lambda name: notes.append(1))
         assert len(notes) == 2
 
         # The A/B stages follow the gate, with the base pair of both repos, and only with it (addendum 10 C3, test 4): the
@@ -3992,6 +4111,31 @@ def self_test():
             # The take: the game and both build places are held while the stage runs, and the stage checks it.
             assert run_round(slots, [("all held", root, all_held)], "merge_step: x aaaaaaaaaa", round_log, True)[0] == [True]
             assert holders() == [], "a pass releases both"
+            # W617: build work before the first stage of the game runs in phase A under the whole build side, with the
+            # game free; at the move the round takes the game at once, and phase B holds both.
+            build_only = [sys.executable, "-c", "import os, sys; sys.exit(0 if all(os.path.exists(p) for p in %r) and not os.path.exists(%r) else 7)" % (
+                [slots.holder_path(unit) for unit in slots.units_of("build")], slots.holder_path("game"))]
+            two = [("build work", root, build_only), (INSTANCE_STAGE, root, all_held)]
+            assert run_round(slots, two, "merge_step: x a1a1a1a1a1", round_log, True)[0] == [True, True]
+            with open(round_log, encoding="utf-8") as log:
+                text = log.read()
+            assert "== phase A: the whole build side taken at" in text and "== phase B: the game slot taken at once at" in text, text
+            assert holders() == [], "a pass of two phases releases both"
+            # The game is held by another session at the move: the round releases the build side and takes both; with
+            # --no-wait that take does not pass, phase B is NOT RUN, and the round holds nothing at its end.
+            as_session(other_session)
+            assert slots.take("game", "Rob: W1 another game", minutes=5).code == slots.DONE
+            as_session(own_session)
+            moved = run_round(slots, [("build work", root, good), (INSTANCE_STAGE, root, all_held)], "merge_step: x a2a2a2a2a2", round_log, True)
+            assert moved and moved[0] == [True, False], (moved, shown.getvalue()[-1200:])
+            with open(round_log, encoding="utf-8") as log:
+                text = log.read()
+            assert "== phase B: the build side released at" in text and "NOT RUN %s: the take of both for phase B did not pass" % INSTANCE_STAGE in text, text
+            assert holders() == ["game.holder"], holders()
+            as_session(other_session)
+            slots.release("game", "Rob: W1 another game")
+            as_session(own_session)
+            assert holders() == []
             # A failing stage.
             assert run_round(slots, [("all held", root, all_held), ("bad", root, bad)], "merge_step: x bbbbbbbbbb", round_log, True)[0] == [True, False]
             assert holders() == [], "a failing stage releases both"
@@ -4157,7 +4301,7 @@ def self_test():
         as_session(own_session)
         assert holders() == [], holders()
         with open(os.path.join(root, "stopped.log"), "w+", encoding="utf-8") as stopped:
-            assert run_stages([("a", root, good), ("b", root, good)], stopped, lambda: False) == [False, False]
+            assert run_stages([("a", root, good), ("b", root, good)], stopped, lambda name: False) == [False, False]
             stopped.seek(0)
             assert "== NOT RUN a: the slot hold of this run ended and was not taken again" in stopped.read()
         globals()["needs_game"] = real_needs_game
@@ -4620,7 +4764,7 @@ def main():
 
     slots = load_slots()
     log_path = log_path_of(commit)
-    done = run_round(slots, stages, what, log_path, args.no_wait)
+    done = run_round(slots, stages, what, log_path, args.no_wait, baseline)
     if done is None:
         return 3
     results, summary = done
