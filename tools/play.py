@@ -12,8 +12,8 @@ current.bat). sets.verify checks the set first; no set, or a set that fails the 
 the tool with one line and no game. The files come from the runner's map (sets.stage_files):
 "Harness - MGE XE" with the set's MGE XE files, MWSE.dll, lua51.dll and the MWSE core, and
 "Harness - config" with mgeXE.toml with the switch `renderer_wgpu`, both on for this game only,
-over the mods of the instance. With --reference: the same set with the switch off, on
-Direct3D 9.
+over the mods of the instance. --reference stops the tool with one line and no game: Direct3D 9
+is gone (W327).
 
 --instance runs the game in another Mod Organizer instance, with --game-dir its game folder,
 --profile its profile and --config-mod the mod that holds its mgeXE.toml. For Outlander-test
@@ -360,7 +360,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mge-build", help="a sealed set (tools/build_set.py makes one); without this, the current set of current.bat")
     ap.add_argument("--config-mod", default="Configuration", help="the mod of the testing instance with mgeXE.toml")
-    ap.add_argument("--reference", action="store_true", help="the set's MGE XE with the switch renderer_wgpu off, on Direct3D 9")
+    ap.add_argument("--reference", action="store_true", help="gone (W327): Direct3D 9 is gone, and the option stops the tool with a line")
     ap.add_argument("--set", action="append", default=[], help="a line of mgeXE.toml for this game, in its section: \"[section] key = value\"; a section the file lacks is added at the end of this game's copy")
     ap.add_argument("--plugin", action="store_true", help="the set's plugin, its Lua and its test files, over the release of the instance")
     ap.add_argument("--plugin-dll", help="gone (W521): --plugin loads the set's plugin; the option stops the tool with a line")

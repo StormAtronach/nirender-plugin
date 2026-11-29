@@ -310,18 +310,19 @@ event.register("initialized", function()
         if not installed then return end
         if not spec then nirender.setMode("*", startMode) end
     else
-        -- The wgpu renderer is not on (runtime.renderer_wgpu of mgeXE.toml), and no test asks
-        -- for the ports: the plugin does nothing. With its detours on the 301 functions of
-        -- the renderer and its recorder on the device, each call of the game would go
-        -- through code of the plugin for no use, and the game would be slower.
-        mwse.log("[nirender] idle: the wgpu renderer is not in use (see mgeXE.log; the switch is runtime.renderer_wgpu in mgeXE.toml); nothing installed")
-        -- The player sees it one time after a load. The switch is off (the settings file of
-        -- an earlier build has it off, and MGE XE does not change a settings file), or a
-        -- part of the renderer is missing and MGE XE wrote its name into mgeXE.log.
-        -- "offNotice": false in the configuration stops the message.
+        -- The wgpu renderer is not in use, and no test asks for the ports: the plugin does
+        -- nothing. With its detours on the 301 functions of the renderer and its recorder on
+        -- the device, each call of the game would go through code of the plugin for no use,
+        -- and the game would be slower.
+        mwse.log("[nirender] idle: the wgpu renderer is not in use (see mgeXE.log); nothing installed")
+        -- The player sees it one time after a load. The cases: MGE XE is off
+        -- (runtime.disabled of mgeXE.toml); MGE XE chose the game without its renderer and
+        -- wrote the cause into mgeXE.log; or the d3d8.dll of the game folder is not MGE XE's
+        -- or is from an older MGE XE, so it has no NirenderD3D8, and mgeXE.log can be missing
+        -- or old. "offNotice": false in the configuration stops the message.
         if config.offNotice ~= false then
             event.register("loaded", function()
-                tes3.messageBox("MGE XE: the wgpu renderer is not in use. To use it, set renderer_wgpu = true below [runtime] in mgeXE.toml. If it is set, see mgeXE.log for the cause.")
+                tes3.messageBox("MGE XE: the renderer is not in use. If you turned MGE XE off and want to use it again: in mgeXE.toml, below [runtime], change disabled = true to disabled = false. If not, see mgeXE.log for the cause.")
             end, { doOnce = true })
         end
     end

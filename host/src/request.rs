@@ -978,8 +978,9 @@ fn live_refusal_text(refusals: &[Refusal]) -> String {
         ""
     };
     format!(
-        "The wgpu renderer of MGE XE cannot use this graphics device.\n{}{advice}\n{BOX_END}",
-        why.join("\n")
+        "The wgpu renderer of MGE XE cannot use this graphics device.\n{}{advice}\n{}",
+        why.join("\n"),
+        box_end()
     )
 }
 
@@ -1008,14 +1009,23 @@ fn hang_refusal_text(place: &str) -> String {
     format!(
         "The wgpu renderer of MGE XE cannot start on this graphics device.\n\
          The graphics driver gave no answer for {} s ({place}).\n\
-         Close this box: the game closes. Update the graphics driver, or set [runtime] renderer_wgpu = false in mgeXE.toml for Direct3D 9.\n\
+         Close this box: the game closes. Update the graphics driver. {WITHOUT_MGE_XE}\n\
          nirender-host.log in the folder of the game has the details.",
         crate::stream_format::REQUEST_SECONDS
     )
 }
 
+/// How a player plays without MGE XE, the same in each box of a refusal at the start. The key is
+/// in the file already: a second line with it makes the file invalid, and MGE XE then starts with
+/// its defaults.
+const WITHOUT_MGE_XE: &str = "You can play without MGE XE, with no distant land and no MGE XE graphics. In mgeXE.toml, below [runtime], change disabled = false to disabled = true.";
+
 /// The last lines of the boxes of a refusal at the start: what the player does.
-const BOX_END: &str = "Close this box: the game closes. Set [runtime] renderer_wgpu = false in mgeXE.toml for Direct3D 9.\nnirender-host.log in the folder of the game has the details.";
+fn box_end() -> String {
+    format!(
+        "Close this box: the game closes. {WITHOUT_MGE_XE}\nnirender-host.log in the folder of the game has the details."
+    )
+}
 
 /// The box of the live start when the window of this program cannot be made (the code 20, as
 /// for a device that cannot be used); then the program ends with the code.
@@ -1028,7 +1038,7 @@ pub(crate) fn refuse_window(error: &str) -> ! {
 }
 
 fn window_refusal_text(error: &str) -> String {
-    format!("The wgpu renderer of MGE XE cannot open its window: {error}.\n{BOX_END}")
+    format!("The wgpu renderer of MGE XE cannot open its window: {error}.\n{}", box_end())
 }
 
 #[cfg(test)]
@@ -1172,8 +1182,36 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "The wgpu renderer of MGE XE cannot start on this graphics device.");
         assert_eq!(lines[1], "The graphics driver gave no answer for 30 s (vulkan: the device).");
-        assert!(lines[2].starts_with("Close this box: the game closes. Update the graphics driver, or set"));
+        assert!(lines[2].starts_with("Close this box: the game closes. Update the graphics driver. "));
         assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn each_box_changes_the_disabled_key_and_names_no_direct3d_9() {
+        let refusal = Refusal {
+            backend: wgpu::Backends::VULKAN,
+            adapter: None,
+            reason: "did not load".to_string(),
+            update_driver: true,
+        };
+        for text in [
+            live_refusal_text(&[refusal]),
+            hang_refusal_text("vulkan: the device"),
+            window_refusal_text("the OS refused"),
+        ] {
+            // The words are here in full, not by the constant: the test fails when they change.
+            assert!(
+                text.contains("In mgeXE.toml, below [runtime], change disabled = false to disabled = true."),
+                "{text}"
+            );
+            assert!(text.contains("with no distant land and no MGE XE graphics"), "{text}");
+            assert!(!text.contains("renderer_wgpu"), "{text}");
+            assert!(!text.contains("Direct3D 9"), "{text}");
+            assert!(
+                text.ends_with("\nnirender-host.log in the folder of the game has the details."),
+                "{text}"
+            );
+        }
     }
 
     #[test]
@@ -1273,7 +1311,7 @@ mod tests {
             "A card (Dx12, driver 1) (dx12) lacks the BC texture compression (TEXTURE_COMPRESSION_BC)."
         );
         assert_eq!(lines[3], "Update the graphics driver.");
-        assert!(text.ends_with(BOX_END));
+        assert!(text.ends_with(&box_end()));
         // No backend that a driver can help: no advice.
         assert!(!live_refusal_text(&refusals[1..]).contains("Update the graphics driver."));
         assert_eq!(with_wgpu_words("x".to_string(), None), "x");
@@ -1326,7 +1364,7 @@ mod tests {
     fn the_box_of_a_window_that_cannot_be_made_names_the_error_and_the_way_back() {
         let text = window_refusal_text("the OS refused");
         assert!(text.starts_with("The wgpu renderer of MGE XE cannot open its window: the OS refused.\n"));
-        assert!(text.ends_with(BOX_END));
+        assert!(text.ends_with(&box_end()));
     }
 
     #[test]
