@@ -687,6 +687,9 @@ def stages_for(kind, repo, paths, baseline=BASELINE, tips=None, mwse_commit=None
         stages.append(("contract", plugin, tool("check_contract.py", "--mge", mge)))
     the_set = round_set(commits, mwse_commit)
     folder = set_folder_of(the_set)
+    # The stages of phase B (W617): from the deploy on, the stages that use the game (GAME_STAGES) and the rest of
+    # the gate. They come after every stage of build work.
+    game_stages = []
     if gate:
         stages.append((CAPTURE_FORMATS_STAGE, plugin, tool("capture_formats.py", "--baseline", baseline, "--mge", mge)))
     if deploys:
@@ -695,17 +698,14 @@ def stages_for(kind, repo, paths, baseline=BASELINE, tips=None, mwse_commit=None
         stages.append(set_stage(SET_STAGE, plugin, the_set, label))
         if sites:
             stages.append((SITES_SET_STAGE, plugin, tool("check_mwse_sites.py", os.path.join(folder, "MWSE.dll"))))
-        stages.append((DEPLOY_STAGE, plugin, tool("deploy_rest.py", "--set", folder, *commit_args)))
+        game_stages.append((DEPLOY_STAGE, plugin, tool("deploy_rest.py", "--set", folder, *commit_args)))
     if gate:
         gate_now = os.path.join(plugin, "target", "merge-step-now")
         on_list = ["--gate-list", GATE_LIST[0][0]] if GATE_LIST else []
         game = gate_game_folder(plugin)
         on_game = ["--game-dir", game]
-        stages.append((GAME_FOLDER_STAGE, plugin, tool("gate_game.py", "make", game, "--set", folder, "--render-link", mge)))
-        stages.append(("replay gate", plugin, tool("validate_retained.py", "baseline", "--mge-build", folder, "--baseline", baseline, "--now", gate_now, *on_list, *on_game)))
-        if touches(paths, ORDER_PATHS[kind]):
-            stages.append((ORDER_STAGE, plugin, tool("validate_retained.py", "order", "--mge-build", folder, "--baseline", baseline, "--now", os.path.join(plugin, "target", "merge-step-order"),
-                                                     *on_game)))
+        # The build work first (W617 phase A): the helper sources stage reads the maker trees, and the base set then
+        # checks out other commits in them.
         under_test = commits or {}
         stages.append((HELPER_SOURCES_STAGE, plugin, [python, "-I", os.path.join(plugin, "tools", "merge_step.py"), HELPER_SOURCES,
                                                       os.path.join(maker_tree("render-link"), HELPER_DEP_INFO), HELPER_SOURCES_PATH,
@@ -717,21 +717,28 @@ def stages_for(kind, repo, paths, baseline=BASELINE, tips=None, mwse_commit=None
             # The base pair's set, or the set of an ancestor with equal parts when the pair has none (equal_parts_base).
             base_set = base_commits or round_set(tips, mwse_commit)
             stages.append(set_stage(BASE_STAGE, plugin, base_set, label))
-            stages.append((INSTANCE_STAGE, plugin, tool("instance_ab.py", "run", "--stage", "grass", "--baseline", baseline, "--base-build", set_folder_of(base_set),
+        game_stages.append((GAME_FOLDER_STAGE, plugin, tool("gate_game.py", "make", game, "--set", folder, "--render-link", mge)))
+        game_stages.append(("replay gate", plugin, tool("validate_retained.py", "baseline", "--mge-build", folder, "--baseline", baseline, "--now", gate_now, *on_list, *on_game)))
+        if touches(paths, ORDER_PATHS[kind]):
+            game_stages.append((ORDER_STAGE, plugin, tool("validate_retained.py", "order", "--mge-build", folder, "--baseline", baseline, "--now", os.path.join(plugin, "target", "merge-step-order"),
+                                                          *on_game)))
+        if tips:
+            game_stages.append((INSTANCE_STAGE, plugin, tool("instance_ab.py", "run", "--stage", "grass", "--baseline", baseline, "--base-build", set_folder_of(base_set),
                                                         "--now-build", folder, "--out", os.path.join(plugin, "target", "merge-step-instance"),
                                                         "--render-link", mge)))
         if light or touches(paths, LIGHT_PATHS[kind]):
             # W611: after the base set and the A/B, before the accept. With no base set the stage is NOT RUN (run_stages).
             base_folder = set_folder_of(base_set) if tips else NO_BASE_SET
-            stages.append((LIGHT_STAGE, plugin, tool("validate_retained.py", "fade", "--mge-build", folder, "--base-build", base_folder, "--baseline", baseline,
+            game_stages.append((LIGHT_STAGE, plugin, tool("validate_retained.py", "fade", "--mge-build", folder, "--base-build", base_folder, "--baseline", baseline,
                                                      "--now", os.path.join(plugin, "target", "merge-step-light"), *on_list, *on_game)))
         if GATE_LIST:
             # W567 part D: the last stage, so it runs only when every stage before it passed (the stop at the first
             # failure): the listed pictures of the gate's run become the accepted ones, and the next round is equal.
-            stages.append((ACCEPT_LIST_STAGE, plugin, tool("validate_retained.py", "accept-list", "--gate-list", GATE_LIST[0][0], "--mge-build", folder,
-                                                           "--baseline", baseline, "--now", gate_now, *on_game)))
+            game_stages.append((ACCEPT_LIST_STAGE, plugin, tool("validate_retained.py", "accept-list", "--gate-list", GATE_LIST[0][0], "--mge-build", folder,
+                                                                "--baseline", baseline, "--now", gate_now, *on_game)))
     elif not deploys and touches(paths, DIST_PATHS[kind]):
         stages.append(("build of the dist", mge, ["cargo", "xtask", "dist"]))
+    stages += game_stages
     return stages
 
 
@@ -2702,7 +2709,7 @@ def self_test_light(root, plugin, mge):
     names = lambda *args, **kw: [name for name, _, _ in stages_for(*args, **kw)]  # noqa: E731
     for kind, tree, path in (("plugin", plugin, "host/src/lights.rs"), ("mge", mge, "mgeHost64/src/renderer/lamp_grid.rs")):
         planned = names(kind, tree, [path], BASELINE, tips, mwse, commits=full)
-        assert planned[-3:] == [BASE_STAGE, INSTANCE_STAGE, LIGHT_STAGE], planned
+        assert planned[-2:] == [INSTANCE_STAGE, LIGHT_STAGE] and planned.index(BASE_STAGE) < planned.index(DEPLOY_STAGE), planned
     plain = names("plugin", plugin, ["host/src/material.rs"], BASELINE, tips, mwse, commits=full)
     assert LIGHT_STAGE not in plain, "a change with no light ran the light stage"
     assert names("plugin", plugin, ["host/src/material.rs"], BASELINE, tips, mwse, commits=full, light="the light names cluster_reach")[-1] == LIGHT_STAGE
@@ -2923,7 +2930,8 @@ def self_test():
         base = ["plugin tests", "host tests", HOST_GPU_STAGE, "clippy baseline", "checks", "docs"]
         # W521: every round that deploys makes its set first (the maker probes the set's MWSE.dll before the seal, G1), then
         # deploys it. A round of the plugin DLL or the mod's Lua deploys without the gate.
-        gate_tail = [CAPTURE_FORMATS_STAGE, SET_STAGE, DEPLOY_STAGE, GAME_FOLDER_STAGE, "replay gate", HELPER_SOURCES_STAGE]
+        # W617: the build work (the set and the helper sources) before the stages of the game (from the deploy on).
+        gate_tail = [CAPTURE_FORMATS_STAGE, SET_STAGE, HELPER_SOURCES_STAGE, DEPLOY_STAGE, GAME_FOLDER_STAGE, "replay gate"]
         deploy_tail = [SET_STAGE, DEPLOY_STAGE]
         assert names("plugin", plugin, "tools/x.py") == base and names("plugin", plugin, "README.md") == base, "a change of no deployed part deployed"
         assert names("plugin", plugin, "src/lib.rs") == base + deploy_tail
@@ -2934,7 +2942,7 @@ def self_test():
         assert names("plugin", plugin, "host/src/shader.wgsl") == host_base + gate_tail
         assert names("plugin", plugin, "host/src/material.rs") == host_base + gate_tail
         # W535: a change of a file of the table's order adds the order stage right after the gate; no other change does.
-        order_tail = [CAPTURE_FORMATS_STAGE, SET_STAGE, DEPLOY_STAGE, GAME_FOLDER_STAGE, "replay gate", ORDER_STAGE, HELPER_SOURCES_STAGE]
+        order_tail = [CAPTURE_FORMATS_STAGE, SET_STAGE, HELPER_SOURCES_STAGE, DEPLOY_STAGE, GAME_FOLDER_STAGE, "replay gate", ORDER_STAGE]
         for path in ORDER_PATHS["plugin"]:
             assert names("plugin", plugin, path) == host_base + order_tail, path
         assert names("plugin", plugin, "host/src/retained.rs", "src/lib.rs") == host_base + order_tail, "the gate round deploys once"
@@ -3259,7 +3267,8 @@ def self_test():
         assert "== WITHHELD deploy rest (" in text and "PASS replay gate" in text, text
 
         gate_names = [name for name, _, _ in stages_for("plugin", plugin, ["host/src/material.rs"])]
-        assert gate_names.index(SET_STAGE) + 1 == gate_names.index(DEPLOY_STAGE) == gate_names.index(GAME_FOLDER_STAGE) - 1 == gate_names.index("replay gate") - 2
+        assert gate_names.index(SET_STAGE) + 1 == gate_names.index(HELPER_SOURCES_STAGE) == gate_names.index(DEPLOY_STAGE) - 1
+        assert gate_names.index(DEPLOY_STAGE) + 1 == gate_names.index(GAME_FOLDER_STAGE) == gate_names.index("replay gate") - 1
         assert DEPLOY_STAGE not in [name for name, _, _ in stages_for("mge", mge, ["xtask/src/main.rs"])], "a build of the dist alone is not deployed"
         assert DEPLOY_STAGE not in [name for name, _, _ in stages_for("plugin", plugin, ["tools/x.py"])]
 
@@ -3307,7 +3316,7 @@ def self_test():
         # base set of the pair and the round's MWSE commit, made in the round's take.
         tips = {"plugin": "1" * 40, "mge": "2" * 40}
         with_tips = stages_for("plugin", plugin, ["host/src/material.rs"], BASELINE, tips, mwse, commits=full, label="merge_step: x")
-        assert [name for name, _, _ in with_tips][-7:] == [SET_STAGE, DEPLOY_STAGE, GAME_FOLDER_STAGE, "replay gate", HELPER_SOURCES_STAGE, BASE_STAGE, INSTANCE_STAGE]
+        assert [name for name, _, _ in with_tips][-7:] == [SET_STAGE, HELPER_SOURCES_STAGE, BASE_STAGE, DEPLOY_STAGE, GAME_FOLDER_STAGE, "replay gate", INSTANCE_STAGE]
         by_name = {name: (folder, command) for name, folder, command in with_tips}
         build = by_name[BASE_STAGE][1]
         assert build[build.index("--nirender") + 1] == "1" * 40 and build[build.index("--render-link") + 1] == "2" * 40 and build[build.index("--mwse") + 1] == mwse, build
@@ -3322,7 +3331,8 @@ def self_test():
         assert formats[-4:] == ["--baseline", BASELINE, "--mge", by_name[GAME_FOLDER_STAGE][1][-1]], formats
         assert [name for name, _, _ in with_tips].index(CAPTURE_FORMATS_STAGE) + 1 == [name for name, _, _ in with_tips].index(SET_STAGE)
         assert [name for name, _, _ in stages_for("plugin", plugin, ["src/lib.rs"], BASELINE, tips, mwse)] == base + deploy_tail, "no gate, no A/B stage"
-        assert [name for name, _, _ in stages_for("plugin", plugin, ["host/src/material.rs"], BASELINE)][-1] == HELPER_SOURCES_STAGE, "no base pair, no A/B stage"
+        no_pair = [name for name, _, _ in stages_for("plugin", plugin, ["host/src/material.rs"], BASELINE)]
+        assert no_pair[-1] == "replay gate" and BASE_STAGE not in no_pair and INSTANCE_STAGE not in no_pair, "no base pair, no A/B stage"
         # deploy rest gets the commits under test (the tree's and the sibling's at the start of the round), not HEADs.
         assert under_test("plugin", "a" * 40, "b" * 40) == {"plugin": "a" * 40, "mge": "b" * 40}
         assert under_test("mge", "b" * 40, "a" * 40) == {"plugin": "a" * 40, "mge": "b" * 40}
