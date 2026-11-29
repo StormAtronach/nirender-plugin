@@ -129,6 +129,10 @@ NOTE_SECONDS = 60
 LEAST_FREE_BYTES = 20 * 10**9
 EXIT_FAULT = 1
 EXIT_REFUSED = 3
+# W617 (verdict 690, 5.6): a maker inside a round's build hold (--in-hold) asks the E: gate again after a no, every
+# GATE_ASK_SECONDS, for at most E_GATE_WAIT_MINUTES (the idle lapse of the slot tool), and then stops with EXIT_REFUSED.
+E_GATE_WAIT_MINUTES = 15
+GATE_ASK_SECONDS = 30
 # The proofs that the seal needs from a commit's tree (the design's 11.3, the plan's addendum 1 A6): (repo, path, the
 # exact text in it or None for the file alone, what it proves, the merge that brought it). They are read from the tree's
 # content, not by ancestry, so a branch with the proofs picked onto an old commit passes. Each was checked: missing at
@@ -944,7 +948,7 @@ def request_differences(manifest, commits, patch_md5s, kind):
 
 
 def make(commits, patches, kind, builder, root=sets.SETS, gate=e_gate, hold=None, keep=PDB_KEEP, session=this_session,
-         now=None, reuse=True, lock=RUN_LOCK, lives=process_lives):
+         now=None, reuse=True, lock=RUN_LOCK, lives=process_lives, gate_wait=0):
     """Makes the set of `commits` ({repo: full commit}) with `patches` ({repo: (file, md5)}). `builder` does the builds
     (Trees, or a fake in the tests); `hold` is a context manager for the build slot (None: no slot, the tests). Returns
     (exit code, lines); the last line is the set's folder. `reuse` False builds every part (only the null of a test).
@@ -952,7 +956,8 @@ def make(commits, patches, kind, builder, root=sets.SETS, gate=e_gate, hold=None
     another run holds it (verdict 507, addition 2). The order is the slot, then the lock (W573): `hold` is entered first,
     so a run that waits in the build queue holds no lock, and a merge round's maker inside the round's hold (--in-hold)
     takes the lock with no take of its own. A set that is there already needs neither: it is checked first, with no
-    slot and no lock, and again under the lock. `lives` replaces the process list in the tests."""
+    slot and no lock, and again under the lock. `lives` replaces the process list in the tests. `gate_wait` is the
+    minutes that a phase asks the E: gate again after a no (W617, --in-hold: E_GATE_WAIT_MINUTES); 0 stops at once."""
     patch_md5s = {repo: md5 for repo, (_, md5) in patches.items()}
     there = there_set(os.path.join(root, sets.set_name(commits, patch_md5s, kind)), commits, patches, patch_md5s, kind)
     if there is not None:
@@ -962,7 +967,7 @@ def make(commits, patches, kind, builder, root=sets.SETS, gate=e_gate, hold=None
             with run_lock(lock) as held:
                 if not held:
                     return EXIT_REFUSED, ["another run of build_set.py holds its run lock %s: nothing is built" % lock.replace("\\", "/")]
-                return make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, session, now, reuse, lives)
+                return make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, session, now, reuse, lives, gate_wait)
     except SetFault as fault:
         # The take of the slot was refused (build_hold): nothing is built, and no lock was taken.
         return fault.code, [str(fault)]
@@ -987,7 +992,7 @@ def there_set(folder, commits, patches, patch_md5s, kind):
     return 0, there + ([PATCH_UNVERIFIED] if patches else []) + [folder.replace("\\", "/")]
 
 
-def make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, session, now, reuse, lives):
+def make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, session, now, reuse, lives, gate_wait=0):
     """make() under the slot's hold `slot_hold` (a SlotHold, or None for no slot) and the run lock."""
     now = now or datetime.datetime.now().astimezone()
     patch_md5s = {repo: md5 for repo, (_, md5) in patches.items()}
@@ -1035,8 +1040,18 @@ def make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, se
                 if slot_hold is not None and slot_hold.lost:
                     raise SetFault("the build slot was lost before %s (%s): nothing more is written" % (what, slot_hold.lost), EXIT_REFUSED)
                 allowed, gate_line = gate()
-                if not allowed:
+                if not allowed and not gate_wait:
                     raise SetFault("no set made: the E: gate says no before %s: %s" % (what, gate_line), EXIT_REFUSED)
+                # W617: inside a round's build hold, which keeps every timing game out while its lease runs, a no comes
+                # only from a state that the gate cannot read. Ask again, for at most gate_wait minutes.
+                end = time.monotonic() + gate_wait * 60
+                while not allowed:
+                    if time.monotonic() >= end:
+                        raise SetFault("no set made: the E: gate said no for %g minutes before %s: %s" % (gate_wait, what, gate_line), EXIT_REFUSED)
+                    time.sleep(GATE_ASK_SECONDS)
+                    if slot_hold is not None and slot_hold.lost:
+                        raise SetFault("the build slot was lost before %s (%s): nothing more is written" % (what, slot_hold.lost), EXIT_REFUSED)
+                    allowed, gate_line = gate()
 
             if stale:
                 phase("the rename of the unfinished folder")
@@ -1539,6 +1554,25 @@ def self_test():
         before = sorted(os.listdir(root))
         code, lines = run(dict(commits, mwse="bbbb2222" + "0" * 32), gate=lambda: (False, "a timing run holds the game"))
         assert code == EXIT_REFUSED and sorted(os.listdir(root)) == before, lines
+        # W617: with gate_wait, a no is asked again; a no for the whole wait stops with exit 3 and writes nothing.
+        real_ask = globals()["GATE_ASK_SECONDS"]
+        globals()["GATE_ASK_SECONDS"] = 0
+        try:
+            answers = iter([(False, "the state cannot be read")] * 2)
+            asked = []
+
+            def late_yes():
+                asked.append(1)
+                return next(answers, (True, "e-ok: yes"))
+            code, lines = make(dict(commits, mwse="dddd4444" + "0" * 32), {}, sets.KIND_USUAL, builder, root, late_yes, None, keep, session,
+                               lock=lock, gate_wait=1)
+            assert code == 0 and len(asked) > 2, (code, lines, asked)
+            before = sorted(os.listdir(root))
+            code, lines = make(dict(commits, mwse="dddd5555" + "0" * 32), {}, sets.KIND_USUAL, builder, root,
+                               lambda: (False, "the state cannot be read"), None, keep, session, lock=lock, gate_wait=0.0005)
+            assert code == EXIT_REFUSED and "the E: gate said no for 0.0005 minutes before" in lines[-1] and sorted(os.listdir(root)) == before, lines
+        finally:
+            globals()["GATE_ASK_SECONDS"] = real_ask
         # Verdict 507, addition 1: the gate is asked before each phase of writes to E:. A no at the pdb phase: exit 3,
         # no pdb, no manifest, no set (the unfinished folder stays, as after any fault).
         answers = iter([(True, "e-ok: yes"), (False, "a timing run holds the game")])
@@ -1863,7 +1897,7 @@ def main():
     if problem:
         say(problem)
         return EXIT_REFUSED
-    code, lines = make(commits, patches, sets.KIND_USUAL, Trees(args.trees), hold=hold)
+    code, lines = make(commits, patches, sets.KIND_USUAL, Trees(args.trees), hold=hold, gate_wait=E_GATE_WAIT_MINUTES if args.in_hold else 0)
     for line in lines:
         say(line)
     return code
