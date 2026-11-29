@@ -15,15 +15,16 @@ build is one transaction: product nirender, version the build's name, comment th
 transaction already holds every pdb of the build, nothing is added. Otherwise all its pdbs go in: a pdb that two
 builds share then has a reference from each, and symstore keeps it at the delete of the older one.
 
-prune, after each add: while the store is over its budget (BUDGET, 2 GB), the oldest transaction goes, by symstore's
-own delete of its id (never a delete of folders). A transaction stays when a line of the keep list
+An add never prunes (W685), and no command does: a store over its budget (BUDGET, 2 GB) only gets a note. The
+function `prune` is for the self-test's scratch stores. While its store is over the budget, the oldest transaction
+goes, by symstore's own delete of its id (never a delete of folders). A transaction stays when a line of the keep list
 (clean_common.KEEP_LIST) names its build or the md5 of one of its binaries, as a whole word (8 or more hex digits of
 an md5 count). The newest transaction stays.
 
 The writes to E: wait only for a timing run (the owner's D297): when `slot.py e-ok` refuses, the add goes into PENDING
 on C:, and the next add, or `symbols.py pending`, takes it. Two adds at once take turns at a lock on C:.
 
-Each call prints one line, for example "symbols: +3, store 1.6 of 2.0 GB, pruned f231". A fault prints its line and
+Each call prints one line, for example "symbols: +3, store 1.6 of 2.0 GB". A fault prints its line and
 stops nothing: the build tools go on. This tool writes only into the store: no pdb goes into an install, an archive
 or a play set.
 """
@@ -318,7 +319,7 @@ def pin_of(transaction, lines):
     return None
 
 
-# --- add and prune --------------------------------------------------------------------------
+# --- the add, and the prune of the self-test --------------------------------------------------------------------------
 
 def add_build(store, name, binaries, pdb_dirs, symstore):
     """Adds one build as one transaction. Returns (the entries that were not in the store, notes)."""
@@ -448,9 +449,9 @@ def unchanged(build_name, binaries, md5s, notes):
     return kept
 
 
-def add(name, binaries, pdb_dirs=(), *, store=None, budget=BUDGET, keep_list=KEEP_LIST, symstore=SYMSTORE, gate=e_ok,
-        pending=PENDING, lock=LOCK):
-    """Adds the pdbs of a build, after the builds that waited, then prunes. Returns the one line. With no name it
+def add(name, binaries, pdb_dirs=(), *, store=None, budget=BUDGET, symstore=SYMSTORE, gate=e_ok, pending=PENDING,
+        lock=LOCK):
+    """Adds the pdbs of a build, after the builds that waited, and never prunes. Returns the one line. With no name it
     takes only the builds that waited (`symbols.py pending`)."""
     try:
         store = store or symbol_store()
@@ -486,13 +487,10 @@ def add(name, binaries, pdb_dirs=(), *, store=None, budget=BUDGET, keep_list=KEE
                 added += count
                 notes += build_notes
             write_pending(pending, left)
-            # The adds are done: a fault of the prune is a note of this line, not "not added".
-            try:
-                pruned, prune_notes = prune(store, budget, keep_list, symstore)
-            except Exception as error:  # noqa: BLE001 - the same rule as below
-                pruned, prune_notes = [], ["prune: %s: %s" % (type(error).__name__, error)]
-            line = "symbols: +%d, store %.1f of %.1f GB, pruned %s" % (added, store_size(store) / GB, budget / GB, ", ".join(pruned) or "none")
-            return line + "".join("; " + note for note in notes + prune_notes)
+            size = store_size(store)
+            if size > budget:
+                notes.append("over the budget: an add never prunes")
+            return "symbols: +%d, store %.1f of %.1f GB" % (added, size / GB, budget / GB) + "".join("; " + note for note in notes)
     except Exception as error:  # noqa: BLE001 - a fault of the store must not stop the build tool that calls it
         return "symbols: not added: %s: %s" % (type(error).__name__, error)
 
@@ -522,7 +520,43 @@ FIXTURES = r"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE
 FIXTURE_PREFIX = "Microsoft.VisualStudio.TestTools.CppUnitTestFramework."
 
 
+def self_test_add_never_prunes(work):
+    """An add over the budget starts no delete (W685), with a stand-in for symstore: it needs no symstore.exe and no
+    fixtures. The null: `prune` on the same store asks the stand-in for a delete, so a delete would show here."""
+    store = os.path.join(work, "stand-in-store")
+    admin = os.path.join(store, "000Admin")
+    os.makedirs(admin)
+    with open(os.path.join(admin, "server.txt"), "w", encoding="utf-8") as file:
+        for number in (1, 2):
+            file.write('%010d,add,file,11/29/2026,10:00:00,"nirender","old%d","",\n' % (number, number))
+    with open(os.path.join(store, "old.pd_"), "wb") as file:
+        file.write(b"x" * 100)
+    guid = bytes(range(16))
+    binary = os.path.join(work, "stand-in.dll")
+    with open(binary, "wb") as file:
+        file.write(b"MZ" + b"RSDS" + guid + struct.pack("<I", 1) + b"stand-in.pdb\0")
+    write_test_pdb(os.path.join(work, "stand-in.pdb"), guid, 1)
+    calls = []
+
+    def stand_in(arguments, symstore, seconds=None):
+        calls.append(arguments[0])
+
+    global run_symstore
+    real, run_symstore = run_symstore, stand_in
+    try:
+        assert [t.version for t in transactions(store)] == ["old1", "old2"], transactions(store)
+        line = add("new", [binary], store=store, budget=1, symstore="stand-in", gate=lambda: None,
+                   pending=os.path.join(work, "stand-in-pending.txt"), lock=os.path.join(work, "stand-in.lock"))
+        assert calls == ["add"], (calls, line)
+        assert line == "symbols: +1, store 0.0 of 0.0 GB; over the budget: an add never prunes", line
+        assert prune(store, 1, os.path.join(work, "no-keep-list.txt"), "stand-in")[0] == ["old1"] and calls == ["add", "del"], calls
+    finally:
+        run_symstore = real
+
+
 def self_test():
+    with tempfile.TemporaryDirectory(prefix="symbols-stand-in-") as folder:
+        self_test_add_never_prunes(folder)
     if not os.path.isfile(SYMSTORE):
         raise SystemExit("symbols self-test: no symstore.exe at %s" % SYMSTORE)
     names = ["ComInterfaces", "CppUnitTestExtension", "Discoverer", "TestEngine", "Executor"]
@@ -557,7 +591,7 @@ def self_test_in(work):
     free = lambda: None  # noqa: E731 - the gate: no timing run
 
     def run(name, binaries, dirs=(), budget=BUDGET, gate=free):
-        return add(name, binaries, dirs, store=store, budget=budget, keep_list=keep, gate=gate, pending=pending, lock=lock)
+        return add(name, binaries, dirs, store=store, budget=budget, gate=gate, pending=pending, lock=lock)
 
     # The import of this module leaves the harness out: the build tools import it without the docs checkout.
     tools = os.path.dirname(os.path.abspath(__file__))
@@ -609,11 +643,14 @@ def self_test_in(work):
     sizes = {t.version: t for t in transactions(store)}
     assert list(sizes) == ["a", "b", "c"], list(sizes)
 
-    # The prune order and the budget: a budget just under the store prunes the oldest, a; the shared pdb stays for b.
+    # An add over the budget keeps each transaction (W685). Then the prune order and the budget: a budget just under the
+    # store prunes the oldest, a; the shared pdb stays for b.
     total = store_size(store)
     d_binaries, _ = build("d", ["TestEngine", "Discoverer"])
     line = run("d", d_binaries, budget=total - 1)
-    assert "pruned a" in line and [t.version for t in transactions(store)] == ["b", "c"], (line, transactions(store))
+    assert "over the budget: an add never prunes" in line and [t.version for t in transactions(store)] == ["a", "b", "c"], (line, transactions(store))
+    pruned, _ = prune(store, total - 1, keep, SYMSTORE)
+    assert pruned == ["a"] and [t.version for t in transactions(store)] == ["b", "c"], (pruned, transactions(store))
     shared = os.path.join(store, FIXTURE_PREFIX + "Discoverer.pdb")
     assert os.listdir(shared), "the delete of a took the pdb that b shares"
     gone = os.path.join(store, FIXTURE_PREFIX + "ComInterfaces.pdb")
@@ -624,8 +661,8 @@ def self_test_in(work):
     assert run("g", g_binaries).startswith("symbols: +1,")
     with open(keep, "w", encoding="utf-8") as file:
         file.write("# a note names c\nE:\\nirender-keep\\dumps\\x\topen: risk 9, build b\t2026-11-11\n")
-    line = run("d", d_binaries, budget=1)
-    assert "pruned c" in line and "pruned b" not in line and "over the budget: b pinned by the keep list" in line, line
+    pruned, notes = prune(store, 1, keep, SYMSTORE)
+    assert pruned == ["c"] and notes == ["over the budget: b pinned by the keep list, and the newest stays"], (pruned, notes)
     assert [t.version for t in transactions(store)] == ["b", "g"], transactions(store)
     # A pin by the md5 of a binary (its first 8 hex digits), and a word that only starts the same does not pin.
     with open(keep, "w", encoding="utf-8") as file:
@@ -674,7 +711,7 @@ def self_test_in(work):
 
     # A fault of symstore is a line, not an exception, and the build waits for the next add.
     f_binaries, _ = build("f", ["ComInterfaces"])
-    line = add("f", f_binaries, store=store, symstore=os.path.join(work, "no-symstore.exe"), keep_list=keep, gate=free, pending=pending, lock=lock)
+    line = add("f", f_binaries, store=store, symstore=os.path.join(work, "no-symstore.exe"), gate=free, pending=pending, lock=lock)
     assert line.startswith("symbols: +0,") and "f: symstore add" in line, line
     assert [build[0] for build in read_pending(pending)] == ["f"], read_pending(pending)
     assert run(None, []).startswith("symbols: +1,") and read_pending(pending) == []
@@ -689,7 +726,7 @@ def self_test_in(work):
     global SYMSTORE_SECONDS
     saved, SYMSTORE_SECONDS = SYMSTORE_SECONDS, 1
     try:
-        line = add("h", h_binaries + c_binaries, store=store, symstore=hang, keep_list=keep, gate=free, pending=pending, lock=lock)
+        line = add("h", h_binaries + c_binaries, store=store, symstore=hang, gate=free, pending=pending, lock=lock)
     finally:
         SYMSTORE_SECONDS = saved
     assert "no end in 1 s" in line and [build[0] for build in read_pending(pending)] == ["h"], (line, read_pending(pending))
@@ -697,18 +734,17 @@ def self_test_in(work):
     # Any other fault is a line too: here a gate that raises.
     def broken():
         raise ValueError("a broken gate")
-    line = add("i", h_binaries, store=store, keep_list=keep, gate=broken, pending=pending, lock=lock)
+    line = add("i", h_binaries, store=store, gate=broken, pending=pending, lock=lock)
     assert line == "symbols: not added: ValueError: a broken gate", line
 
-    # A fault of the prune after the adds: the build is in, and the line says so (the verdict 193 addendum). The
-    # stand-in runs symstore for an add and fails a delete. ComInterfaces is in f and Executor in c: no one
-    # transaction holds both, so the add runs.
+    # An add over the budget starts no delete (W685). The stand-in runs symstore for an add and fails a delete.
+    # ComInterfaces is in f and Executor in e: no one transaction holds both, so the add runs.
     no_delete = os.path.join(work, "no-delete.cmd")
     with open(no_delete, "w", encoding="ascii") as file:
         file.write('@if /i "%%~1"=="del" exit /b 1\n@"%s" %%*\n' % SYMSTORE)
     j_binaries, _ = build("j", ["ComInterfaces", "Executor"])
-    line = add("j", j_binaries, store=store, budget=1, symstore=no_delete, keep_list=keep, gate=free, pending=pending, lock=lock)
-    assert line.startswith("symbols: +") and "; prune: SymbolError: symstore del: exit 1" in line, line
+    line = add("j", j_binaries, store=store, budget=1, symstore=no_delete, gate=free, pending=pending, lock=lock)
+    assert line.startswith("symbols: +") and "symstore" not in line and line.endswith("; over the budget: an add never prunes"), line
     assert "j" in [t.version for t in transactions(store)] and read_pending(pending) == [], line
 
     # An add that was stopped: symstore wrote the transaction and not every pdb (an add of the 5 fixtures stopped at
