@@ -168,6 +168,28 @@ class SetFault(Exception):
         self.code = code
 
 
+# The waits in seconds between the tries of a folder rename. A new folder on E: can have a short-lived handle of another
+# program on it: the rename of a set failed twice with "[WinError 5] Access is denied", and a rename by hand a minute
+# later worked (W669).
+RENAME_WAITS = (1, 2, 4, 8, 15, 30)
+
+
+def rename_folder(source, target, check, waits=RENAME_WAITS, sleep=time.sleep, rename=os.rename):
+    """Rename `source` to `target`. After a PermissionError, wait and try again, once for each wait of `waits`; `check`
+    runs before each new try and can stop the rename with a SetFault. Another error stops it at once. Gives the number
+    of tries that failed; after the last try, a SetFault names the two folders and the last error."""
+    for failed in range(len(waits) + 1):
+        try:
+            rename(source, target)
+            return failed
+        except PermissionError as error:
+            if failed == len(waits):
+                raise SetFault("the rename of %s to %s failed %d times in %d s, the last time with: %s" % (
+                    source.replace("\\", "/"), os.path.basename(target), failed + 1, sum(waits), error))
+        sleep(waits[failed])
+        check()
+
+
 def git(folder, *args):
     # Without the GIT_ names of a hook (common.git_env): under a hook, "git init" and "git config" in the self-test's
     # scratch repo wrote core.bare = true and the scratch user into the config of the hook's repository (W527).
@@ -1018,7 +1040,9 @@ def make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, se
 
             if stale:
                 phase("the rename of the unfinished folder")
-                os.rename(making, stale)
+                failed = rename_folder(making, stale, lambda: phase("the rename of the unfinished folder"))
+                if failed:
+                    lines.append("the rename of the unfinished folder failed %d times before it worked" % failed)
                 lines.append("%s was an unfinished set of a run that is gone: renamed to %s" % (
                     making.replace("\\", "/"), os.path.basename(stale)))
             for repo in ("nirender", "render-link"):
@@ -1093,7 +1117,14 @@ def make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, se
             records = {part: found[part][1]["parts"][part].get("record", {}) if found[part] else builder.record(part) for part in sets.PARTS}
             form = builder.distant_land_format(commits["render-link"], making)
             write_manifest(making, name, kind, commits, patches, parts_from, keys, now, session(), records, form)
-            os.rename(making, folder)
+            try:
+                failed = rename_folder(making, folder, lambda: phase("the rename of the set"))
+            except SetFault as fault:
+                # The folder is whole, and it has no marker now: a later call refuses it. Only a rename by hand ends it.
+                raise SetFault("%s; %s is whole, with its manifest: rename it to %s by hand when no program holds it" % (
+                    fault, making.replace("\\", "/"), name), fault.code)
+            if failed:
+                lines.append("the rename of the set failed %d times before it worked" % failed)
     except SetFault as fault:
         return fault.code, lines + builder.size_lines() + [str(fault)]
     finally:
@@ -1295,8 +1326,54 @@ def part_inputs_test(scratch):
     assert outside is None and "no dep-info file" in why, why
 
 
+def rename_test():
+    """rename_folder (W669): a try again after a PermissionError, the check before each new try, the fault at the end,
+    and no new try after another error."""
+    def renames(errors):
+        calls = []
+
+        def rename(source, target):
+            calls.append((source, target))
+            if errors:
+                raise errors.pop(0)
+        return calls, rename
+
+    denied = lambda: PermissionError(5, "Access is denied")  # noqa: E731
+    waited, checked = [], []
+    calls, rename = renames([denied(), denied()])
+    failed = rename_folder("E:\\sets\\s.making", "E:\\sets\\s", lambda: checked.append(1), (1, 2, 4), waited.append, rename)
+    assert failed == 2 and waited == [1, 2] and checked == [1, 1] and len(calls) == 3, (failed, waited, checked, calls)
+    waited, checked = [], []
+    calls, rename = renames([denied() for _ in range(4)])
+    try:
+        rename_folder("E:\\sets\\s.making", "E:\\sets\\s", lambda: checked.append(1), (1, 2, 4), waited.append, rename)
+        raise AssertionError("a rename that failed each time gave no fault")
+    except SetFault as fault:
+        text = str(fault)
+        assert fault.code == EXIT_FAULT and "E:/sets/s.making to s failed 4 times in 7 s" in text and "Access is denied" in text, text
+    assert waited == [1, 2, 4] and checked == [1, 1, 1] and len(calls) == 4, (waited, checked, calls)
+    # A check that says no stops the tries.
+    calls, rename = renames([denied() for _ in range(4)])
+
+    def gate_no():
+        raise SetFault("no set made: the E: gate says no", EXIT_REFUSED)
+    try:
+        rename_folder("s.making", "s", gate_no, (1, 2, 4), lambda wait: None, rename)
+        raise AssertionError("a rename went on after its check said no")
+    except SetFault as fault:
+        assert fault.code == EXIT_REFUSED and len(calls) == 1, (fault, calls)
+    # Another error is no short-lived handle: no new try.
+    calls, rename = renames([FileExistsError(183, "Cannot create a file when that file already exists")])
+    try:
+        rename_folder("s.making", "s", lambda: None, (1, 2, 4), lambda wait: None, rename)
+        raise AssertionError("a FileExistsError did not stop the rename")
+    except FileExistsError:
+        assert len(calls) == 1, calls
+
+
 def self_test():
-    commits = {"nirender": "6d1b214" + "a" * 33, "render-link": "d9741db" + "b" * 33, "mwse": "89198b53" + "c" * 32}
+    rename_test()
+    commits ={"nirender": "6d1b214" + "a" * 33, "render-link": "d9741db" + "b" * 33, "mwse": "89198b53" + "c" * 32}
     yes = lambda: (True, "e-ok: yes")  # noqa: E731
     session = lambda: "test (id)"  # noqa: E731
     with tempfile.TemporaryDirectory(prefix="build-set-") as scratch:
