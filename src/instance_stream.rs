@@ -216,7 +216,7 @@ struct Instance {
     /// [`u32::MAX`].
     queued: u32,
     /// The number of the main view list's send ([`ShownList`]) in which the shape got its last
-    /// place in the main view's flush, or 0 (W636).
+    /// place in the main view's flush while the list was open, or 0 (W636).
     place_send: u32,
     /// The same for a place that its draw wrote (`write_place`), not its skipped display.
     draw_place_send: u32,
@@ -1847,9 +1847,15 @@ pub unsafe fn draw(
 /// none to it in that send. A read of the back buffer starts a new send, whose picture needs
 /// its own place. A skinned instance whose bones failed (`posed` false) writes none, and is
 /// counted in a scene of [`Route::Places`].
+///
+/// Both use the number of the send only while the list is open. A closed list (after a read of
+/// the back buffer or a change to mode gpu in the middle of a scene) keeps its number for the
+/// next picture. A shape drawn on a closed list is in no list, so this place is not written
+/// there. The limit: if the list opens later in the same picture, a shape that was displayed
+/// while it was closed can get a second place from a display or a draw.
 unsafe fn write_place(mt: &MainThread, t: &mut Tables, shape: usize, id: u32, posed: bool, queued: bool) {
     if t.scene_route != Route::Places {
-        if !lists_main_view(t.scene_kind, t.scene_route) || !posed || !queued {
+        if !lists_main_view(t.scene_kind, t.scene_route) || !t.shown.open || !posed || !queued {
             return;
         }
         let send = t.shown.send;
@@ -2354,11 +2360,12 @@ pub unsafe fn queued_now(mt: &MainThread, shape: usize) -> bool {
 /// Writes the place of a retained shape in the flush of the engine's main sorted queue
 /// (`INSTANCE_QUEUED`). `own` is false for a shape the flush displays without a queue entry
 /// of its own. A shape whose draw wrote its place in the same send of the main view's list gets
-/// no second one (`write_place`).
+/// no second one. On a closed list, each call writes its place (`write_place`).
 pub unsafe fn flush_place(mt: &MainThread, shape: usize, own: bool) {
     let mut tables_open = tables(mt);
     let t = &mut *tables_open;
-    let main_send = lists_main_view(t.scene_kind, t.scene_route).then_some(t.shown.send);
+    let listed = lists_main_view(t.scene_kind, t.scene_route) && t.shown.open;
+    let main_send = listed.then_some(t.shown.send);
     let Some(instance) = t.instances.get_mut(&shape) else { return };
     if let Some(send) = main_send {
         if instance.draw_place_send == send {
@@ -3775,6 +3782,20 @@ mod tests {
         queued.map(|record| record.1).collect()
     }
 
+    /// A world scene that begins in mode off, and then mode gpu: its list stays closed.
+    unsafe fn begin_scene_on_a_closed_list(mt: &MainThread) {
+        set_mode(mt, Mode::Off);
+        scene_begin(mt, SCENE_WORLD, 0, Route::Main, 1);
+        set_mode(mt, Mode::Gpu);
+        assert!(!tables(mt).shown.open);
+    }
+
+    /// The next frame, for `queued_now`.
+    fn next_frame(mt: &MainThread) {
+        let mut t = tables(mt);
+        t.frame = t.frame.wrapping_add(1);
+    }
+
     /// The ids of the main view's send in progress.
     fn listed_ids(mt: &MainThread) -> Vec<u32> {
         tables(mt).shown.ids.clone()
@@ -4156,6 +4177,100 @@ mod tests {
             scene_begin(&mt, SCENE_WORLD, 0, Route::Places, 2);
             assert!(table_draw_from(&mt, a, 87, true));
             assert_eq!(places(&capture::test_record_tags(false)), [87]);
+            test.end(&mt);
+            capture::test_record_deletes(false);
+            crate::shadow::restore_main_thread(before);
+        }
+    }
+
+    /// The list is closed when mode gpu starts in the middle of a scene, and Present then does
+    /// not change the number of its send. A draw of the flush on the closed list writes no
+    /// place, and the display of the next frame writes its own.
+    #[test]
+    fn a_draw_before_the_list_opens_does_not_block_the_next_frames_place() {
+        let _turn = crate::main_thread::TestTurn::take();
+        unsafe {
+            let before = crate::shadow::main_thread_for_test();
+            let mt = MainThread::claim();
+            capture::test_record_deletes(true);
+            let test = ListTest::new(&mt, &[90]);
+            let a = test.shapes[0];
+            let _properties = new_sorted_blend(&mt, a);
+            begin_scene_on_a_closed_list(&mt);
+            capture::test_record_tags(true);
+            assert!(table_draw_from(&mt, a, 90, true));
+            let closed = places(&capture::test_record_tags(true));
+            assert_eq!(take_shown_list(&mt), None);
+
+            next_frame(&mt);
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Main, 1);
+            note_display(&mut tables(&mt), a);
+            flush_place(&mt, a, true);
+            assert_eq!(listed_ids(&mt), [90]);
+            assert_eq!(places(&capture::test_record_tags(false)), [90]);
+            assert!(closed.is_empty());
+            test.end(&mt);
+            capture::test_record_deletes(false);
+            crate::shadow::restore_main_thread(before);
+        }
+    }
+
+    /// A read of the back buffer in the middle of a scene closes the list. A draw of the flush
+    /// after it writes no place. A new world scene before Present opens the list with the same
+    /// number, and the display there writes its place.
+    #[test]
+    fn a_draw_after_a_read_does_not_block_the_place_of_the_next_scene() {
+        let _turn = crate::main_thread::TestTurn::take();
+        unsafe {
+            let before = crate::shadow::main_thread_for_test();
+            let mt = MainThread::claim();
+            capture::test_record_deletes(true);
+            let test = ListTest::new(&mt, &[91]);
+            let a = test.shapes[0];
+            let _properties = new_sorted_blend(&mt, a);
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Main, 1);
+            send_shown_list(&mt);
+            capture::test_record_tags(true);
+            assert!(table_draw_from(&mt, a, 91, true));
+            let closed = places(&capture::test_record_tags(true));
+            scene_end(&mt);
+
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Main, 1);
+            note_display(&mut tables(&mt), a);
+            flush_place(&mt, a, true);
+            assert_eq!(listed_ids(&mt), [91]);
+            assert_eq!(places(&capture::test_record_tags(false)), [91]);
+            assert!(closed.is_empty());
+            test.end(&mt);
+            capture::test_record_deletes(false);
+            crate::shadow::restore_main_thread(before);
+        }
+    }
+
+    /// The other way: a display on a closed list writes its place, and it does not block the
+    /// place of a draw of the flush in the next frame.
+    #[test]
+    fn a_display_before_the_list_opens_does_not_block_the_next_frames_draw() {
+        let _turn = crate::main_thread::TestTurn::take();
+        unsafe {
+            let before = crate::shadow::main_thread_for_test();
+            let mt = MainThread::claim();
+            capture::test_record_deletes(true);
+            let test = ListTest::new(&mt, &[92]);
+            let a = test.shapes[0];
+            let _properties = new_sorted_blend(&mt, a);
+            begin_scene_on_a_closed_list(&mt);
+            capture::test_record_tags(true);
+            flush_place(&mt, a, true);
+            assert_eq!(places(&capture::test_record_tags(true)), [92]);
+            assert_eq!(take_shown_list(&mt), None);
+
+            next_frame(&mt);
+            scene_begin(&mt, SCENE_WORLD, 0, Route::Main, 1);
+            capture::test_record_tags(true);
+            assert!(table_draw_from(&mt, a, 92, true));
+            assert_eq!(listed_ids(&mt), [92]);
+            assert_eq!(places(&capture::test_record_tags(false)), [92]);
             test.end(&mt);
             capture::test_record_deletes(false);
             crate::shadow::restore_main_thread(before);
