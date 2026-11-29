@@ -112,15 +112,21 @@ def runs_without_plugin(args):
 # --- the run's set (W521) ---------------------------------------------------------------------------
 MAKE_A_SET = "make a set of the commits with tools/build_set.py and name it with --mge-build"
 GONE_OPTIONS = (("plugin_dll", "--plugin-dll"), ("mwse_dll", "--mwse-dll"), ("mwse_commit", "--mwse-commit"))
+# The line of a --reference run (W327 part A): MGE XE does not start Direct3D 9 any more (verdict 717, 4.3).
+DIRECT3D9_GONE = "Direct3D 9 is gone: use the archive, or the original MGE XE fork (D643)"
 
 
 def gone_option_problems(args, environment=None):
     """A line for each option of the command that W521 took away, and one for the variable NIRENDER_PLUGIN_DLL with
     any value: a run takes the plugin, MWSE.dll and the MWSE core of its set. A caller that names a plugin for each arm
     of an A/B through the variable would get the set's plugin in both arms, so the run stops (Q8, verdict 507
-    addendum 6). Read before `archive_arguments`, which fills two of the options from the archive."""
+    addendum 6). Read before `archive_arguments`, which fills two of the options from the archive.
+    Also a line for --reference without --engine-reference: the Direct3D 9 path does not start since W327 part A.
+    Read before `main` sets `args.reference` for --engine-reference."""
     lines = ["%s is gone: a run takes the plugin, MWSE.dll and the MWSE core of its set (W521); %s" % (option, MAKE_A_SET)
              for name, option in GONE_OPTIONS if getattr(args, name, None)]
+    if getattr(args, "reference", False) and not getattr(args, "engine_reference", False):
+        lines.append("--reference: " + DIRECT3D9_GONE)
     if (os.environ if environment is None else environment).get("NIRENDER_PLUGIN_DLL"):
         lines.append("NIRENDER_PLUGIN_DLL is set: a run takes the plugin of its set and no other (W521); unset the variable, "
                      "and %s" % MAKE_A_SET)
@@ -1589,18 +1595,22 @@ def self_test_check_command():
         assert code != 0 and "is not a toml" in text, text
         code, text = check("--set", "no_such_key = 1")
         assert code != 0 and "no line with the key no_such_key" in text and "[section] no_such_key = 1" in text, text
+        # --reference stops with one line and starts nothing (W327 part A); the rules of a reference run below
+        # hold for the engine's reference.
         code, text = check("--reference")
+        assert code != 0 and DIRECT3D9_GONE in text and "nothing started" in text, text
+        code, text = check("--engine-reference")
         assert code == 0, text
         plugin = os.path.join(instance, "overwrite", session.harness.PLUGIN_FILE)
         os.makedirs(os.path.dirname(plugin))
         open(plugin, "wb").close()
-        code, text = check("--reference")
+        code, text = check("--engine-reference")
         assert code != 0 and "overwrite folder" in text, text
         # F-T-11: the plugin in overwrite also wins over a run with the plugin; so does any staged file.
-        code, text = check("--reference", "--reference-plugin")
+        code, text = check("--engine-reference", "--reference-plugin")
         assert code != 0 and "overwrite folder" in text and "MWSE/lib/akulakhan.dll" in text, text
         os.remove(plugin)
-        code, text = check("--reference", "--reference-plugin")
+        code, text = check("--engine-reference", "--reference-plugin")
         assert code == 0, text
         helper = os.path.join(instance, "overwrite", "Root", "numidium.exe")
         os.makedirs(os.path.dirname(helper))
@@ -1608,16 +1618,16 @@ def self_test_check_command():
         code, text = check()
         assert code != 0 and "Root/numidium.exe" in text, text
         os.remove(helper)
-        code, text = check("--reference", "--reference-plugin", "--enable-mod", "Some mod")
+        code, text = check("--engine-reference", "--reference-plugin", "--enable-mod", "Some mod")
         assert code != 0 and "no mod folder" in text, text
         os.makedirs(os.path.join(instance, "mods", "Some mod"))
         open(os.path.join(instance, "mods", "Some mod", "some.esp"), "wb").close()
-        code, text = check("--reference", "--reference-plugin", "--enable-mod", "Some mod", "--enable-plugin", "some.esp")
+        code, text = check("--engine-reference", "--reference-plugin", "--enable-mod", "Some mod", "--enable-plugin", "some.esp")
         assert code != 0 and "the profile has no Morrowind.ini" in text, text
         with open(os.path.join(instance, "profiles", "Default", "Morrowind.ini"), "wb") as fh:
             fh.write(b"[Game Files]\r\nGameFile0=Morrowind.esm\r\n")
         # The steps without a capture: the ini has no "Number of Shadows", so the game's level is 0.
-        code, text = check("--reference", "--reference-plugin", "--enable-mod", "Some mod", "--enable-plugin", "some.esp", "--steps", "exterior")
+        code, text = check("--engine-reference", "--reference-plugin", "--enable-mod", "Some mod", "--enable-plugin", "some.esp", "--steps", "exterior")
         assert code == 0 and "some.esp becomes GameFile1" in text and "Some mod is on for the run" in text, text
         assert "shadows: registry Shadows " in text and "Morrowind.ini Number of Shadows 0" in text, text
         # A capture run with the level 0 is refused. The level is the smaller value, so the ini's 0 is
@@ -2835,6 +2845,11 @@ def self_test_set():
     lines = gone_option_problems(namespace(), {"NIRENDER_PLUGIN_DLL": "E:/a.dll"})
     assert len(lines) == 1 and lines[0].startswith("NIRENDER_PLUGIN_DLL is set") and "build_set.py" in lines[0], lines
     assert gone_option_problems(namespace(), {"NIRENDER_PLUGIN_DLL": ""}) == []
+    # --reference is gone with Direct3D 9 (W327 part A): one line, which names the archive and D643; the engine's
+    # own reference (--engine-reference, which main turns into reference later) is no line.
+    assert gone_option_problems(namespace(reference=True), {}) == ["--reference: " + DIRECT3D9_GONE]
+    assert gone_option_problems(namespace(engine_reference=True), {}) == []
+    assert gone_option_problems(namespace(reference=True, engine_reference=True), {}) == []
     # Which runs load the plugin (addendum 5): a reference run and a --plain-case run only with --reference-plugin.
     assert not runs_without_plugin(namespace())
     assert runs_without_plugin(namespace(plain_case=True)) and not runs_without_plugin(namespace(plain_case=True, reference_plugin=True))
