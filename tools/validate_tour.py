@@ -7,8 +7,8 @@ The run comes from `run_own_device.py --steps tour --tour-cells "@nifTest_1;@nif
 its folder has `tour-<cell>.nircap` with two frames for each stop, and `progress.log` names
 the stops. This replays the second frame of each stop into `<out>/<cell>-<stop>-<id>.png`
 (`<out>` is the run folder without `--out`). The full output of each replay stays there too:
-`tour-frames-<capture>.replay.txt` for the one run of a capture, `<picture>.replay.txt` for a
-second try of one picture, each with the exit code first. With `--against`, it compares each picture with
+`tour-frames-<capture>.replay.txt` for the one run of a capture, with the exit code first.
+There is no second try (W690). With `--against`, it compares each picture with
 the one of the same name in the baseline folder and prints the mean difference, with the
 largest ones first. Make a baseline by replaying a run and copying its folder.
 
@@ -17,17 +17,18 @@ mode off, with the time of the game held. Then this replays both (the off pictur
 `<cell>-<stop>-<id>-off.png`) and compares each pair: the two paths at one moment.
 
 A replay that the slot check refuses (a replay needs the whole build side) made no picture, and
-no picture of it is checked: it is "NOT RUN: slot refused", not a failed picture, and it gets
-no second try. Its pairs are not compared. The exit code is 1 when a picture failed, else 3 when
-a replay was not run, else 0.
+no picture of it is checked: it is "NOT RUN: slot refused", not a failed picture. Its pairs are
+not compared. The exit code is 1 when a picture or a replay failed, else 3 when a replay was not
+run, else 0.
 
-A replay that ended with a fault code of its own (the stage shaders' 40, W523; the checks' 41, W526)
-made its pictures. The pictures are compared, the fault has a "FAILED replays" line with replay.py's
-line of each such replay, and the exit code is 1.
+Each other replay that ended with an exit code other than 0 fails the tour, also when it made all
+its pictures (W690). The pictures that it made are compared, and the "FAILED replays" lines have
+replay.py's line of a fault code of its own (the stage shaders' 40, W523; the checks' 41, W526),
+else the capture and the exit code. The exit code is 1.
 
 The tool gives the verdict itself (W526), in its last line "tour verdict: PASS", "FAIL: ..." or
-"NOT RUN: ...", and in its exit code. It fails for a picture that failed, for a replay with a fault
-code, for a pair of mode gpu against mode off with a mean over MEAN_LIMIT, with more pixels over 8 levels than
+"NOT RUN: ...", and in its exit code. It fails for a picture that failed, for a replay with an exit
+code other than 0, for a pair of mode gpu against mode off with a mean over MEAN_LIMIT, with more pixels over 8 levels than
 COUNT_LIMIT (the count rule, W538; a stop of KNOWN_STOPS: than its own bound) or with no numbers, and for
 fewer stops than --least-stops. It is NOT RUN (exit code 3) for a replay that the slot check refused,
 for a replay whose output lacks a check line of the helper, and for a dual run with no pair to
@@ -59,8 +60,8 @@ NOT_RUN_CODE = 3
 VERDICT = "tour verdict: "
 # The runner of replay.py: the self-test replaces it.
 run_tool = subprocess.run
-# replay.py's line of each replay of this process that ended with a fault code of its own (the stage shaders, the
-# checks of the helper).
+# The line of each replay of this process that ended with an exit code other than 0: replay.py's line of a fault code
+# of its own (the stage shaders, the checks of the helper), else the capture and the code. Not a refused replay.
 STAGE_FAULTS = []
 # The replays of this process whose output lacks a check line of the helper, as texts: not judged.
 CHECK_GAPS = []
@@ -132,15 +133,6 @@ def build_args(mge_build, archive, current=None):
     return ["--mge-build", os.path.join(clean_common.SETS, name)]
 
 
-def replay(capture, frame, picture):
-    command = [PYTHON, os.path.join(HERE, "replay.py"), capture, picture, "--frame", str(frame)]
-    # The helper of the build under test, not the default one of replay.py.
-    command += BUILD_ARGS
-    result = run_tool(command, capture_output=True, text=True)
-    keep_replay_output(picture, result.returncode, result.stdout + result.stderr)
-    return result.returncode == 0 and os.path.isfile(picture), (result.stdout + result.stderr)[-400:]
-
-
 def refusal_of(output):
     """The line of the slot check's refusal in the output of replay.py, or ""."""
     return next((line.strip() for line in output.splitlines() if REFUSED in line), "")
@@ -152,12 +144,15 @@ def replay_many(capture, items):
     ("" when the replay ran)."""
     prefix = os.path.join(os.path.dirname(items[0][1]), "tour-frames-%s" % os.path.basename(capture)[:-7])
     command = [PYTHON, os.path.join(HERE, "replay.py"), capture, prefix, "--frames-at", ",".join(str(f) for f, _ in items)]
+    # The helper of the build under test, not the default one of replay.py.
     command += BUILD_ARGS
     result = run_tool(command, capture_output=True, text=True)
     output = result.stdout + result.stderr
     keep_replay_output(prefix, result.returncode, output)
     refused = refusal_of(output)
     fault = replay_fault_in(output)
+    if not fault and not refused and result.returncode != 0:
+        fault = "replay of %s: exit code %d" % (os.path.basename(capture), result.returncode)
     if fault:
         STAGE_FAULTS.append(fault)
     if not refused and result.returncode == 0:
@@ -170,7 +165,8 @@ def replay_many(capture, items):
     missing = []
     for frame, picture in items:
         made = "%s-%05d.png" % (prefix, frame)
-        if os.path.isfile(made):
+        # A refused replay made nothing: a file here is of an earlier run, and would make the refusal a pass (W690).
+        if not refused and os.path.isfile(made):
             if os.path.isfile(picture):
                 os.remove(picture)
             os.replace(made, picture)
@@ -184,9 +180,9 @@ def replay_many(capture, items):
 
 
 def replay_all(work, jobs):
-    """Replays `work`, (capture, frame, picture, name), with one run of the helper for each capture, and a
-    second try alone for each picture that the first did not make. Returns the names of the failed pictures
-    and of those not run: a refused replay is not tried again, as the check would refuse it again."""
+    """Replays `work`, (capture, frame, picture, name), with one run of the helper for each capture, and no second
+    try: a second try can hide the first failure (W690). Returns the names of the failed pictures and of those not
+    run, which the slot check refused."""
     by_capture = {}
     for capture, frame, picture, name in work:
         by_capture.setdefault(capture, []).append((frame, picture))
@@ -195,20 +191,6 @@ def replay_all(work, jobs):
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         for missing, refused in pool.map(lambda kv: replay_many(kv[0], kv[1]), by_capture.items()):
             (not_run if refused else failures).extend(missing)
-    for capture, frame, picture, name in work:
-        if name not in failures:
-            continue
-        # Once more, alone, one frame.
-        ok, text = replay(capture, frame, picture)
-        failures.remove(name)
-        if ok:
-            continue
-        if refusal_of(text):
-            print("%s: %s: %s" % (NOT_RUN, name, refusal_of(text)))
-            not_run.append(name)
-        else:
-            print("FAILED %s: %s" % (name, text.strip()[-200:]))
-            failures.append(name)
     return failures, not_run
 
 
@@ -260,12 +242,12 @@ def main(current=None):
         print("%s: %d pictures not made, and not checked" % (NOT_RUN, len(not_run)))
     stage_faults = list(STAGE_FAULTS)
     if stage_faults:
-        print("FAILED replays: %d replays ended with a fault code of their own:" % len(stage_faults))
+        print("FAILED replays: %d replays ended with an exit code other than 0:" % len(stage_faults))
         for fault in stage_faults:
             print("  " + fault)
     # What fails the tour, and what it could not judge, each as a text for the verdict.
     stops_count = len(work) // (2 if dual else 1)
-    fails = (["%d pictures failed" % len(failures)] if failures else []) + (["%d replays ended with a fault code" % len(stage_faults)] if stage_faults else [])
+    fails = (["%d pictures failed" % len(failures)] if failures else []) + (["%d replays ended with an exit code other than 0" % len(stage_faults)] if stage_faults else [])
     if stops_count < args.least_stops:
         fails.append("the tour has %d stops, fewer than the %d of --least-stops" % (stops_count, args.least_stops))
     unjudged = (["%d pictures of replays that the slot check refused" % len(not_run)] if not_run else []) + list(CHECK_GAPS)
@@ -373,7 +355,7 @@ def verdict(fails, unjudged):
 def self_test():
     """A planted refusal of the slot check: the replays of every capture are refused. No picture may count as
     failed, none may get a second try, and each must count as not run. Then a replay that ran and made no
-    picture: a failure, after its second try."""
+    picture: a failure with no second try (W690)."""
     import contextlib
     import io
     import tempfile
@@ -412,18 +394,35 @@ def self_test():
             with contextlib.redirect_stdout(io.StringIO()):
                 failures, not_run = replay_all(work[:2], 2)
             assert sorted(failures) == sorted(name for *_, name in work[:2]) and not_run == [], (failures, not_run)
-            assert len(calls) == 3, "one run of the capture, and a second try of each picture: %d runs" % len(calls)
+            assert len(calls) == 1, "one run of the capture, and no second try: %d runs" % len(calls)
+            assert STAGE_FAULTS == ["replay of tour-1.nircap: exit code 1"], STAGE_FAULTS
 
-            # A first run with no picture, then a refused second try (the hold ended between them): not run.
-            def refused_after_first(command, **kind):
-                return (ran_without_picture if len(calls) == 0 else refused)(command, **kind)
+            # A first run that fails, then one that would make each picture: the first failure stays (W690).
+            def good_after_first(command, **kind):
+                if not calls:
+                    return ran_without_picture(command, **kind)
+                calls.append(command)
+                open(command[3], "wb").close()
+                return subprocess.CompletedProcess(command, 0, "", "")
 
             calls.clear()
-            run_tool = refused_after_first
-            with contextlib.redirect_stdout(io.StringIO()) as printed:
+            run_tool = good_after_first
+            with contextlib.redirect_stdout(io.StringIO()):
                 failures, not_run = replay_all(work[:2], 2)
-            assert failures == [] and sorted(not_run) == sorted(name for *_, name in work[:2]), (failures, not_run)
-            assert "FAILED" not in printed.getvalue(), printed.getvalue()
+            assert sorted(failures) == sorted(name for *_, name in work[:2]) and not_run == [] and len(calls) == 1, (failures, not_run, calls)
+            del STAGE_FAULTS[:]
+
+            # A refused replay beside the pictures of an earlier run: each one is not run, and none is taken (W690).
+            left = [os.path.join(folder, "tour-frames-tour-1-%05d.png" % frame) for frame in (1, 3)]
+            for path in left:
+                open(path, "wb").close()
+            run_tool = refused
+            with contextlib.redirect_stdout(io.StringIO()):
+                failures, not_run = replay_all(work[:2], 2)
+            assert failures == [] and sorted(not_run) == sorted(name for *_, name in work[:2]) and STAGE_FAULTS == [], (failures, not_run)
+            assert all(os.path.isfile(path) for path in left) and not any(os.path.isfile(picture) for _, _, picture, _ in work[:2])
+            for path in left:
+                os.remove(path)
 
             # main(): a failed picture wins over a refused replay (exit code 1), and with only refused
             # replays the exit code is NOT_RUN_CODE, with no failed picture.
@@ -440,14 +439,17 @@ def self_test():
             real_argv = sys.argv
             try:
                 sys.argv = ["validate_tour.py", run, "--jobs", "1"]
-                for tool, code, text, said in ((first_refused, 1, "0 pictures, 2 failed", "tour verdict: FAIL: 2 pictures failed; 1 pairs have no numbers, first 2-01-b.png; 2 pictures of replays that the slot check refused"),
-                                               (refused, NOT_RUN_CODE, "0 pictures, 0 failed", "tour verdict: NOT RUN: 4 pictures of replays that the slot check refused")):
+                for tool, code, text, failed, said in (
+                        (first_refused, 1, "0 pictures, 2 failed", ["replay of tour-2.nircap: exit code 1"],
+                         "tour verdict: FAIL: 2 pictures failed; 1 replays ended with an exit code other than 0; 1 pairs have no numbers, first 2-01-b.png; "
+                         "2 pictures of replays that the slot check refused"),
+                        (refused, NOT_RUN_CODE, "0 pictures, 0 failed", [], "tour verdict: NOT RUN: 4 pictures of replays that the slot check refused")):
                     run_tool = tool
                     with contextlib.redirect_stdout(io.StringIO()) as printed:
                         assert main(planted_set) ==code, (tool.__name__, printed.getvalue())
                     assert text in printed.getvalue() and NOT_RUN in printed.getvalue(), printed.getvalue()
                     assert printed.getvalue().splitlines()[-1] == said, printed.getvalue()
-                    assert STAGE_FAULTS == [] and CHECK_GAPS == [] and "FAILED replays" not in printed.getvalue(), printed.getvalue()
+                    assert STAGE_FAULTS == failed and CHECK_GAPS == [] and ("FAILED replays" in printed.getvalue()) == bool(failed), printed.getvalue()
 
                 # W523: a replay that made each picture and ended with the fault of the stage shaders (exit code 40).
                 # No picture failed, the pairs are compared, and the tour fails with the line of each replay.
@@ -478,7 +480,9 @@ def self_test():
                 gap = "tour verdict: NOT RUN: replay of tour-1.nircap: %s; replay of tour-2.nircap: %s" % (no_lines, no_lines)
                 idle = checks.replace("check gpu errors: 7 judged", "check gpu errors: 0 judged").replace("check views of their own: 7 judged", "check views of their own: 0 judged")
                 for name, tool, arguments, code, faults, pairs, said in (
-                        ("a fault code", with_fault, [], 1, 2, "2 of 2", "tour verdict: FAIL: 2 replays ended with a fault code"),
+                        ("a fault code", with_fault, [], 1, 2, "2 of 2", "tour verdict: FAIL: 2 replays ended with an exit code other than 0"),
+                        # W690: an exit code with no fault line fails too, though the replays made each picture.
+                        ("a plain exit code", made(code=1), [], 1, 2, "2 of 2", "tour verdict: FAIL: 2 replays ended with an exit code other than 0"),
                         ("clean", made(), [], 0, 0, "2 of 2", "tour verdict: PASS"),
                         # A replay that ended in order with no check line of the helper: not judged, never a pass.
                         ("no check lines", made(output=""), [], NOT_RUN_CODE, 0, "2 of 2", gap),
@@ -498,8 +502,10 @@ def self_test():
                     text = printed.getvalue()
                     assert "4 pictures, 0 failed" in text and "pairs: %s equal" % pairs in text and text.splitlines()[-1] == said, (name, text)
                     kept = os.path.join(run, "tour-frames-tour-1.replay.txt")
-                    assert open(kept, encoding="utf-8").read().startswith("exit code %d\n" % (40 if faults else 0)), "the output of the replay is kept beside the pictures"
-                    assert text.count("  STAGE SHADERS: the replay of tour-") == faults and ("FAILED replays: 2 replays" in text) == bool(faults), (name, text)
+                    expected = {"a fault code": 40, "a plain exit code": 1}.get(name, 0)
+                    assert open(kept, encoding="utf-8").read().startswith("exit code %d\n" % expected), "the output of the replay is kept beside the pictures"
+                    line = "  replay of tour-%d.nircap: exit code 1" if name == "a plain exit code" else "  STAGE SHADERS: the replay of tour-%d.nircap"
+                    assert sum(line % cell in text for cell in (1, 2)) == faults and ("FAILED replays: 2 replays" in text) == bool(faults), (name, text)
 
                 # The count rule (W538) and its planted null. Pictures of 400 by 300 pixels: grey; grey with a fault of
                 # 40, of 5 and of 100 pixels that differ by 100 levels; grey with every pixel 2 levels off.
@@ -641,8 +647,8 @@ def self_test():
         BUILD_ARGS[:] = ["--archive", "A"]
         calls.clear()
         run_tool = refused
-        with tempfile.TemporaryDirectory() as folder:
-            replay(os.path.join(folder, "tour-1.nircap"), 1, os.path.join(folder, "1-01.png"))
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            replay_many(os.path.join(folder, "tour-1.nircap"), [(1, os.path.join(folder, "1-01.png"))])
         assert calls[-1][-2:] == ["--archive", "A"] and "--mge-build" not in calls[-1], calls[-1]
     finally:
         BUILD_ARGS[:] = []
