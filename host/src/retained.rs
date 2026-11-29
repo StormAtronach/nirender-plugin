@@ -3435,6 +3435,25 @@ impl Player {
             })
             .count() as u64;
         self.renderer.counts.sorted_without_place += without_place;
+        // W636: the frame of each kept blend without a place, so that a capture can be taken
+        // where the case happens (the report has the session's sum only).
+        if without_place > 0 {
+            let first: Vec<u32> = all_kept
+                .iter()
+                .filter_map(|entry| self.retained.slots[entry.3 as usize].as_ref().map(|s| s.id))
+                .filter(|id| placed.is_empty() || !placed.contains(id))
+                .take(4)
+                .collect();
+            println!(
+                "sorted blend without a place: frame {} at {:.3} ms: {} of {} kept sorted blends, {} places in the frame; the first ids {:?}",
+                self.renderer.counts.frames,
+                crate::overlay::ticks() as f64 * 1000.0 / crate::overlay::ticks_per_second() as f64,
+                without_place,
+                all_kept.len(),
+                placed.len(),
+                first
+            );
+        }
         // Risk 34: a frame whose kept blends found no place at all points to a cause of the
         // frame (a scene or a Click that did not queue); a frame with some places, to a cause
         // of the shape.
