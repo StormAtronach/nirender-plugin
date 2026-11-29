@@ -2181,8 +2181,13 @@ def planned_stages(kind, repo, paths, baseline, commits, base, sibling_base=None
     # The base pair's set is the set of a second parent with the same tree too (W616 part 1).
     plugin = repo if kind == "plugin" else sibling_of(kind, repo)
     mge = repo if kind == "mge" else sibling_of(kind, repo)
-    tips, base_lines = set_pair(tips, plugin, mge)
-    pair_lines += ["base " + line for line in base_lines]
+    mapped, base_lines = set_pair(tips, plugin, mge)
+    if base_lines and not os.path.isdir(set_folder_of(round_set(mapped, mwse_commit))) and os.path.isdir(set_folder_of(round_set(tips, mwse_commit))):
+        # A set kept from before W616 has the name of the merge: it serves, and nothing is built for the base.
+        pair_lines.append("base set: the pair has the kept set %s; the set of the second parents is not there" % sets.set_name(round_set(tips, mwse_commit)))
+    else:
+        tips = mapped
+        pair_lines += ["base " + line for line in base_lines]
     if not reuse_base:
         return plan(tips), tips, None
     # The base set may be the set of an equal-parts ancestor (W567 part C): in the round's own plan (main), and in the
@@ -4524,7 +4529,11 @@ def main():
     commits = under_test(kind, commit, resolve(sibling_of(kind, repo), "HEAD") if kind and os.path.isdir(sibling_of(kind, repo)) else None)
     # W616 part 1: the set, the deploy and the helper sources take the commits of the set; the closes and the refs stay
     # by `commit`.
-    commits, SET_NOTE[:] = set_pair(commits, *((repo, sibling_of(kind, repo)) if kind == "plugin" else (sibling_of(kind, repo), repo))) if commits else (commits, [])
+    if commits:
+        pair_repos = (repo, sibling_of(kind, repo)) if kind == "plugin" else (sibling_of(kind, repo), repo)
+        commits, SET_NOTE[:] = set_pair(commits, *pair_repos)
+    else:
+        SET_NOTE[:] = []
     if kind:
         say(helper_gate_paths(kind, repo, base)[1])
     what = "merge_step: %s %s" % (os.path.basename(repo), commit[:10])
