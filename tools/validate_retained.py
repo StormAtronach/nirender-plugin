@@ -104,7 +104,8 @@ pictures at that value, and "cost <capture> fade-on|fade-off <bound> [<bound>] <
 at that value. A bound is "gpu+<ms>" or "busy+<ms>": the largest rise of the median of the GPU frame or of the busy
 time that the line plans (W654), for example "cost narsis fade-off gpu+0.73 the fix binds more lights". A line has one
 or both; a line with no bound is refused. A rise over its bound fails, and so does a rise of a part that the line does
-not bound. The same rules hold: a change or a rise that the list does not name fails, and a listed one that did not
+not bound. A bound is a maximum, not a promise of a rise: a line of both parts passes when only one part rises. An
+unclear part is NOT RUN, also beside a planned rise of the other part. The same rules hold: a change or a rise that the list does not name fails, and a listed one that did not
 come fails. The baseline stage and accept-list ignore these lines: the stage fade keeps no pictures.
 
 --disable-mod NAME switches a mod of the profile off for the runs (an A/B of a mod). Both arms have the
@@ -1058,6 +1059,21 @@ def self_test_fade_stage():
             assert "narsis at the fade-off, busy: base 2.387, now 2.548 ms (+0.162; medians of 18;" in said and "now above base in 180 of 324 pairs, p 0.289" in said, said
             assert "narsis at the fade-off: the median of the busy is above the limit, and 18 rounds of each set can not tell a rise from the noise" in said, said
             assert "ok   narsis at the fade-off: no rise" not in said, said
+            # W654 (verdict 858, 1.1): the same busy rounds beside a rise of the GPU frame. Within its bound the rise passes,
+            # and the unclear busy time is still NOT RUN: the stage does not pass. Over its bound, or with no cost line,
+            # the rise fails, and the FAIL decides the exit code.
+            for bound, code_here, line in ((0.73, NOT_RUN_EXIT, "ok   narsis at the fade-off: the GPU frame rose by +0.500 ms, within the planned bound +0.730"),
+                                           (0.4, 1, "FAIL narsis at the fade-off: the GPU frame rose by +0.500 ms, over the planned bound +0.400"),
+                                           (None, 1, "FAIL narsis at the fade-off: a rise above the limit, and the gate list plans none")):
+                busy_of = rounds_of(noise)
+                mixed = lambda arm, value: (2.5 if arm == "now" else 2.0, busy_of(arm, value)[1])  # noqa: B023, E731
+                plans = {("narsis", value): CostPlan({"GPU frame": bound}, "why") for value in (True, False)} if bound else None
+                passed, said, code = stage(folder, plant(costs=mixed), costs=plans)
+                assert not passed and code == code_here and line in said, (bound, code, said)
+                assert "NOT RUN narsis at the fade-off: the median of the busy is above the limit, and 18 rounds" in said, said
+            # A bound is a maximum, not a promise of a rise (1.2): a line of both parts passes when only one rises.
+            passed, said, _code = stage(folder, plant(costs=dearer), costs={("narsis", False): CostPlan({"GPU frame": 0.73, "busy": 0.2}, "why")})
+            assert passed and "ok   narsis at the fade-off: the GPU frame rose by +0.500 ms, within the planned bound +0.730" in said, said
             # The Reviewer's case (verdict 792): two slow rounds of six in the base cap the count at 24 of 36 (p 0.197),
             # whatever the rise. A steady rise of 0.5 ms is no pass: at 18 rounds of each it is a rise (216 of 324, p 0.045).
             fast = [2.397, 2.349, 2.281, 2.377, 2.30, 2.35]
@@ -2907,15 +2923,16 @@ def fade_cost(capture, out, mge_build, base_build, roots):
                 else:
                     check(True, "%s at the %s: the %s rose by %+.3f ms, within the planned bound +%.3f; listed: a planned rise (%s)" % (
                         name, word, part, rise, bound, plan.reason))
-        elif unclear:
+        elif plan is not None and not unclear:
+            passed &= check(False, "%s at the %s: no rise, and the gate list plans one (%s): the planned rise did not come, or the list is "
+                            "wrong" % (name, word, plan.reason))
+        elif not unclear:
+            check(True, "%s at the %s: no rise above the limit" % (name, word))
+        # Also beside a rise of the other part: its bound or its FAIL says nothing of an unclear part (verdict 858, 1.1).
+        if unclear:
             passed &= not_run("%s at the %s: the median of the %s is above the limit, and %d rounds of each set can not tell a rise from "
                               "the noise (p above %g): a person judges the lines above" % (name, word, " and the ".join(unclear), len(times["base"]),
                                                                                           FADE_COST_P))
-        elif plan is not None:
-            passed &= check(False, "%s at the %s: no rise, and the gate list plans one (%s): the planned rise did not come, or the list is "
-                            "wrong" % (name, word, plan.reason))
-        else:
-            check(True, "%s at the %s: no rise above the limit" % (name, word))
     running = game_running()
     if running:
         return not_run("the cost of %s: %s started during the cost's replays, and its work can be in the times" % (name, running)), table
