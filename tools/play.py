@@ -1,7 +1,7 @@
 """Starts a game of the testing instance to play by hand, with the wgpu renderer of a sealed set,
 and puts the files of the instance back when the game ends.
 
-    python tools/play.py [--mge-build SET] [--reference] [--set "[section] key = value"]
+    python tools/play.py [--mge-build SET] [--set "[section] key = value"]
                          [--plugin] [--livecoding FILE] [--stage-only]
                          [--instance DIR --game-dir DIR --profile NAME --config-mod NAME]
 
@@ -12,8 +12,8 @@ current.bat). sets.verify checks the set first; no set, or a set that fails the 
 the tool with one line and no game. The files come from the runner's map (sets.stage_files):
 "Harness - MGE XE" with the set's MGE XE files, MWSE.dll, lua51.dll and the MWSE core, and
 "Harness - config" with mgeXE.toml with the switch `renderer_wgpu`, both on for this game only,
-over the mods of the instance. --reference stops the tool with one line and no game: Direct3D 9
-is gone (W327).
+over the mods of the instance. --reference is gone (W328): it stops the tool with one line and
+no game.
 
 --instance runs the game in another Mod Organizer instance, with --game-dir its game folder,
 --profile its profile and --config-mod the mod that holds its mgeXE.toml. For Outlander-test
@@ -326,6 +326,8 @@ def self_test_set():
     foreign = {"NIRENDER_PLUGIN_DLL": "E:/nirender-keep/mgebuilds/f308/akulakhan-0f2afbd.dll"}
     assert gone_problems(namespace) == [] and run_own_device.gone_option_problems(namespace, foreign) != []
     assert plugin_variable_line(foreign).startswith("play: NIRENDER_PLUGIN_DLL is set and not read") and plugin_variable_line({}) is None
+    # --reference is gone (W328): the runner's line stops the tool.
+    assert gone_problems(argparse.Namespace(reference=True)) == ["--reference: " + run_own_device.DIRECT3D9_GONE]
     with tempfile.TemporaryDirectory(prefix="w521-play-") as scratch:
         name = "s-6d1b2140-d9741db1-89198b53"
         folder = os.path.join(scratch, name)
@@ -360,7 +362,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mge-build", help="a sealed set (tools/build_set.py makes one); without this, the current set of current.bat")
     ap.add_argument("--config-mod", default="Configuration", help="the mod of the testing instance with mgeXE.toml")
-    ap.add_argument("--reference", action="store_true", help="gone (W327): Direct3D 9 is gone, and the option stops the tool with a line")
+    ap.add_argument("--reference", action="store_true", help="gone (W328): Direct3D 9 is gone, and the option stops the tool with a line")
     ap.add_argument("--set", action="append", default=[], help="a line of mgeXE.toml for this game, in its section: \"[section] key = value\"; a section the file lacks is added at the end of this game's copy")
     ap.add_argument("--plugin", action="store_true", help="the set's plugin, its Lua and its test files, over the release of the instance")
     ap.add_argument("--plugin-dll", help="gone (W521): --plugin loads the set's plugin; the option stops the tool with a line")
@@ -390,7 +392,7 @@ def main():
     toml = os.path.join(harness.MO2_ROOT, "mods", args.config_mod, "Root", "mgeXE.toml")
     # The lines of this game's mgeXE.toml, as the runner makes them but with the instance's vsync:
     # a fault of --set stops here, before the busy check and before anything is staged.
-    lines = session.run_toml_lines(open(toml, encoding="utf-8").read(), args.set, toml, not args.reference, vsync_immediate=False)
+    lines = session.run_toml_lines(open(toml, encoding="utf-8").read(), args.set, toml, True, vsync_immediate=False)
     harness.refuse_if_busy()
     switched = os.path.join(tempfile.mkdtemp(prefix="nirender-play-"), "mgeXE.toml")
     open(switched, "w", encoding="utf-8").write("".join(line + chr(10) for line in lines))

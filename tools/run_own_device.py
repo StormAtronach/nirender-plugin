@@ -103,16 +103,16 @@ def runs_without_plugin(args):
     `--reference-plugin` (the cases of the plugin's refusal keep it; the plan's addendum 5). A run on an archive
     keeps the archive's plugin as before (its --plugin-dll is the archive's)."""
     if getattr(args, "archive", None):
-        reference = args.reference or args.engine_reference
-        return bool((reference and not args.reference_plugin) or (getattr(args, "plain_case", False) and not args.plugin_dll))
-    without = args.reference or args.engine_reference or getattr(args, "plain_case", False)
+        return bool((args.engine_reference and not args.reference_plugin) or (getattr(args, "plain_case", False) and not args.plugin_dll))
+    without = args.engine_reference or getattr(args, "plain_case", False)
     return bool(without and not args.reference_plugin)
 
 
 # --- the run's set (W521) ---------------------------------------------------------------------------
 MAKE_A_SET = "make a set of the commits with tools/build_set.py and name it with --mge-build"
 GONE_OPTIONS = (("plugin_dll", "--plugin-dll"), ("mwse_dll", "--mwse-dll"), ("mwse_commit", "--mwse-commit"))
-# The line of a --reference run (W327 part A): MGE XE does not start Direct3D 9 any more (verdict 717, 4.3).
+# The line of --reference (gone, W328): MGE XE's Direct3D 9 renderer is gone (W327). The parser keeps the name only to
+# refuse it: argparse takes a unique short form of an option, so without it --reference would be --reference-plugin.
 DIRECT3D9_GONE = "Direct3D 9 is gone: use the archive, or the original MGE XE fork (D643)"
 
 
@@ -121,11 +121,10 @@ def gone_option_problems(args, environment=None):
     any value: a run takes the plugin, MWSE.dll and the MWSE core of its set. A caller that names a plugin for each arm
     of an A/B through the variable would get the set's plugin in both arms, so the run stops (Q8, verdict 507
     addendum 6). Read before `archive_arguments`, which fills two of the options from the archive.
-    Also a line for --reference without --engine-reference: the Direct3D 9 path does not start since W327 part A.
-    Read before `main` sets `args.reference` for --engine-reference."""
+    Also a line for --reference (W328), with or without other options."""
     lines = ["%s is gone: a run takes the plugin, MWSE.dll and the MWSE core of its set (W521); %s" % (option, MAKE_A_SET)
              for name, option in GONE_OPTIONS if getattr(args, name, None)]
-    if getattr(args, "reference", False) and not getattr(args, "engine_reference", False):
+    if getattr(args, "reference", False):
         lines.append("--reference: " + DIRECT3D9_GONE)
     if (os.environ if environment is None else environment).get("NIRENDER_PLUGIN_DLL"):
         lines.append("NIRENDER_PLUGIN_DLL is set: a run takes the plugin of its set and no other (W521); unset the variable, "
@@ -292,10 +291,9 @@ def videos_note(args):
 VIDEOS_SKIPPED_LOG = "requests the intro movies skipped."
 
 
-def videos_of_run(run_dir, direct3d9):
+def videos_of_run(run_dir):
     """The line after the run that says what happened to the videos, from the run's MWSE.log. MGE XE asks MWSE for
-    the skip with its renderer and, with E1's d3d8.dll (render-link f6e3af7), in the plain game; on Direct3D 9 it
-    writes the skip itself, before MWSE loads, with no line."""
+    the skip with its renderer and, with E1's d3d8.dll (render-link f6e3af7), in the plain game."""
     try:
         with open(os.path.join(run_dir, "MWSE.log"), encoding="utf-8", errors="replace") as log:
             skipped = sum(VIDEOS_SKIPPED_LOG in line for line in log)
@@ -303,8 +301,6 @@ def videos_of_run(run_dir, direct3d9):
         return "videos of the run: not known (no MWSE.log)"
     if skipped:
         return "videos of the run: skipped (MWSE.log: %d line%s \"%s\")" % (skipped, "" if skipped == 1 else "s", VIDEOS_SKIPPED_LOG)
-    if direct3d9:
-        return "videos of the run: not known from the logs (Direct3D 9: MGE XE writes the skip itself, with no line)"
     return "videos of the run: played (MWSE.log has no line \"%s\")" % VIDEOS_SKIPPED_LOG
 
 
@@ -397,11 +393,17 @@ def config_problem(args, root):
 
 
 def wgpu_switch(args):
-    """The value of renderer_wgpu that the run writes: False for a reference run (or an engine
-    reference), True for a run with an MGE XE build, else None."""
-    if args.reference or args.engine_reference:
+    """The value of renderer_wgpu that the run writes: False for an engine reference run, True for
+    a run with an MGE XE build, else None."""
+    if args.engine_reference:
         return False
     return True if args.mge_build else None
+
+
+def is_wgpu_run(args):
+    """True for a run that must use the wgpu renderer (the fall-back guard, D328): not an engine reference run and not
+    a `--plain-case` run."""
+    return not args.engine_reference and not args.plain_case
 
 
 # A batch that walks for `NIRENDER_WALK_MINUTES` (the land walks of wgpu-scene-audit), with
@@ -462,10 +464,10 @@ def argument_problems(args, exists=os.path.exists, read=read_text, environment=o
     lua = lua or batch_lua_problems
     problems = []
     plain_case = getattr(args, "plain_case", False)
-    if args.reference_plugin and not (args.reference or args.engine_reference or plain_case):
-        problems.append("--reference-plugin is for a run with --reference, --engine-reference or --plain-case")
-    if plain_case and (args.reference or args.engine_reference):
-        problems.append("--plain-case is not for a run with --reference or --engine-reference")
+    if args.reference_plugin and not (args.engine_reference or plain_case):
+        problems.append("--reference-plugin is for a run with --engine-reference or --plain-case")
+    if plain_case and args.engine_reference:
+        problems.append("--plain-case is not for a run with --engine-reference")
     if args.position is not None:
         parts = args.position.split(",")
         try:
@@ -1214,7 +1216,7 @@ def self_test_checks():
     """The checks that refuse a command before anything starts, the staging of a run without the
     plugin, and the exit code of a run that loaded the plugin when it should not have."""
     def namespace(**changes):
-        values = dict(reference_plugin=False, reference=False, engine_reference=False, position=None, hour=None, weather=None,
+        values = dict(reference_plugin=False, engine_reference=False, position=None, hour=None, weather=None,
                       env=[], add_file=[], plugin_dll=None, shader_batch=None, lua_file=None, mwse_dll=None, exe=None, log=None,
                       mge_build=None, instance=None, budget=200)
         values.update(changes)
@@ -1223,7 +1225,7 @@ def self_test_checks():
     present = {os.path.join("E:/b", "d3d8.dll"), os.path.join("E:/b", "numidium.exe"), "E:/batch.lua", "E:/a.dll"}
     exists = present.__contains__
     good = namespace(position="-57717,-416069,1198", hour=21.58, weather=0, mge_build="E:/b", shader_batch="E:/batch.lua",
-                     plugin_dll="E:/a.dll", env=["NIRENDER_WALK_MINUTES=8"], reference=True, reference_plugin=True)
+                     plugin_dll="E:/a.dll", env=["NIRENDER_WALK_MINUTES=8"], engine_reference=True, reference_plugin=True)
     # The Lua checks have their own cases below: here a batch of planted text, and no finding.
     batch_text = {"E:/batch.lua": "return {}\n"}.get
     def no_lua(path, text):
@@ -1249,8 +1251,8 @@ def self_test_checks():
     # Addendum 5: --reference-plugin keeps the plugin in a --plain-case run too; alone it is still refused.
     assert argument_problems(namespace(plain_case=True, reference_plugin=True), exists) == []
     assert argument_problems(namespace(reference_plugin=True), exists) == [
-        "--reference-plugin is for a run with --reference, --engine-reference or --plain-case"]
-    assert runs_without_plugin(namespace(reference=True)) and not runs_without_plugin(namespace())
+        "--reference-plugin is for a run with --engine-reference or --plain-case"]
+    assert runs_without_plugin(namespace(engine_reference=True)) and not runs_without_plugin(namespace())
     # The install of the run's mod counts the files of the core in one line, added and removed apart.
     changes = ["MWSE\\mods\\nirender\\main.lua", "MWSE\\core\\init.lua", "MWSE\\core\\lib\\a.lua", "removed MWSE\\core\\old.lua", "removed x.txt"]
     assert session.install_lines(changes) == ["MWSE\\mods\\nirender\\main.lua", "removed x.txt", "2 files of MWSE/core", "removed 1 files of MWSE/core"], session.install_lines(changes)
@@ -1321,7 +1323,6 @@ def self_test_checks():
         assert len(lines) == 1 and "a picture belongs to a step or a batch" in lines[0], lines
         assert picture_lines(shader_batch="E:/batch.lua", **engine) == []
     assert picture_lines(lua_file="E:/file.lua", mge_build="E:/b") == []
-    assert picture_lines(lua_file="E:/file.lua", reference=True) == []
     # A missing file is the existence fault alone; the Lua checks do not run on it.
     seen.clear()
     assert argument_problems(namespace(shader_batch="E:/none.lua"), exists, texts, quiet, one_finding) == ["--shader-batch: no E:/none.lua"]
@@ -1452,16 +1453,16 @@ def self_test_run_toml():
         assert "no section [runtime] in test.toml" in str(refusal), refusal
     else:
         raise AssertionError("a toml with no [runtime] was taken")
-    # --engine-reference adds its line, and the reference switch is off for it.
-    args = argparse.Namespace(set=["a = 1"], engine_reference=True, reference=False, mge_build=None)
+    # --engine-reference adds its line, and renderer_wgpu is off for it.
+    args = argparse.Namespace(set=["a = 1"], engine_reference=True, mge_build=None)
     assert run_settings(args) == ["a = 1", "[runtime] disabled = true", VIDEOS_SKIPPED_LINE] and args.set == ["a = 1"]
     assert wgpu_switch(args) is False
-    args = argparse.Namespace(set=[], engine_reference=False, reference=False, mge_build="E:/b")
+    args = argparse.Namespace(set=[], engine_reference=False, mge_build="E:/b")
     assert run_settings(args) == [VIDEOS_SKIPPED_LINE] and wgpu_switch(args) is True
     # The videos at the game's start: skipped in every mode, played with --videos; the command's own key stands.
     # The null: the old run_settings gave no skip_intro line, and the first assert fails on it.
-    for mode in (dict(), dict(engine_reference=True), dict(plain_case=True), dict(reference=True)):
-        values = dict(set=[], engine_reference=False, reference=False, mge_build="E:/b")
+    for mode in (dict(), dict(engine_reference=True), dict(plain_case=True)):
+        values = dict(set=[], engine_reference=False, mge_build="E:/b")
         values.update(mode)
         skipped = argparse.Namespace(**values)
         assert run_settings(skipped)[-1] == "[runtime] skip_intro = true", (mode, run_settings(skipped))
@@ -1471,7 +1472,7 @@ def self_test_run_toml():
         assert videos_note(played) == "videos: play asked (skip_intro = false, --videos)", mode
     assert "a plain game without MWSE's native ABI" in videos_note(argparse.Namespace(set=[], plain_case=True))
     for own in ("[runtime] skip_intro = false", "skip_intro = true"):
-        stands = argparse.Namespace(set=[own], engine_reference=False, reference=False, mge_build="E:/b", videos=True)
+        stands = argparse.Namespace(set=[own], engine_reference=False, mge_build="E:/b", videos=True)
         assert run_settings(stands) == [own] and "stands" in videos_note(stands), own
     # The line goes into the run's mgeXE.toml as any --set line: the key that [runtime] has is changed, in place.
     written = lines_of([VIDEOS_SKIPPED_LINE], text="[runtime]\nrenderer_wgpu = true\nskip_intro = false\n\n[distant_land]\nnear = 1\n")
@@ -1479,14 +1480,13 @@ def self_test_run_toml():
     assert written.index("skip_intro = true") < written.index("[distant_land]"), written
     # What happened, from the run's MWSE.log: the full line counts, once or more (a second request logs again).
     with tempfile.TemporaryDirectory() as folder:
-        assert videos_of_run(folder, False) == "videos of the run: not known (no MWSE.log)"
+        assert videos_of_run(folder) == "videos of the run: not known (no MWSE.log)"
         log = os.path.join(folder, "MWSE.log")
         open(log, "w", encoding="utf-8").write("[NativeApi] MGE XE requests the intro movies skipped.\n" * 2)
-        assert videos_of_run(folder, False).startswith("videos of the run: skipped (MWSE.log: 2 lines"), videos_of_run(folder, False)
+        assert videos_of_run(folder).startswith("videos of the run: skipped (MWSE.log: 2 lines"), videos_of_run(folder)
         # The null of a match on the start of the line: a request to play them is no skip.
         open(log, "w", encoding="utf-8").write("[NativeApi] MGE XE requests the intro movies played.\n")
-        assert videos_of_run(folder, False).startswith("videos of the run: played"), videos_of_run(folder, False)
-        assert videos_of_run(folder, True).startswith("videos of the run: not known from the logs (Direct3D 9"), videos_of_run(folder, True)
+        assert videos_of_run(folder).startswith("videos of the run: played"), videos_of_run(folder)
     # The guard of the distant land (W535): a run that changes what the game loads gets the line by itself.
     def guarded(**options):
         values = dict(set=[], engine_reference=False, add_file=[], enable_mod=[], disable_mod=[], enable_plugin=[], allow_distant_land_rebuild=False)
@@ -1595,12 +1595,15 @@ def self_test_check_command():
         assert code != 0 and "is not a toml" in text, text
         code, text = check("--set", "no_such_key = 1")
         assert code != 0 and "no line with the key no_such_key" in text and "[section] no_such_key = 1" in text, text
-        # --reference stops with one line and starts nothing (W327 part A); the rules of a reference run below
-        # hold for the engine's reference.
-        code, text = check("--reference")
-        assert code != 0 and DIRECT3D9_GONE in text and "nothing started" in text, text
+        # --reference stops with one line and starts nothing (W328), also with --engine-reference or --plain-case; a
+        # short form is ambiguous. The null: --engine-reference alone passes, with no plugin in the run.
+        for options in (("--reference",), ("--engine-reference", "--reference"), ("--plain-case", "--reference")):
+            code, text = check(*options)
+            assert code != 0 and text.count("--reference: " + DIRECT3D9_GONE) == 1 and "nothing started" in text, (options, text)
+        code, text = check("--engine-reference", "--ref")
+        assert code == 2 and "ambiguous option: --ref could match --reference, --reference-plugin" in text, text
         code, text = check("--engine-reference")
-        assert code == 0, text
+        assert code == 0 and "run_own_device: plugin: none\n" in text, text
         plugin = os.path.join(instance, "overwrite", session.harness.PLUGIN_FILE)
         os.makedirs(os.path.dirname(plugin))
         open(plugin, "wb").close()
@@ -1611,7 +1614,7 @@ def self_test_check_command():
         assert code != 0 and "overwrite folder" in text and "MWSE/lib/akulakhan.dll" in text, text
         os.remove(plugin)
         code, text = check("--engine-reference", "--reference-plugin")
-        assert code == 0, text
+        assert code == 0 and "run_own_device: plugin: the set's\n" in text, text
         helper = os.path.join(instance, "overwrite", "Root", "numidium.exe")
         os.makedirs(os.path.dirname(helper))
         open(helper, "wb").close()
@@ -1798,8 +1801,8 @@ def self_test_weather():
 
 
 def self_test_mge_log_problems():
-    """The log check of the rig tools: the wgpu renderer installs no engine hooks and passes; a
-    Direct3D 9 start with none, or with camera-relative rendering off only, fails."""
+    """The log check of the rig tools: a log of the wgpu renderer or of the plain game passes with
+    no engine hooks; any other log with none, or with camera-relative rendering off only, fails."""
     problems = session.mge_log_problems
     assert problems("MGE-XE\n>> Using the wgpu renderer: no Direct3D device\nMWSE.dll injected.\n") == []
     assert problems("-- Indexed skinning engine hooks installed\n-- Camera-relative rendering: hooks installed (camera yes).\n") == []
@@ -1840,35 +1843,6 @@ def self_test_fallback_guard():
                     file.write("MGE-XE G7\n" + off + "\n")
                 reason = run.refusal()
                 assert bool(reason) == wgpu and run.fell_back == reason, (wgpu, reason, run.fell_back)
-        finally:
-            session.MGE_LOGS, session.RESULTS = saved
-
-    # A --reference run on Direct3D 9 (W326, verdict 731 5.2): the player form's line, its line of the ignored key, or
-    # the wgpu line stops it; the developer form's line and a Direct3D 9 start do not; a wgpu run ignores the lines.
-    player = "build: player form"
-    ignored = "runtime.renderer_wgpu = false is ignored in this build: Direct3D 9 is in developer builds only"
-    developer = "build: developer form, with Direct3D 9"
-    for line in (player, ignored, ">> Using the wgpu renderer: no Direct3D device"):
-        reason = session.not_direct3d9_of([">> MGE XE starts", line])
-        assert reason == "a --reference run that is not on Direct3D 9 (a set of the player's form?): " + line, reason
-    assert session.not_direct3d9_of([developer, ">> Using Direct3D 9"]) is None
-    with tempfile.TemporaryDirectory() as folder:
-        saved = (session.MGE_LOGS, session.RESULTS)
-        session.RESULTS = folder
-        log = os.path.join(folder, "mgeXE.log")
-        session.MGE_LOGS = (log,)
-        try:
-            cases = ((player, False, True, True), (developer, False, True, False), (player, True, False, False),
-                     (player, False, False, False))
-            for index, (text, wgpu, direct3d9, stops) in enumerate(cases):
-                run = session.Run("reference-guard-test-%d" % index)
-                run.wgpu, run.direct3d9 = wgpu, direct3d9
-                run.started = time.time() - 10
-                with open(log, "w", encoding="utf-8") as file:
-                    file.write("MGE-XE G7\n" + text + "\n")
-                reason = run.refusal()
-                assert bool(reason) == stops and run.fell_back == reason, (text, wgpu, direct3d9, reason, run.fell_back)
-                assert bool(not_direct3d9_of_run(direct3d9, run.fell_back)) == stops
         finally:
             session.MGE_LOGS, session.RESULTS = saved
 
@@ -2833,7 +2807,7 @@ def self_test_set():
     """W521: the gone options, the run's set (--mge-build or the current set), the verify that stops a run, the line of
     the set, the staging from the one map, --add-file at a set's path, and which runs have the plugin (addendum 5)."""
     def namespace(**changes):
-        values = dict(plugin_dll=None, mwse_dll=None, mwse_commit=None, mge_build=None, archive=None, reference=False,
+        values = dict(plugin_dll=None, mwse_dll=None, mwse_commit=None, mge_build=None, archive=None,
                       engine_reference=False, reference_plugin=False, plain_case=False)
         values.update(changes)
         return argparse.Namespace(**values)
@@ -2846,15 +2820,25 @@ def self_test_set():
     lines = gone_option_problems(namespace(), {"NIRENDER_PLUGIN_DLL": "E:/a.dll"})
     assert len(lines) == 1 and lines[0].startswith("NIRENDER_PLUGIN_DLL is set") and "build_set.py" in lines[0], lines
     assert gone_option_problems(namespace(), {"NIRENDER_PLUGIN_DLL": ""}) == []
-    # --reference is gone with Direct3D 9 (W327 part A): one line, which names the archive and D643; the engine's
-    # own reference (--engine-reference, which main turns into reference later) is no line.
-    assert gone_option_problems(namespace(reference=True), {}) == ["--reference: " + DIRECT3D9_GONE]
-    assert gone_option_problems(namespace(engine_reference=True), {}) == []
-    assert gone_option_problems(namespace(reference=True, engine_reference=True), {}) == []
-    # Which runs load the plugin (addendum 5): a reference run and a --plain-case run only with --reference-plugin.
+    # --reference is gone with Direct3D 9 (W328): one line, which names the archive and D643, alone and with the two
+    # options that it can stand beside. It never sets reference_plugin (the parser's short forms): the parser of the
+    # command keeps the name, and the null is the exact --reference-plugin.
+    parse = make_parser().parse_args
+    for options in (["--reference"], ["--engine-reference", "--reference"], ["--plain-case", "--reference"]):
+        args = parse(options)
+        assert gone_option_problems(args, {}) == ["--reference: " + DIRECT3D9_GONE] and not args.reference_plugin, options
+    args = parse(["--engine-reference", "--reference-plugin"])
+    assert gone_option_problems(args, {}) == [] and args.reference_plugin and not runs_without_plugin(args)
+    # --engine-reference alone: no line, no plugin, the switch off, and no fall-back guard, as before W328. The null
+    # is a run with no mode, which has the guard; a --plain-case run has none.
+    args = parse(["--engine-reference", "--mge-build", "E:/b"])
+    assert gone_option_problems(args, {}) == [] and runs_without_plugin(args) and wgpu_switch(args) is False and not is_wgpu_run(args)
+    assert run_settings(args) == ["[runtime] disabled = true", VIDEOS_SKIPPED_LINE], run_settings(args)
+    assert is_wgpu_run(parse([])) and not is_wgpu_run(parse(["--plain-case"]))
+    # Which runs load the plugin (addendum 5): an engine reference run and a --plain-case run only with --reference-plugin.
     assert not runs_without_plugin(namespace())
     assert runs_without_plugin(namespace(plain_case=True)) and not runs_without_plugin(namespace(plain_case=True, reference_plugin=True))
-    assert runs_without_plugin(namespace(engine_reference=True)) and not runs_without_plugin(namespace(reference=True, reference_plugin=True))
+    assert runs_without_plugin(namespace(engine_reference=True)) and not runs_without_plugin(namespace(engine_reference=True, reference_plugin=True))
     # An archive keeps its old rule: its --plugin-dll (the archive's) keeps the plugin in a --plain-case run.
     assert not runs_without_plugin(namespace(archive="E:/x", plain_case=True, plugin_dll="E:/x/a.dll"))
 
@@ -2899,7 +2883,7 @@ def self_test_set():
         assert "root/mwse.dll" in staged and "mwse/lib/akulakhan.dll" in staged
         # --add-file at a path of the set is refused; at another path it is taken.
         present = os.path.join(folder, "d3d8.dll")
-        args = argparse.Namespace(reference_plugin=False, reference=False, engine_reference=False, position=None, hour=None, weather=None,
+        args = argparse.Namespace(reference_plugin=False, engine_reference=False, position=None, hour=None, weather=None,
                                   env=[], add_file=["%s=Root/MWSE.dll" % present], plugin_dll=None, shader_batch=None, lua_file=None,
                                   mwse_dll=None, exe=None, log=None, mge_build=folder, instance=None, budget=200)
         problems = argument_problems(args, staged=staged)
@@ -3067,7 +3051,8 @@ def self_test():
     print("run_own_device self-test: ok")
 
 
-def main():
+def make_parser():
+    """The parser of the command line."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--label", default="owndevice")
     ap.add_argument("--plugin-dll", help="gone (W521): the run takes its set's plugin; the option stops the run with a line")
@@ -3083,8 +3068,7 @@ def main():
     ap.add_argument("--mge-build", help="a sealed set (tools/build_set.py makes one; without this, the current set of current.bat): every "
                     "file of the run comes from it. sets.verify checks it before anything starts")
     ap.add_argument("--config-mod", default="Configuration", help="the mod of the testing instance with mgeXE.toml")
-    ap.add_argument("--reference", action="store_true", help="run the same scenario with MGE XE on Direct3D 9, for its frame rate: the "
-                    "MGE XE of the run's set")
+    ap.add_argument("--reference", action="store_true", help="gone (W328): Direct3D 9 is gone; the option stops the run with a line")
     ap.add_argument("--engine-reference", action="store_true", help="run the same scenario on the engine's own renderer: `runtime.disabled` in "
                     "the run's mgeXE.toml, so the game has the system's Direct3D 8 and no MGE XE draws. The pictures are eng-<step>.png: the world with no interface, at 2048 x 1024. "
                     "MGE XE of W462 and later installs nothing then; MWSE and the Code Patch apply their own: not the game of 2002")
@@ -3093,8 +3077,8 @@ def main():
                     "and the scenario runs as with --engine-reference (nirender/noplugin.lua, eng-<step>.png). MGE XE's fall-back line and the "
                     "plugin's refusal do not stop the run; the run fails with exit code 4 when mgeXE.log has neither the fall-back line nor "
                     "the close after a refusal. A run that ends in that close (the line and the game's exit code 12) has no DONE and exits with 0. "
-                    "Without --reference-plugin the run has no plugin, as a reference run")
-    ap.add_argument("--reference-plugin", action="store_true", help="with --reference, --engine-reference or --plain-case: keep the set's "
+                    "Without --reference-plugin the run has no plugin, as an engine reference run")
+    ap.add_argument("--reference-plugin", action="store_true", help="with --engine-reference or --plain-case: keep the set's "
                     "akulakhan.dll in the run. In a reference run its ports are installed in mode off and its recorder is on the device, as "
                     "every reference run before 2026-11-03; a --plain-case run with it tests the plugin's refusal (W476). Without this such a "
                     "run has no plugin: the run's mod has no DLL, the mods of the instance with one are off, the scenario runs with "
@@ -3195,7 +3179,11 @@ def main():
     ap.add_argument("--archive", help="the release check: a folder with an extracted release archive. The run takes its build, its plugin, its "
                     "MWSE.dll and its Lua files; a Lua file that the archive loads and lacks is not in the run, as in a player's game. "
                     "An archive is not a set: no --mge-build with it")
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = make_parser().parse_args()
     if args.self_test:
         self_test()
         return 0
@@ -3254,8 +3242,6 @@ def main():
         if is_timing_run(args):
             print("run_own_device: a timing run: the game slot must be held with --timing (D297)")
         return 0
-    if args.engine_reference:
-        args.reference = True
     # The game is started from this process: its variables go into the game's environment. The helper of a run is the
     # set's numidium.exe (beside d3d8.dll in the game folder): a NIRENDER_HOST_EXE of the shell would take its place.
     apply_env(os.environ, args.env)
@@ -3324,8 +3310,7 @@ def main():
     run = session.Run(args.label)
     if args.log:
         print("runner log: also %s" % keep_log_in_run(args.log, run.dir, (sys.stdout, sys.stderr)), flush=True)
-    run.wgpu = not args.reference and not args.plain_case
-    run.direct3d9 = bool(args.reference) and not args.engine_reference and not args.plain_case
+    run.wgpu = is_wgpu_run(args)
     # Without a save (--save ""), the scenario starts a new game: the films of the game play.
     spec = run.spec("owndevice", save=args.save or None, interior=args.interior, exterior=args.exterior, dir=run.dir.replace("\\", "/"), steps=args.steps,
                     position=args.position, yaw=args.yaw, findWater=args.find_water, findDry=args.find_dry, hour=args.hour, weather=args.weather,
@@ -3355,9 +3340,8 @@ def main():
     # The files of the run are in mods of the harness, on for the run over the mods of the
     # instance; Root Builder copies their Root folders into the game folder.
     # The set's MGE XE with its switch for the wgpu renderer on: its own d3d8.dll gives Direct3D to the plugin, and its
-    # helper is the renderer. With --reference the same set with the switch off: Direct3D 9 with the d3d8.dll and the
-    # helper of that set (the helper as the IPC host of distant land). The set's MWSE.dll, lua51.dll and MWSE core go
-    # in the same mod (the one map, sets.stage_files).
+    # helper is the renderer. The set's MWSE.dll, lua51.dll and MWSE core go in the same mod (the one map,
+    # sets.stage_files).
     mge_files = run_files["MGE XE"] if manifest else session.mge_build_files(args.mge_build)
     mods = [(MGE_MOD, mge_files), (CONFIG_MOD, {"Root/mgeXE.toml": switched})]
     for line in add_symbols(args.mge_build, None if no_plugin else session.DLL, is_set=bool(manifest)):
@@ -3417,10 +3401,10 @@ def main():
     failed = no_plugin and loaded
     if failed:
         print("ERROR: the game loaded akulakhan.dll in a reference run without the plugin: the run is no reference")
-    fell_back = fallback_of_run(run.wgpu, run.fell_back, progress) or not_direct3d9_of_run(run.direct3d9, run.fell_back)
+    fell_back = fallback_of_run(run.wgpu, run.fell_back, progress)
     if fell_back:
         print("ERROR: " + fell_back)
-    videos = videos_of_run(run.dir, bool(args.reference) and not args.engine_reference)
+    videos = videos_of_run(run.dir)
     print(videos)
     with open(run.path("videos-of-the-run.txt"), "w", encoding="utf-8") as record:
         record.write("%s\n%s\n" % (videos_note(args), videos))
@@ -3461,8 +3445,7 @@ def main():
 ENDED_DONE, ENDED_BY_HAND, ENDED_OTHER = "done", "by hand", "other"
 EXIT_ENDED_BY_HAND = 3
 # A wgpu run without the renderer: MGE XE fell back to the plain game (the fall-back guard, D328, verdict 314; W462).
-# A --plain-case run without MGE XE's fall-back line fails with it too, and a --reference run that is not on Direct3D 9
-# (a set of the player's form, W326).
+# A --plain-case run without MGE XE's fall-back line fails with it too.
 EXIT_FELL_BACK = 4
 # A run whose steps were done (DONE) and whose game then crashed in its close (W417): the close line of the harness
 # (`close_game`, "[runner] game closed ...") has an exit code that is not 0, or the run kept a dump. The pictures and
@@ -3503,13 +3486,6 @@ def fallback_of_run(wgpu, stopped, progress):
     if any(line.startswith(NO_OWN_DEVICE) for line in progress):
         return "a wgpu run without the renderer: the progress says \"%s\"" % NO_OWN_DEVICE
     return None
-
-
-def not_direct3d9_of_run(direct3d9, stopped):
-    """Why a --reference run on Direct3D 9 failed, or None (W326, verdict 731 5.2). `stopped` is the line of
-    `session.not_direct3d9_of` that stopped the run (`session.Run.fell_back`): a set of the player's form has no
-    Direct3D 9, and its wgpu picture is no reference. The run fails with EXIT_FELL_BACK."""
-    return stopped if direct3d9 else None
 
 
 # The lines of MGE XE (render-link d3d8/cpp/mge/session.cpp) that a --plain-case run must show: the fall-back to the

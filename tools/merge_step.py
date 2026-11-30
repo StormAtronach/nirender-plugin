@@ -7,11 +7,12 @@
     python -I tools/merge_step.py --open-deploys # the WITHHELD deploys that no deploy closed
 
 --gate-list FILE (W567 part D) is the Reviewer's passed list of the planned picture changes of a merge, one picture
-of the baseline folder for each line (validate_retained.py's --gate-list). The replay gate passes only when the
-pictures that changed equal the list exactly, and the round's last stage, "accept the gate list" (validate_retained.py
-accept-list), makes the listed pictures of the gate's run the accepted ones. As the last stage, it runs only when every
-stage before it passed, so the next round is equal with no list and no second round. The list goes with the accepted
-folder only (no --baseline), and its md5 is in the gate's verdict, the accept's line and the close line.
+of the baseline folder for each line (validate_retained.py's --gate-list). The replay gate passes only when each listed
+picture changed, and each other picture is equal to its accepted one or within one brightness step (W704). The round's
+last stage, "accept the gate list" (validate_retained.py accept-list), makes the listed pictures of the gate's run the
+accepted ones. As the last stage, it runs only when every stage before it passed, so the next round needs no list, and
+there is no second round. The list goes with the accepted folder only (no --baseline), and its md5 is in the gate's
+verdict, the accept's line and the close line.
 
 --quick (W567 part A) is the worker's check of its own tree before the hand-off: the fast stages of the tree's repo
 (fast_stages) at its HEAD, with the stop at the first failure, and one line for the done report:
@@ -768,7 +769,7 @@ def stages_for(kind, repo, paths, baseline=BASELINE, tips=None, mwse_commit=None
                                                      "--now", os.path.join(plugin, "target", "merge-step-light"), *on_list, *on_game)))
         if GATE_LIST:
             # W567 part D: the last stage, so it runs only when every stage before it passed (the stop at the first
-            # failure): the listed pictures of the gate's run become the accepted ones, and the next round is equal.
+            # failure): the listed pictures of the gate's run become the accepted ones, and the next round needs no list.
             game_stages.append((ACCEPT_LIST_STAGE, plugin, tool("validate_retained.py", "accept-list", "--gate-list", GATE_LIST[0][0], "--mge-build", folder,
                                                                 "--baseline", baseline, "--now", gate_now, *on_game)))
     elif not deploys and touches(paths, DIST_PATHS[kind]):
@@ -5013,8 +5014,9 @@ def main():
                         "close line names the file's md5" % INSTANCE_STAGE)
     parser.add_argument("--self-test", action="store_true", help="the tests of the pure parts: no build, no game")
     parser.add_argument("--open-deploys", action="store_true", help="list the WITHHELD deploys of %s that no deploy closed, and stop" % DEPLOYS_FILE)
-    parser.add_argument("--gate-list", metavar="FILE", help="the Reviewer's passed list of the planned picture changes (W567 part D): the replay gate passes only when the "
-                        "changed pictures equal it, and the round's last stage accepts them; its md5 goes into the close line")
+    parser.add_argument("--gate-list", metavar="FILE", help="the Reviewer's passed list of the planned picture changes (W567 part D): the replay gate passes only when each "
+                        "listed picture changed, and each other picture is equal or within one brightness step (W704); the round's last stage "
+                        "accepts the listed pictures; its md5 goes into the close line")
     parser.add_argument(LIGHT_FLAG, action="store_true", help="the stage '%s' (W611) whatever the diff: base against now at the fade value that the "
                         "replay gate does not test, and the cost at both values; it needs the gate and the base set" % LIGHT_STAGE)
     parser.add_argument("--quick", action="store_true", help="the fast stages of a worker's own tree (<repo>, else the current folder) at its HEAD, and one line for the done report (W567)")

@@ -1,5 +1,5 @@
 -- The stand-in for the Lua table of akulakhan.dll in a run without the plugin: a reference run
--- of tools/run_own_device.py (--reference, --engine-reference) leaves the DLL out, so that the
+-- of tools/run_own_device.py (--engine-reference) leaves the DLL out, so that the
 -- game runs no code of the plugin. The scenario and the batches call the table; here no call
 -- makes a capture, a stream or a port. A call of a name that the stand-in does not have stops
 -- with an error that names it, so that a step that needs the plugin fails in the log.

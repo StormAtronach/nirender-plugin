@@ -365,8 +365,7 @@ return function(nirender, spec)
             end
         end },
         -- The frame rate at one place: the frames that the game gives to Lua in 10 seconds,
-        -- with the player at rest in the exterior cell. The same step runs with Direct3D 9
-        -- (tools/run_own_device.py --reference), for a number to compare with.
+        -- with the player at rest in the exterior cell.
         { "rate", 10.5, function()
             local frames, from = 0, os.clock()
             local function count()
