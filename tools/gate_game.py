@@ -24,7 +24,7 @@ that name from an earlier round (a round that crashed) is removed first.
 
 check: `Data Files`, `shaders`, `XEshaders` and `Textures` are real folders; each pinned file is a real file there
 with its md5; each texture that a pinned post file names is in the folder's `Textures`; no real file of the folder
-has a path under the game folder; and no pinned name has the stem of a post file (.fx or .wgsl) in
+has a path under the game folder; and no pinned name has the stem of a post file (.wgsl) in
 `Data Files/shaders/XEshaders` of a --set (rule 4.2: the game folder comes before the set in `data_places`, so a
 pinned file would hide that set's file). validate_retained.py runs it with the sets of its stage before the replays.
 
@@ -48,7 +48,7 @@ LIST = os.path.join(HERE, "gate-packs.txt")
 NAME_START = "gate-game-"
 DATA = "Data Files"
 POST_FOLDER = ("shaders", "XEshaders")
-POST_SUFFIXES = (".fx", ".wgsl")
+POST_SUFFIXES = (".wgsl",)
 TEXTURES = "Textures"
 TEXTURE_LINE = "//! texture:"
 CHANGE_HINT = "a new line in gate-packs.txt and a planned change in the gate list"
@@ -465,8 +465,13 @@ def self_test():
                 file.write(text)
         the_set = os.path.join(scratch, "set")
         os.makedirs(os.path.join(the_set, DATA, *POST_FOLDER, "Sub"))
-        for name in ("Bloom Fine.wgsl", "Bloom Fine.fx", os.path.join("Sub", "Deep.fx"), "notes.txt"):
+        # The names come from the .wgsl files, also in a subfolder and with other capital letters. Where each .fx has
+        # its .wgsl, they are the names that both kinds gave before W328.
+        for name in ("Bloom Fine.wgsl", "Bloom Fine.fx", os.path.join("Sub", "Deep.WGSL"), os.path.join("Sub", "Deep.fx"), "notes.txt"):
             open(os.path.join(the_set, DATA, *POST_FOLDER, name), "w").close()
+        assert post_stems(the_set) == {"bloom fine", "sub/deep"}, post_stems(the_set)
+        # The limit: an .fx with no .wgsl of its name (an older base set can have one) gives no name.
+        open(os.path.join(the_set, DATA, *POST_FOLDER, "Old.fx"), "w").close()
         assert post_stems(the_set) == {"bloom fine", "sub/deep"}, post_stems(the_set)
 
         folder = os.path.join(scratch, NAME_START + "test")
@@ -488,7 +493,7 @@ def self_test():
         # Rule 4.2, in either set.
         other = os.path.join(scratch, "base")
         os.makedirs(os.path.join(other, DATA, *POST_FOLDER, "InspectIt"))
-        open(os.path.join(other, DATA, *POST_FOLDER, "InspectIt", "bokeh.fx"), "w").close()
+        open(os.path.join(other, DATA, *POST_FOLDER, "InspectIt", "bokeh.wgsl"), "w").close()
         found = check(folder, game, entries, [the_set, other])
         assert len(found) == 1 and "InspectIt/Bokeh.wgsl" in found[0] and "rule 4.2" in found[0], found
 
