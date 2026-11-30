@@ -1447,6 +1447,20 @@ pub fn test_record_deletes(on: bool) -> Vec<u32> {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_RECORDS: core::cell::RefCell<Option<Vec<(u32, u32)>>> = const { core::cell::RefCell::new(None) };
+}
+
+/// For a test: starts collecting this thread's records (true), or ends that (false). Gives the
+/// tag and the first word (0 without one) of each record collected, in their order.
+#[cfg(test)]
+pub fn test_record_tags(on: bool) -> Vec<(u32, u32)> {
+    TEST_RECORDS
+        .with(|records| records.replace(on.then(Vec::new)))
+        .unwrap_or_default()
+}
+
 /// Makes the capture file at `path`, and its folder first when the folder is missing (the
 /// captures of the key go into `nirender-captures\` of the game folder, which no install
 /// makes).
@@ -2184,6 +2198,13 @@ unsafe fn write(tag: u32, parts: &[&[u8]]) {
 /// Writes a record into the stream and the file; with `file_only`, into the file alone, so
 /// that the helper sees no record of it. Another thread's records go on as they are.
 unsafe fn write_record(tag: u32, parts: &[&[u8]], file_only: bool) {
+    #[cfg(test)]
+    TEST_RECORDS.with(|records| {
+        if let Some(records) = records.borrow_mut().as_mut() {
+            let first = parts.first().and_then(|part| part.first_chunk::<4>());
+            records.push((tag, first.map_or(0, |word| u32::from_le_bytes(*word))));
+        }
+    });
     let lock = crate::sync::device_lock();
     if !recording() {
         return;
