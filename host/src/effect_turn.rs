@@ -7,10 +7,11 @@
 //! billboard, the local transform of each node from it down to the effect, and the model
 //! projection. The helper makes the projection from those and the camera of the frame.
 //!
-//! The camera is the one of the world scene. The main view is the only one that draws the table's
-//! world shapes: the water's mirror replays only the sky classes (`reflect_sky`, `ReplayView::SKY`),
-//! and the shadow maps do not use the table. A slot has one value for all views, so a sky slot in
-//! the mirror takes the world camera's value too.
+//! The entry of an effect is made for the camera of the world scene, and the main view reads it.
+//! In a view of its own (a mod's mirror, [`crate::engine::views`]), a shape whose effect has
+//! another matrix for that view's camera draws from an extra record with that matrix
+//! (`RetainedSet::copy_place`, W592). The water's mirror replays only the sky classes
+//! (`reflect_sky`, `ReplayView::SKY`), and the shadow maps do not use the table.
 //!
 //! The same steps make two values ([`Places`]). With the engine's stored places, each sum stored
 //! as a float, they give the engine's words bit for bit: the unit tests and the live check. With

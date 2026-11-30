@@ -1,6 +1,7 @@
 //! The items of a frame: their run, the steps of the plan, the world's start and end,
 //! the parts the extension draws (the replaced classes, the held draws, the post).
 
+use crate::engine::views::PlaceList;
 use crate::lights::LightHandles;
 use crate::objects::CreateView;
 use crate::pass_report::Skip;
@@ -20,6 +21,20 @@ pub(crate) const LATE_BEFORE: &str = "depth: before late sorted blends";
 const LATE_AFTER: &str = "depth: after late sorted blends";
 /// The post chain's span, and its part in the pass report: the extension notes the same name.
 const POST_CHAIN: &str = "the post chain (extension)";
+
+/// The lists of places that the items draw, each one time: a run has one item, and the first
+/// [`Item::ViewSorted`] of a group takes all its sorted places.
+fn place_lists(items: &[Item]) -> Vec<PlaceList> {
+    let mut sorted = FxHashSet::default();
+    items
+        .iter()
+        .filter_map(|item| match *item {
+            Item::ViewPlaces(group, run) => Some(PlaceList::Run(group, run)),
+            Item::ViewSorted(group) => sorted.insert(group).then_some(PlaceList::Sorted(group)),
+            _ => None,
+        })
+        .collect()
+}
 
 impl Player {
     /// Does the items of the frame that are not done yet. See [`Item`].
@@ -108,6 +123,9 @@ impl Player {
                 self.prepare_world(facts);
             }
         }
+        // The saved poses before the upload, which makes room for them in the palette.
+        let lists = place_lists(&items);
+        let spares = self.save_poses(&lists);
         let began = std::time::Instant::now();
         let segment = self.renderer.retained_records;
         // The world runs of the slots go up with the records. The shade of this frame and its
@@ -125,6 +143,9 @@ impl Player {
         // The small group and the copies of its draws, in the records and instances of the
         // frame before their upload.
         let small = self.mark_small_draws(&items);
+        // The extra instances and records of the places, also before their upload. Their slots
+        // are numbers of the segment as it is now, so they come after `follow_segment`.
+        self.copy_places(&lists);
         // Room for the copies that the parts of the frame make (clipped draws, replays).
         let copies = 3 * self.renderer.record_count + 256;
         let generations = (self.renderer.record_generation, self.renderer.instance_generation);
@@ -358,15 +379,15 @@ impl Player {
                     self.timed(MAIN_VIEW_SORTED, 0, |player| player.draw_retained_sorted(generation));
                 }
                 Item::ViewPlaces(group, run) => {
-                    let ids = self.views.take_run(group, run);
-                    self.timed(self.view_group_name(group), ids.len() as u64, |player| {
-                        player.draw_view_run(group, &ids)
+                    let places = self.views.take_run(group, run);
+                    self.timed(self.view_group_name(group), places.len() as u64, |player| {
+                        player.draw_view_run(group, &places)
                     });
                 }
                 Item::ViewSorted(group) => {
-                    let ids = self.views.take_sorted(group);
-                    self.timed(self.view_group_name(group), ids.len() as u64, |player| {
-                        player.draw_view_run(group, &ids)
+                    let places = self.views.take_sorted(group);
+                    self.timed(self.view_group_name(group), places.len() as u64, |player| {
+                        player.draw_view_run(group, &places)
                     });
                 }
                 Item::HeldHere(held, facts) => self.give_held_here(core::slice::from_ref(&*held), &facts),
@@ -380,6 +401,42 @@ impl Player {
             self.part_end(at);
         }
         self.small_arrays = None;
+        // The run goes to the GPU before the next upload of the bones.
+        self.retained.free_spares(spares);
+    }
+
+    /// The saved poses of the places in `lists` that changed, in spare ranges of bones
+    /// ([`crate::retained::RetainedSet::save_pose`]). Returns the ranges.
+    fn save_poses(&mut self, lists: &[PlaceList]) -> Vec<(u32, u32)> {
+        let mut spares = Vec::new();
+        for &list in lists {
+            for place in self.views.places_mut(list) {
+                let now = self.instances.get(&place.id);
+                spares.extend(self.retained.save_pose(place, now));
+            }
+        }
+        spares
+    }
+
+    /// The extra instances of the places in `lists` that changed, or whose moving texture effects
+    /// are others for the view's camera, in the instances and records of the frame
+    /// ([`crate::retained::RetainedSet::copy_place`]). A view with no facts has no camera, so its
+    /// effects stay the table's.
+    fn copy_places(&mut self, lists: &[PlaceList]) {
+        let room = self.renderer.retained_records;
+        let renderer = &mut self.renderer;
+        for &list in lists {
+            let facts = self.views.group(list.group()).and_then(|group| group.facts);
+            let camera =
+                facts.map(|facts| crate::effect_turn::Camera::of_view(&facts.view, camera_place(facts.origin, &facts.view)));
+            for place in self.views.places_mut(list) {
+                let now = self.instances.get(&place.id);
+                self.retained
+                    .copy_place(place, now, camera.as_ref(), room, &mut self.frame_instances, |data| {
+                        renderer.record(data)
+                    });
+            }
+        }
     }
 
     /// Marks the game's draws among `items` that come before the world or after the post

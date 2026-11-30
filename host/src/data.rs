@@ -254,7 +254,8 @@ pub struct DrawData {
     pub stages: [StageData; RECORD_STAGES],
     /// The texture transform of each of the first `RECORD_STAGES` stages. A stage of the
     /// table's texture effect has a `slots[2]` and takes its matrix from `effect_entries`, one
-    /// for each effect.
+    /// for each effect. In an extra record of a view of its own, a moving effect's stage with
+    /// another matrix has it here, and its `slots[2]` is 0.
     pub texture_transforms: [[f32; 16]; RECORD_STAGES],
     /// 1 / width and -1 / height of the viewport.
     pub pixel: [f32; 4],

@@ -366,7 +366,7 @@ struct InstanceMade {
 
 /// A retained instance of the plugin ([`tag::INSTANCE`]): the helper draws it from this at
 /// each `INSTANCE_DRAW` record, as it draws a shape record.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Retained {
     class: u32,
     flags: u32,

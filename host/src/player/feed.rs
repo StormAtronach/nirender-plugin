@@ -1008,7 +1008,9 @@ impl Player {
         }
         // A scene with a view of its own: its sorted blends draw in their order of arrival at
         // the flush in that view ([`engine::views`]).
-        if self.views.queued(id) {
+        if self.views.open().is_some() {
+            let place = self.saved_place(id);
+            self.views.queued(place);
             return;
         }
         let kind = self.plan.scene_kind;
@@ -1127,6 +1129,23 @@ impl Player {
         view_kind::pass_samples(self.target.is_some(), self.renderer.samples)
     }
 
+    /// A place of the instance with its transform and its pose as they are now: the plugin sends
+    /// the records of a display before its place.
+    fn saved_place(&self, id: u32) -> engine::views::SavedPlace {
+        let shown = self.instances.get(&id).copied();
+        let skinned = shown.is_some_and(|shown| crate::retained::skinned(&shown));
+        engine::views::SavedPlace {
+            id,
+            shown,
+            bones: if skinned {
+                self.retained.bones_now(id).to_vec()
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        }
+    }
+
     /// A place of a retained shape in a scene with a view of its own ([`engine::views`]): the
     /// place in its run.
     pub(crate) fn view_place(&mut self, id: u32) {
@@ -1138,10 +1157,11 @@ impl Player {
             self.begin_view_world();
         }
         self.view_world_items();
-        let open = self.views.open();
-        let adjacent = matches!(self.items.last(), Some(&Item::ViewPlaces(group, _)) if Some(group) == open);
+        let Some(open) = self.views.open() else { return };
+        let adjacent = matches!(self.items.last(), Some(&Item::ViewPlaces(group, _)) if group == open);
         let known = self.retained.centre_of(id).is_some();
-        match self.views.place(id, known, adjacent) {
+        let place = self.saved_place(id);
+        match self.views.place(place, known, adjacent) {
             engine::views::Place::Outside | engine::views::Place::Joined => {}
             engine::views::Place::Unknown => self.renderer.counts.view_unknown += 1,
             engine::views::Place::New(group, run) => {

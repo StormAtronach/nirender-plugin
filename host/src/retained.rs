@@ -21,6 +21,7 @@
 //! lights the retained instances use (flag 8): a light that changes is written once.
 
 use super::*;
+use crate::engine::views::SavedPlace;
 use crate::objects::Create;
 
 /// The size of a `Scene` uniform, the step of the dynamic offset (a multiple of the
@@ -43,6 +44,9 @@ const INSTANCE_SORTED_BLEND: u32 = 0x1000;
 /// The bytes of one bone of an `INSTANCE_BONES` record: the matrix of the rotation and the
 /// scale (9 floats, by columns) and the exact translation in the world (3 doubles).
 pub const BONE_BYTES: usize = 9 * 4 + 3 * 8;
+/// A bone as its record gives it: the matrix of the rotation and the scale, and the exact
+/// translation.
+pub(crate) type Bone = ([f32; 9], [f64; 3]);
 /// The room of the bones of the skinned instances at first, in matrices.
 pub const RETAINED_BONES_AT_FIRST: usize = 1024;
 /// The unchanged instance entries between two changed ones that one write of
@@ -63,6 +67,25 @@ fn slot_bones(first: u32, count: u32, needed: u32) -> u32 {
         NO_BONES
     }
 }
+
+/// The instance is skinned: its bones place it.
+pub(crate) fn skinned(r: &Retained) -> bool {
+    r.flags & INSTANCE_SKINNED != 0
+}
+
+/// The two poses have the same number of bones, and each bone is the same to the bit.
+fn same_bones(a: &[Bone], b: &[Bone]) -> bool {
+    let bits = |(rotation, exact): &Bone| (rotation.map(f32::to_bits), exact.map(f64::to_bits));
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| bits(a) == bits(b))
+}
+
+/// The instance is rigid in both records, and its rotation or its exact translation changed in
+/// its bits.
+fn rigid_moved(shown: &Retained, now: &Retained) -> bool {
+    let place = |r: &Retained| (r.rotation.map(f32::to_bits), r.exact_translation().map(f64::to_bits));
+    !skinned(shown) && !skinned(now) && place(shown) != place(now)
+}
+
 /// The bits of `light_range.w` of the record of a retained instance: the world matrix from
 /// the instance, the values of the view from the scene, the lights through the indexes.
 const RETAINED_RECORD_BITS: u32 = 2 | 4 | 8;
@@ -618,10 +641,14 @@ pub struct RetainedSet {
     /// rotation and the scale, the exact translation): `bones_of` has the range of each
     /// instance, `bone_free` the free ranges. The GPU's palette is made from them for the
     /// origin of the set when they changed ([`Renderer::retained_upload`]).
-    bones: Vec<([f32; 9], [f64; 3])>,
+    bones: Vec<Bone>,
     bones_of: HashMap<u32, (u32, u32)>,
     bone_free: Vec<(u32, u32)>,
     bones_dirty: bool,
+    /// The extra instances of the run of places that draws now, by the slot: the first instance
+    /// of its draws in place of the slot's own ([`Player::draw_view_run`]). Empty for every
+    /// other draw of the table.
+    place_copies: FxHashMap<u32, u32>,
     /// The instances that the extension claims ([`Slot::claim`]).
     claimed: std::collections::HashSet<u32>,
     /// The texture effects that move in the play, by the id of the chain, and the chain each had
@@ -688,6 +715,7 @@ impl RetainedSet {
             bones_of: HashMap::new(),
             bone_free: Vec::new(),
             bones_dirty: false,
+            place_copies: FxHashMap::default(),
             light_slot_of: HashMap::new(),
             light_values: Vec::new(),
             light_dirty: Vec::new(),
@@ -968,9 +996,10 @@ impl RetainedSet {
             let Some(entry) = held else { continue };
             let matrix = match entry.key {
                 EntryKey::Chain(id) => {
-                    let Some(chain) = self.effect_chains.get(&id) else { continue };
-                    let (matrix, translation) = chain.stage_projection(camera, &self.origin);
-                    crate::effect_turn::texture_matrix(&matrix, &translation)
+                    let Some(matrix) = RetainedSet::chain_matrix(&self.effect_chains, &self.origin, id, camera) else {
+                        continue;
+                    };
+                    matrix
                 }
                 EntryKey::Plain(words) if rebased => {
                     let f = |i: usize| f32::from_bits(words[1 + i]);
@@ -988,6 +1017,42 @@ impl RetainedSet {
                 self.dirty_entries.push(number as u32);
             }
         }
+    }
+
+    /// The texture matrix of the effect that moves with the chain `id`, for a camera and the
+    /// origin of the set. [`None`] when the chain is gone.
+    fn chain_matrix(
+        chains: &HashMap<u32, crate::effect_turn::Chain>,
+        origin: &[f64; 3],
+        id: u32,
+        camera: &crate::effect_turn::Camera,
+    ) -> Option<[f32; 16]> {
+        let (matrix, translation) = chains.get(&id)?.stage_projection(camera, origin);
+        Some(crate::effect_turn::texture_matrix(&matrix, &translation))
+    }
+
+    /// The data of a slot with its moving texture effects made for `camera`: each stage whose
+    /// matrix differs in its bits from its entry's has its own matrix and names no entry. The
+    /// other stages keep their entries. [`None`] when no stage differs.
+    fn effects_for(&self, slot: &Slot, camera: &crate::effect_turn::Camera) -> Option<DrawData> {
+        let mut turned = None;
+        for stage in 0..STAGES {
+            let number = slot.data.stage(stage).slots[2].checked_sub(1);
+            let Some(entry) = number.and_then(|number| self.effect_entries.get(number as usize)?.as_ref()) else {
+                continue;
+            };
+            let EntryKey::Chain(id) = entry.key else { continue };
+            let Some(matrix) = RetainedSet::chain_matrix(&self.effect_chains, &self.origin, id, camera) else {
+                continue;
+            };
+            if matrix.map(f32::to_bits) == entry.matrix.map(f32::to_bits) {
+                continue;
+            }
+            let data = turned.get_or_insert(slot.data);
+            *data.texture_transform_mut(stage) = matrix;
+            data.stage_mut(stage).slots[2] = 0;
+        }
+        turned
     }
 
     /// The stages of a draw at its place in the walk (a sky, weather or particle instance), whose
@@ -1093,6 +1158,115 @@ impl RetainedSet {
         if let Some(range) = self.bones_of.remove(&id) {
             self.bone_free.push(range);
         }
+    }
+
+    /// The bones of the instance now; empty when it has none.
+    pub fn bones_now(&self, id: u32) -> &[Bone] {
+        self.bones_of
+            .get(&id)
+            .map_or(&[], |&(first, count)| &self.bones[first as usize..(first + count) as usize])
+    }
+
+    /// Puts the saved pose of a place into a spare range of bones when the pose of its instance
+    /// changed since then. `now` is the instance now. Returns the range, for
+    /// [`RetainedSet::free_spares`] after the run of the items. The instance keeps its own range.
+    /// Before the upload, which makes room for the range.
+    pub fn save_pose(&mut self, place: &mut SavedPlace, now: Option<&Retained>) -> Option<(u32, u32)> {
+        let (shown, now) = (place.shown.as_ref()?, now?);
+        // A place with no bones has no pose to draw.
+        if !skinned(shown)
+            || !skinned(now)
+            || shown.geometry != now.geometry
+            || place.bones.is_empty()
+            || same_bones(&place.bones, self.bones_now(place.id))
+        {
+            return None;
+        }
+        let count = place.bones.len() as u32;
+        let first = self.take_bones(count);
+        self.bones[first as usize..(first + count) as usize].copy_from_slice(&place.bones);
+        self.bones_dirty = true;
+        place.spare = Some((first, count));
+        place.spare
+    }
+
+    /// The spare ranges of a run of the items ([`RetainedSet::save_pose`]) go to the free ranges.
+    pub fn free_spares(&mut self, spares: Vec<(u32, u32)>) {
+        self.bone_free.extend(spares);
+    }
+
+    /// Makes the extra instances of a place, at the end of `instances`: one for each slot that
+    /// has a record (`room`, as in [`Slot::fits`]) and draws other values in the view than the
+    /// table's.
+    /// - The transform or the pose changed since the place was saved
+    ///   ([`RetainedSet::save_pose`]): the instance has the saved transform for the origin of the
+    ///   set, or the saved bones. A slot that needs more bones than the place saved gets no
+    ///   instance. Otherwise it has those of its slot.
+    /// - A moving texture effect has another matrix for `camera`, the view's: the instance names
+    ///   a record of the frame with that matrix ([`RetainedSet::effects_for`]), which `record`
+    ///   makes. Otherwise, or when the records are full, it names the record of its slot, as
+    ///   [`slot_instance`] does.
+    ///
+    /// After [`Instance::follow_segment`], which would move the number of a new slot.
+    pub fn copy_place(
+        &self,
+        place: &mut SavedPlace,
+        now: Option<&Retained>,
+        camera: Option<&crate::effect_turn::Camera>,
+        room: usize,
+        instances: &mut Vec<Instance>,
+        mut record: impl FnMut(&DrawData) -> Option<u32>,
+    ) {
+        let spare = place.spare;
+        let saved = place
+            .shown
+            .as_ref()
+            .zip(now)
+            .filter(|&(shown, now)| spare.is_some() || rigid_moved(shown, now))
+            .map(|(shown, _)| self.world_of(shown));
+        if saved.is_none() && camera.is_none() {
+            return;
+        }
+        for &slot in self.by_id.get(&place.id).map_or(&[][..], Vec::as_slice) {
+            let Some(s) = self.slots[slot as usize].as_ref().filter(|s| s.fits(slot, room)) else {
+                continue;
+            };
+            let first_bone = match spare {
+                Some((first, count)) => slot_bones(first, count, s.bones_needed),
+                None if s.flags & INSTANCE_SKINNED != 0 => s.bones_first,
+                None => 0,
+            };
+            if first_bone == NO_BONES {
+                continue;
+            }
+            let turned = camera
+                .and_then(|camera| self.effects_for(s, camera))
+                .and_then(|data| record(&data));
+            if saved.is_none() && turned.is_none() {
+                continue;
+            }
+            place.copies.push((slot, instances.len() as u32));
+            instances.push(Instance {
+                world: saved.unwrap_or(s.world),
+                record: [turned.unwrap_or(slot), first_bone, 0, 0],
+            });
+        }
+    }
+
+    /// The slots of the run of places that draws now take their extra instances. The instances
+    /// of the frame start at `first` in the instance buffer.
+    fn draw_from_copies(&mut self, places: &[SavedPlace], first: u32) {
+        let copies = places.iter().flat_map(|place| &place.copies);
+        self.place_copies.extend(copies.map(|&(slot, index)| (slot, first + index)));
+    }
+
+    /// The first instance of the draws of a slot: its own, or its extra one in the run of places
+    /// that draws now.
+    fn first_instance_of(&self, slot: u32) -> u32 {
+        if self.place_copies.is_empty() {
+            return slot;
+        }
+        self.place_copies.get(&slot).copied().unwrap_or(slot)
     }
 
     /// The first bone of a slot of the instance, for a slot made again.
@@ -2386,13 +2560,14 @@ pub fn draw_retained(
             if !s.fits(slot, renderer.retained_records) {
                 continue;
             }
+            let first_instance = set.first_instance_of(slot);
             for &(first, count) in &s.ranges {
                 args.push(IndirectArgs {
                     index_count: count,
                     instance_count: 1,
                     first_index: first,
                     base_vertex: s.base_vertex,
-                    first_instance: slot,
+                    first_instance,
                 });
             }
         }
@@ -2769,8 +2944,9 @@ pub fn slot_kind(blend: [u32; 3], depth_write: bool) -> u32 {
 /// The engine's callbacks make the same stage for a camera by turning the vector of camera
 /// space into one of the world first: here the shader does the turn, so the stage holds for
 /// every view. The texture matrix of the stage is in its entry ([`RetainedSet::turn_effects`]),
-/// relative to the origin of the set as the position of a retained draw is. [`None`] for a
-/// material without effects.
+/// relative to the origin of the set as the position of a retained draw is. When a view of its
+/// own needs another matrix for an effect that moves, the stage has it in an extra record
+/// ([`RetainedSet::copy_place`]). [`None`] for a material without effects.
 /// Engine-rules R7 (the skill wgpu-renderer-dev).
 fn effect_stages(m: &material::Material) -> Option<[[u32; EFFECT_STAGE_WORDS]; 2]> {
     if m.environment_effect.is_none() && m.fog_map_effect.is_none() {
@@ -3684,18 +3860,18 @@ impl Player {
         self.forget_bound();
     }
 
-    /// Draws the places `ids` of a view of its own ([`Item::ViewPlaces`], [`Item::ViewSorted`]):
+    /// Draws the places of a view of its own ([`Item::ViewPlaces`], [`Item::ViewSorted`]):
     /// every slot of each instance, in the places' order, with the view of the group's scene in
-    /// its own scene slot. The engine displayed each one: no cull. The main view's kept blends
-    /// stay for their item.
-    pub(super) fn draw_view_run(&mut self, group: usize, ids: &[u32]) {
-        if ids.is_empty() {
+    /// its own scene slot. A slot with an extra instance draws from it ([`SavedPlace::copies`]).
+    /// The engine displayed each one: no cull. The main view's kept blends stay for their item.
+    pub(super) fn draw_view_run(&mut self, group: usize, places: &[SavedPlace]) {
+        if places.is_empty() {
             return;
         }
         let mut entries = Vec::new();
-        for id in ids {
+        for place in places {
             let before = entries.len();
-            self.retained.view_entries(*id, &mut entries);
+            self.retained.view_entries(place.id, &mut entries);
             if entries.len() == before {
                 self.renderer.counts.view_places_empty += 1;
             }
@@ -3708,11 +3884,11 @@ impl Player {
         let Some(slot) = self.view_slot(group) else {
             // Not drawn: the scene has no view, or the slots were full (counted as a view).
             if self.views.group(group).is_some_and(|g| g.facts.is_none()) {
-                self.renderer.counts.view_places_no_view += ids.len() as u64;
+                self.renderer.counts.view_places_no_view += places.len() as u64;
             }
             return;
         };
-        self.renderer.counts.view_places += ids.len() as u64;
+        self.renderer.counts.view_places += places.len() as u64;
         let view = RetainedView {
             scene_slot: slot,
             classes: !0,
@@ -3724,9 +3900,13 @@ impl Player {
             sorted: Sorted::Only,
             samples: self.pass_samples,
         };
+        self.retained
+            .draw_from_copies(places, self.renderer.retained_instances as u32);
         let kept = core::mem::take(&mut self.retained.kept_sorted);
         self.draw_sorted_run(Some(view), entries);
         self.retained.kept_sorted = kept;
+        // Also when nothing was drawn: the next draws of the table take their own instances.
+        self.retained.place_copies.clear();
     }
 
     /// The scene slot of a group's view, written at its first draw. [`None`] when the group has
@@ -3966,6 +4146,407 @@ mod list_tests {
         set.all_dirty = false;
         set.bones_dirty = false;
         set
+    }
+
+    /// A relative record with the rotation `turn` in each number, at `exact`.
+    fn record(flags: u32, turn: f32, exact: [f64; 3]) -> Retained {
+        Retained {
+            class: 0,
+            flags: flags | 1,
+            geometry: 1,
+            material: 1,
+            rotation: [turn; 12],
+            exact,
+            stored: [0.0; 3],
+            colours: [0.0; 14],
+            bound: [0.0; 4],
+        }
+    }
+
+    /// The place of the instance `id` of `set` now, as the player saves it.
+    fn saved(set: &RetainedSet, id: u32, shown: Retained) -> SavedPlace {
+        let bones = if skinned(&shown) {
+            set.bones_now(id).to_vec()
+        } else {
+            Vec::new()
+        };
+        SavedPlace {
+            id,
+            shown: Some(shown),
+            bones,
+            ..SavedPlace::default()
+        }
+    }
+
+    /// A pose of `count` bones, each with its own numbers from `n`, and its record.
+    fn pose(count: usize, n: f32) -> Vec<Bone> {
+        (0..count)
+            .map(|i| ([n + i as f32; 9], [f64::from(n) + i as f64; 3]))
+            .collect()
+    }
+    fn send_pose(set: &mut RetainedSet, id: u32, pose: &[Bone]) {
+        let mut data = Vec::new();
+        for (rotation, exact) in pose {
+            data.extend(rotation.iter().flat_map(|f| f.to_le_bytes()));
+            data.extend(exact.iter().flat_map(|f| f.to_le_bytes()));
+        }
+        set.set_bones(id, pose.len() as u32, [0.0; 4], &data);
+    }
+
+    /// [`RetainedSet::copy_place`] in a view with no camera: it makes no record.
+    fn copy(set: &RetainedSet, place: &mut SavedPlace, now: Option<&Retained>, room: usize, instances: &mut Vec<Instance>) {
+        set.copy_place(place, now, None, room, instances, |_| panic!("a record with no camera"));
+    }
+
+    /// Two places of a rigid shape draw with their own turns, for the origin at the draw. A
+    /// place whose turn and place are the same now has no copy (W592).
+    #[test]
+    fn a_place_draws_with_the_transform_that_its_view_shows() {
+        let camera = [400010.0, -250000.0, 1200.0];
+        let mut set = set_at(camera);
+        let moved = [PLACE[0] + 8.0, PLACE[1], PLACE[2]];
+        let (first, second, now) = (record(0, 1.0, PLACE), record(0, 2.0, moved), record(0, 3.0, moved));
+        let mut places = [first, second, now].map(|shown| saved(&set, 1, shown));
+        let mut instances = vec![Instance::zeroed()];
+        for place in &mut places {
+            assert_eq!(set.save_pose(place, Some(&now)), None);
+            copy(&set, place, Some(&now), 2, &mut instances);
+        }
+        assert_eq!(places[0].copies, [(0, 1)]);
+        assert_eq!(places[1].copies, [(0, 2)]);
+        assert!(places[2].copies.is_empty());
+        assert_eq!(instances.len(), 3);
+        assert_eq!(instances[1].world, first.world_at(&camera));
+        assert_eq!(instances[2].world, second.world_at(&camera));
+        assert!(instances[1..].iter().all(|i| i.record == [0, 0, 0, 0]), "slot 0, no bones");
+
+        // The origin moved between the place and its draw.
+        let next = [400020.5, -250003.25, 1201.0];
+        assert!(set.rebase(Some(next), &HashMap::new(), &mut []));
+        let mut place = saved(&set, 1, first);
+        copy(&set, &mut place, Some(&now), 2, &mut instances);
+        assert_eq!(place.copies, [(0, 3)]);
+        let expected: [f32; 3] = core::array::from_fn(|i| (PLACE[i] - next[i]) as f32);
+        assert_eq!(instances[3].world[12..15], expected);
+
+        // No copy: another colour or material only, no instance any more, another skinned flag,
+        // and a slot with no record.
+        let other = Retained {
+            colours: [1.0; 14],
+            material: 2,
+            ..first
+        };
+        for (now, room) in [
+            (Some(other), 2),
+            (None, 2),
+            (Some(record(INSTANCE_SKINNED, 3.0, moved)), 2),
+            (Some(now), 0),
+        ] {
+            let mut place = saved(&set, 1, first);
+            assert_eq!(set.save_pose(&mut place, now.as_ref()), None);
+            copy(&set, &mut place, now.as_ref(), room, &mut instances);
+            assert!(place.copies.is_empty());
+        }
+        assert_eq!(instances.len(), 4);
+    }
+
+    /// Two places of a skinned shape draw with their own poses from spare ranges of bones. The
+    /// instance keeps its range and its bones, and a spare range is taken again (W592).
+    #[test]
+    fn a_place_draws_with_the_pose_that_its_view_shows() {
+        let mut set = set_at([400010.0, -250000.0, 1200.0]);
+        let shown = record(INSTANCE_SKINNED, 1.0, PLACE);
+        set.slots[1].as_mut().unwrap().bones_needed = 2;
+        let poses = [pose(2, 10.0), pose(2, 20.0), pose(2, 30.0)];
+        let mut places = Vec::new();
+        for pose in &poses {
+            send_pose(&mut set, 2, pose);
+            places.push(saved(&set, 2, shown));
+        }
+        set.bones_dirty = false;
+        // The skinned shape also moved: its bones place it, so only they count.
+        let now = record(INSTANCE_SKINNED, 2.0, [0.0; 3]);
+        let mut instances = Vec::new();
+        let mut spares = Vec::new();
+        for place in &mut places {
+            spares.extend(set.save_pose(place, Some(&now)));
+            copy(&set, place, Some(&now), 2, &mut instances);
+        }
+        assert_eq!(spares, [(2, 2), (4, 2)]);
+        assert!(set.bones_dirty);
+        assert_eq!(set.bones[2..4], poses[0]);
+        assert_eq!(set.bones[4..6], poses[1]);
+        // The live pose, in its own range.
+        assert_eq!((set.bones_of[&2], set.bones_now(2)), ((0, 2), &poses[2][..]));
+        assert_eq!(set.slots[1].as_ref().unwrap().bones_first, 0);
+        assert_eq!(places[0].copies, [(1, 0)]);
+        assert_eq!(places[1].copies, [(1, 1)]);
+        assert!(places[2].spare.is_none() && places[2].copies.is_empty());
+        assert_eq!(instances[0].record, [1, 2, 0, 0]);
+        assert_eq!(instances[1].record, [1, 4, 0, 0]);
+        assert!(instances.iter().all(|i| i.world == IDENTITY));
+
+        // The next run takes the two ranges again: the bones do not grow.
+        set.free_spares(spares);
+        let mut spares = Vec::new();
+        for pose in &poses[..2] {
+            let mut place = saved(&set, 2, shown);
+            place.bones.clone_from(pose);
+            spares.extend(set.save_pose(&mut place, Some(&now)));
+        }
+        spares.sort_unstable();
+        assert_eq!(spares, [(2, 2), (4, 2)]);
+        assert_eq!((set.bones.len(), set.bones_now(2)), (6, &poses[2][..]));
+
+        // Another number of bones now: the live instance has a new range, and the place keeps
+        // its two bones. A slot that needs a third one has no copy.
+        let live = pose(3, 40.0);
+        send_pose(&mut set, 2, &live);
+        let mut place = saved(&set, 2, shown);
+        place.bones.clone_from(&poses[0]);
+        let (first, count) = set.save_pose(&mut place, Some(&now)).expect("the pose changed");
+        assert_eq!(set.bones[first as usize..(first + count) as usize], poses[0]);
+        assert_eq!(set.bones_now(2), live);
+        instances.clear();
+        set.slots[1].as_mut().unwrap().bones_needed = 3;
+        copy(&set, &mut place, Some(&now), 2, &mut instances);
+        assert!(place.copies.is_empty() && instances.is_empty());
+
+        // Another geometry, another skinned flag, or no saved bones: as today.
+        let geometry = Retained { geometry: 2, ..now };
+        for (now, bones) in [
+            (geometry, poses[0].clone()),
+            (record(0, 2.0, PLACE), poses[0].clone()),
+            (now, Vec::new()),
+        ] {
+            let mut place = saved(&set, 2, shown);
+            place.bones = bones;
+            assert_eq!(set.save_pose(&mut place, Some(&now)), None);
+            copy(&set, &mut place, Some(&now), 2, &mut instances);
+            assert!(place.copies.is_empty() && instances.is_empty());
+        }
+    }
+
+    /// The numbers of the copies when the segment of the table and the frame's instances grow: a
+    /// copy made after `follow_segment` keeps its slot past the old end, also in a later part of
+    /// the frame, and its draws take the instance after the new segment. A slot without a copy,
+    /// and each slot after the run, takes its own instance (W592).
+    #[test]
+    fn the_numbers_of_the_copies_are_right_after_a_growth() {
+        let mut set = set_at([400010.0, -250000.0, 1200.0]);
+        put(&mut set, 3);
+        // A segment of 2 slots grows to 4: the frame's draw names record 2, its first one.
+        let mut draw = Instance::zeroed();
+        draw.record = [2, 0, 0, 0];
+        let mut instances = vec![draw];
+        Instance::follow_segment(&mut instances, 2, 4);
+        let mut place = saved(&set, 3, record(0, 1.0, PLACE));
+        copy(&set, &mut place, Some(&record(0, 2.0, PLACE)), 4, &mut instances);
+        assert_eq!(place.copies, [(2, 1)]);
+        assert_eq!((instances[0].record[0], instances[1].record[0]), (4, 2));
+
+        // A later part of the frame: the segment grows to 8, and there are more instances.
+        instances.push(draw);
+        Instance::follow_segment(&mut instances, 4, 8);
+        assert_eq!((instances[0].record[0], instances[1].record[0]), (8, 2));
+
+        assert_eq!(set.first_instance_of(2), 2);
+        set.draw_from_copies(core::slice::from_ref(&place), 8);
+        assert_eq!((set.first_instance_of(2), set.first_instance_of(0)), (9, 0));
+        set.place_copies.clear();
+        assert_eq!(set.first_instance_of(2), 2);
+    }
+
+    use crate::effect_turn::{Camera, Chain, Link, Transform};
+
+    /// The chain of [`with_effects`], and its entries: the moving effect and a plain one.
+    const CHAIN: u32 = 5;
+    const MOVING: u32 = 0;
+    const PLAIN: u32 = 1;
+
+    /// A camera at `location` that looks along x, forwards or back.
+    fn camera_along_x(forwards: bool, location: [f64; 3]) -> Camera {
+        let sign = if forwards { 1.0 } else { -1.0 };
+        Camera {
+            direction: [sign, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            right: [0.0, 0.0, sign],
+            location,
+        }
+    }
+
+    /// `set` with the entries of two texture effects, made for the camera `main`: one under a
+    /// billboard that faces the camera, for a map that takes the position, and a plain one. The
+    /// slot 0 names the moving one in the stages 1 and 7 (7 is in its overflow record) and the
+    /// plain one in the stage 2. The skinned slot 1 names the moving one in the stage 1.
+    fn with_effects(set: &mut RetainedSet, main: &Camera) {
+        let still = Transform {
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            translation: [0.0; 3],
+            scale: 1.0,
+        };
+        let chain = Chain {
+            coordinates: 0,
+            root: still,
+            root_exact: PLACE,
+            links: vec![Link { kind: 0, local: still }],
+            model_matrix: still.rotation,
+            model_translation: [0.5, 0.25, 0.0],
+        };
+        set.effect_chains.insert(CHAIN, chain);
+        for key in [EntryKey::Chain(CHAIN), EntryKey::Plain([0; 13])] {
+            set.effect_entries.push(Some(EffectEntry {
+                key,
+                users: 1,
+                matrix: [0.0; 16],
+            }));
+        }
+        set.turn_effects(main);
+        let mut name = |slot: usize, stage: usize, entry: u32| {
+            let data = &mut set.slots[slot].as_mut().unwrap().data;
+            data.counts[1] = data.counts[1].max(stage as u32 + 1);
+            data.stage_mut(stage).slots[2] = entry + 1;
+        };
+        name(0, 1, MOVING);
+        name(0, 2, PLAIN);
+        name(0, 7, MOVING);
+        name(1, 1, MOVING);
+    }
+
+    /// The records of a frame after the segment of the table, as [`Renderer::record`] numbers
+    /// them: the next number, and the data of each.
+    struct Records(u32, Vec<DrawData>);
+    impl Records {
+        fn put(&mut self, data: &DrawData) -> Option<u32> {
+            let number = self.0;
+            self.0 += data.frame_record_count() as u32;
+            self.1.push(*data);
+            Some(number)
+        }
+    }
+
+    /// Each view draws a moving texture effect for its own camera, also when the shape did not
+    /// change. The main view's camera needs no copy, and the plain entry stays. A stage of the
+    /// overflow record has its matrix there (W592).
+    #[test]
+    fn a_view_draws_a_moving_effect_for_its_camera() {
+        let origin = [400010.0, -250000.0, 1200.0];
+        let mut set = set_at(origin);
+        // The main camera's turn of the billboard is the identity.
+        let main = Camera {
+            direction: [0.0, 0.0, -1.0],
+            up: [0.0, 1.0, 0.0],
+            right: [1.0, 0.0, 0.0],
+            location: origin,
+        };
+        with_effects(&mut set, &main);
+        let entries: Vec<[f32; 16]> = set.effect_entries.iter().flatten().map(|e| e.matrix).collect();
+        let cameras = [camera_along_x(true, origin), camera_along_x(false, origin)];
+        let matrices = cameras.map(|camera| {
+            let (matrix, translation) = set.effect_chains[&CHAIN].stage_projection(&camera, &origin);
+            crate::effect_turn::texture_matrix(&matrix, &translation)
+        });
+        assert_ne!(matrices[0], matrices[1]);
+        assert!(matrices.iter().all(|m| *m != entries[MOVING as usize]));
+
+        let now = record(0, 1.0, PLACE);
+        let mut records = Records(4, Vec::new());
+        let mut instances = Vec::new();
+        let mut place = saved(&set, 1, now);
+        set.copy_place(&mut place, Some(&now), Some(&main), 2, &mut instances, |d| records.put(d));
+        copy(&set, &mut place, Some(&now), 2, &mut instances);
+        assert!(place.copies.is_empty() && instances.is_empty() && records.1.is_empty());
+
+        for (index, (camera, matrix)) in cameras.iter().zip(&matrices).enumerate() {
+            let mut place = saved(&set, 1, now);
+            set.copy_place(&mut place, Some(&now), Some(camera), 2, &mut instances, |d| records.put(d));
+            assert_eq!(place.copies, [(0, index as u32)]);
+            // Each has 8 stages: a record and its overflow record.
+            assert_eq!(instances[index].record, [4 + 2 * index as u32, 0, 0, 0]);
+            assert_eq!(instances[index].world, set.slots[0].as_ref().unwrap().world);
+            let data = &records.1[index];
+            for stage in [1, 7] {
+                assert_eq!(data.texture_transform(stage), matrix);
+                assert_eq!(data.stage(stage).slots[2], 0);
+            }
+            assert_eq!(data.stage(2).slots[2], PLAIN + 1);
+            assert_eq!(data.texture_transform(2), &[0.0; 16]);
+            let mut bytes = Vec::new();
+            data.frame_records(&mut bytes);
+            assert_eq!(bytes.len(), 2 * RECORD_SIZE);
+            let mut overflow: DrawData = bytemuck::Zeroable::zeroed();
+            bytemuck::bytes_of_mut(&mut overflow)[..RECORD_SIZE].copy_from_slice(&bytes[RECORD_SIZE..]);
+            let later = 7 - crate::data::RECORD_STAGES;
+            assert_eq!(&overflow.texture_transforms[later], matrix);
+            assert_eq!(overflow.stages[later].slots[2], 0);
+        }
+        // The slot and the entries of the main view stay.
+        assert_eq!(set.slots[0].as_ref().unwrap().data.stage(1).slots[2], MOVING + 1);
+        let after: Vec<[f32; 16]> = set.effect_entries.iter().flatten().map(|e| e.matrix).collect();
+        assert_eq!(after, entries);
+
+        // The shape also moved: the saved transform, with the view's record. With no room for a
+        // record, the saved transform with the slot's record; and no copy when it did not move.
+        let moved = record(0, 2.0, PLACE);
+        let mut place = saved(&set, 1, now);
+        set.copy_place(&mut place, Some(&moved), Some(&cameras[0]), 2, &mut instances, |d| {
+            records.put(d)
+        });
+        assert_eq!(
+            (instances[2].record, instances[2].world),
+            ([8, 0, 0, 0], now.world_at(&origin))
+        );
+        let mut place = saved(&set, 1, now);
+        set.copy_place(&mut place, Some(&moved), Some(&cameras[0]), 2, &mut instances, |_| None);
+        assert_eq!(
+            (instances[3].record, instances[3].world),
+            ([0, 0, 0, 0], now.world_at(&origin))
+        );
+        let mut place = saved(&set, 1, now);
+        set.copy_place(&mut place, Some(&now), Some(&cameras[0]), 2, &mut instances, |_| None);
+        assert!(place.copies.is_empty());
+
+        // A later growth of the segment moves the records of the frame, and no slot.
+        Instance::follow_segment(&mut instances, 4, 8);
+        let numbers: Vec<u32> = instances.iter().map(|i| i.record[0]).collect();
+        assert_eq!(numbers, [8, 10, 12, 0]);
+    }
+
+    /// A skinned shape with a moving effect keeps the first of its own bones, or takes the first
+    /// of its saved ones when its pose changed, also after the table's segment grew. Without its
+    /// bones it has no copy (W592).
+    #[test]
+    fn a_skinned_shape_with_a_moving_effect_keeps_its_bones() {
+        let origin = [400010.0, -250000.0, 1200.0];
+        let mut set = set_at(origin);
+        let main = camera_along_x(true, origin);
+        with_effects(&mut set, &main);
+        let view = camera_along_x(false, origin);
+        let now = record(INSTANCE_SKINNED, 1.0, PLACE);
+        let mut records = Records(4, Vec::new());
+        let mut instances = Vec::new();
+
+        // Its bones did not come yet.
+        let mut place = saved(&set, 2, now);
+        set.copy_place(&mut place, Some(&now), Some(&view), 2, &mut instances, |d| records.put(d));
+        assert!(place.copies.is_empty() && records.1.is_empty());
+
+        // Another instance has the first three bones.
+        send_pose(&mut set, 9, &pose(3, 50.0));
+        send_pose(&mut set, 2, &pose(2, 10.0));
+        let mut first = saved(&set, 2, now);
+        set.copy_place(&mut first, Some(&now), Some(&view), 2, &mut instances, |d| records.put(d));
+        send_pose(&mut set, 2, &pose(2, 20.0));
+        let mut second = saved(&set, 2, now);
+        second.bones = pose(2, 10.0);
+        assert_eq!(set.save_pose(&mut second, Some(&now)), Some((5, 2)));
+        set.copy_place(&mut second, Some(&now), Some(&view), 2, &mut instances, |d| records.put(d));
+        assert_eq!((&first.copies[..], &second.copies[..]), (&[(1, 0)][..], &[(1, 1)][..]));
+        assert_eq!(instances[0].record, [4, 3, 0, 0]);
+        assert_eq!(instances[1].record, [5, 5, 0, 0]);
+        Instance::follow_segment(&mut instances, 4, 8);
+        assert_eq!(instances[0].record, [8, 3, 0, 0]);
+        assert_eq!(instances[1].record, [9, 5, 0, 0]);
     }
 
     #[test]
