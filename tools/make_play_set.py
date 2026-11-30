@@ -987,6 +987,12 @@ def smoke_wiring_test(fake_slots):
         # A NOT RUN FAIL line beside a FAIL line of another kind: a failure.
         "mixed": (1, "  FAIL 11 of 12 pictures equal to the accepted ones in x\n       %s\n  FAIL %s: validate_tour.py: %s\n" % (refused, NOT_RUN, refused)),
     }
+    # W704: a picture within one brightness step passes with no FAIL line, so a refused replay beside it is NOT RUN. A
+    # larger difference has its FAIL line, and the refused replay does not hide it.
+    step = "       a.png  within one brightness step: 3 changed pixels, largest difference 1\n  %s %d of 12 pictures equal to the accepted ones (1 more within one brightness step) in x\n"
+    gates["step"] = (0, step % ("ok  ", 11))
+    gates["step, not run"] = (1, step % ("ok  ", 11) + gates["not run"][1])
+    gates["step, failed"] = (1, step % ("FAIL", 10) + gates["not run"][1])
     outcome = {}
 
     def tool_run(command, **_):
@@ -1071,6 +1077,9 @@ def smoke_wiring_test(fake_slots):
             assert Slots.held["build"] == other, Slots.held
             assert smoke("failed", "passed") is SmokeFailed, "the gate failed, and a NOT RUN beside it does not hide it"
             assert smoke("mixed", "passed") is SmokeFailed, "a NOT RUN FAIL line does not hide a FAIL line of another kind"
+            assert smoke("step", "passed").startswith("passed"), "a picture within one brightness step passes"
+            assert smoke("step, not run", "passed") is SmokeNotRun, "a picture within one brightness step is no failure beside a NOT RUN"
+            assert smoke("step, failed", "passed") is SmokeFailed, "a NOT RUN does not hide a larger difference beside a picture within one step"
             assert smoke("passed", "not run") is SmokeNotRun, "the tour's replays refused: NOT RUN"
             assert smoke("passed", "all not run") is SmokeNotRun, "all the tour's replays refused, no pair: NOT RUN"
             assert smoke("passed", "failed") is SmokeFailed, "the tour failed, and a NOT RUN beside it does not hide it"

@@ -47,6 +47,38 @@ def compare(a, b, masks=()):
     }
 
 
+def one_step(a, b):
+    """The rule of W704 (the owner's D871): the text of two picture files that differ by one brightness step of 255 at
+    most in each channel, with the number of changed pixels, which has no limit. None for equal pictures, for a larger
+    difference and for another size. A picture that cannot be read raises, as in `load`. Such a picture passes, but it is
+    never called equal.
+
+    Only three comparisons call it: the accepted pictures of the replay gate (main, hooks and tour), the light fade, and
+    the base against the build under test of the instance A/B. The accepted pictures are not replaced, so the steps of
+    the replay gate cannot add up. The other two compare with the base build, so each merge can add one more step there.
+    Every other comparison is exact."""
+    numbers = compare(load(a), load(b))
+    if "problem" in numbers or numbers["largest"] != 1:
+        return None
+    return "within one brightness step: %d changed pixels, largest difference %d" % (round(numbers["different"] * numbers["pixels"]), numbers["largest"])
+
+
+def step_cases(colour):
+    """For the self-tests of the callers of `one_step`: (steps, changed pixels, picture) of 8 x 8 pictures of `colour`:
+    the equal one, and one channel moved by 1 or 2 steps, up and down, in one pixel and in each. In the last one, each
+    pixel moves by 1 step and one of them by 2."""
+    cases = [(0, 0, Image.new("RGB", (8, 8), colour))]
+    for channel in range(3):
+        for steps in (1, -1, 2, -2):
+            changed = tuple(value + steps * (index == channel) for index, value in enumerate(colour))
+            one = Image.new("RGB", (8, 8), colour)
+            one.putpixel((3, 5), changed)
+            cases += [(steps, 1, one), (steps, 64, Image.new("RGB", (8, 8), changed))]
+    mixed = Image.new("RGB", (8, 8), tuple(value + 1 for value in colour))
+    mixed.putpixel((3, 5), (colour[0] + 2, colour[1], colour[2]))
+    return cases + [(2, 64, mixed)]
+
+
 def text(numbers):
     if "problem" in numbers:
         return numbers["problem"]

@@ -402,8 +402,9 @@ ORDER_STAGE = "table order"
 # W611 (the Architect's page w611-light-fade-check, verdict 680 and addendum 1; the owner's D645): a change of the lights
 # is tested with per_pixel_light_fade on and off. The replay gate tests the value of the test installs' config; the
 # stage LIGHT_STAGE (validate_retained.py fade) replays each capture of the baseline folder with the base set and the
-# round's set at the other value, 0 px between them, and measures the cost at both values. It follows the gate and
-# needs the base set. It runs when a file of LIGHT_PATHS changes; when a changed line of the files under LIGHT_SHARED,
+# round's set at the other value, at most one brightness step between them (W704), and measures the cost at both
+# values. It follows the gate and needs the base set.
+# It runs when a file of LIGHT_PATHS changes; when a changed line of the files under LIGHT_SHARED,
 # or the function line of its diff hunk, names a word of LIGHT_NAMES; or with LIGHT_FLAG. The self-test finds each
 # name in a tracked file (`light_drift`), so a rename cannot leave the list stale without notice.
 LIGHT_STAGE = "light fade"
