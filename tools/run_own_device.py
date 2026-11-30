@@ -2167,9 +2167,10 @@ def self_test_ring_problem():
         assert helper(root, ["-Old"], game, {}) == os.path.join(root, "overwrite", "Root", "numidium.exe")
         assert helper(root, ["+Old"], game, {"NIRENDER_HOST_EXE": os.path.join(root, "no such.exe")}) == os.path.join(root, "overwrite", "Root", "numidium.exe")
 
-        # A build's files: the binaries always, the rest when the build has them.
+        # A build's files: the binaries always, the rest when the build has them, and never a d3d9.dll (W327 C5).
         build = os.path.join(root, "build")
         binary(os.path.join(build, "d3d8.dll"), b"")
+        binary(os.path.join(build, "d3d9.dll"), b"")
         binary(os.path.join(build, "Data Files", "mwse", "mods", "MGE XE Options", "main.lua"), b"")
         binary(os.path.join(build, "Data Files", "shaders", "core", "XE Main.fx"), b"")
         files = session.mge_build_files(build)
