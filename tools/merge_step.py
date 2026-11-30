@@ -769,7 +769,7 @@ def stages_for(kind, repo, paths, baseline=BASELINE, tips=None, mwse_commit=None
                                                      "--now", os.path.join(plugin, "target", "merge-step-light"), *on_list, *on_game)))
         if GATE_LIST:
             # W567 part D: the last stage, so it runs only when every stage before it passed (the stop at the first
-            # failure): the listed pictures of the gate's run become the accepted ones, and the next round is equal.
+            # failure): the listed pictures of the gate's run become the accepted ones, and the next round needs no list.
             game_stages.append((ACCEPT_LIST_STAGE, plugin, tool("validate_retained.py", "accept-list", "--gate-list", GATE_LIST[0][0], "--mge-build", folder,
                                                                 "--baseline", baseline, "--now", gate_now, *on_game)))
     elif not deploys and touches(paths, DIST_PATHS[kind]):
