@@ -631,11 +631,6 @@ def mge_build_files(mge_build):
         symbols = os.path.join(mge_build, name)
         if os.path.isfile(symbols):
             files["Root/" + name] = symbols
-    # The DXVK of the build, when it has one, over the DXVK of the instance: the Direct3D 9
-    # path of a feature that needs a DXVK change.
-    dxvk = os.path.join(mge_build, "d3d9.dll")
-    if os.path.isfile(dxvk):
-        files["Root/d3d9.dll"] = dxvk
     # The Lua of the build (the MGE XE Options mod: its menus and the event
     # distantLandReady), over the copy of the release in the instance.
     options = os.path.join(mge_build, "Data Files", "mwse", "mods", "MGE XE Options")
