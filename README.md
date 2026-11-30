@@ -29,7 +29,6 @@ The known issues that a player meets first (the release notes have the full list
 - After a door, a travel, Recall or coc, the distant statics can show as they arrive,
   because the move does not wait for them.
 - The game can still crash or hang at its close, after play has ended. This does not change play.
-- MGE XE on Direct3D 9 (`renderer_wgpu = false`) is frozen. We did not test this build with it.
 - The new renderer does not support MSOC, the occlusion culling mod for MWSE. Switch MSOC
   off.
 
@@ -99,19 +98,12 @@ The settings are in mgeXE.toml in the Morrowind folder (with Root Builder, in
 line.
 
 - The new renderer is on by default. A mgeXE.toml that an older test build wrote can have
-  `renderer_wgpu = false`. Set it to `true` below `[runtime]`:
-
-  ```toml
-  [runtime]
-  renderer_wgpu = true
-  ```
-
+  `renderer_wgpu = false`. This build ignores that value, so it does not turn the new
+  renderer off.
 - To name the backend, add `renderer_backend = "vulkan"` or `"dx12"` below `[runtime]`. The
   default is `"auto"`. A window capture of the game (OBS) needs `"dx12"`.
-- To play with MGE XE on Direct3D 9, set `renderer_wgpu = false`. That path is frozen and not
-  tested with this build. It then runs with the `d3d9.dll` of Windows. For the DXVK build of
-  MGE XE G7, take its `d3d9.dll` from the MGE XE G7 archive, not from an official DXVK release.
-- To play the game without MGE XE, set `disabled = true` below `[runtime]`. To remove the
+- You can play without MGE XE, with no distant land and no MGE XE graphics. In mgeXE.toml,
+  below `[runtime]`, change `disabled = false` to `disabled = true`. To remove the
   build, follow "Uninstall" in `MGE XE Renderer Readme.md`, and put your copy of `MWSE.dll`
   back.
 
