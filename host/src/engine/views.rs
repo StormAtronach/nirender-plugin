@@ -11,7 +11,8 @@
 //! records and the light records reach the table as they come, whichever scene carries them.
 //! Each place saves the transform and the pose of its shape as its view shows them
 //! ([`SavedPlace`]). When they changed before the view draws, the view draws the shape from an
-//! extra instance with the saved ones. The other values of a shape are the table's.
+//! extra instance with the saved ones. A texture effect that moves is made for the view's
+//! camera. The other values of a shape are the table's.
 //! The shade of the table ([`shade_choice`]) is made once in a frame, only from the world
 //! camera's view; a view of another camera takes the latest one.
 
@@ -57,6 +58,13 @@ pub(crate) enum PlaceList {
     Run(usize, usize),
     /// The sorted places of a group.
     Sorted(usize),
+}
+
+impl PlaceList {
+    pub(crate) fn group(self) -> usize {
+        let (PlaceList::Run(group, _) | PlaceList::Sorted(group)) = self;
+        group
+    }
 }
 
 /// The places of one scene.
@@ -469,8 +477,7 @@ impl Views {
 
     /// The places of a list, which stay until their item takes them.
     pub(crate) fn places_mut(&mut self, list: PlaceList) -> &mut [SavedPlace] {
-        let (PlaceList::Run(group, _) | PlaceList::Sorted(group)) = list;
-        let Some(group) = self.groups.get_mut(group) else {
+        let Some(group) = self.groups.get_mut(list.group()) else {
             return &mut [];
         };
         match list {

@@ -143,8 +143,8 @@ impl Player {
         // The small group and the copies of its draws, in the records and instances of the
         // frame before their upload.
         let small = self.mark_small_draws(&items);
-        // The extra instances of the places, also before that upload. Their slots are numbers of
-        // the segment as it is now, so they come after `follow_segment`.
+        // The extra instances and records of the places, also before their upload. Their slots
+        // are numbers of the segment as it is now, so they come after `follow_segment`.
         self.copy_places(&lists);
         // Room for the copies that the parts of the frame make (clipped draws, replays).
         let copies = 3 * self.renderer.record_count + 256;
@@ -418,14 +418,23 @@ impl Player {
         spares
     }
 
-    /// The extra instances of the places in `lists` that changed, in the instances of the frame
-    /// ([`crate::retained::RetainedSet::copy_place`]).
+    /// The extra instances of the places in `lists` that changed, or whose moving texture effects
+    /// are others for the view's camera, in the instances and records of the frame
+    /// ([`crate::retained::RetainedSet::copy_place`]). A view with no facts has no camera, so its
+    /// effects stay the table's.
     fn copy_places(&mut self, lists: &[PlaceList]) {
         let room = self.renderer.retained_records;
+        let renderer = &mut self.renderer;
         for &list in lists {
+            let facts = self.views.group(list.group()).and_then(|group| group.facts);
+            let camera =
+                facts.map(|facts| crate::effect_turn::Camera::of_view(&facts.view, camera_place(facts.origin, &facts.view)));
             for place in self.views.places_mut(list) {
                 let now = self.instances.get(&place.id);
-                self.retained.copy_place(place, now, room, &mut self.frame_instances);
+                self.retained
+                    .copy_place(place, now, camera.as_ref(), room, &mut self.frame_instances, |data| {
+                        renderer.record(data)
+                    });
             }
         }
     }
