@@ -623,6 +623,8 @@ return function(nirender, spec)
     -- The shader batch of the run (`--shader-batch` of the runner): a Lua file that gives a
     -- list of sets of post shaders, `{ name = "lens", { "Lens Effects", variable = value } }`.
     -- A set can have `run`, a function that the step calls first, and `seconds`, its wait.
+    -- It can also have `done`, a function: the step asks it after `seconds`, then once a second,
+    -- and goes on when it gives a true value. The runner's `--budget` is the limit.
     -- One step for each set: the shaders of the set before go off, those of this set are
     -- loaded, get their variables and go on, and the picture is `sh-<name>`. A set without
     -- a shader is the picture without post shaders. One start of the game then gives the
@@ -673,7 +675,7 @@ return function(nirender, spec)
                         say("shader batch: %s: no shader %s", tostring(set.name), tostring(item[1]))
                     end
                 end
-            end }
+            end, set.done }
         end
         steps[#steps + 1] = { "sh-off", 0.5, allOff }
     end
