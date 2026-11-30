@@ -9,13 +9,17 @@
 //!
 //! The state of the world stays the frame's: the frame's `RETAINED_SCENE`, the instance
 //! records and the light records reach the table as they come, whichever scene carries them.
+//! Each place saves the transform and the pose of its shape as its view shows them
+//! ([`SavedPlace`]). When they changed before the view draws, the view draws the shape from an
+//! extra instance with the saved ones. The other values of a shape are the table's.
 //! The shade of the table ([`shade_choice`]) is made once in a frame, only from the world
 //! camera's view; a view of another camera takes the latest one.
 
 use super::full_tier::FullTier;
 use super::scene;
+use crate::retained::Bone;
 use crate::stream_format::VIEW_SLOTS;
-use crate::{Additions, ViewKind};
+use crate::{Additions, Retained, ViewKind};
 
 /// The view of a scene, from the camera of its render.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +31,32 @@ pub(crate) struct ViewFacts {
     /// The ambient light and the fog of the scene's `RETAINED_SCENE` record: the plugin sends it
     /// at the scene's start, before the camera's transforms.
     pub(crate) values: Option<(u32, Option<[u32; 4]>)>,
+}
+
+/// A place of a shape in a view of its own, with the transform and the pose that the view
+/// shows (W592). The view draws later in the frame, when another view can have changed them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SavedPlace {
+    pub(crate) id: u32,
+    /// The instance at the place.
+    pub(crate) shown: Option<Retained>,
+    /// The bones at the place; empty for a rigid shape.
+    pub(crate) bones: Vec<Bone>,
+    /// The range of the table's bones (first, count) that holds `bones` for the run of the
+    /// items, when the pose changed ([`crate::retained::RetainedSet::save_pose`]).
+    pub(crate) spare: Option<(u32, u32)>,
+    /// The extra instances of the place: the slot of the table and the index in the frame's
+    /// instances ([`crate::retained::RetainedSet::copy_place`]).
+    pub(crate) copies: Vec<(u32, u32)>,
+}
+
+/// The places that one item draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PlaceList {
+    /// A run of a group: the group and the run.
+    Run(usize, usize),
+    /// The sorted places of a group.
+    Sorted(usize),
 }
 
 /// The places of one scene.
@@ -58,10 +88,10 @@ pub(crate) struct Group {
     pub(crate) place: Option<u8>,
     /// How many scenes of the same place came before this one in the frame ([`crate::view_kind::ViewKey::repeat`]).
     pub(crate) repeat: u8,
-    /// The runs of places: the ids with no other item between them.
-    runs: Vec<Vec<u32>>,
+    /// The runs of places: the places with no other item between them.
+    runs: Vec<Vec<SavedPlace>>,
     /// The places in the flush of the engine's queue, in their order of arrival.
-    sorted: Vec<u32>,
+    sorted: Vec<SavedPlace>,
 }
 
 impl Group {
@@ -411,7 +441,7 @@ impl Views {
 
     /// A place in the walk of the open scene. `known`: the table has the instance;
     /// `adjacent`: the last item of the frame is a run of this group.
-    pub(crate) fn place(&mut self, id: u32, known: bool, adjacent: bool) -> Place {
+    pub(crate) fn place(&mut self, place: SavedPlace, known: bool, adjacent: bool) -> Place {
         let Some(open) = self.open else { return Place::Outside };
         if !known {
             return Place::Unknown;
@@ -419,11 +449,11 @@ impl Views {
         let runs = &mut self.groups[open].runs;
         match runs.last_mut() {
             Some(run) if adjacent => {
-                run.push(id);
+                run.push(place);
                 Place::Joined
             }
             _ => {
-                runs.push(vec![id]);
+                runs.push(vec![place]);
                 Place::New(open, runs.len() - 1)
             }
         }
@@ -431,14 +461,26 @@ impl Views {
 
     /// A place in the flush of the engine's queue in the open scene. False when no scene of a
     /// view of its own is open.
-    pub(crate) fn queued(&mut self, id: u32) -> bool {
+    pub(crate) fn queued(&mut self, place: SavedPlace) -> bool {
         let Some(open) = self.open else { return false };
-        self.groups[open].sorted.push(id);
+        self.groups[open].sorted.push(place);
         true
     }
 
-    /// The ids of a run, for its item; a run draws once.
-    pub(crate) fn take_run(&mut self, group: usize, run: usize) -> Vec<u32> {
+    /// The places of a list, which stay until their item takes them.
+    pub(crate) fn places_mut(&mut self, list: PlaceList) -> &mut [SavedPlace] {
+        let (PlaceList::Run(group, _) | PlaceList::Sorted(group)) = list;
+        let Some(group) = self.groups.get_mut(group) else {
+            return &mut [];
+        };
+        match list {
+            PlaceList::Run(_, run) => group.runs.get_mut(run).map_or(&mut [], Vec::as_mut_slice),
+            PlaceList::Sorted(_) => &mut group.sorted,
+        }
+    }
+
+    /// The places of a run, for its item; a run draws once.
+    pub(crate) fn take_run(&mut self, group: usize, run: usize) -> Vec<SavedPlace> {
         self.groups
             .get_mut(group)
             .and_then(|g| g.runs.get_mut(run))
@@ -447,7 +489,7 @@ impl Views {
     }
 
     /// The sorted places of a group that came so far, for its item.
-    pub(crate) fn take_sorted(&mut self, group: usize) -> Vec<u32> {
+    pub(crate) fn take_sorted(&mut self, group: usize) -> Vec<SavedPlace> {
         self.groups
             .get_mut(group)
             .map(|g| core::mem::take(&mut g.sorted))
@@ -502,6 +544,14 @@ mod tests {
     use super::*;
     use crate::engine::scene::{SCENE_FIRST_PERSON, SCENE_OTHER, SCENE_UI, SCENE_WORLD};
 
+    /// A place of the instance `id`, with nothing saved.
+    fn at(id: u32) -> SavedPlace {
+        SavedPlace {
+            id,
+            ..SavedPlace::default()
+        }
+    }
+
     /// The scenes of a save's picture: the world and the first person into the texture, then
     /// the main frame into the back buffer. Each target scene has a group; the back buffer's
     /// world scene has none.
@@ -515,8 +565,8 @@ mod tests {
         assert!(!views.group(1).unwrap().world_camera);
         views.scene_end();
         assert!(!views.scene_begin(SCENE_WORLD, false, true));
-        assert_eq!(views.place(5, true, false), Place::Outside);
-        assert!(!views.queued(5));
+        assert_eq!(views.place(at(5), true, false), Place::Outside);
+        assert!(!views.queued(at(5)));
         assert!(!views.scene_begin(SCENE_UI, false, false));
         // A mod's subject on another root, into the back buffer.
         assert!(views.scene_begin(SCENE_OTHER, false, false));
@@ -541,19 +591,24 @@ mod tests {
             values: None,
         });
         assert_eq!(views.group(0).unwrap().facts.unwrap().target_size, (128, 128));
-        assert_eq!(views.place(10, true, false), Place::New(0, 0));
-        assert_eq!(views.place(11, true, true), Place::Joined);
-        assert_eq!(views.place(99, false, true), Place::Unknown);
-        assert_eq!(views.place(12, true, false), Place::New(0, 1));
-        assert!(views.queued(20));
+        assert_eq!(views.place(at(10), true, false), Place::New(0, 0));
+        assert_eq!(views.place(at(11), true, true), Place::Joined);
+        assert_eq!(views.place(at(99), false, true), Place::Unknown);
+        assert_eq!(views.place(at(12), true, false), Place::New(0, 1));
+        assert!(views.queued(at(20)));
         assert_eq!(views.queue_flushed(), Some(0));
-        assert_eq!(views.take_sorted(0), vec![20]);
-        assert!(views.queued(21));
+        assert_eq!(views.take_sorted(0), vec![at(20)]);
+        assert!(views.queued(at(21)));
         assert_eq!(views.scene_end(), Some(0));
-        assert_eq!(views.take_sorted(0), vec![21]);
-        assert_eq!(views.take_run(0, 0), vec![10, 11]);
-        assert_eq!(views.take_run(0, 0), Vec::<u32>::new());
-        assert_eq!(views.take_run(0, 1), vec![12]);
+        // A look at a list takes nothing from it, and gives the places of that list only.
+        assert_eq!(views.places_mut(PlaceList::Sorted(0)), [at(21)]);
+        assert_eq!(views.places_mut(PlaceList::Run(0, 1)), [at(12)]);
+        assert!(views.places_mut(PlaceList::Run(0, 2)).is_empty());
+        assert!(views.places_mut(PlaceList::Sorted(1)).is_empty());
+        assert_eq!(views.take_sorted(0), vec![at(21)]);
+        assert_eq!(views.take_run(0, 0), vec![at(10), at(11)]);
+        assert_eq!(views.take_run(0, 0), Vec::new());
+        assert_eq!(views.take_run(0, 1), vec![at(12)]);
         // The next frame starts empty.
         views.frame_start();
         assert!(views.group(0).is_none() && views.open().is_none());
@@ -578,7 +633,7 @@ mod tests {
             target_size: (128, 128),
             values: None,
         });
-        assert_eq!(views.place(10, true, false), Place::New(0, 0));
+        assert_eq!(views.place(at(10), true, false), Place::New(0, 0));
         assert_eq!(views.scene_end(), None);
         views.note_scene(None, 0x40, 0x50, target);
         assert!(views.scene_begin(SCENE_SHADOW_CASTERS, true, false));
@@ -586,9 +641,9 @@ mod tests {
         views.note_scene(Some(2), camera, 0x60, target);
         assert!(views.scene_begin(SCENE_WATER, true, true));
         assert_eq!(views.open(), Some(0));
-        assert!(views.queued(20));
+        assert!(views.queued(at(20)));
         assert_eq!(views.scene_end(), Some(0));
-        assert_eq!(views.take_sorted(0), vec![20]);
+        assert_eq!(views.take_sorted(0), vec![at(20)]);
         assert!(views.group(0).unwrap().facts.is_some());
         // The water scene of another camera opens a group of its own.
         views.note_scene(Some(3), 0x70, 0x60, target);
@@ -630,9 +685,9 @@ mod tests {
         assert!(!views.camera_set(2));
         assert!(views.camera_set(3));
         views.note_facts(|| facts(2.0));
-        assert!(views.queued(20));
+        assert!(views.queued(at(20)));
         assert_eq!(views.scene_end(), Some(0));
-        assert_eq!(views.take_sorted(0), vec![20]);
+        assert_eq!(views.take_sorted(0), vec![at(20)]);
         assert_eq!(views.group(0).unwrap().facts, Some(facts(1.0)));
     }
 

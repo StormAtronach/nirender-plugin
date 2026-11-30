@@ -21,6 +21,7 @@
 //! lights the retained instances use (flag 8): a light that changes is written once.
 
 use super::*;
+use crate::engine::views::SavedPlace;
 use crate::objects::Create;
 
 /// The size of a `Scene` uniform, the step of the dynamic offset (a multiple of the
@@ -43,6 +44,9 @@ const INSTANCE_SORTED_BLEND: u32 = 0x1000;
 /// The bytes of one bone of an `INSTANCE_BONES` record: the matrix of the rotation and the
 /// scale (9 floats, by columns) and the exact translation in the world (3 doubles).
 pub const BONE_BYTES: usize = 9 * 4 + 3 * 8;
+/// A bone as its record gives it: the matrix of the rotation and the scale, and the exact
+/// translation.
+pub(crate) type Bone = ([f32; 9], [f64; 3]);
 /// The room of the bones of the skinned instances at first, in matrices.
 pub const RETAINED_BONES_AT_FIRST: usize = 1024;
 /// The unchanged instance entries between two changed ones that one write of
@@ -63,6 +67,25 @@ fn slot_bones(first: u32, count: u32, needed: u32) -> u32 {
         NO_BONES
     }
 }
+
+/// The instance is skinned: its bones place it.
+pub(crate) fn skinned(r: &Retained) -> bool {
+    r.flags & INSTANCE_SKINNED != 0
+}
+
+/// The two poses have the same number of bones, and each bone is the same to the bit.
+fn same_bones(a: &[Bone], b: &[Bone]) -> bool {
+    let bits = |(rotation, exact): &Bone| (rotation.map(f32::to_bits), exact.map(f64::to_bits));
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| bits(a) == bits(b))
+}
+
+/// The instance is rigid in both records, and its rotation or its exact translation changed in
+/// its bits.
+fn rigid_moved(shown: &Retained, now: &Retained) -> bool {
+    let place = |r: &Retained| (r.rotation.map(f32::to_bits), r.exact_translation().map(f64::to_bits));
+    !skinned(shown) && !skinned(now) && place(shown) != place(now)
+}
+
 /// The bits of `light_range.w` of the record of a retained instance: the world matrix from
 /// the instance, the values of the view from the scene, the lights through the indexes.
 const RETAINED_RECORD_BITS: u32 = 2 | 4 | 8;
@@ -618,10 +641,14 @@ pub struct RetainedSet {
     /// rotation and the scale, the exact translation): `bones_of` has the range of each
     /// instance, `bone_free` the free ranges. The GPU's palette is made from them for the
     /// origin of the set when they changed ([`Renderer::retained_upload`]).
-    bones: Vec<([f32; 9], [f64; 3])>,
+    bones: Vec<Bone>,
     bones_of: HashMap<u32, (u32, u32)>,
     bone_free: Vec<(u32, u32)>,
     bones_dirty: bool,
+    /// The extra instances of the run of places that draws now, by the slot: the first instance
+    /// of its draws in place of the slot's own ([`Player::draw_view_run`]). Empty for every
+    /// other draw of the table.
+    place_copies: FxHashMap<u32, u32>,
     /// The instances that the extension claims ([`Slot::claim`]).
     claimed: std::collections::HashSet<u32>,
     /// The texture effects that move in the play, by the id of the chain, and the chain each had
@@ -688,6 +715,7 @@ impl RetainedSet {
             bones_of: HashMap::new(),
             bone_free: Vec::new(),
             bones_dirty: false,
+            place_copies: FxHashMap::default(),
             light_slot_of: HashMap::new(),
             light_values: Vec::new(),
             light_dirty: Vec::new(),
@@ -1093,6 +1121,89 @@ impl RetainedSet {
         if let Some(range) = self.bones_of.remove(&id) {
             self.bone_free.push(range);
         }
+    }
+
+    /// The bones of the instance now; empty when it has none.
+    pub fn bones_now(&self, id: u32) -> &[Bone] {
+        self.bones_of
+            .get(&id)
+            .map_or(&[], |&(first, count)| &self.bones[first as usize..(first + count) as usize])
+    }
+
+    /// Puts the saved pose of a place into a spare range of bones when the pose of its instance
+    /// changed since then. `now` is the instance now. Returns the range, for
+    /// [`RetainedSet::free_spares`] after the run of the items. The instance keeps its own range.
+    /// Before the upload, which makes room for the range.
+    pub fn save_pose(&mut self, place: &mut SavedPlace, now: Option<&Retained>) -> Option<(u32, u32)> {
+        let (shown, now) = (place.shown.as_ref()?, now?);
+        // A place with no bones has no pose to draw.
+        if !skinned(shown)
+            || !skinned(now)
+            || shown.geometry != now.geometry
+            || place.bones.is_empty()
+            || same_bones(&place.bones, self.bones_now(place.id))
+        {
+            return None;
+        }
+        let count = place.bones.len() as u32;
+        let first = self.take_bones(count);
+        self.bones[first as usize..(first + count) as usize].copy_from_slice(&place.bones);
+        self.bones_dirty = true;
+        place.spare = Some((first, count));
+        place.spare
+    }
+
+    /// The spare ranges of a run of the items ([`RetainedSet::save_pose`]) go to the free ranges.
+    pub fn free_spares(&mut self, spares: Vec<(u32, u32)>) {
+        self.bone_free.extend(spares);
+    }
+
+    /// Makes the extra instances of a place whose transform or pose changed since it was saved
+    /// ([`RetainedSet::save_pose`]): one for each slot that has a record (`room`, as in
+    /// [`Slot::fits`]), at the end of `instances`. Each names the record of its slot, as
+    /// [`slot_instance`] does, and has the saved transform for the origin of the set. A slot that
+    /// needs more bones than the place saved gets none. After [`Instance::follow_segment`],
+    /// which would move the number of a new slot.
+    pub fn copy_place(&self, place: &mut SavedPlace, now: Option<&Retained>, room: usize, instances: &mut Vec<Instance>) {
+        let (Some(shown), Some(now)) = (place.shown.as_ref(), now) else {
+            return;
+        };
+        if place.spare.is_none() && !rigid_moved(shown, now) {
+            return;
+        }
+        let world = self.world_of(shown);
+        for &slot in self.by_id.get(&place.id).map_or(&[][..], Vec::as_slice) {
+            let Some(s) = self.slots[slot as usize].as_ref().filter(|s| s.fits(slot, room)) else {
+                continue;
+            };
+            let bones = place
+                .spare
+                .map_or(0, |(first, count)| slot_bones(first, count, s.bones_needed));
+            if bones == NO_BONES {
+                continue;
+            }
+            place.copies.push((slot, instances.len() as u32));
+            instances.push(Instance {
+                world,
+                record: [slot, bones, 0, 0],
+            });
+        }
+    }
+
+    /// The slots of the run of places that draws now take their extra instances. The instances
+    /// of the frame start at `first` in the instance buffer.
+    fn draw_from_copies(&mut self, places: &[SavedPlace], first: u32) {
+        let copies = places.iter().flat_map(|place| &place.copies);
+        self.place_copies.extend(copies.map(|&(slot, index)| (slot, first + index)));
+    }
+
+    /// The first instance of the draws of a slot: its own, or its extra one in the run of places
+    /// that draws now.
+    fn first_instance_of(&self, slot: u32) -> u32 {
+        if self.place_copies.is_empty() {
+            return slot;
+        }
+        self.place_copies.get(&slot).copied().unwrap_or(slot)
     }
 
     /// The first bone of a slot of the instance, for a slot made again.
@@ -2386,13 +2497,14 @@ pub fn draw_retained(
             if !s.fits(slot, renderer.retained_records) {
                 continue;
             }
+            let first_instance = set.first_instance_of(slot);
             for &(first, count) in &s.ranges {
                 args.push(IndirectArgs {
                     index_count: count,
                     instance_count: 1,
                     first_index: first,
                     base_vertex: s.base_vertex,
-                    first_instance: slot,
+                    first_instance,
                 });
             }
         }
@@ -3684,18 +3796,18 @@ impl Player {
         self.forget_bound();
     }
 
-    /// Draws the places `ids` of a view of its own ([`Item::ViewPlaces`], [`Item::ViewSorted`]):
+    /// Draws the places of a view of its own ([`Item::ViewPlaces`], [`Item::ViewSorted`]):
     /// every slot of each instance, in the places' order, with the view of the group's scene in
-    /// its own scene slot. The engine displayed each one: no cull. The main view's kept blends
-    /// stay for their item.
-    pub(super) fn draw_view_run(&mut self, group: usize, ids: &[u32]) {
-        if ids.is_empty() {
+    /// its own scene slot. A slot with an extra instance draws from it ([`SavedPlace::copies`]).
+    /// The engine displayed each one: no cull. The main view's kept blends stay for their item.
+    pub(super) fn draw_view_run(&mut self, group: usize, places: &[SavedPlace]) {
+        if places.is_empty() {
             return;
         }
         let mut entries = Vec::new();
-        for id in ids {
+        for place in places {
             let before = entries.len();
-            self.retained.view_entries(*id, &mut entries);
+            self.retained.view_entries(place.id, &mut entries);
             if entries.len() == before {
                 self.renderer.counts.view_places_empty += 1;
             }
@@ -3708,11 +3820,11 @@ impl Player {
         let Some(slot) = self.view_slot(group) else {
             // Not drawn: the scene has no view, or the slots were full (counted as a view).
             if self.views.group(group).is_some_and(|g| g.facts.is_none()) {
-                self.renderer.counts.view_places_no_view += ids.len() as u64;
+                self.renderer.counts.view_places_no_view += places.len() as u64;
             }
             return;
         };
-        self.renderer.counts.view_places += ids.len() as u64;
+        self.renderer.counts.view_places += places.len() as u64;
         let view = RetainedView {
             scene_slot: slot,
             classes: !0,
@@ -3724,9 +3836,13 @@ impl Player {
             sorted: Sorted::Only,
             samples: self.pass_samples,
         };
+        self.retained
+            .draw_from_copies(places, self.renderer.retained_instances as u32);
         let kept = core::mem::take(&mut self.retained.kept_sorted);
         self.draw_sorted_run(Some(view), entries);
         self.retained.kept_sorted = kept;
+        // Also when nothing was drawn: the next draws of the table take their own instances.
+        self.retained.place_copies.clear();
     }
 
     /// The scene slot of a group's view, written at its first draw. [`None`] when the group has
@@ -3966,6 +4082,210 @@ mod list_tests {
         set.all_dirty = false;
         set.bones_dirty = false;
         set
+    }
+
+    /// A relative record with the rotation `turn` in each number, at `exact`.
+    fn record(flags: u32, turn: f32, exact: [f64; 3]) -> Retained {
+        Retained {
+            class: 0,
+            flags: flags | 1,
+            geometry: 1,
+            material: 1,
+            rotation: [turn; 12],
+            exact,
+            stored: [0.0; 3],
+            colours: [0.0; 14],
+            bound: [0.0; 4],
+        }
+    }
+
+    /// The place of the instance `id` of `set` now, as the player saves it.
+    fn saved(set: &RetainedSet, id: u32, shown: Retained) -> SavedPlace {
+        let bones = if skinned(&shown) {
+            set.bones_now(id).to_vec()
+        } else {
+            Vec::new()
+        };
+        SavedPlace {
+            id,
+            shown: Some(shown),
+            bones,
+            ..SavedPlace::default()
+        }
+    }
+
+    /// A pose of `count` bones, each with its own numbers from `n`, and its record.
+    fn pose(count: usize, n: f32) -> Vec<Bone> {
+        (0..count)
+            .map(|i| ([n + i as f32; 9], [f64::from(n) + i as f64; 3]))
+            .collect()
+    }
+    fn send_pose(set: &mut RetainedSet, id: u32, pose: &[Bone]) {
+        let mut data = Vec::new();
+        for (rotation, exact) in pose {
+            data.extend(rotation.iter().flat_map(|f| f.to_le_bytes()));
+            data.extend(exact.iter().flat_map(|f| f.to_le_bytes()));
+        }
+        set.set_bones(id, pose.len() as u32, [0.0; 4], &data);
+    }
+
+    /// Two places of a rigid shape draw with their own turns, for the origin at the draw. A
+    /// place whose turn and place are the same now has no copy (W592).
+    #[test]
+    fn a_place_draws_with_the_transform_that_its_view_shows() {
+        let camera = [400010.0, -250000.0, 1200.0];
+        let mut set = set_at(camera);
+        let moved = [PLACE[0] + 8.0, PLACE[1], PLACE[2]];
+        let (first, second, now) = (record(0, 1.0, PLACE), record(0, 2.0, moved), record(0, 3.0, moved));
+        let mut places = [first, second, now].map(|shown| saved(&set, 1, shown));
+        let mut instances = vec![Instance::zeroed()];
+        for place in &mut places {
+            assert_eq!(set.save_pose(place, Some(&now)), None);
+            set.copy_place(place, Some(&now), 2, &mut instances);
+        }
+        assert_eq!(places[0].copies, [(0, 1)]);
+        assert_eq!(places[1].copies, [(0, 2)]);
+        assert!(places[2].copies.is_empty());
+        assert_eq!(instances.len(), 3);
+        assert_eq!(instances[1].world, first.world_at(&camera));
+        assert_eq!(instances[2].world, second.world_at(&camera));
+        assert!(instances[1..].iter().all(|i| i.record == [0, 0, 0, 0]), "slot 0, no bones");
+
+        // The origin moved between the place and its draw.
+        let next = [400020.5, -250003.25, 1201.0];
+        assert!(set.rebase(Some(next), &HashMap::new(), &mut []));
+        let mut place = saved(&set, 1, first);
+        set.copy_place(&mut place, Some(&now), 2, &mut instances);
+        assert_eq!(place.copies, [(0, 3)]);
+        let expected: [f32; 3] = core::array::from_fn(|i| (PLACE[i] - next[i]) as f32);
+        assert_eq!(instances[3].world[12..15], expected);
+
+        // No copy: another colour or material only, no instance any more, another skinned flag,
+        // and a slot with no record.
+        let other = Retained {
+            colours: [1.0; 14],
+            material: 2,
+            ..first
+        };
+        for (now, room) in [
+            (Some(other), 2),
+            (None, 2),
+            (Some(record(INSTANCE_SKINNED, 3.0, moved)), 2),
+            (Some(now), 0),
+        ] {
+            let mut place = saved(&set, 1, first);
+            assert_eq!(set.save_pose(&mut place, now.as_ref()), None);
+            set.copy_place(&mut place, now.as_ref(), room, &mut instances);
+            assert!(place.copies.is_empty());
+        }
+        assert_eq!(instances.len(), 4);
+    }
+
+    /// Two places of a skinned shape draw with their own poses from spare ranges of bones. The
+    /// instance keeps its range and its bones, and a spare range is taken again (W592).
+    #[test]
+    fn a_place_draws_with_the_pose_that_its_view_shows() {
+        let mut set = set_at([400010.0, -250000.0, 1200.0]);
+        let shown = record(INSTANCE_SKINNED, 1.0, PLACE);
+        set.slots[1].as_mut().unwrap().bones_needed = 2;
+        let poses = [pose(2, 10.0), pose(2, 20.0), pose(2, 30.0)];
+        let mut places = Vec::new();
+        for pose in &poses {
+            send_pose(&mut set, 2, pose);
+            places.push(saved(&set, 2, shown));
+        }
+        set.bones_dirty = false;
+        // The skinned shape also moved: its bones place it, so only they count.
+        let now = record(INSTANCE_SKINNED, 2.0, [0.0; 3]);
+        let mut instances = Vec::new();
+        let mut spares = Vec::new();
+        for place in &mut places {
+            spares.extend(set.save_pose(place, Some(&now)));
+            set.copy_place(place, Some(&now), 2, &mut instances);
+        }
+        assert_eq!(spares, [(2, 2), (4, 2)]);
+        assert!(set.bones_dirty);
+        assert_eq!(set.bones[2..4], poses[0]);
+        assert_eq!(set.bones[4..6], poses[1]);
+        // The live pose, in its own range.
+        assert_eq!((set.bones_of[&2], set.bones_now(2)), ((0, 2), &poses[2][..]));
+        assert_eq!(set.slots[1].as_ref().unwrap().bones_first, 0);
+        assert_eq!(places[0].copies, [(1, 0)]);
+        assert_eq!(places[1].copies, [(1, 1)]);
+        assert!(places[2].spare.is_none() && places[2].copies.is_empty());
+        assert_eq!(instances[0].record, [1, 2, 0, 0]);
+        assert_eq!(instances[1].record, [1, 4, 0, 0]);
+        assert!(instances.iter().all(|i| i.world == IDENTITY));
+
+        // The next run takes the two ranges again: the bones do not grow.
+        set.free_spares(spares);
+        let mut spares = Vec::new();
+        for pose in &poses[..2] {
+            let mut place = saved(&set, 2, shown);
+            place.bones.clone_from(pose);
+            spares.extend(set.save_pose(&mut place, Some(&now)));
+        }
+        spares.sort_unstable();
+        assert_eq!(spares, [(2, 2), (4, 2)]);
+        assert_eq!((set.bones.len(), set.bones_now(2)), (6, &poses[2][..]));
+
+        // Another number of bones now: the live instance has a new range, and the place keeps
+        // its two bones. A slot that needs a third one has no copy.
+        let live = pose(3, 40.0);
+        send_pose(&mut set, 2, &live);
+        let mut place = saved(&set, 2, shown);
+        place.bones.clone_from(&poses[0]);
+        let (first, count) = set.save_pose(&mut place, Some(&now)).expect("the pose changed");
+        assert_eq!(set.bones[first as usize..(first + count) as usize], poses[0]);
+        assert_eq!(set.bones_now(2), live);
+        instances.clear();
+        set.slots[1].as_mut().unwrap().bones_needed = 3;
+        set.copy_place(&mut place, Some(&now), 2, &mut instances);
+        assert!(place.copies.is_empty() && instances.is_empty());
+
+        // Another geometry, another skinned flag, or no saved bones: as today.
+        let geometry = Retained { geometry: 2, ..now };
+        for (now, bones) in [
+            (geometry, poses[0].clone()),
+            (record(0, 2.0, PLACE), poses[0].clone()),
+            (now, Vec::new()),
+        ] {
+            let mut place = saved(&set, 2, shown);
+            place.bones = bones;
+            assert_eq!(set.save_pose(&mut place, Some(&now)), None);
+            set.copy_place(&mut place, Some(&now), 2, &mut instances);
+            assert!(place.copies.is_empty() && instances.is_empty());
+        }
+    }
+
+    /// The numbers of the copies when the segment of the table and the frame's instances grow: a
+    /// copy made after `follow_segment` keeps its slot past the old end, also in a later part of
+    /// the frame, and its draws take the instance after the new segment. A slot without a copy,
+    /// and each slot after the run, takes its own instance (W592).
+    #[test]
+    fn the_numbers_of_the_copies_are_right_after_a_growth() {
+        let mut set = set_at([400010.0, -250000.0, 1200.0]);
+        put(&mut set, 3);
+        // A segment of 2 slots grows to 4: the frame's draw names record 2, its first one.
+        let mut draw = Instance::zeroed();
+        draw.record = [2, 0, 0, 0];
+        let mut instances = vec![draw];
+        Instance::follow_segment(&mut instances, 2, 4);
+        let mut place = saved(&set, 3, record(0, 1.0, PLACE));
+        set.copy_place(&mut place, Some(&record(0, 2.0, PLACE)), 4, &mut instances);
+        assert_eq!(place.copies, [(2, 1)]);
+        assert_eq!((instances[0].record[0], instances[1].record[0]), (4, 2));
+
+        // A later part of the frame: the segment grows to 8, and there are more instances.
+        instances.push(draw);
+        Instance::follow_segment(&mut instances, 4, 8);
+        assert_eq!((instances[0].record[0], instances[1].record[0]), (8, 2));
+
+        assert_eq!(set.first_instance_of(2), 2);
+        set.draw_from_copies(core::slice::from_ref(&place), 8);
+        assert_eq!((set.first_instance_of(2), set.first_instance_of(0)), (9, 0));
+        set.place_copies.clear();
+        assert_eq!(set.first_instance_of(2), 2);
     }
 
     #[test]

@@ -175,9 +175,9 @@ struct Instance {
     /// The number of the main view's send that it joined last ([`ShownList::send`]); 0 before
     /// its first.
     listed_send: u32,
-    /// A billboard node is above the shape: its display reads the world transform of the
-    /// last view's turn (design 3.4a, until stage 2b). The frame of its last display and the
-    /// views that displayed it in that frame, for [`BILLBOARD_IN_TWO_VIEWS`].
+    /// A billboard node is above the shape: the game turns it for each view, and the helper
+    /// saves the turn at each place of a view of its own (W592). The frame of its last display
+    /// and the views that displayed it in that frame, for [`BILLBOARD_IN_TWO_VIEWS`].
     under_billboard: bool,
     views_frame: u32,
     frame_views: u32,
@@ -796,8 +796,8 @@ fn do_pending_destructors(mt: &MainThread) {
 }
 
 /// The instances under a billboard that a second view displayed in one frame, once for each
-/// instance and frame: they draw in both views with the world transform of the last view's
-/// turn, until stage 2b turns them for each view (design 3.4a).
+/// instance and frame: the helper saves the turn of each view of its own at its place, and
+/// draws the shape there with it (W592).
 pub static BILLBOARD_IN_TWO_VIEWS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// A billboard node of any mode is above the shape (`NiBillboardNode`). Mode 3 does not turn,
@@ -1167,7 +1167,7 @@ fn view_report(mt: &MainThread) -> String {
         return "views: no scene yet".to_owned();
     };
     format!(
-        "views: {} of {VIEW_SLOTS} slots in use, {} slots retired, {} root changes; {} second slots (at most {} in one flush), {} slots taken back, {} flushes forced, {} slots of a destroyed target ({} destructors off the main thread, {} waited for an open table); {} instances under a billboard displayed in two views of a frame (they draw with the last view's turn)",
+        "views: {} of {VIEW_SLOTS} slots in use, {} slots retired, {} root changes; {} second slots (at most {} in one flush), {} slots taken back, {} flushes forced, {} slots of a destroyed target ({} destructors off the main thread, {} waited for an open table); {} instances under a billboard displayed in two views of a frame (the helper saves each view's turn)",
         views.in_use(),
         views.retired,
         views.root_changes,
