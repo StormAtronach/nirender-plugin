@@ -2006,8 +2006,8 @@ pub(crate) unsafe fn host_module() -> usize {
 
 /// True when the game gets its Direct3D 8 from the plugin. This is true before the game asks
 /// for it. The `d3d8.dll` of the game folder says so with its function `NirenderD3D8`, which
-/// gives a number that is not 0: the file is the one of this repository, or it is MGE XE
-/// with its switch `runtime.renderer_wgpu` on.
+/// gives a number that is not 0: the file is the one of this repository, or it is MGE XE in a
+/// session with the wgpu renderer (0 in the plain game).
 pub unsafe fn own_d3d8() -> bool {
     let module = host_module();
     if module == 0 {

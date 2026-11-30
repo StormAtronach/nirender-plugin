@@ -1801,8 +1801,8 @@ def self_test_weather():
 
 
 def self_test_mge_log_problems():
-    """The log check of the rig tools: the wgpu renderer installs no engine hooks and passes; a
-    Direct3D 9 start with none, or with camera-relative rendering off only, fails."""
+    """The log check of the rig tools: a log of the wgpu renderer or of the plain game passes with
+    no engine hooks; any other log with none, or with camera-relative rendering off only, fails."""
     problems = session.mge_log_problems
     assert problems("MGE-XE\n>> Using the wgpu renderer: no Direct3D device\nMWSE.dll injected.\n") == []
     assert problems("-- Indexed skinning engine hooks installed\n-- Camera-relative rendering: hooks installed (camera yes).\n") == []

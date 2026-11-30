@@ -611,8 +611,8 @@ def mge_build_files(mge_build):
         for name in names:
             source = os.path.join(folder, name)
             files["MWSE/mods/MGE XE Options/" + os.path.relpath(source, options).replace(os.sep, "/")] = source
-    # The core shaders of the build (Direct3D 9 reads them at run time; the build's d3d8.dll
-    # sets the parameters they declare), over the copy of the release.
+    # The core shaders of the build, over the copy of the release. The helper reads them at its
+    # start, and takes a file only when its build line names the helper's own build.
     core = os.path.join(mge_build, "Data Files", "shaders", "core")
     if os.path.isdir(core):
         for name in os.listdir(core):
@@ -662,9 +662,9 @@ PLAIN_GAME_LINE = "runs on its own Direct3D 8"
 def mge_log_problems(text):
     """What the text of an mgeXE.log says went wrong. An empty list is good.
 
-    On Direct3D 9, MGE XE must install engine hooks. "no engine hooks installed" (camera-relative
-    rendering off) does not count as one. On the wgpu renderer and in the plain game it installs
-    none by design."""
+    A log with neither WGPU_LINE nor PLAIN_GAME_LINE must have a line of installed engine hooks,
+    as MGE XE's old Direct3D 9 path wrote it. "no engine hooks installed" (camera-relative
+    rendering off) does not count as one. A log with WGPU_LINE or PLAIN_GAME_LINE needs none."""
     problems = []
     hooks = [line for line in text.splitlines() if "hooks installed" in line and "no engine hooks installed" not in line]
     no_hooks_by_design = WGPU_LINE in text or PLAIN_GAME_LINE in text
