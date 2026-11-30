@@ -400,19 +400,38 @@ def core_files_numbers(output, code, in_repo):
 
 
 def gate_numbers(output, code):
-    """Judges the output of the gate: each result line N of M with N = M > 0, and each adapter
-    word SAME. Returns (numbers, rule, passed, the result lines, the adapters)."""
-    rule = "each stage N of M pictures equal with N = M > 0; each adapter word %s; exit 0" % ADAPTER_SAME
+    """Judges the output of the gate: in the result line of each stage, M > 0, and the equal
+    pictures and the pictures within one brightness step (W704, the owner's D871) make that
+    line's own M; and each adapter word is SAME. A line with no number of pictures within one
+    step needs N = M. Returns (numbers, rule, passed, the result lines, the adapters)."""
+    rule = ("in each stage, M > 0 and each of the M pictures is equal to its accepted one or within one brightness step "
+            "(at most 1 of 255 in each color channel); each adapter word %s; exit 0" % ADAPTER_SAME)
     lines = GATE_RESULT.findall(output)
     adapters = adapters_of(output)
-    if not lines:
-        return NO_NUMBERS, rule, False, lines, adapters
-    counts = [re.match(r"(\d+) of (\d+)", line).groups() for line in lines]
+    counts = gate_counts(output)
+    if not counts:
+        return NO_NUMBERS if counts == [] else GATE_UNREADABLE, rule, False, lines, adapters
     words = sorted({word for word, _ in ADAPTER_LINE.findall(output)})
-    numbers = "%s; adapter words: %s; %s" % ("; ".join("%s of %s" % count for count in counts), ", ".join(words) or "none",
-                                            " and ".join(adapters) or "no adapter")
-    passed = code == 0 and all(n == m and int(m) > 0 for n, m in counts) and adapter_problem(output) is None
+    numbers = "%s; adapter words: %s; %s" % (
+        "; ".join("%d of %d%s" % (n, m, " (%d more within one brightness step)" % steps if steps else "") for n, m, steps in counts),
+        ", ".join(words) or "none", " and ".join(adapters) or "no adapter")
+    passed = code == 0 and all(n + steps == m and m > 0 for n, m, steps in counts) and adapter_problem(output) is None
     return numbers, rule, passed, lines, adapters
+
+
+def gate_counts(output):
+    """(N, M, the pictures within one brightness step) of each result line of the gate, one for
+    each stage; the third is 0 in a line that does not name it. None when a line with a part of
+    a result cannot be read in full: the check must not pass on half a line."""
+    counts = []
+    for line in output.splitlines():
+        if not GATE_PART.search(line):
+            continue
+        match = GATE_LINE.search(line)
+        if not match or (match.group(3) is None and GATE_STEP_WORD.search(line)):
+            return None
+        counts.append(tuple(int(number or 0) for number in match.groups()))
+    return counts
 
 
 def adapters_of(output):
@@ -453,7 +472,13 @@ def compiler_version(folder):
 
 
 GATE_TOKEN = "{gate}"
-GATE_RESULT = re.compile(r"\d+ of \d+ pictures equal to the accepted ones(?: in \S+)?")
+GATE_RESULT = re.compile(r"\d+ of \d+ pictures equal to the accepted ones(?: \(\d+ more within one brightness step\))?(?: in \S+)?")
+# `gate_counts`: a line that has a part of a result, the full line, and the words of the number
+# of pictures within one brightness step (W704), which the tool prints only when it is not 0.
+GATE_PART = re.compile(r"pictures equal to the accepted ones|\bmore within\b")
+GATE_LINE = re.compile(r"\b(\d+) of (\d+) pictures equal to the accepted ones(?: \(([1-9]\d*) more within one brightness step\))?(?: in .+)?$")
+GATE_STEP_WORD = re.compile(r"\bmore\b|\bbrightness\b")
+GATE_UNREADABLE = "no numbers: a result line cannot be read in full"
 # A gate result written by hand into the notes (with `--no-gate`) carries this mark, so that
 # it does not read like the tool's.
 BY_HAND = "run by hand"
@@ -480,7 +505,8 @@ def gate(folder, record):
     """Replays the captures of the baseline on the helper in the unpacked archive
     (`validate_retained.py baseline --archive <folder>`: the helper that ships, not the one
     in bin), one check of `record`. Returns the result lines ("N of M pictures equal to the
-    accepted ones in ...") and the adapters of the pictures; a failed gate stops the release."""
+    accepted ones in ...", with "(K more within one brightness step)" before the folder when
+    K is not 0) and the adapters of the pictures; a failed gate stops the release."""
     print("the gate on the helper of %s" % folder, flush=True)
     command = gate_command(folder)
     code, output = run_teed(command, PLUGIN)
@@ -805,7 +831,7 @@ def tested_block_problems(notes, gated):
     if gated and GATE_TOKEN not in block:
         problems.append("no %s token for the gate's result" % GATE_TOKEN)
     if not gated and not (GATE_RESULT.search(block) and BY_HAND in block):
-        problems.append("no result line of the gate marked (%s): N of M pictures equal to the accepted ones" % BY_HAND)
+        problems.append("no result line of the gate marked (%s): N of M pictures equal to the accepted ones [(K more within one brightness step)]" % BY_HAND)
     if not RUN_FOLDER.search(block):
         problems.append("no run folder of the live checks (YYYYmmdd-HHMMSS-label)")
     return problems
@@ -876,6 +902,35 @@ def license_additions(mge, plugin_url, plugin_tag, sources, stage):
     return [(gpl, "COPYING-GPL-2.0.txt"), (plugin_license, "LICENSE-nirender.txt"), (notices_path, "THIRD-PARTY-NOTICES.txt"), (sources_path, "SOURCES.txt")]
 
 
+def gate_steps_self_test(head, adapter):
+    """W704: the gate's pictures within one brightness step. Each stage must make its own M, a line with no such number
+    needs N = M, and a part of the number that cannot be read in full fails with exit code 0 too. `head` is a passing
+    output with the result line 2 of 2."""
+    def judged(*results):
+        numbers, rule, passed, lines, _adapters = gate_numbers(head + "".join("  ok   %s\n" % result for result in results), 0)
+        assert rule == ("in each stage, M > 0 and each of the M pictures is equal to its accepted one or within one brightness step "
+                        "(at most 1 of 255 in each color channel); each adapter word SAME; exit 0"), rule
+        return passed, numbers, lines
+
+    ones = " pictures equal to the accepted ones"
+    step = " (%s more within one brightness step)"
+    passed, numbers, lines = judged("227 of 234" + ones + step % 7 + " in C:\\now", "hook fixtures: 206 of 206" + ones + " in C:\\now\\hooks")
+    assert passed and numbers == "2 of 2; 227 of 234 (7 more within one brightness step); 206 of 206; adapter words: SAME; %s" % adapter, numbers
+    assert gate_text(lines[1:], [adapter]) == "the capture gate on %s: 227 of 234%s%s; 206 of 206%s" % (adapter, ones, step % 7, ones)
+    assert judged("0 of 3" + ones + step % 3 + " in a folder with spaces")[0], "each picture within one step"
+    # Each one fails with exit code 0: a sum that is not M, also when another stage has one too many; an old line whose
+    # N is not M; and no picture.
+    for results in (("226 of 234" + ones + step % 7,), ("228 of 234" + ones + step % 7,), ("234 of 234" + ones + step % 7,),
+                    ("3 of 4" + ones + step % 2, "3 of 4" + ones), ("3 of 4" + ones, "5 of 4" + ones), ("227 of 234" + ones + " in a",), ("0 of 0" + ones,)):
+        passed, numbers, _lines = judged(*results)
+        assert not passed and not numbers.startswith("no numbers"), (results, numbers)
+    # A line that cannot be read in full, with N = M, so that only the reading can fail it.
+    for result in ("4 of 4" + ones + step % "", "4 of 4" + ones + step % "x", "4 of 4" + ones + step % 0, "4 of 4" + ones + step % "-1",
+                   "4 of 4" + ones + " (1 more", "4 of 4" + ones + " (1 more within one brightness step", "4 of 4" + ones + " 1 more within one brightness step",
+                   "4 of 4" + ones + " in a" + step % 1, "4 of 4" + ones + "\n" + step % 1, "4" + ones, "x of 4" + ones, "4 of " + ones):
+        assert judged("3 of 3" + ones, result)[:2] == (False, GATE_UNREADABLE), result
+
+
 def release_checks_self_test(gate_output, nvidia, amd):
     """The readers and the rules of the release checks (W604): for each, a passing output, a
     failing one, and one with no summary line, which fails."""
@@ -923,6 +978,7 @@ def release_checks_self_test(gate_output, nvidia, amd):
     assert not gate_numbers(gate_output(nvidia, amd), 0)[2], "an adapter that is not SAME"
     assert not gate_numbers(gate_output(nvidia, nvidia).replace("2 of 2", "0 of 0"), 0)[2], "no picture"
     assert gate_numbers("the gate ended\n", 1)[:3:2] == (NO_NUMBERS, False)
+    gate_steps_self_test(gate_output(nvidia, nvidia), nvidia)
 
     # The commands of the public checks file name no user and no local path (D316; verdict 738, 4.1): the commands of
     # a release as main makes them, with this machine's real folders.
@@ -1158,10 +1214,15 @@ def self_test():
     assert tested_block_problems(good, gated=True) == []
     by_hand = good.replace("{gate}", "the capture gate (run by hand): 206 of 206 pictures equal to the accepted ones")
     assert tested_block_problems(by_hand, gated=False) == []
+    # W704: the line by hand can have the number of pictures within one brightness step; nobody checks its numbers.
+    by_hand_steps = by_hand.replace("accepted ones", "accepted ones (7 more within one brightness step)")
+    assert by_hand_steps != by_hand and tested_block_problems(by_hand_steps, gated=False) == []
+    assert GATE_RESULT.search(by_hand_steps).group() == "206 of 206 pictures equal to the accepted ones (7 more within one brightness step)"
     assert tested_block_problems(by_hand, gated=True) == ["no {gate} token for the gate's result"]
     unmarked = good.replace("{gate}", "the capture gate: 206 of 206 pictures equal to the accepted ones in now")
-    assert tested_block_problems(unmarked, gated=False) == ["no result line of the gate marked (run by hand): N of M pictures equal to the accepted ones"]
-    assert tested_block_problems(good, gated=False) == ["no result line of the gate marked (run by hand): N of M pictures equal to the accepted ones"]
+    no_line = ["no result line of the gate marked (run by hand): N of M pictures equal to the accepted ones [(K more within one brightness step)]"]
+    assert tested_block_problems(unmarked, gated=False) == no_line
+    assert tested_block_problems(good, gated=False) == no_line
     assert tested_block_problems("## Tested\n\n- {gate}\n", gated=True) == ["no run folder of the live checks (YYYYmmdd-HHMMSS-label)"]
     # The token and the folder count inside the Tested block only.
     assert len(tested_block_problems("- {gate} 20261027-120302-x\n\n## Changes\n", gated=True)) == 3

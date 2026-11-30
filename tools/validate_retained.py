@@ -26,7 +26,14 @@ Stages (capture, baseline and only by default, in this order):
            replays each capture of the baseline folder (--baseline, results/baseline-records by
            default: `<name>.nircap` files, frame 1) as a player has them and compares the
            picture
-           with `accepted/<name>.png` there. --accept
+           with `accepted/<name>.png` there. A picture passes when it is equal, or when no
+           channel differs by more than one step of 255 (W704, the owner's D871;
+           `picture_diff.one_step`), with no limit for the number of pixels. Such a picture is
+           not called equal: it has a line of its own with its changed pixels and its largest
+           difference, and the summary counts it apart. It is not accepted, so the steps
+           cannot add up here. A larger difference, another size, a missing picture or one
+           that cannot be read fails. This holds for the main, hook and tour pictures,
+           and --accept-new stays exact. --accept
            writes the pictures instead: for a new baseline, or after a change that is
            meant to change them. A tour run in `tour/` of the baseline folder is replayed
            and compared the same way (`tour/accepted`). The adapter of the replays (the
@@ -77,11 +84,13 @@ Stages (capture, baseline and only by default, in this order):
            the test installs (--config-root, else replay.py's default), so they test one value of
            per_pixel_light_fade. This stage tests the other value: it writes <now>/fade-other/mgeXE.toml, the
            same file with only that key changed, and replays each capture of the baseline folder (not the
-           tour's) with the base set and with --mge-build at that value: 0 pixels may differ in frame 1 and in
-           the last frame. Then the cost: 6 replays of narsis.nircap with each set at each value, in turn, with
-           MGE_XE_GPU_TIME=1 and a mark every 14 frames; the marks after the first give the GPU frame time and
-           the helper's busy time. The GPU frame time counts the extension's parts before the frame too (the
-           shadow map, the reflection: its line "gpu of the parts before the frame", the mean of the whole
+           tour's) with the base set and with --mge-build at that value: frame 1 and the last frame may differ
+           by one brightness step at most (W704, the rule of the stage baseline, with a line for each picture).
+           The base is the build before the merge, so each merge can add one more step. Then the cost: 6
+           replays of narsis.nircap with each set at each value, in turn, with MGE_XE_GPU_TIME=1 and a mark
+           every 14 frames; the marks after the first give the GPU frame time and the helper's busy time.
+           The GPU frame time counts the extension's parts before the frame too (the shadow map,
+           the reflection: its line "gpu of the parts before the frame", the mean of the whole
            replay, over the frames of the line "check gpu errors"; W651). The median of the round's set may be at most the base's + max(0.1 ms, 5 %);
            a median above it is a rise only when the rounds show it too: the rank test of the 6 rounds of
            each set (rank_rise) gives a one-sided p of at most 0.05 (W644). A median above the limit that the
@@ -94,11 +103,13 @@ Stages (capture, baseline and only by default, in this order):
 
 --gate-list FILE (W567 part D) names the planned changes of the baseline stage: one picture for each line,
 relative to the baseline folder ("narsis.png", "narsis-last.png", "tour/3-03-_nif_052.png",
-"hooks/narsis.png"; "#" starts a comment). The pictures that differ from the accepted ones must equal the
-list exactly: a change that the list does not name fails, a listed picture that came out equal fails, and a
-name with no accepted picture fails before the replays. Every other check of the stage stays (the counts, a
-stray accepted picture, the objects, the tour's own pairs and their KNOWN_STOPS). The verdict names the file
-and its md5. With --accept or --accept-new it is refused. Two more line forms are for the stage fade (W611):
+"hooks/narsis.png"; "#" starts a comment). The pictures that differ from the accepted ones by more than one
+step must be in the list: a larger change that the list does not name fails. A picture within one step that
+the list does not name passes and is not accepted (W704). A listed picture must differ, and one step is
+enough: one that came out equal fails, and a name with no accepted picture fails before the replays. Every
+other check of the stage stays (the counts, a stray accepted picture, the objects, the tour's own pairs and
+their KNOWN_STOPS). The verdict names the file and its md5. With --accept or --accept-new it is refused. Two
+more line forms are for the stage fade (W611):
 "<capture> fade-on|fade-off" plans a difference between the base set and the round's set in that capture's
 pictures at that value, and "cost <capture> fade-on|fade-off <bound> [<bound>] <reason>" plans a rise of the cost
 at that value. A bound is "gpu+<ms>" or "busy+<ms>": the largest rise of the median of the GPU frame or of the busy
@@ -831,6 +842,26 @@ def self_test():
     print("validate_retained self-test: ok")
 
 
+NO_PLANT = "no picture"
+
+
+def save_plant(shade, path):
+    """Saves a planted picture of a self-test: a colour (8 x 8 pixels of it), a prepared picture, or the bytes of a file
+    that is no picture. NO_PLANT leaves no file."""
+    import picture_diff
+
+    if shade == NO_PLANT:
+        if os.path.isfile(path):
+            os.remove(path)
+    elif isinstance(shade, bytes):
+        with open(path, "wb") as file:
+            file.write(shade)
+    elif isinstance(shade, tuple):
+        picture_diff.Image.new("RGB", (8, 8), shade).save(path)
+    else:
+        shade.save(path)
+
+
 def self_test_fade_stage():
     """W611: the stage `fade` on a planted baseline folder (a.nircap, narsis.nircap and a tour capture, which the stage
     does not replay) with planted replays (no build, no replay, no GPU). The config: one line differs, at either gate
@@ -879,7 +910,7 @@ def self_test_fade_stage():
             colour = (pictures(capture, arm, value) if pictures else None) or grey
             opening = (first(capture, arm, value) if first else None) or grey
             for frame, shade in ((1, opening), (29, colour)):
-                picture_diff.Image.new("RGB", (8, 8), shade).save("%s-%05d.png" % (command[3], frame))
+                save_plant(shade, "%s-%05d.png" % (command[3], frame))
             return 0, "frame 29\n"
 
         run.calls = calls
@@ -996,6 +1027,41 @@ def self_test_fade_stage():
             # A picture that the list names for the replay gate may stay equal at this value.
             passed, said, _code = stage(folder, plant(), names={"a-last.png", "narsis.png"})
             assert passed and "ok   a at the fade-off: base and now equal" in said, said
+            # W704: a picture within one brightness step passes with its line, in frame 1 and in the last frame, and it is
+            # not equal. Two steps fail. `at` draws `shade` in one frame of a.nircap with the round's set.
+            at = lambda shade: lambda name, arm, value: shade if (name, arm) == ("a", "now") else None  # noqa: E731
+            for frame, suffix in (("first", ""), ("pictures", LAST)):
+                for steps, pixels, picture in picture_diff.step_cases(grey):
+                    passed, said, code = stage(folder, plant(**{frame: at(picture)}))
+                    step = "within one brightness step: %d changed pixels, largest difference 1" % pixels
+                    if steps == 0:
+                        assert passed and "ok   a at the fade-off: base and now equal (2 pictures)" in said and "brightness step" not in said, said
+                    elif abs(steps) == 1:
+                        assert passed and "       %-40s %s" % ("a%s.png at the fade-off" % suffix, step) in said.splitlines(), said
+                        assert "  ok   a at the fade-off: 1 of 2 pictures equal in base and now (1 more within one brightness step)" in said.splitlines(), said
+                    else:
+                        assert not passed and code == 1 and "FAIL a at the fade-off: base and now differ (" in said and "brightness step" not in said, said
+                # Another size and a missing picture fail, and a picture that cannot be read raises.
+                for shade in (picture_diff.Image.new("RGB", (9, 8), grey), NO_PLANT):
+                    passed, said, code = stage(folder, plant(**{frame: at(shade)}))
+                    assert not passed and code == 1 and "  FAIL a at the fade-off: " in said and "brightness step" not in said, said
+                try:
+                    stage(folder, plant(**{frame: at(b"no picture")}))
+                    raise AssertionError("a picture that cannot be read was judged")
+                except OSError:
+                    pass
+            # An unlisted picture within one step passes beside a listed one, and an unlisted picture of two steps fails
+            # beside a picture within one step. A fade line still plans a change of one step.
+            one, two = picture_diff.step_cases(grey)[1][2], picture_diff.step_cases(grey)[-1][2]
+            passed, said, _code = stage(folder, plant(whole, first=at(one)), names={"a-last.png"})
+            assert passed and ("  ok   a at the fade-off: 0 of 2 pictures equal in base and now (1 more within one brightness step); 1 more changed, "
+                               "and the gate list names them for the replay gate: a planned change") in said.splitlines(), said
+            passed, said, _code = stage(folder, plant(at(two), first=at(one)))
+            failed = [line for line in said.splitlines() if line.startswith("  FAIL a at the fade-off")]
+            assert not passed and len(failed) == 1 and "(the last frame: " in failed[0] and "frame 1" not in failed[0], said
+            passed, said, _code = stage(folder, plant(at(one)), fades={("a", False)})
+            assert passed and "ok   a at the fade-off: base and now differ (the last frame: within one brightness step: 1 changed pixels" in said, said
+            assert "listed: a planned change" in said, said
             # A fade line of the gate's own value, or of no capture of the folder, fails before any replay.
             for fades, said_here in (({("a", True)}, "the gate list names a fade-on: the replay gate tests that value"),
                                      ({("t", False)}, "the gate list names t fade-off, and the baseline folder has no t.nircap")):
@@ -1198,6 +1264,14 @@ def self_test_order_stage():
                 if name == "b" and value == "engine":
                     frames[29] = (200, 0, 0)
             passed, said, code = stage(folder, plant(one_pixel))
+            assert not passed and code == 1 and "  FAIL b frame 29: grouped against engine:" in said and "1 of 3 captures failed" in said, said
+
+            # W704 does not reach this stage: one brightness step in one channel of one pixel fails.
+            def one_step(name, value, frames, lines):
+                differ_in("t")(name, value, frames, lines)
+                if name == "b" and value == "engine":
+                    frames[29] = (grey[0] + 1, grey[1], grey[2])
+            passed, said, code = stage(folder, plant(one_step))
             assert not passed and code == 1 and "  FAIL b frame 29: grouped against engine:" in said and "1 of 3 captures failed" in said, said
 
             # The orders are the same everywhere: the pixels cannot show the order.
@@ -1452,7 +1526,7 @@ def self_test_baseline():
             name = os.path.basename(command[3])
             frames = pictures.get(name, pictures["*"])
             for frame, colour in (frames() if callable(frames) else frames).items():
-                picture_diff.Image.new("RGB", (8, 8), colour).save("%s-%05d.png" % (command[3], frame))
+                save_plant(colour, "%s-%05d.png" % (command[3], frame))
             return code, reports.get(name, reports["*"])
 
         return run
@@ -1593,12 +1667,119 @@ def self_test_baseline():
             GATE_LIST.clear()
             del GATE_LIST_NOTE[:]
         self_test_gate_list(stage, plant, grey, other, prefixes)
+        self_test_one_step(stage, plant, grey)
     finally:
         run_code, build_missing, check_stream_rule, stage_objects = real
         FAILS[0] = 0
         del NOT_RUN_LINES[:]
         GATE_LIST.clear()
         del GATE_LIST_NOTE[:], CHANGED[:]
+
+
+def self_test_one_step(stage, plant, grey):
+    """W704 on a planted baseline folder (the plants of self_test_baseline) with the hook pass and a planted tour: one
+    brightness step passes in the main, hook and tour pictures, and a compare changes no accepted file. Each accept
+    stays exact."""
+    import picture_diff
+
+    cases = picture_diff.step_cases(grey)
+    one, two = cases[1][2], cases[-1][2]
+    # The shared rule itself.
+    with tempfile.TemporaryDirectory() as folder:
+        kept, now = os.path.join(folder, "kept.png"), os.path.join(folder, "now.png")
+        save_plant(grey, kept)
+        for steps, pixels, picture in cases:
+            save_plant(picture, now)
+            wanted = "within one brightness step: %d changed pixels, largest difference 1" % pixels if abs(steps) == 1 else None
+            assert picture_diff.one_step(kept, now) == picture_diff.one_step(now, kept) == wanted, (steps, pixels)
+            assert equal_pictures(kept, now)[0] is (steps == 0), "equal_pictures stays exact"
+        save_plant(picture_diff.Image.new("RGB", (9, 8), grey), now)
+        assert picture_diff.one_step(kept, now) is None, "another size"
+
+    with tempfile.TemporaryDirectory() as folder:
+        fixtures, route = route_plant(folder)
+        os.makedirs(os.path.join(folder, "tour"))
+        for name in ("a", "b"):
+            open(os.path.join(folder, name + ".nircap"), "wb").close()
+        stops = ("1-01-x.png", "1-02-y.png")
+
+        def tool(shades):
+            """A run_code that draws each picture grey, but `shades[name]` for a name of the gate list's form."""
+            def run(command, env=None):
+                if command[1].endswith("validate_tour.py"):
+                    out = command[command.index("--out") + 1]
+                    os.makedirs(out, exist_ok=True)
+                    for stop in stops:
+                        save_plant(shades.get(TOUR_PREFIX + stop, grey), os.path.join(out, stop))
+                    return 0, ""
+                hooked = "MGE_XE_CORE_MODS_DIR" in (env or {})
+                name = os.path.basename(command[3])
+                stem = (HOOKS_PREFIX if hooked else "") + name
+                code, output = plant({name: {1: shades.get(stem + ".png", grey), 29: shades.get(stem + LAST + ".png", grey)}})(command, env)
+                return code, output + ("".join(line + "\r\n" for line in route) if hooked else "")
+            return run
+
+        def accepted_files():
+            found = {}
+            for part in ("accepted", HOOKS_ACCEPTED, os.path.join("tour", "accepted")):
+                for name in os.listdir(os.path.join(folder, part)):
+                    with open(os.path.join(folder, part, name), "rb") as file:
+                        found[part, name] = file.read()
+            return found
+
+        def fails(said):
+            return [line for line in said.splitlines() if line.lstrip().startswith("FAIL")]
+
+        assert stage(folder, tool({}), accept=True, hooks=fixtures)[0]
+        before = accepted_files()
+        assert len([name for _part, name in before if name.endswith(".png")]) == 10, sorted(before)
+        for place, title, total in (("a.png", "", 4), ("a-last.png", "", 4), ("hooks/a.png", "hook fixtures: ", 4), ("hooks/a-last.png", "hook fixtures: ", 4),
+                                    ("tour/1-01-x.png", "", 2)):
+            result = "%s%d of %d pictures equal to the accepted ones" % (title, total - 1, total)
+            for steps, pixels, picture in cases:
+                passed, said, code = stage(folder, tool({place: picture}), hooks=fixtures)
+                if steps == 0:
+                    assert passed and "brightness step" not in said and "ok   %s%d of %d pictures equal" % (title, total, total) in said, (place, said)
+                elif abs(steps) == 1:
+                    line = "       %-40s within one brightness step: %d changed pixels, largest difference 1" % (place, pixels)
+                    # make_play_set.py reads the lines that start with FAIL: a picture within one step prints none.
+                    assert passed and line in said.splitlines() and fails(said) == [], (place, steps, said)
+                    assert "  ok   %s (1 more within one brightness step) in " % result in said, (place, steps, said)
+                else:
+                    assert not passed and code == 1 and "brightness step" not in said, (place, steps, said)
+                    assert len(fails(said)) == 1 and fails(said)[0].startswith("  FAIL %s in " % result), (place, steps, said)
+                assert accepted_files() == before, "a compare changed an accepted file"
+            # Another size and a missing picture fail with a FAIL line. A picture that cannot be read raises.
+            for shade in (picture_diff.Image.new("RGB", (9, 8), grey), NO_PLANT):
+                passed, said, code = stage(folder, tool({place: shade}), hooks=fixtures)
+                assert not passed and code == 1 and fails(said) and "brightness step" not in said, (place, said)
+            try:
+                stage(folder, tool({place: b"no picture"}), hooks=fixtures)
+                raise AssertionError("a picture that cannot be read was judged: " + place)
+            except OSError:
+                pass
+            assert accepted_files() == before, "a compare changed an accepted file"
+            # --accept-new stays exact.
+            passed, said, _code = stage(folder, tool({place: one}), add=True, hooks=fixtures)
+            assert not passed and "FAIL %s in " % result in said and "brightness step" not in said and accepted_files() == before, (place, said)
+        # A picture within one step does not hide a larger difference; each picture can be within one step.
+        passed, said, _code = stage(folder, tool({"a.png": one, "b.png": two}), hooks=fixtures)
+        assert not passed and "  FAIL 2 of 4 pictures equal to the accepted ones (1 more within one brightness step) in " in said, said
+        passed, said, _code = stage(folder, tool({name + suffix + ".png": one for name in "ab" for suffix in ("", LAST)}), hooks=fixtures)
+        assert passed and "  ok   0 of 4 pictures equal to the accepted ones (4 more within one brightness step) in " in said, said
+        # --accept-new adds nothing to a capture with a picture within one step.
+        lost = os.path.join(folder, "accepted", "a-last.png")
+        os.remove(lost)
+        passed, said, _code = stage(folder, tool({"a.png": one}), add=True)
+        assert not passed and "accepted new: nothing" in said and not os.path.isfile(lost), said
+
+    # Both accepts need the same picture from the second replay, exactly.
+    for kind in ("accept", "add"):
+        with tempfile.TemporaryDirectory() as folder:
+            open(os.path.join(folder, "a.nircap"), "wb").close()
+            turns = iter([{1: grey, 29: grey}, {1: grey, 29: one}])
+            passed, said, _code = stage(folder, plant({"a": lambda: next(turns)}), **{kind: True})  # noqa: B023
+            assert not passed and "a.nircap: the last frame is not steady" in said, (kind, said)
 
 
 def self_test_gate_list(stage, plant, grey, other, prefixes):
@@ -1726,6 +1907,35 @@ def self_test_gate_list(stage, plant, grey, other, prefixes):
             assert "is no file" in str(error)
         assert accepted_of("B", "tour/x.png") == os.path.join("B", "tour", "accepted", "x.png") and now_of("N", "hooks/x.png") == os.path.join("N", "hooks", "x.png")
         assert accepted_of("B", "x-last.png") == os.path.join("B", "accepted", "x-last.png") and now_of("N", "tour/x.png") == os.path.join("N", "tour", "x.png")
+
+    # W704: an unlisted picture within one step passes beside a listed one, and accept-list takes only the listed one.
+    with tempfile.TemporaryDirectory() as folder:
+        kept = os.path.join(folder, "accepted")
+        for name in ("a", "b"):
+            open(os.path.join(folder, name + ".nircap"), "wb").close()
+        assert stage(folder, plant(), accept=True)[0]
+        one = picture_diff.step_cases(grey)[1][2]
+        pixel = lambda name: picture_diff.Image.open(os.path.join(kept, name)).getpixel((3, 5))  # noqa: E731
+        path, md5 = with_list(folder, "a-last.png")
+        beside = plant({"a": {1: one, 29: other}})
+        passed, said, _code = stage(folder, beside)
+        assert passed and "ok   3 of 4 pictures equal to the accepted ones (1 more within one brightness step) in %s, 1 of them not equal" % os.path.join(folder, "now") in said, said
+        assert "ok   the gate list %s (md5 %s): 1 of 1 listed pictures changed" % (path, md5) in said, said
+        done, said = accept_list(folder, beside)
+        assert done and "accepted 1 listed pictures" in said and pixel("a-last.png") == other and pixel("a.png") == grey, said
+        # A listed picture within one step is a planned change, as before. accept-list stays exact: a second replay that
+        # differs by one step copies nothing.
+        with_list(folder, "b.png")
+        step = plant({"a": {1: grey, 29: other}, "b": {1: one, 29: grey}})
+        passed, said, _code = stage(folder, step)
+        assert passed and "largest difference 1; listed: a planned change" in said and "1 of 1 listed pictures changed" in said, said
+        assert "ok   4 of 4 pictures equal to the accepted ones in " in said and "1 of them not equal" in said, said
+        done, said = accept_list(folder, plant({"a": {1: grey, 29: other}}))
+        assert not done and "b.nircap: frame 1 is not steady" in said and pixel("b.png") == grey, said
+        done, said = accept_list(folder, step)
+        assert done and pixel("b.png") == one.getpixel((3, 5)) != grey, said
+        GATE_LIST.clear()
+        del GATE_LIST_NOTE[:]
 
 
 def picture_folders(baseline, accept, now):
@@ -2162,7 +2372,8 @@ def stage_baseline(baseline, accept, mge_build, now=None, add=False, hooks=HOOK_
     a player has them. Each capture is judged, and what cannot be judged is said (W526): its checks (a missing line
     is NOT RUN, a fault is a FAIL, a check that judged at the accept and judges nothing now is a FAIL); its frame 1
     and its last frame against their accepted pictures (a capture with no accepted picture is a FAIL by name, and
-    so is an accepted picture with no capture). `accept` writes the accepted state of every capture again; `add`
+    so is an accepted picture with no capture), where one brightness step passes (W704).
+    `accept` writes the accepted state of every capture again; `add`
     (--accept-new) writes only the state that a capture lacks, after the compare of what it has, and replaces
     nothing. Both accept a picture only when a second replay gives it again. Then the same captures with the hook
     fixtures of the folder `hooks` ([`hooks_pass`]); None leaves that pass out."""
@@ -2261,8 +2472,12 @@ def baseline_pass(baseline, captures, accept, mge_build, out, add, env=None, acc
     sys.path.insert(0, HERE)
 
     # The names of this pass in a gate list (W567 part D): a listed picture that differs passes, as a planned change.
+    # W704: a picture that the list does not name passes within one brightness step (`picture_diff.one_step`), and is not
+    # equal. --accept-new stays exact.
+    import picture_diff
+
     prefix = "" if plain else HOOKS_PREFIX
-    equal, wanted, added, as_listed = 0, 0, [], 0
+    equal, wanted, added, as_listed, steps = 0, 0, [], 0, 0
     for name, (checks, pictures) in sorted(now_state.items()):
         capture = name + ".nircap"
         what = title + capture
@@ -2276,13 +2491,15 @@ def baseline_pass(baseline, captures, accept, mge_build, out, add, env=None, acc
                 continue
             same, said = equal_pictures(kept, picture)
             listed = not same and prefix + name + suffix + ".png" in GATE_LIST
+            step = None if same or add else picture_diff.one_step(kept, picture)
             if not same:
                 CHANGED.append(prefix + name + suffix + ".png")
             equal += same or listed
             as_listed += listed
-            fine &= same or listed
+            steps += step is not None and not listed
+            fine &= same or listed or step is not None
             if not same:
-                print("       %-40s %s%s" % (os.path.basename(kept), said, "; listed: a planned change" if listed else ""), flush=True)
+                print("       %-40s %s%s" % (prefix + os.path.basename(kept), step or said, "; listed: a planned change" if listed else ""), flush=True)
         judged = read_judged(os.path.join(accepted, name + JUDGED))
         for problem in stopped_judging(judged or {}, checks):
             fine &= check(False, "%s: %s" % (what, problem))
@@ -2314,25 +2531,30 @@ def baseline_pass(baseline, captures, accept, mge_build, out, add, env=None, acc
     if add:
         print("       %saccepted new: %s" % (title, ", ".join(added) or "nothing: each capture has its accepted state"), flush=True)
     listed_note = lambda count: ", %d of them not equal but changes that the gate list plans" % count if GATE_LIST_NOTE else ""  # noqa: E731
-    ok &= check(wanted != 0 and equal == wanted and not strays, "%s%d of %d pictures equal to the accepted ones in %s%s" % (title, equal, wanted, out, listed_note(as_listed)))
+    step_note = lambda count: " (%d more within one brightness step)" % count if count else ""  # noqa: E731
+    ok &= check(wanted != 0 and equal + steps == wanted and not strays, "%s%d of %d pictures equal to the accepted ones%s in %s%s" % (
+        title, equal, wanted, step_note(steps), out, listed_note(as_listed)))
     print("       %d captures: frame 1 of each, and the last frame of %d" % (len(now_state), sum(LAST in pictures for _checks, pictures in now_state.values())), flush=True)
     if tour and os.path.isdir(tour):
         kept_tour = os.path.join(tour, "accepted")
         names = sorted(f for f in os.listdir(kept_tour) if f.endswith(".png")) if os.path.isdir(kept_tour) else []
-        equal, as_listed = 0, 0
+        equal, as_listed, steps = 0, 0, 0
         for name in names:
             if not os.path.isfile(os.path.join(tour_out, name)):
                 print("       %-40s no picture now" % name, flush=True)
                 continue
             same, said = equal_pictures(os.path.join(kept_tour, name), os.path.join(tour_out, name))
             listed = not same and TOUR_PREFIX + name in GATE_LIST
+            step = None if same or add else picture_diff.one_step(os.path.join(kept_tour, name), os.path.join(tour_out, name))
             if not same:
                 CHANGED.append(TOUR_PREFIX + name)
             equal += same or listed
             as_listed += listed
+            steps += step is not None and not listed
             if not same:
-                print("       %-40s %s%s" % (name, said, "; listed: a planned change" if listed else ""), flush=True)
-        ok &= check(names != [] and equal == len(names), "%d of %d pictures equal to the accepted ones in %s%s" % (equal, len(names), tour_out, listed_note(as_listed)))
+                print("       %-40s %s%s" % (TOUR_PREFIX + name, step or said, "; listed: a planned change" if listed else ""), flush=True)
+        ok &= check(names != [] and equal + steps == len(names), "%d of %d pictures equal to the accepted ones%s in %s%s" % (
+            equal, len(names), step_note(steps), tour_out, listed_note(as_listed)))
     return stage_objects(baseline, mge_build, out, env=env, route=route) and ok
 
 
@@ -2637,9 +2859,10 @@ def stage_order(baseline, mge_build, now):
 # W611 (the Architect's page w611-light-fade-check, verdict 680 and addendum 1; the owner's D645): the stage `fade`. The
 # replay gate replays with the config of the test installs, so it tests one value of per_pixel_light_fade. This stage
 # tests the other value: each capture of the baseline folder is replayed with the base set and with the round's set at
-# that value, and 0 px may differ between them. Then the cost: FADE_COST_ROUNDS replays of FADE_COST_CAPTURE with each
-# set at each value, base and now in turn, with the GPU time (MGE_XE_GPU_TIME=1) and a mark every FADE_MARKS_EVERY
-# frames; the marks after the first (the first holds the loads) give the GPU frame time and the helper's busy time.
+# that value, and they may differ by one brightness step at most (W704). Then the cost: FADE_COST_ROUNDS replays of
+# FADE_COST_CAPTURE with each set at each value, base and now in turn, with the GPU time (MGE_XE_GPU_TIME=1) and a
+# mark every FADE_MARKS_EVERY frames; the marks after the first (the first holds the loads) give the GPU frame time and
+# the helper's busy time.
 # The median of now may be at most the median of base + max(FADE_COST_FLOOR_MS, FADE_COST_SHARE of it). The gate list's
 # fade lines pass a planned change (`read_gate_lines`).
 FADE_TABLE = re.compile(r"^\s*\[distant_land\]\s*(?:#.*)?$")
@@ -2786,11 +3009,14 @@ def rank_rise(base, now):
 
 def fade_pictures(capture, out, mge_build, base_build, root, value):
     """The pictures of one capture at the fade `value` (the config folder `root`) with the base set and the round's set:
-    True when they are equal, or when they differ and the gate list plans it; False else. The list plans it with a fade
-    line (`<capture> fade-on|fade-off`), or, for each picture, with the picture's name as the replay gate's plain pass
-    reads it (`baseline_pass`, W644): "<capture>.png" for frame 1, "<capture>-last.png" for the last frame. A change
-    that the replay gate plans at its own value is planned here too. These replays have the core mods off (GATE_ENV), as
-    the plain pass, so a "hooks/" name does not count here. A picture that the list names for the replay gate may stay
+    True when each is equal, within one brightness step (`picture_diff.one_step`, W704: not equal, with a line of its
+    own) or a change that the gate list plans; False else. The base is the build before the merge, so each merge can add
+    one more step. The list plans a change, also one of one step, with a fade line (`<capture> fade-on|fade-off`), or,
+    for each picture, with the picture's name as the replay gate's plain pass reads it (`baseline_pass`, W644):
+    "<capture>.png" for frame 1, "<capture>-last.png" for the last frame. A change that the replay gate plans at its
+    own value is planned here too.
+    These replays have the core mods off (GATE_ENV), as the plain pass, so a "hooks/" name does not count here.
+    A picture that the list names for the replay gate may stay
     equal at this value."""
     name = os.path.basename(capture)[:-len(".nircap")]
     word = FADE_WORDS[value]
@@ -2805,15 +3031,24 @@ def fade_pictures(capture, out, mge_build, base_build, root, value):
     (base_prefix, base_made), (now_prefix, now_made) = made["base"], made["now"]
     if base_made != now_made or "" not in base_made:
         return check(False, "%s at the %s: the pictured frames differ between base and now" % (name, word))
-    differ, unplanned = [], []
-    for suffix in base_made:
-        same, said = equal_pictures(base_prefix + suffix + ".png", now_prefix + suffix + ".png")
-        if not same:
-            text = "%s: %s" % ("frame 1" if suffix == "" else "the last frame", said)
-            differ.append(text)
-            if name + suffix + ".png" not in GATE_LIST:
-                unplanned.append(text)
+    import picture_diff
+
+    differ, unplanned, steps = [], [], 0
     listed = (name, value) in GATE_FADE
+    for suffix in base_made:
+        base_picture, now_picture = base_prefix + suffix + ".png", now_prefix + suffix + ".png"
+        same, said = equal_pictures(base_picture, now_picture)
+        if not same:
+            step = picture_diff.one_step(base_picture, now_picture)
+            text = "%s: %s" % ("frame 1" if suffix == "" else "the last frame", step or said)
+            differ.append(text)
+            if step:
+                print("       %-40s %s" % ("%s%s.png at the %s" % (name, suffix, word), step), flush=True)
+            if not listed and name + suffix + ".png" not in GATE_LIST:
+                if step:
+                    steps += 1
+                else:
+                    unplanned.append(text)
     if not differ:
         if listed:
             return check(False, "%s at the %s: base and now are equal, and the gate list plans a change (%s %s): the planned change did "
@@ -2821,6 +3056,11 @@ def fade_pictures(capture, out, mge_build, base_build, root, value):
         return check(True, "%s at the %s: base and now equal (%d pictures)" % (name, word, len(base_made)))
     if listed:
         return check(True, "%s at the %s: base and now differ (%s); listed: a planned change" % (name, word, "; ".join(differ)))
+    if not unplanned and steps:
+        planned = len(differ) - steps
+        return check(True, "%s at the %s: %d of %d pictures equal in base and now (%d more within one brightness step)%s" % (
+            name, word, len(base_made) - len(differ), len(base_made), steps,
+            "; %d more changed, and the gate list names them for the replay gate: a planned change" % planned if planned else ""))
     if not unplanned:
         return check(True, "%s at the %s: base and now differ (%s); the gate list names the pictures for the replay gate: a planned "
                      "change" % (name, word, "; ".join(differ)))
