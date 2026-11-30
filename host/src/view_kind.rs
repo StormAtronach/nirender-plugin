@@ -37,6 +37,17 @@ impl ViewKind {
         }
     }
 
+    /// Whether the table draws the slots that the extension holds ([`crate::Extension::hold`])
+    /// at their places in a view of its own of this kind. The extension draws them only with
+    /// the main view's camera, so the other views draw them with the mesh's own look (W594). A
+    /// main view with a root of its own (Isolate Subject) leaves them out.
+    pub(crate) fn draws_held(self) -> bool {
+        match self {
+            ViewKind::Main => false,
+            ViewKind::Picture | ViewKind::OtherScreen => true,
+        }
+    }
+
     /// The additions of a view of this kind. `after_ui`: the view comes after the user
     /// interface scene of the frame; Direct3D 9 adds nothing there (`isFrameComplete`).
     pub fn additions(self, after_ui: bool) -> Additions {
