@@ -232,7 +232,9 @@ struct Slot {
     /// The facts of the instance's first pass, when the extension claims it
     /// ([`Extension::claims`]): each frame offers the instance to `hold`.
     claim: Option<DrawFacts>,
-    /// The extension holds the instance in this frame: no view of the table draws the slot.
+    /// The last result of `retained_hold`: the extension holds the instance. The table then
+    /// draws the slot only in a view of its own whose kind draws held slots
+    /// ([`ViewKind::draws_held`]).
     held: bool,
     /// The stages of `data` before the step of its geometry's UV controller, while it has one
     /// (`RetainedSet::set_uv`).
@@ -2750,15 +2752,16 @@ impl RetainedSet {
     }
 
     /// Puts the entries of every slot of an instance into `entries` (a run of [`Sorted::Only`]
-    /// for a view of its own), in the order of its slots: the slots the extension holds, and a
-    /// skinned slot without its bones, are left out.
-    fn view_entries(&self, id: u32, entries: &mut Vec<(u64, u32, u32, u32)>) {
+    /// for a view of its own), in the order of its slots. The slots the extension holds are left
+    /// out unless the view draws them (`draws_held`, [`ViewKind::draws_held`]). A skinned slot
+    /// without its bones is always left out.
+    fn view_entries(&self, id: u32, draws_held: bool, entries: &mut Vec<(u64, u32, u32, u32)>) {
         for &slot in self.by_id.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
             let Some(s) = self.slots[slot as usize].as_ref() else {
                 continue;
             };
             let without_bones = s.flags & INSTANCE_SKINNED != 0 && s.bones_first == NO_BONES;
-            if !s.held && !without_bones {
+            if (!s.held || draws_held) && !without_bones {
                 entries.push((0, s.bucket, 0, slot));
             }
         }
@@ -3399,9 +3402,10 @@ impl Player {
 
     /// Offers the instances that the extension claims ([`Extension::claims`]) to `hold`, one
     /// time in a frame for each one in the world's main view, as the stream's shapes are
-    /// offered (`hold_shape`): a held instance is drawn by the extension, and no view of the
-    /// table draws its slots in the frame ([`Slot::held`]). Returns the held draws, made from
-    /// the instance's first slot as `hold_shape` makes them from the first pass.
+    /// offered (`hold_shape`): the extension draws a held instance in the main view, and the
+    /// table draws its slots only in the views of their own that draw held slots
+    /// ([`Slot::held`]). Returns the held draws, made from the instance's first slot as
+    /// `hold_shape` makes them from the first pass.
     fn retained_hold(&mut self, facts: &WorldFacts, planes: &[[f32; 4]; 6]) -> Vec<(HeldDraw, u32, bool)> {
         let mut out = Vec::new();
         if self.retained.claimed.is_empty() {
@@ -3863,15 +3867,18 @@ impl Player {
     /// Draws the places of a view of its own ([`Item::ViewPlaces`], [`Item::ViewSorted`]):
     /// every slot of each instance, in the places' order, with the view of the group's scene in
     /// its own scene slot. A slot with an extra instance draws from it ([`SavedPlace::copies`]).
-    /// The engine displayed each one: no cull. The main view's kept blends stay for their item.
+    /// The kind of the view decides about the slots that the extension holds
+    /// ([`ViewKind::draws_held`]). The engine displayed each place: no cull. The main view's kept
+    /// blends stay for their item.
     pub(super) fn draw_view_run(&mut self, group: usize, places: &[SavedPlace]) {
         if places.is_empty() {
             return;
         }
+        let draws_held = self.views.group(group).is_some_and(|g| g.kind.draws_held());
         let mut entries = Vec::new();
         for place in places {
             let before = entries.len();
-            self.retained.view_entries(place.id, &mut entries);
+            self.retained.view_entries(place.id, draws_held, &mut entries);
             if entries.len() == before {
                 self.renderer.counts.view_places_empty += 1;
             }
@@ -4810,8 +4817,32 @@ mod list_tests {
         // The list does not decide for a view of its own: its places do.
         set.set_shown([8]);
         let mut entries = Vec::new();
-        set.view_entries(7, &mut entries);
+        set.view_entries(7, false, &mut entries);
         assert_eq!(entries.iter().map(|entry| entry.3).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    /// A picture and another camera's view on the screen draw a slot that the extension holds; a
+    /// main view with a root of its own does not. No view draws a skinned slot without its bones,
+    /// held or not. A slot that is not held draws in each view (W594).
+    #[test]
+    fn a_held_slot_draws_in_a_view_of_its_own_that_is_not_a_main_view() {
+        let mut set = RetainedSet::new();
+        for _ in 0..4 {
+            put(&mut set, 7);
+        }
+        set.slots[1].as_mut().unwrap().held = true;
+        set.slots[2].as_mut().unwrap().flags = INSTANCE_SKINNED;
+        let held_without_bones = set.slots[3].as_mut().unwrap();
+        held_without_bones.held = true;
+        held_without_bones.flags = INSTANCE_SKINNED;
+        let slots = |kind: ViewKind| {
+            let mut entries = Vec::new();
+            set.view_entries(7, kind.draws_held(), &mut entries);
+            entries.iter().map(|entry| entry.3).collect::<Vec<_>>()
+        };
+        assert_eq!(slots(ViewKind::Main), [0]);
+        assert_eq!(slots(ViewKind::Picture), [0, 1]);
+        assert_eq!(slots(ViewKind::OtherScreen), [0, 1]);
     }
 
     #[test]

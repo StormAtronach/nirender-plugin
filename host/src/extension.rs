@@ -519,8 +519,8 @@ pub struct HeldMap {
     pub sampler: [u32; 5],
 }
 
-/// A shape of the world of the game that the extension took ([`Extension::hold`]): the renderer
-/// draws none of its passes, and the extension draws it in its own way in
+/// A shape of the world of the game that the extension took ([`Extension::hold`]): in the main
+/// view, the renderer draws none of its passes, and the extension draws it in its own way in
 /// [`Extension::draw_held`]. It is never an instance of another draw.
 #[derive(Clone)]
 pub struct HeldDraw {
@@ -912,8 +912,9 @@ pub trait Extension {
     }
 
     /// Takes a shape of the world of the game away from the renderer, when
-    /// [`FrameParameters::hold`] is true: none of its passes is drawn, and the extension gets
-    /// it in `draw_held`. Called one time for each shape record into the back buffer in the
+    /// [`FrameParameters::hold`] is true: the main view draws none of its passes, and the
+    /// extension gets it in `draw_held`. For a shape of the retained table, see
+    /// [`Extension::claims`]. Called one time for each shape record into the back buffer in the
     /// scenes of the world (with a perspective projection), but not for the sky, the water
     /// plane of the game, a skinned shape, a particle system or lines. `facts` are those of
     /// the first pass.
@@ -924,9 +925,10 @@ pub trait Extension {
     /// True when the extension draws every shape with these facts itself whenever it can
     /// (`hold`): whose the shape is, not whether the extension is ready this frame. The
     /// retained table asks this once for each instance it takes in, and offers a claimed
-    /// instance to `hold` in each frame it is in view: a held instance is drawn by the
-    /// extension (`draw_held` or `draw_held_in_place`), not by the table, in each view of
-    /// that frame. Not asked for the sky, the water plane of the game or a skinned shape.
+    /// instance to `hold` in each frame it is in the main view: the extension draws a held
+    /// instance there (`draw_held` or `draw_held_in_place`), and not the table. The table draws
+    /// it with the mesh's own look in a view into a texture and in another camera's view on
+    /// the screen. Not asked for the sky, the water plane of the game or a skinned shape.
     fn claims(&self, _facts: &DrawFacts) -> bool {
         false
     }
