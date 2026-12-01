@@ -80,6 +80,39 @@ pub(crate) struct Draw {
     /// The instances: the first in the instance buffer of the frame and the number. A draw of
     /// its own has one, with its world matrix in its record.
     pub(crate) instances: (u32, u32),
+    /// The group of the view whose fog range the draw takes ([`fog_view`]), or [`None`] for a
+    /// draw that keeps the range of its record.
+    pub(crate) fog_view: Option<usize>,
+}
+
+/// The group of the open view whose fog range a draw takes. The view is of another camera and
+/// goes into a rendered texture ([`engine::views::Group::other_in_texture`]). The table draws
+/// some shapes of the view and the engine's path draws the others, and one range keeps the
+/// fog of the two equal. [`None`] for a draw of the sky or of the game's water plane, and for a
+/// draw with no fog or with a fog of its own.
+pub(crate) fn fog_view(
+    views: &engine::views::Views,
+    in_target: bool,
+    class: u32,
+    derived: &material::Derived,
+    shape_fog: Option<[u32; 4]>,
+) -> Option<usize> {
+    let group = views.open().filter(|_| in_target)?;
+    let in_view = views.group(group)?.other_in_texture;
+    let of_world = !scene::sky_class(class) && class != scene::CLASS_WATER_PLANE;
+    let scene_fog = derived.fog && shape_fog.is_some() && derived.own_fog.is_none();
+    (in_view && of_world && scene_fog).then_some(group)
+}
+
+/// The record of a draw with the fog range of its view. As in the table, the fog is then by the
+/// distance from the camera. [`None`] with no range: the draw keeps its own record.
+pub(crate) fn record_with_range(data: &DrawData, range: Option<(f32, f32)>) -> Option<DrawData> {
+    let (start, end) = range?;
+    let mut data = *data;
+    data.fog[0] = start;
+    data.fog[1] = end;
+    data.fog[3] = 1.0;
+    Some(data)
 }
 
 impl Draw {
@@ -223,5 +256,104 @@ impl Replay for Replayer<'_> {
             pass.draw_indexed(first..first + count, kept.base_vertex, instances);
             self.renderer.counts.replayed += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod fog_tests {
+    use super::*;
+    use crate::engine::scene::{
+        CLASS_WATER_PLANE, SCENE_FIRST_PERSON, SCENE_OTHER, SCENE_SHADOW_CASTERS, SCENE_SORTED_ALPHA, SCENE_UI, SCENE_WATER,
+        SCENE_WORLD,
+    };
+    use crate::engine::views::Views;
+
+    /// The views with one open scene, and whether its group says that it is of another camera into
+    /// a texture. `None` when the scene has no group.
+    fn scene_of(kind: u32, in_target: bool) -> (Views, Option<bool>) {
+        let mut views = Views::default();
+        views.scene_begin(kind, in_target, false);
+        let flag = views.open().map(|group| views.group(group).unwrap().other_in_texture);
+        (views, flag)
+    }
+
+    fn with_fog() -> material::Derived {
+        material::Derived {
+            fog: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_a_draw_with_the_fog_of_a_scene_of_another_camera_into_a_texture_takes_the_range_of_its_view() {
+        let fog = Some([0; 4]);
+        let (mut views, flag) = scene_of(SCENE_OTHER, true);
+        assert_eq!(flag, Some(true));
+        assert_eq!(fog_view(&views, true, 0, &with_fog(), fog), Some(0));
+        // Each condition that is not met: the target, the class, the fog.
+        assert_eq!(fog_view(&views, false, 0, &with_fog(), fog), None);
+        assert!(scene::sky_class(1));
+        assert_eq!(fog_view(&views, true, 1, &with_fog(), fog), None);
+        assert_eq!(fog_view(&views, true, CLASS_WATER_PLANE, &with_fog(), fog), None);
+        assert_eq!(fog_view(&views, true, 0, &material::Derived::default(), fog), None);
+        assert_eq!(fog_view(&views, true, 0, &with_fog(), None), None);
+        let own = material::Derived {
+            own_fog: Some((0, 1.0, 2.0)),
+            ..with_fog()
+        };
+        assert_eq!(fog_view(&views, true, 0, &own, fog), None);
+        // No scene is open.
+        views.scene_end();
+        assert_eq!(fog_view(&views, true, 0, &with_fog(), fog), None);
+        // The same camera into the back buffer, and each other kind of scene into a texture.
+        let (views, flag) = scene_of(SCENE_OTHER, false);
+        assert_eq!(flag, Some(false));
+        assert_eq!(fog_view(&views, true, 0, &with_fog(), fog), None);
+        for kind in [
+            SCENE_WORLD,
+            SCENE_SORTED_ALPHA,
+            SCENE_WATER,
+            SCENE_SHADOW_CASTERS,
+            SCENE_FIRST_PERSON,
+            SCENE_UI,
+        ] {
+            let (views, flag) = scene_of(kind, true);
+            assert_eq!(flag, Some(false), "kind {kind}");
+            assert_eq!(fog_view(&views, true, 0, &with_fog(), fog), None, "kind {kind}");
+        }
+        // The world camera on another root has the kind SCENE_OTHER too.
+        let mut views = Views::default();
+        views.scene_begin(SCENE_OTHER, true, true);
+        let group = views.open().unwrap();
+        assert!(!views.group(group).unwrap().other_in_texture);
+        assert_eq!(fog_view(&views, true, 0, &with_fog(), fog), None);
+    }
+
+    #[test]
+    fn the_range_of_a_view_changes_only_the_range_of_the_record() {
+        let mut data: DrawData = bytemuck::Zeroable::zeroed();
+        for (at, byte) in bytemuck::bytes_of_mut(&mut data).iter_mut().enumerate() {
+            *byte = (at % 63) as u8 + 1;
+        }
+        assert!(record_with_range(&data, None).is_none());
+        let mut changed = record_with_range(&data, Some((300.0, 400.0))).unwrap();
+        assert_eq!(changed.fog, [300.0, 400.0, data.fog[2], 1.0]);
+        // With the fog put back, each byte is the same.
+        changed.fog = data.fog;
+        assert!(bytemuck::bytes_of(&changed) == bytemuck::bytes_of(&data));
+    }
+
+    #[test]
+    fn a_view_keeps_the_first_range_until_the_next_frame() {
+        let (mut views, _) = scene_of(SCENE_OTHER, true);
+        let choose = |views: &mut Views, range| views.group_mut(0).unwrap().choose_fog_range(range);
+        assert_eq!(choose(&mut views, Some((1.0, 2.0))), Some((1.0, 2.0)));
+        assert_eq!(choose(&mut views, Some((3.0, 4.0))), Some((1.0, 2.0)));
+        assert_eq!(choose(&mut views, None), Some((1.0, 2.0)));
+        // A new frame has a new group, which chooses again. No range is a choice too.
+        views.frame_start();
+        assert!(views.scene_begin(SCENE_OTHER, true, false));
+        assert_eq!(choose(&mut views, None), None);
+        assert_eq!(choose(&mut views, Some((3.0, 4.0))), None);
     }
 }

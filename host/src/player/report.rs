@@ -316,9 +316,10 @@ impl Player {
         );
         let ((most_writes, writes_frame), (most_seconds, seconds_frame)) = c.write_frame_most();
         println!(
-            "draw copies (W125): {} for a plane split, {} for an extension's pass of kept draws, 2 writes each; {} instances; {:.3} s; the most of a frame: {} writes (copies and changed records) in frame {}, {:.3} ms (copies and the case changed) in frame {}",
+            "draw copies (W125): {} for a plane split, {} for an extension's pass of kept draws, {} with the fog range of a view into a texture, 2 writes each; {} instances; {:.3} s; the most of a frame: {} writes (copies and changed records) in frame {}, {:.3} ms (copies and the case changed) in frame {}",
             c.draw_copies[0],
             c.draw_copies[1],
+            c.draw_copies[2],
             c.draw_copy_instances,
             c.draw_copy_seconds,
             most_writes,

@@ -967,6 +967,7 @@ mod tests {
             range: (0, 0),
             base_vertex: 0,
             instances: (0, 0),
+            fog_view: None,
         }));
         player.world_prepared = true;
         player.held_draws.push(crate::Item::SortedBlends(9));

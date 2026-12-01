@@ -6,6 +6,7 @@ use crate::*;
 impl Player {
     /// Puts a draw into the pass.
     pub(crate) fn issue(&mut self, draw: &Draw) {
+        let view_range = draw.fog_view.and_then(|group| self.view_fog_range(group));
         let renderer = &mut self.renderer;
         let clock = ticks::Clock::now();
         // A world draw that blends and writes no depth (not the sky), with the call of a
@@ -28,6 +29,7 @@ impl Player {
             .as_ref()
             .filter(|_| self.small_copy.is_some() && self.pass_target.is_none());
         let mut copy = None;
+        let mut copy_origin = 0;
         let mut key = draw.key;
         if let Some(plane) = side.filter(|_| split) {
             // A copy of the record with the plane, and instances that name it, now. The plane is
@@ -43,12 +45,17 @@ impl Player {
             copy = Some(data);
         } else if let (Some(_), Some(first)) = (small, self.small_copy) {
             instances = (renderer.retained_instances as u32 + first, draw.instances.1);
+        } else if let Some(data) = crate::replay::record_with_range(&draw.data, view_range) {
+            // The fog is in no stage key, so the copy keeps the draw's. The two cases above do
+            // not meet this one: the draw is not of the world, and it goes into a texture.
+            copy = Some(data);
+            copy_origin = 2;
         }
         if let Some(data) = copy {
             let (start, n) = (draw.instances.0 as usize, draw.instances.1 as usize);
             match renderer.copy_of_draw(&data, &self.frame_instances[start..start + n]) {
                 Some(first) => {
-                    renderer.counts.draw_copies[0] += 1;
+                    renderer.counts.draw_copies[copy_origin] += 1;
                     renderer.counts.draw_copy_instances += n as u64;
                     instances = (first, draw.instances.1)
                 }
@@ -441,8 +448,9 @@ impl Player {
         let clock = ticks::Clock::now();
         // The answers of the extension: the light for each pixel and the fog distances for
         // the world in the back buffer (not for the sky, which is before the world, and not
-        // for a texture that the game draws into), the sky for a sky draw in the back buffer
-        // (MGE_LINK_CLASS_SKY_DOME is 1 and MGE_LINK_CLASS_SKY_OTHER is 7).
+        // for a texture that the game draws into: there, only a draw with `Draw::fog_view`
+        // takes the fog distances, later, in `issue`), the sky for a sky draw in the back
+        // buffer (MGE_LINK_CLASS_SKY_DOME is 1 and MGE_LINK_CLASS_SKY_OTHER is 7).
         // The views of the world: the world camera's scenes and the first-person scene, by the
         // kind that the plugin gives, not by the projection. The matrices of the post chain
         // come from the world camera only.
@@ -786,6 +794,7 @@ impl Player {
             range: (geometry_first + first_index, indexes),
             base_vertex,
             instances: (instance, 1),
+            fog_view: crate::replay::fog_view(&self.views, self.target.is_some(), class, derived, self.stream.shape_fog),
         });
         if draw.world {
             self.world_draws.push(draw.clone());

@@ -3341,11 +3341,32 @@ impl Player {
     /// ambient light and the fog from the `RETAINED_SCENE` record of its scene (the plugin
     /// computes them for a retained shape as the engine would), else those of the stream.
     pub(super) fn retained_scene_main(&self, facts: &WorldFacts) -> SceneData {
-        self.retained_scene_of(&facts.view, &facts.projection, facts.origin, facts.target_size, facts.values)
+        let fog_range = self.world_fog_range();
+        self.retained_scene_of(
+            &facts.view,
+            &facts.projection,
+            facts.origin,
+            facts.target_size,
+            facts.values,
+            fog_range,
+        )
+    }
+
+    /// The fog range of the extension for the world at this moment.
+    fn world_fog_range(&self) -> Option<(f32, f32)> {
+        self.parameters.as_ref().and_then(|p| p.fog_range)
+    }
+
+    /// The fog range of a group's view, for its shapes of the table and for its draws with
+    /// [`Draw::fog_view`]. The first of them chooses it ([`engine::views::Group::choose_fog_range`]).
+    pub(crate) fn view_fog_range(&mut self, group: usize) -> Option<(f32, f32)> {
+        let now = self.world_fog_range();
+        self.views.group_mut(group)?.choose_fog_range(now)
     }
 
     /// The values of a view of the table: the ambient light and the fog of its scene's record
-    /// (`values`, see `retained_scene_main`) with this view, projection, origin and target size.
+    /// (`values`, see `retained_scene_main`) with this view, projection, origin and target size,
+    /// and the fog range of the extension (`fog_range`), which replaces the record's.
     fn retained_scene_of(
         &self,
         view: &[f32; 16],
@@ -3353,6 +3374,7 @@ impl Player {
         origin: Option<[f64; 3]>,
         target_size: (u32, u32),
         values: Option<(u32, Option<[u32; 4]>)>,
+        fog_range: Option<(f32, f32)>,
     ) -> SceneData {
         let (ambient, fog) = match values {
             Some((ambient, fog)) => (color(known(ambient, 0)), fog.unwrap_or([0; 4])),
@@ -3392,7 +3414,7 @@ impl Player {
         };
         // The fog of the extension for the world, as a draw of the world gets it: the world
         // camera's main view, and a view of its own sees the same world.
-        if let Some((start, end)) = self.parameters.as_ref().and_then(|p| p.fog_range) {
+        if let Some((start, end)) = fog_range {
             data.fog[0] = start;
             data.fog[1] = end;
             data.fog[3] = 1.0;
@@ -3956,8 +3978,15 @@ impl Player {
             }
             engine::views::ShadeChoice::None => None,
         };
-        let mut scene =
-            self.retained_scene_of(&facts.view, &facts.projection, facts.origin, facts.target_size, facts.values);
+        let fog_range = self.view_fog_range(group);
+        let mut scene = self.retained_scene_of(
+            &facts.view,
+            &facts.projection,
+            facts.origin,
+            facts.target_size,
+            facts.values,
+            fog_range,
+        );
         if let Some(shade) = shade {
             apply_shade(&mut scene, &shade);
         }
