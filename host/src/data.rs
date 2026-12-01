@@ -533,8 +533,8 @@ pub(crate) struct Counts {
     /// The runs of draws in a row with one pipeline and one stencil reference: what one
     /// indirect call could draw.
     pub(crate) pipeline_runs: u32,
-    /// Copies of a draw (clipped, replayed) that found no room in the records or the
-    /// instances of the frame, and were drawn as they are or not at all.
+    /// Copies of a draw (clipped, replayed, with the fog range of its view) that found no room
+    /// in the records or the instances of the frame, and were drawn as they are or not at all.
     pub(crate) no_record: u32,
     /// The draws of the frame not drawn because the records reached the device's limit of a
     /// storage binding (`record_limit`), and the retained slots past it.
@@ -566,9 +566,10 @@ pub(crate) struct Counts {
     pub(crate) record_write_bytes: u64,
     /// The copies of a draw with a record of their own (`Renderer::copy_of_draw`, two writes
     /// each: the record and the instances), by the origin: 0 a draw split by a plane
-    /// (`Player::draw`), 1 a kept draw that an extension's pass draws again (`Replayer`); and the
-    /// instances that the copies wrote (W125).
-    pub(crate) draw_copies: [u64; 2],
+    /// (`Player::draw`), 1 a kept draw that an extension's pass draws again (`Replayer`), 2 a
+    /// draw with the fog range of its view (`Draw::fog_view`); and the instances that the
+    /// copies wrote (W125).
+    pub(crate) draw_copies: [u64; 3],
     pub(crate) draw_copy_instances: u64,
     /// The time in `Renderer::copy_of_draw` (W125, verdict 753 5.2).
     pub(crate) draw_copy_seconds: f64,

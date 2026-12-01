@@ -77,6 +77,14 @@ pub(crate) struct Group {
     pub(crate) kind: ViewKind,
     pub(crate) additions: Additions,
     pub(crate) facts: Option<ViewFacts>,
+    /// The fog range of the extension that the view uses ([`Group::choose_fog_range`]). The
+    /// outer [`None`]: not chosen yet. The inner one: the extension has no range, so the view
+    /// keeps the range of the engine.
+    fog_range: Option<Option<(f32, f32)>>,
+    /// The scene is of another camera ([`scene::SCENE_OTHER`], and not the world camera on
+    /// another root) into a rendered texture, as a mod's mirror is. Its draws outside the
+    /// table take the view's fog range too ([`crate::replay::fog_view`]).
+    pub(crate) other_in_texture: bool,
     /// The scene slot of the view once it is written; `dropped` when all slots were taken.
     pub(crate) slot: Option<u32>,
     pub(crate) dropped: bool,
@@ -103,6 +111,13 @@ pub(crate) struct Group {
 }
 
 impl Group {
+    /// The fog range of the view: the one that its first item chose, else `now`, which stays
+    /// for the view's later items. So all items of a view have one range, also when the
+    /// extension's range changes between them.
+    pub(crate) fn choose_fog_range(&mut self, now: Option<(f32, f32)>) -> Option<(f32, f32)> {
+        *self.fog_range.get_or_insert(now)
+    }
+
     /// The plugin's view slot of the group's scene (the view field of its `SCENE_BEGIN` less
     /// 1), 0 to 31. `None` for a scene that is not a view. A group is one scene,
     /// so it never has two slots; a view into the back buffer with several scenes in a frame
@@ -388,6 +403,7 @@ impl Views {
             world_camera: kind == scene::SCENE_WORLD,
             kind: view,
             additions,
+            other_in_texture: in_target && kind == scene::SCENE_OTHER && !camera_is_world,
             view_slot,
             place,
             repeat,
