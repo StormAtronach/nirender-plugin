@@ -591,6 +591,19 @@ impl LightHandles {
     }
 }
 
+/// Notes a light for [`ExtensionLights`]: the first index with the key stays.
+pub(crate) fn note_first(noted: &mut HashMap<u32, (u32, bool)>, key: u32, index: u32, relative: bool) {
+    noted.entry(key).or_insert((index, relative));
+}
+
+/// The noted lights of [`ExtensionLights`] in the order of the extension's lights: by their
+/// index in the light buffer of the frame.
+pub(crate) fn noted_in_order(noted: HashMap<u32, (u32, bool)>) -> Vec<(u32, bool)> {
+    let mut first: Vec<(u32, bool)> = noted.into_values().collect();
+    first.sort_unstable();
+    first
+}
+
 impl ExtensionLights {
     pub(crate) fn new(device: &wgpu::Device) -> ExtensionLights {
         let cells = (CLUSTER_GRID[0] * CLUSTER_GRID[1] * CLUSTER_GRID[2]) as usize;
@@ -625,7 +638,7 @@ impl ExtensionLights {
     /// frame: the first draw with the key gives the values. `origin` is that of the scene of
     /// the draw; `relative` says that the position of the light is relative to it.
     pub(crate) fn note(&mut self, key: u32, index: u32, relative: bool, origin: Option<[f64; 3]>) {
-        self.noted.entry(key).or_insert((index, relative));
+        note_first(&mut self.noted, key, index, relative);
         self.scene_origin = origin;
     }
 
@@ -656,8 +669,7 @@ impl ExtensionLights {
             view[13] = 0.0;
             view[14] = 0.0;
         }
-        let mut first: Vec<(u32, bool)> = noted.into_values().collect();
-        first.sort_unstable();
+        let first = noted_in_order(noted);
         let mut lights: Vec<LightData> = Vec::with_capacity(first.len());
         let mut items = Vec::with_capacity(first.len());
         for (index, relative) in first {

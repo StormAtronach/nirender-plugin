@@ -1430,6 +1430,7 @@ impl Player {
             depth_write: derived.depth[1] != 0,
             specular_power: shape.material[16],
             emissive: shape.material[12..16].try_into().unwrap(),
+            particles: false,
         };
         if !self.extension.as_mut().is_some_and(|extension| extension.hold(&facts)) {
             return false;

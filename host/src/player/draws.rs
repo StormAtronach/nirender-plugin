@@ -491,6 +491,7 @@ impl Player {
         }
         let mut shaded = false;
         let mut shade_facts = None;
+        let mut draw_lights = DrawLights::default();
         if shade && lit {
             if let Some(extension) = self.extension.as_mut() {
                 let (first, count) = (draw_data.light_range[0] as usize, draw_data.light_range[1] as usize);
@@ -502,12 +503,14 @@ impl Player {
                     depth_write: key.depth[1] != 0,
                     specular_power: shape.material[16],
                     emissive: shape.material[12..16].try_into().unwrap(),
+                    particles,
                 };
-                extension.shade(&mut draw_data, &mut self.frame_lights[first..first + count], &facts);
+                draw_lights = extension.shade(&mut draw_data, &mut self.frame_lights[first..first + count], &facts);
                 crate::draw_dump("record path, shaded", self.stream.shape.geometry, &draw_data);
                 shaded = true;
                 shade_facts = Some(facts);
                 renderer.counts.caster_shaded += u32::from(caster);
+                renderer.counts.engine_light_particles += u32::from(particles && !draw_lights.takes_world());
             }
         }
         // The exact keys of the light (`light_keys`), from this frame's record. A draw whose
@@ -526,9 +529,25 @@ impl Player {
         // The lights of a draw have keys: they are candidates for the clusters of the frame,
         // for the extension (`FrameLights`), and the draw that the extension shades can take
         // its light from them.
-        let masked = shaded && renderer.clusters.on && !renderer.clusters.world && !blind;
+        let light_sources = LightSources {
+            answer: draw_lights,
+            lit,
+            shaded,
+            lighting: derived.lighting,
+            no_lights: derived.no_lights,
+            blind,
+            clusters: renderer.clusters.on,
+            world: renderer.clusters.world,
+        };
+        let masked = light_sources.masked();
         let extension_lights = self.parameters.as_ref().is_some_and(|p| p.lights) && lit;
         let first = draw_data.light_range[0] as usize;
+        // An emissive-only draw has no light (`Derived::no_lights`): none in its mask.
+        let noted = if derived.no_lights {
+            0
+        } else {
+            shape.lights.len() / STATE_LIGHT_SIZE
+        };
         let relative = shape.relative && self.stream.origin.is_some();
         // The space of a lit draw for the world's lights: relative to the camera, or the world's
         // own space where the scene's pixels find the main view's clusters (found once for each
@@ -554,12 +573,6 @@ impl Player {
                 .and_then(Result::ok)
                 .map(|()| crate::lights::DrawSpace::World)
         };
-        // An emissive-only draw has no light (`Derived::no_lights`): none in its mask.
-        let noted = if derived.no_lights {
-            0
-        } else {
-            shape.lights.len() / STATE_LIGHT_SIZE
-        };
         for (i, light) in shape.lights.chunks_exact(STATE_LIGHT_SIZE).take(noted).enumerate() {
             if masked {
                 if let Some(slot) = renderer
@@ -569,11 +582,24 @@ impl Player {
                     draw_data.light_mask[slot as usize / 128][slot as usize / 32 % 4] |= 1 << (slot % 32);
                 }
             }
-            if extension_lights {
-                renderer
-                    .extension_lights
-                    .note(word(light, 0), (first + i) as u32, relative, self.stream.origin);
-            }
+        }
+        if extension_lights {
+            let lights = shape.lights.as_chunks::<STATE_LIGHT_SIZE>().0;
+            let keys = lights.iter().take(noted).map(|light| word(light, 0));
+            // The facts of the copy are not those of a particle system: its lights are shaded
+            // for each pixel.
+            let shade = |copy: &mut DrawData, lights: &mut [LightData]| {
+                if let (Some(extension), Some(facts)) = (self.extension.as_mut(), shade_facts) {
+                    let facts = DrawFacts {
+                        particles: false,
+                        ..facts
+                    };
+                    extension.shade(copy, lights, &facts);
+                }
+            };
+            let origin = self.stream.origin;
+            let note = |key, index| renderer.extension_lights.note(key, index, relative, origin);
+            note_extension_lights(&mut self.frame_lights, &draw_data, keys, draw_lights, shade, note);
         }
         if takes_clusters(masked, noted) {
             draw_data.light_range[3] |= 1;
@@ -584,8 +610,9 @@ impl Player {
         // draw lit for each pixel takes them when the last frame's world had point lights with
         // no end (W587): the shader takes only those from the list, and the lights with an end
         // from the clusters. A draw with no bound, or in no space of the world's lights, keeps
-        // the engine's lights and is counted.
-        let world_list = lit && renderer.clusters.world && derived.lighting && !derived.no_lights && !blind;
+        // the engine's lights and is counted. A draw with only its own lights
+        // (`DrawLights::OwnOnly`) takes none of the world's, here or in the clusters.
+        let world_list = light_sources.world_list();
         let per_pixel = draw_data.counts[3] & crate::PER_PIXEL_BIT != 0;
         let per_vertex = world_list && !per_pixel;
         let pixel_list = world_list && per_pixel && renderer.clusters.world_no_end != 0;
@@ -687,14 +714,14 @@ impl Player {
         // lights with an end. A draw lit for each vertex with the world's lights in its list
         // does not take them twice. A draw lit for each pixel takes the clusters' lights also
         // with a list: the list gives it only the lights with no end.
-        if shaded && space.is_some() && renderer.clusters.world && !derived.no_lights && !blind && !listed {
+        let world_bits = light_sources.world_bits(space, listed);
+        if world_bits != 0 {
             // The draws are counted only in a frame with a set of the world's lights: in a frame
             // without one, the clusters are not built for the world (`run_items_inner`), and the
             // draw keeps its own lights.
             let world_set = self.retained.has_world_lights();
-            draw_data.light_range[3] |= crate::WORLD_LIGHTS_BIT;
-            if space == Some(crate::lights::DrawSpace::World) {
-                draw_data.light_range[3] |= crate::WORLD_SPACE_LIGHTS_BIT;
+            draw_data.light_range[3] |= world_bits;
+            if world_bits & crate::WORLD_SPACE_LIGHTS_BIT != 0 {
                 renderer.counts.world_space_lights += u32::from(world_set);
             }
             let counted = caster && world_set;
@@ -723,12 +750,6 @@ impl Player {
         // A draw before the answers of this frame (a save's picture at the head of a frame)
         // takes the particle answers of the last frame.
         let answers = ParticleAnswers::for_draw(self.parameters.as_ref(), self.particle_answers_last);
-        // A particle with lights takes them at its corners when the frame asks for it (the
-        // setting `per_pixel_particles` off): a look, so also while a debug view is on.
-        if answers.corners && crate::light_keys::lights_at_corners(&draw_data, particles) {
-            draw_data.counts[3] |= crate::CORNER_LIGHT_BIT;
-            renderer.counts.corner_light_draws += 1;
-        }
         // A particle takes the extension's colour function when the frame has one: in every
         // scene and into every target, shaded or not.
         if particles && answers.hook {
@@ -828,20 +849,94 @@ fn takes_clusters(masked: bool, noted: usize) -> bool {
     masked && noted > 0
 }
 
-/// The answers of the extension that a particle's draw takes: the colour function
-/// ([`FrameParameters::particles`], [`crate::PARTICLE_HOOK_BIT`]) and the light at the corners
-/// ([`FrameParameters::particle_corners`], [`crate::CORNER_LIGHT_BIT`]).
+/// What decides where a draw takes its lights from, besides its own list. A draw with only its
+/// own lights ([`DrawLights::OwnOnly`]) takes none from elsewhere.
+#[derive(Clone, Copy)]
+struct LightSources {
+    /// The answer of [`Extension::shade`] for the draw.
+    answer: DrawLights,
+    /// The draw is lit as the world (`scene::lit_as_world`), also in the shadow casters' scene.
+    lit: bool,
+    /// The extension shaded the draw.
+    shaded: bool,
+    /// [`Derived::lighting`] and [`Derived::no_lights`].
+    lighting: bool,
+    no_lights: bool,
+    /// The draw's colour cannot take light (`light_keys::colour_takes_no_light`).
+    blind: bool,
+    /// The clusters of the frame are on, and they have the lights of the world.
+    clusters: bool,
+    world: bool,
+}
+
+impl LightSources {
+    /// The draw's lights are candidates for the clusters of the frame, with the draw's mask.
+    fn masked(self) -> bool {
+        self.shaded && self.answer.takes_world() && self.clusters && !self.world && !self.blind
+    }
+
+    /// The draw can take the lights of the world in its own list.
+    fn world_list(self) -> bool {
+        self.lit && self.lighting && self.takes_world()
+    }
+
+    /// The bits of `light_range.w` of a draw that takes the lights of the world from the
+    /// clusters, 0 for another draw. `listed` says that its own list has them.
+    fn world_bits(self, space: Option<crate::lights::DrawSpace>, listed: bool) -> u32 {
+        match space {
+            Some(space) if self.shaded && !listed && self.takes_world() => match space {
+                crate::lights::DrawSpace::Camera(_) => crate::WORLD_LIGHTS_BIT,
+                crate::lights::DrawSpace::World => crate::WORLD_LIGHTS_BIT | crate::WORLD_SPACE_LIGHTS_BIT,
+            },
+            _ => 0,
+        }
+    }
+
+    fn takes_world(self) -> bool {
+        self.world && self.answer.takes_world() && !self.no_lights && !self.blind
+    }
+}
+
+/// Notes the lights of a draw for the extension: `note` gets the key of each light and its
+/// index in the lights of the frame. The first noted copy of a light gives its values to all
+/// uses of the extension, which takes them as shaded. A draw with only its own lights
+/// ([`DrawLights::OwnOnly`]) keeps them as the game gave them, so it notes a copy that `shade`
+/// changes, with a copy of the record: the draw is not shaded twice. The copy comes before the
+/// lights of the next draw: the order of the extension's lights stays. The number of the
+/// lights is that of the keys: the count of `light_range` can be 0 by now
+/// ([`LightSources::blind`]).
+fn note_extension_lights(
+    frame_lights: &mut Vec<LightData>,
+    record: &DrawData,
+    keys: impl ExactSizeIterator<Item = u32>,
+    answer: DrawLights,
+    shade: impl FnOnce(&mut DrawData, &mut [LightData]),
+    mut note: impl FnMut(u32, u32),
+) {
+    let first = record.light_range[0] as usize;
+    let mut noted_first = first;
+    if !answer.takes_world() {
+        noted_first = frame_lights.len();
+        frame_lights.extend_from_within(first..first + keys.len());
+        let mut copy = *record;
+        shade(&mut copy, &mut frame_lights[noted_first..]);
+    }
+    for (i, key) in keys.enumerate() {
+        note(key, (noted_first + i) as u32);
+    }
+}
+
+/// The answer of the extension that a particle's draw takes: the colour function
+/// ([`FrameParameters::particles`], [`crate::PARTICLE_HOOK_BIT`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ParticleAnswers {
     pub(crate) hook: bool,
-    pub(crate) corners: bool,
 }
 
 impl ParticleAnswers {
     pub(crate) fn of(parameters: &FrameParameters) -> ParticleAnswers {
         ParticleAnswers {
             hook: parameters.particles,
-            corners: parameters.particle_corners,
         }
     }
 
@@ -854,17 +949,150 @@ impl ParticleAnswers {
 
 #[cfg(test)]
 mod tests {
-    use super::{takes_clusters, FrameParameters, ParticleAnswers};
+    use super::{note_extension_lights, takes_clusters, FrameParameters, LightSources, ParticleAnswers};
+    use crate::lights::{self, DrawSpace};
+    use crate::{DrawData, DrawLights, LightData, WORLD_LIGHTS_BIT, WORLD_SPACE_LIGHTS_BIT};
+    use bytemuck::Zeroable;
+    use std::collections::HashMap;
+
+    /// The lights that the extension gets for `draws`, in their order: the key and the end
+    /// (`cone[3]`, which the shade sets). A draw is (a particle, the keys of its lights);
+    /// `particles` is the answer of the shade for a particle, and with `blind` the count of its
+    /// `light_range` is 0 before its lights are noted.
+    fn extension_lights(draws: &[(bool, &[u32])], particles: DrawLights, blind: bool) -> Vec<(u32, f32)> {
+        fn shade(lights: &mut [LightData]) {
+            for light in lights {
+                light.cone[3] = 0.5;
+            }
+        }
+        let mut frame_lights = Vec::new();
+        let mut noted = HashMap::new();
+        for &(particle, keys) in draws {
+            let first = frame_lights.len();
+            frame_lights.extend(keys.iter().map(|&key| LightData {
+                diffuse: [key as f32; 4],
+                ..LightData::zeroed()
+            }));
+            let own = first..frame_lights.len();
+            let answer = if particle { particles } else { DrawLights::WithWorld };
+            let own_end = if answer == DrawLights::OwnOnly { 0.0 } else { 0.5 };
+            if answer == DrawLights::WithWorld {
+                shade(&mut frame_lights[own.clone()]);
+            }
+            let count = if particle && blind { 0 } else { keys.len() as u32 };
+            let record = DrawData {
+                light_range: [first as u32, count, 0, 0],
+                ..DrawData::zeroed()
+            };
+            let shade_copy = |_: &mut DrawData, lights: &mut [LightData]| shade(lights);
+            let note = |key, index| lights::note_first(&mut noted, key, index, true);
+            note_extension_lights(&mut frame_lights, &record, keys.iter().copied(), answer, shade_copy, note);
+            assert!(
+                frame_lights[own].iter().all(|light| light.cone[3] == own_end),
+                "the draw's own lights: {answer:?}"
+            );
+        }
+        lights::noted_in_order(noted)
+            .into_iter()
+            .map(|(index, _)| &frame_lights[index as usize])
+            .map(|light| (light.diffuse[0] as u32, light.cone[3]))
+            .collect()
+    }
+
+    /// The extension gets the same lights in the same order when the particles keep only their
+    /// own lights: when a particle is the first draw with a light (1 and 2), when it comes after
+    /// another draw with it (4), and for a light that only a particle has (1 and 5). That stays
+    /// when the particle's own range is empty (`LightSources::blind`): a copy of an empty range
+    /// would give the lights of the next draw, or none.
+    #[test]
+    fn the_extension_gets_the_same_lights_with_own_only_particles() {
+        let draws: [(bool, &[u32]); 5] = [(true, &[2, 1]), (false, &[2, 4]), (true, &[]), (true, &[4, 5]), (false, &[3])];
+        for blind in [false, true] {
+            let with_world = extension_lights(&draws, DrawLights::WithWorld, blind);
+            assert_eq!(
+                with_world,
+                [(2, 0.5), (1, 0.5), (4, 0.5), (5, 0.5), (3, 0.5)],
+                "blind {blind}"
+            );
+            assert_eq!(
+                extension_lights(&draws, DrawLights::OwnOnly, blind),
+                with_world,
+                "blind {blind}"
+            );
+        }
+    }
+
+    /// A draw with only its own lights takes no lights of the world and is in no mask, for each
+    /// space of a draw (the casters' scene has the world's own). Each other draw takes what it
+    /// took before this answer was there.
+    #[test]
+    fn a_draw_with_only_its_own_lights_takes_none_of_the_worlds() {
+        assert_eq!(DrawLights::default(), DrawLights::WithWorld);
+        let spaces = [None, Some(DrawSpace::Camera([1.0, 2.0, 3.0])), Some(DrawSpace::World)];
+        let mut taken = [0; 4];
+        for facts in 0..128u32 {
+            let fact = |bit: u32| facts & (1 << bit) != 0;
+            let with_world = LightSources {
+                answer: DrawLights::WithWorld,
+                lit: fact(0),
+                shaded: fact(1),
+                lighting: fact(2),
+                no_lights: fact(3),
+                blind: fact(4),
+                clusters: fact(5),
+                world: fact(6),
+            };
+            let LightSources {
+                lit,
+                shaded,
+                lighting,
+                no_lights,
+                blind,
+                clusters,
+                world,
+                ..
+            } = with_world;
+            let own_only = LightSources {
+                answer: DrawLights::OwnOnly,
+                ..with_world
+            };
+
+            assert!(!own_only.masked() && !own_only.world_list(), "facts {facts:#b}");
+            let masked = shaded && clusters && !world && !blind;
+            let list = lit && world && lighting && !no_lights && !blind;
+            assert_eq!(with_world.masked(), masked, "facts {facts:#b}");
+            assert_eq!(with_world.world_list(), list, "facts {facts:#b}");
+            taken[0] += u32::from(masked);
+            taken[1] += u32::from(list);
+
+            for space in spaces {
+                for listed in [false, true] {
+                    let case = format!("facts {facts:#b}, {space:?}, listed {listed}");
+                    assert_eq!(own_only.world_bits(space, listed), 0, "{case}");
+                    let bits = match space {
+                        Some(space) if shaded && world && !no_lights && !blind && !listed => {
+                            if space == DrawSpace::World {
+                                WORLD_LIGHTS_BIT | WORLD_SPACE_LIGHTS_BIT
+                            } else {
+                                WORLD_LIGHTS_BIT
+                            }
+                        }
+                        _ => 0,
+                    };
+                    assert_eq!(with_world.world_bits(space, listed), bits, "{case}");
+                    taken[2] += u32::from(bits == WORLD_LIGHTS_BIT);
+                    taken[3] += u32::from(bits & WORLD_SPACE_LIGHTS_BIT != 0);
+                }
+            }
+        }
+        assert!(taken.iter().all(|&count| count > 0), "each way is in the cases: {taken:?}");
+    }
 
     /// A save's picture draws before the frame asks the extension: its particles take the last
-    /// frame's answers, the colour function and the light at the corners alike (W571). With
-    /// the answers of this frame, those win.
+    /// frame's answer, the colour function (W571). With the answer of this frame, that one wins.
     #[test]
     fn a_particle_before_the_frames_answers_takes_the_last_frames() {
-        let last = ParticleAnswers {
-            hook: true,
-            corners: true,
-        };
+        let last = ParticleAnswers { hook: true };
         assert_eq!(ParticleAnswers::for_draw(None, last), last);
         assert_eq!(
             ParticleAnswers::for_draw(None, ParticleAnswers::default()),
@@ -872,13 +1100,11 @@ mod tests {
         );
         let this_frame = FrameParameters {
             particles: false,
-            particle_corners: false,
             ..FrameParameters::default()
         };
         assert_eq!(ParticleAnswers::for_draw(Some(&this_frame), last), ParticleAnswers::default());
         let this_frame = FrameParameters {
             particles: true,
-            particle_corners: true,
             ..FrameParameters::default()
         };
         assert_eq!(ParticleAnswers::for_draw(Some(&this_frame), ParticleAnswers::default()), last);

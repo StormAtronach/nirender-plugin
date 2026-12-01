@@ -232,11 +232,6 @@ pub struct FrameParameters {
     /// (the owner's D498), makes it true for every frame; `MGE_XE_LIGHTS=engine` leaves it to
     /// this field.
     pub world_lights: bool,
-    /// True when a particle draw lit for each pixel takes its lights at the corners of its
-    /// quads, in the vertex stage ([`crate::CORNER_LIGHT_BIT`]): the setting
-    /// `per_pixel_particles` off. A look the user chooses, not a key that removes invisible
-    /// work: it stays while a debug view is on. False (the default): each pixel.
-    pub particle_corners: bool,
     /// The reach of the extension's shadow map in units of the world, 0 without shadows:
     /// the plugin animates what the map reaches, so that a shadow moves while its caster
     /// is out of view.
@@ -404,6 +399,26 @@ pub struct DrawFacts {
     pub specular_power: f32,
     /// The emissive colour of the material, with its alpha.
     pub emissive: [f32; 4],
+    /// The draw is the quads of a particle system. Only [`Extension::shade`] gets the fact of
+    /// its draw. It is false for [`Extension::hold`], [`Extension::claims`] and [`TABLE_KINDS`].
+    pub particles: bool,
+}
+
+/// The lights of a draw after [`Extension::shade`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DrawLights {
+    /// The draw can take the lights of the world ([`FrameParameters::world_lights`]).
+    #[default]
+    WithWorld,
+    /// The draw takes only its own list, as the game gave it: none of the world's lights, in
+    /// its list or in the clusters.
+    OwnOnly,
+}
+
+impl DrawLights {
+    pub(crate) fn takes_world(self) -> bool {
+        self == DrawLights::WithWorld
+    }
 }
 
 impl DrawFacts {
@@ -427,6 +442,7 @@ pub const TABLE_KINDS: [DrawFacts; 8] = {
         depth_write: false,
         specular_power: 0.0,
         emissive: [0.0; 4],
+        particles: false,
     }; 8];
     let mut k = 0;
     while k < 8 {
@@ -728,10 +744,6 @@ pub trait Extension {
     ///   The shader's `fn fogged(color: vec3f, clear: f32) -> vec3f` gives the fog of the
     ///   draw: toward the fog colour, or darker with no fog colour for a draw that adds to
     ///   the picture ([`DrawFacts::adds_to_picture`]).
-    /// - Optional: `fn extension_corner_shade(world_position: vec3f, world_normal: vec3f,
-    ///   vertex_color: vec4f, color: vec4f) -> CornerShade`: in the vertex stage, the colour
-    ///   of a corner of a particle with [`crate::CORNER_LIGHT_BIT`] and the light it takes
-    ///   (`CornerShade { color, light }`). Without it the vertex stage's colour stays.
     /// - Optional: `fn extension_no_lights_shade(vertex_color: vec4f, color: vec4f) -> vec4f`:
     ///   in the vertex stage, the colour of a draw with [`crate::NO_LIGHTS_BIT`] that is not
     ///   flat-shaded, which `extension_shade` then takes. Without it the vertex stage's colour
@@ -804,12 +816,16 @@ pub trait Extension {
     /// world of the game into the back buffer with a perspective projection, when
     /// [`FrameParameters::shade`] is true. The extension sets bit 1 of `counts[3]` for a draw
     /// that its shader functions shade; bit 2 and the bits from 16 are its own, but
-    /// [`crate::NO_LIGHTS_BIT`], [`crate::CORNER_LIGHT_BIT`], [`crate::CLOUDS_HOOK_BIT`] and
-    /// [`crate::PARTICLE_HOOK_BIT`], which the renderer sets: a draw lit for each pixel with no
-    /// lights (its shader may leave its light loop out), a particle that takes its lights at its
-    /// corners, a draw of the clouds with the extension's colour, and a particle with the
-    /// extension's colour.
-    fn shade(&mut self, _draw: &mut DrawData, _lights: &mut [LightData], _facts: &DrawFacts) {}
+    /// [`crate::NO_LIGHTS_BIT`], [`crate::CLOUDS_HOOK_BIT`] and [`crate::PARTICLE_HOOK_BIT`],
+    /// which the renderer sets: a draw lit for each pixel with no lights (its shader may leave
+    /// its light loop out), a draw of the clouds with the extension's colour, and a particle
+    /// with the extension's colour.
+    ///
+    /// The answer says whether the draw can take the lights of the world. The renderer
+    /// cannot read it from the bits: a draw that the vertex stage lights can have either answer.
+    fn shade(&mut self, _draw: &mut DrawData, _lights: &mut [LightData], _facts: &DrawFacts) -> DrawLights {
+        DrawLights::default()
+    }
 
     /// The shade of the retained table for a frame, one time at the start of its world, when
     /// [`FrameParameters::shade`] is true: as `shade` does to a draw of the world with this
@@ -1128,6 +1144,7 @@ mod tests {
     fn the_table_kinds_that_add_to_the_picture() {
         // The forms alpha that adds (source ONE) and colour that adds (destination ONE), each
         // without and with a depth write: the kinds 4 to 7 of `retained::slot_kind`.
+        assert!(TABLE_KINDS.iter().all(|kind| !kind.particles));
         let adds: Vec<bool> = TABLE_KINDS.iter().map(DrawFacts::adds_to_picture).collect();
         assert_eq!(adds, [false, false, false, false, true, true, true, true]);
     }

@@ -396,7 +396,8 @@ pub(crate) const WORLD_SPACE_LIGHTS_BIT: u32 = 128;
 /// Bit 128 of `counts.w`, set by the extension in its shade: it lights the draw for each pixel.
 /// Without it the vertex stage lights the draw with the draw's own list (shader.wgsl, the
 /// vertex stage), and a draw of the world keeps its own lights in that list and adds the
-/// world's point lights that reach it ([`lights::world_lights_in_reach`]).
+/// world's point lights that reach it ([`lights::world_lights_in_reach`]), but not a draw with
+/// [`DrawLights::OwnOnly`].
 pub(crate) const PER_PIXEL_BIT: u32 = 128;
 
 /// Bit 32768 of `counts.w`, set by this crate: a lit draw with no lights, none of its own, none
@@ -404,13 +405,6 @@ pub(crate) const PER_PIXEL_BIT: u32 = 128;
 /// (the module `stage_shaders`): the shader of the extension leaves out its light loop, the lookup of
 /// the clusters and the lights of the world for such a draw. The colour does not change.
 pub const NO_LIGHTS_BIT: u32 = 1 << 15;
-
-/// Bit 16384 of `counts.w`, set by this crate: a particle draw lit for each pixel takes its
-/// lights at the corners of its quads, in the vertex stage, when the frame asks for it
-/// ([`FrameParameters::particle_corners`], the setting `per_pixel_particles` off). A fact of
-/// the stage key: the shader of the extension has no light loop for such a draw, and takes
-/// the colour that the vertex stage made (`extension_corner_shade`). The picture changes.
-pub const CORNER_LIGHT_BIT: u32 = 1 << 14;
 
 /// Bit 1024 of `counts.w`, set by this crate: a draw of the clouds of the sky
 /// (MGE_LINK_CLASS_SKY_CLOUDS) whose colour comes from `extension_clouds_color`, when the

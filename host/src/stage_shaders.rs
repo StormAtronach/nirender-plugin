@@ -181,8 +181,7 @@ const UBER_SET: [PipelineKey; 48] = [
 /// shadow, 128 the light for each pixel, 512, and this crate's [`crate::CLOUDS_HOOK_BIT`], 1024:
 /// the clouds with the extension's colour, [`crate::PARTICLE_HOOK_BIT`], 2048: a particle with
 /// the extension's colour, [`crate::AREA_READ_BIT`], 8192: stage 0 reads a sky map with W632's
-/// read, [`crate::CORNER_LIGHT_BIT`], 16384: a particle lit at its corners, and
-/// [`crate::NO_LIGHTS_BIT`], 32768: no light loop). A draw of the retained table also takes
+/// read, and [`crate::NO_LIGHTS_BIT`], 32768: no light loop). A draw of the retained table also takes
 /// the bits of its kind from the scene (`draw_counts_w`): those stay values of the frame, but
 /// for the sky's bits. The key keeps the bits in a `u16`.
 const SHADE_BITS: u32 = 1
@@ -195,7 +194,6 @@ const SHADE_BITS: u32 = 1
     | crate::CLOUDS_HOOK_BIT
     | crate::PARTICLE_HOOK_BIT
     | crate::AREA_READ_BIT
-    | crate::CORNER_LIGHT_BIT
     | crate::NO_LIGHTS_BIT;
 /// The sky's bits of `counts.w`: 4 the dome, 8 the shadow of a moon. Only the stream sets them
 /// (`stream::sky_bits`). The scene's bits of a table's kind never have them (`retained::apply_shade`
@@ -563,7 +561,6 @@ fn kinds() -> Vec<(&'static str, StageKey)> {
         ("a key with the clouds hook's bit", shade(crate::CLOUDS_HOOK_BIT)),
         ("a key with the particle hook's bit", shade(crate::PARTICLE_HOOK_BIT)),
         ("a key with no lights", shade(crate::NO_LIGHTS_BIT)),
-        ("a key with the light at the corners", shade(crate::CORNER_LIGHT_BIT)),
         ("a key with every shade bit", shade(SHADE_BITS)),
     ]
 }
@@ -1754,7 +1751,7 @@ mod tests {
             let id = shaders.intern(stage);
             modules.push((kind, shaders.module_of(&pipeline_key(id, 0))));
         }
-        assert!(modules.len() >= 15, "{modules:?}");
+        assert!(modules.len() >= 14, "{modules:?}");
         assert!(modules.iter().all(|&(_, module)| module == (STAGE_TEXT, 0)), "{modules:?}");
         assert_eq!(shaders.module_of(&pipeline_key(0, 0)), UBER_MODULE);
         // A variant is a module of its own.
@@ -1870,6 +1867,9 @@ mod tests {
         // A bit outside SHADE_BITS (4096) does not split a key.
         let mut other = data;
         other.counts[3] = 1 | 4 | 32;
+        assert_eq!(StageKey::of(&other), Some(key));
+        // The bit of the removed light at the corners of a particle (16384) is in no key.
+        other.counts[3] |= 16384;
         assert_eq!(StageKey::of(&other), Some(key));
     }
 
@@ -2050,18 +2050,6 @@ mod tests {
         let without_lights = StageKey::of(&data).unwrap();
         assert_ne!(lit, without_lights);
         assert_eq!(u32::from(without_lights.shade), 1 | 16 | 128 | 512 | crate::NO_LIGHTS_BIT);
-    }
-
-    #[test]
-    fn the_corner_light_is_a_fact_of_the_key() {
-        let mut data = DrawData::zeroed();
-        data.counts[3] = 1 | 16 | 128 | 512;
-        data.flags = [1, 0, 1, 0];
-        let per_pixel = StageKey::of(&data).unwrap();
-        data.counts[3] |= crate::CORNER_LIGHT_BIT;
-        let corners = StageKey::of(&data).unwrap();
-        assert_ne!(per_pixel, corners);
-        assert_eq!(u32::from(corners.shade), 1 | 16 | 128 | 512 | crate::CORNER_LIGHT_BIT);
     }
 
     /// A stage pipeline leaves out the reads past its count: each read of stages 1 to 5 goes through

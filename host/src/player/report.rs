@@ -161,8 +161,8 @@ impl Player {
             own.lights, own.in_reach, own.beyond, own.largest_gap, own.not_in_set
         );
         println!(
-            "particle light: {} particle draws took their lights at their corners",
-            c.corner_light_draws
+            "particle light: {} particle draws took the engine's light",
+            c.engine_light_particles
         );
         println!(
             "particle hook: {} particle draws took the extension's colour function",
