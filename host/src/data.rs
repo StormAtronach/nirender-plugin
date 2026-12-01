@@ -42,8 +42,8 @@ pub(crate) struct Geometry {
     /// one submit, also those recorded before it.
     pub(crate) drawn_in: u32,
     /// The quads of a particle system (`Renderer::particles`, the one entry of the stream's
-    /// particle shapes and of the table's `INSTANCE_PARTICLES`): a draw of it may take its
-    /// lights at its corners ([`crate::CORNER_LIGHT_BIT`]).
+    /// particle shapes and of the table's `INSTANCE_PARTICLES`): the extension gets it as
+    /// [`crate::DrawFacts::particles`].
     pub(crate) particles: bool,
     /// The model bound of the vertices of the record, or of the particles of the frame
     /// ([`crate::bound`]); [`None`] when its weights break the rule there.
@@ -235,9 +235,8 @@ pub struct DrawData {
     /// not kept between 0 and 1 between the texture stages, 1024 a draw of the clouds with the
     /// extension's colour ([`crate::CLOUDS_HOOK_BIT`]), 2048 a particle with the extension's
     /// colour ([`crate::PARTICLE_HOOK_BIT`]), 8192 stage 0 reads a sky map with W632's read
-    /// ([`crate::AREA_READ_BIT`]), 16384 a particle takes its lights at its corners
-    /// ([`crate::CORNER_LIGHT_BIT`]), 32768 the draw has no lights ([`crate::NO_LIGHTS_BIT`]);
-    /// 2 and from 16 (but 128, 1024, 2048, 8192, 16384 and 32768) are the extension's own.
+    /// ([`crate::AREA_READ_BIT`]), 32768 the draw has no lights ([`crate::NO_LIGHTS_BIT`]);
+    /// 2 and from 16 (but 128, 1024, 2048, 8192 and 32768) are the extension's own.
     pub counts: [u32; 4],
     /// The lights of the draw in the light buffer of the frame: the first and the number.
     /// z: the first bone of a skinned draw in the palette buffer of the frame. w: bit 1
@@ -754,8 +753,9 @@ pub(crate) struct Counts {
     /// The frames of the mode `world` with no set of the world's lights (no light events of
     /// MWSE): their draws kept their own lights.
     pub(crate) world_without_set: u32,
-    /// The particle draws that took their lights at their corners ([`crate::CORNER_LIGHT_BIT`]).
-    pub(crate) corner_light_draws: u32,
+    /// The particle draws that the extension gave only their own lights
+    /// ([`crate::DrawLights::OwnOnly`]).
+    pub(crate) engine_light_particles: u32,
     /// The particle draws with the extension's colour function ([`crate::PARTICLE_HOOK_BIT`]).
     pub(crate) particle_hook_draws: u32,
     /// The shapes with a rule of the engine that this program does not follow: a material

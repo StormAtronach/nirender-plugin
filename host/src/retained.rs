@@ -3110,6 +3110,7 @@ impl Player {
                     depth_write: derived.depth[1] != 0,
                     specular_power: colours[16],
                     emissive: colours[12..16].try_into().unwrap(),
+                    particles: false,
                 }
             })
             .filter(|facts| self.extension.as_ref().is_some_and(|extension| extension.claims(facts)));

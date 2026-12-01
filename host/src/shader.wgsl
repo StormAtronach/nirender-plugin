@@ -81,10 +81,9 @@ struct Draw {
     // CLOUDS_HOOK_BIT: the clouds with the extension's colour; bit 2048, this crate's
     // PARTICLE_HOOK_BIT: a particle whose colour after the stages goes through
     // `extension_particle_color`; bit 8192, this crate's AREA_READ_BIT: stage 0 reads a BILERP map
-    // of the sky with W632's read (`sky_map_read`); bit 16384, this crate's CORNER_LIGHT_BIT: a particle takes its
-    // lights at its corners (`extension_corner_shade` in the vertex stage); bit 32768, this
-    // crate's NO_LIGHTS_BIT: a draw lit for each pixel with no lights; bit 2 and the bits from
-    // 16 (but 128, 1024, 2048, 8192, 16384 and 32768) are for the extension.
+    // of the sky with W632's read (`sky_map_read`); bit 32768, this crate's NO_LIGHTS_BIT: a
+    // draw lit for each pixel with no lights; bit 2 and the bits from 16 (but 128, 1024, 2048,
+    // 8192 and 32768) are for the extension.
     counts: vec4u,
     // The lights of the draw in `lights`: the first and the number.
     light_range: vec4u,
@@ -228,7 +227,7 @@ const FIXED_ALPHA_7: u32 = 0u;
 // STAGE FACTS END
 // The bits of `counts.w` that a stage key holds (`stage_shaders::SHADE_BITS`), and the sky's bits
 // among them, which the scene's part never has (`stage_shaders::SKY_BITS`).
-const SHADE_BITS: u32 = 61119u;
+const SHADE_BITS: u32 = 44735u;
 const SKY_BITS: u32 = 12u;
 // Stage 0 reads a BILERP map of the sky with W632's read (`lib.rs` AREA_READ_BIT, `sky_map_read`).
 const AREA_READ_BIT: u32 = 8192u;
@@ -538,9 +537,6 @@ struct VertexOut {
     // (D3DSHADE_FLAT). The same values as `color` and `world_normal`, not blended.
     color_flat: vec4f,
     world_normal_flat: vec3f,
-    // A particle lit at its corners (CORNER_LIGHT_BIT): the light its corners take, for the
-    // lights view; 0 for any other draw.
-    corner_light: vec3f,
 }
 
 // A `VertexOut` between the stages. Two pairs of values share a location, so that the
@@ -564,9 +560,8 @@ struct StageOut {
     @location(9) vertex_color: vec4f,
     @location(10) @interpolate(flat, first) color_flat: vec4f,
     @location(11) @interpolate(flat, first) world_normal_flat_record: vec4f,
-    @location(12) corner_light: vec3f,
-    @location(13) coordinate6: vec4f,
-    @location(14) coordinate7: vec4f,
+    @location(12) coordinate6: vec4f,
+    @location(13) coordinate7: vec4f,
 }
 
 fn stage_out(v: VertexOut) -> StageOut {
@@ -586,7 +581,6 @@ fn stage_out(v: VertexOut) -> StageOut {
     s.vertex_color = v.vertex_color;
     s.color_flat = v.color_flat;
     s.world_normal_flat_record = vec4f(v.world_normal_flat, f32(v.record));
-    s.corner_light = v.corner_light;
     return s;
 }
 
@@ -609,15 +603,7 @@ fn vertex_out(s: StageOut) -> VertexOut {
     v.record = u32(s.world_normal_flat_record.w);
     v.color_flat = s.color_flat;
     v.world_normal_flat = s.world_normal_flat_record.xyz;
-    v.corner_light = s.corner_light;
     return v;
-}
-
-// The colour of a particle's corner after its lights (`extension_corner_shade` of the
-// extension), and the light that the corner takes.
-struct CornerShade {
-    color: vec4f,
-    light: vec3f,
 }
 
 // A pixel of the clouds for `extension_clouds_color` (CLOUDS_HOOK_BIT, 1024): the coordinate
@@ -862,14 +848,6 @@ fn vs(in: VertexIn) -> StageOut {
             sum += strength * (ambient * light.ambient.rgb + diffuse.rgb * light.diffuse.rgb * max(dot(normal, direction), 0.0));
         }
         out.color = vec4f(clamp(sum, vec3f(0.0), vec3f(1.0)), diffuse.a);
-    }
-    // A particle lit at its corners (CORNER_LIGHT_BIT, set only with the light for each
-    // pixel): the extension lights the corner here, and the fragment stage takes the colour.
-    out.corner_light = vec3f(0.0);
-    if (draw_counts_w() & 16384u) != 0u {
-        let corner = extension_corner_shade(world_position.xyz, world_normal, vertex_color, out.color);
-        out.color = corner.color;
-        out.corner_light = corner.light;
     }
     // A draw lit for each pixel with no lights (NO_LIGHTS_BIT) that is not flat-shaded: its
     // light has no part that changes over a triangle, so the extension makes its colour here
