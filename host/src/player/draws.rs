@@ -859,7 +859,7 @@ struct LightSources {
     lit: bool,
     /// The extension shaded the draw.
     shaded: bool,
-    /// [`Derived::lighting`] and [`Derived::no_lights`].
+    /// `Derived::lighting` and `Derived::no_lights`.
     lighting: bool,
     no_lights: bool,
     /// The draw's colour cannot take light (`light_keys::colour_takes_no_light`).
