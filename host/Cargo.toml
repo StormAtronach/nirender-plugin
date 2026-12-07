@@ -15,8 +15,15 @@ path = "src/lib.rs"
 name = "nirender-host"
 path = "src/main.rs"
 
-# This crate is not a part of the plugin crate above it.
+# This crate is not a part of the plugin crate above it. The local copies of crates in vendor/ are
+# not members.
 [workspace]
+exclude = ["vendor/mach-dxcompiler-rs"]
+
+[patch.crates-io]
+# 0.1.6 code under 0.1.4: wgpu-hal 31 caps <=0.1.4 only for 0.1.5's VS2026 break (wgpu PR 10330,
+# mach-dxcompiler-rs issue 18); drop when wgpu lifts the cap.
+mach-dxcompiler-rs = { path = "vendor/mach-dxcompiler-rs" }
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
