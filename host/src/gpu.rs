@@ -104,13 +104,18 @@ pub fn guarded<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option
     (made, validation_error.or(internal_error).map(|error| error.to_string()))
 }
 
-/// `queue.submit`, counted.
-pub fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(queue: &wgpu::Queue, buffers: I) -> wgpu::SubmissionIndex {
+/// `queue.submit`, counted. [`None`] when the submission failed (wgpu 31): wgpu gives that error
+/// to the handler of [`watch`] as well, so it counts in [`errors`] once, and the index of the last
+/// submit stays.
+pub fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(
+    queue: &wgpu::Queue,
+    buffers: I,
+) -> Option<wgpu::SubmissionIndex> {
     let start = Instant::now();
     let index = queue.submit(buffers);
     SUBMITS.fetch_add(1, Ordering::Relaxed);
     SUBMIT_NANOS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    if let Ok(mut last) = LAST_SUBMISSION.lock() {
+    if let (Some(index), Ok(mut last)) = (index.as_ref(), LAST_SUBMISSION.lock()) {
         *last = Some(index.clone());
     }
     index
@@ -939,6 +944,7 @@ mod memory_tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let lines = memory_lines(&device);
         for line in &lines {
@@ -979,7 +985,7 @@ mod submission_tests {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
-        let first = submit(&queue, [device.create_command_encoder(&Default::default()).finish()]);
+        let first = submit(&queue, [device.create_command_encoder(&Default::default()).finish()]).expect("the submit runs");
         let wait_for = |index: Option<wgpu::SubmissionIndex>| {
             device.poll(wgpu::PollType::Wait {
                 submission_index: index,

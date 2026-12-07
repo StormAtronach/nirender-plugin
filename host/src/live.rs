@@ -1529,6 +1529,7 @@ impl ApplicationHandler for App {
                             | wgpu::TextureUsages::COPY_SRC
                             | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     });
                     let copy_view = copy.counted_view(&Default::default());
                     let mut encoder = device.create_command_encoder(&Default::default());

@@ -742,6 +742,7 @@ impl Renderer {
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     },
                     wgpu::util::TextureDataOrder::MipMajor,
                     &[255, 255, 255, 255],
@@ -1526,6 +1527,7 @@ impl Renderer {
                 format,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::MipMajor,
             &bytes,
@@ -1662,6 +1664,7 @@ impl Renderer {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.set_texture(handle, Rc::new(texture.counted_view(&Default::default())));
         self.texture_objects.insert(handle, (texture, d3d_format));

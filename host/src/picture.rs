@@ -90,6 +90,7 @@ pub(crate) fn multisampled_texture(
         format,
         usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

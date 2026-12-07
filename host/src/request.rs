@@ -860,7 +860,7 @@ fn window_format(wanted: wgpu::TextureFormat, offered: &[wgpu::TextureFormat]) -
     offered
         .iter()
         .copied()
-        .find(|format| !format.is_srgb())
+        .find(|format| !format.has_srgb_suffix())
         .or_else(|| offered.first().copied())
 }
 
@@ -1697,6 +1697,7 @@ mod tests {
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
                     &[red(texture), 0, 0, 255],
@@ -1746,6 +1747,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let read = device.counted_buffer(&wgpu::BufferDescriptor {
             label: Some("the pixels"),
