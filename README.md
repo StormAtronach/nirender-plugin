@@ -11,8 +11,8 @@ nirender is in test. Each release is a test build of MGE XE G7 with nirender, fo
 plugin's switches below are never for a player.
 
 The last test build is
-[v0.4.1](https://github.com/StormAtronach/nirender-plugin/releases/tag/v0.4.1)
-(MGE XE G7 0.21.0 with nirender 0.4.1). Its release notes list the changes, the known issues
+[v0.5.0](https://github.com/StormAtronach/nirender-plugin/releases/tag/v0.5.0)
+(MGE XE G7 0.21.0 with nirender 0.5.0). Its release notes list the changes, the known issues
 and the checks to do by hand.
 
 With this build, the new renderer draws the game together with the parts of MGE XE: the
@@ -48,12 +48,12 @@ the archive has each step in full, and the install without a mod manager too.
 
 ### Download
 
-From the [release page](https://github.com/StormAtronach/nirender-plugin/releases/tag/v0.4.1),
+From the [release page](https://github.com/StormAtronach/nirender-plugin/releases/tag/v0.5.0),
 download the two archives:
 
-- `MGE-XE-G7-v0.21.0-nirender-v0.4.1.7z`: MGE XE G7 with the renderer, the plugin, the
+- `MGE-XE-G7-v0.21.0-nirender-v0.5.0.7z`: MGE XE G7 with the renderer, the plugin, the
   options mod of MGE XE, `MWSE.dll` and True Water.
-- `MGE-XE-G7-v0.21.0-nirender-v0.4.1-wgpu-shader-packs.7z`: 24 packs of shaders of other
+- `MGE-XE-G7-v0.21.0-nirender-v0.5.0-wgpu-shader-packs.7z`: 25 packs of shaders of other
   mods, ported to the new renderer.
 
 ### Install with Mod Organizer 2
@@ -139,7 +139,7 @@ archive that you installed.
 ### Check the download (optional)
 
 You do not need this to install the build. The release also has the file
-`MGE-XE-G7-v0.21.0-nirender-v0.4.1-verify.zip`, with a `.sha256` and a `.sig` file for each
+`MGE-XE-G7-v0.21.0-nirender-v0.5.0-verify.zip`, with a `.sha256` and a `.sig` file for each
 archive. The release notes say how to use them.
 
 ## License
@@ -545,8 +545,12 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
 
 ## Since the last release
 
-The last release is v0.4.1 (the tag v0.4.1). Each merge on master after that tag gets a line
+The last release is v0.5.0 (the tag v0.5.0). Each merge on master after that tag gets a line
 here.
+
+- W720 (65049c8): the sweep of the material handles (each 1024 frames) also sends
+  `MATERIAL_GONE` for a sent material record that no instance names and that no note found
+  since the sweep before. Before, a record went only when one of its textures was freed.
 
 Work that is not merged is not in this list.
 
