@@ -99,8 +99,8 @@ pub const SWEEP_FRAMES: u32 = 1024;
 /// The handles the sweeps took out of the table.
 static SWEPT: MainCell<u64> = MainCell::new(0);
 
-/// The counts of the records that went by their age ([`sweep`], W720): the frames of a burst
-/// of records sent again, for the frame times near it.
+/// The counts of the records that went by their age ([`sweep`], W720), and the frame of the
+/// most records sent, for the frame times near a burst.
 struct AgeCounts {
     /// The records that went by their age, and those that a note sent again after that, in the
     /// session.
@@ -109,13 +109,13 @@ struct AgeCounts {
     /// The same since the last sweep.
     went_since: u64,
     sent_again_since: u64,
-    /// The records sent again in this frame.
+    /// The records sent in this frame: new contents, records sent again after they went by
+    /// their age, and contents whose handle had left the table.
     this_frame: u32,
-    /// The most records sent again in one frame since the last sweep, and the performance
-    /// counter at the end of that frame (`capture::ticks`, the clock of PresentMon's
-    /// `TimeInQPC`).
+    /// The most records sent in one frame since the last sweep, and the performance counter
+    /// at the end of that frame (`capture::ticks`, the clock of PresentMon's `TimeInQPC`).
     most_since: (u32, i64),
-    /// The most records sent again in one frame, in the session.
+    /// The most records sent in one frame, in the session.
     most: u32,
 }
 
@@ -343,7 +343,6 @@ fn handle_of(t: &MainThread, first: u32, check: u32) -> (u32, bool) {
                     let mut age = AGE.get(t);
                     age.sent_again += 1;
                     age.sent_again_since += 1;
-                    age.this_frame += 1;
                 }
                 return (handle, !core::mem::replace(&mut h.sent, true));
             }
@@ -460,7 +459,7 @@ pub unsafe fn sweep(t: &MainThread, in_use: &HashSet<u32>, frame: u32) {
     age.went_since += aged.len() as u64;
     if age.went_since != 0 || age.sent_again_since != 0 {
         crate::log!(
-            "material age: frame {frame}, tick {}: {} records went by their age, {} sent again since the last sweep, the most in one frame {} (tick {}); {} handles",
+            "material age: frame {frame}, tick {}: {} records went by their age, {} sent again since the last sweep, the most records sent in one frame {} (tick {}); {} handles",
             crate::capture::ticks(),
             age.went_since,
             age.sent_again_since,
@@ -474,7 +473,7 @@ pub unsafe fn sweep(t: &MainThread, in_use: &HashSet<u32>, frame: u32) {
     age.most_since = (0, 0);
 }
 
-/// The end of a frame: the records sent again in it count for the most in one frame.
+/// The end of a frame: the records sent in it count for the most in one frame.
 pub fn frame_end(t: &MainThread) {
     let mut age = AGE.get(t);
     let this_frame = core::mem::take(&mut age.this_frame);
@@ -528,7 +527,7 @@ pub unsafe fn report(t: &MainThread) -> String {
         (age.went, age.sent_again, age.most)
     };
     format!(
-        "material: {} records, {} distinct sent now, {} handles in the session, {} gone with their textures, {} gone by their age ({} sent again, the most in one frame {}), {} handles swept, {} steps past the handle of another content (collisions of the first hash, at each note); environment and fog maps with no stage: {} after 8 stages, {} without a device texture",
+        "material: {} records, {} distinct sent now, {} handles in the session, {} gone with their textures, {} gone by their age ({} sent again), the most records sent in one frame {}, {} handles swept, {} steps past the handle of another content (collisions of the first hash, at each note); environment and fog maps with no stage: {} after 8 stages, {} without a device texture",
         *RECORDS.get(t),
         sent,
         all,
@@ -859,6 +858,7 @@ pub unsafe fn note(t: &MainThread, renderer: usize, property_state: usize, effec
 /// No condition of its own: the function reads no engine memory. `t` is the proof of the main
 /// thread.
 unsafe fn send(t: &MainThread, handle: u32, words: &[u32]) {
+    AGE.get(t).this_frame += 1;
     crate::capture::material(handle, words);
     sent_groups(t).insert(handle, group_hashes(words));
     *RECORDS.get(t) += 1;
