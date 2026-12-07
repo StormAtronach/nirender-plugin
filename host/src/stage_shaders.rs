@@ -2871,6 +2871,7 @@ mod tests {
             format: wgpu::TextureFormat::Rg32Uint,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let read = device.counted_buffer(&wgpu::BufferDescriptor {
             label: Some("the pixel"),

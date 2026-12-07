@@ -383,6 +383,7 @@ fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {{
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         for (level, pixels) in levels.iter().enumerate() {
             let side = (MAP >> level).max(1);
@@ -458,6 +459,7 @@ fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {{
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let row = SIDE * 16;
         let readback = device.counted_buffer(&wgpu::BufferDescriptor {

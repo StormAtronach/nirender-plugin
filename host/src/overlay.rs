@@ -323,7 +323,7 @@ impl Overlay {
         let (on, shown, game, history) = (self.on, &self.shown, self.game, &self.history);
         let output = self.context.run_ui(input, |ui| {
             if let Some(step) = sign {
-                egui::Area::new(egui::Id::new("nirender sign")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0)).show(ui.ctx(), |ui| {
+                egui::Area::new(egui::Id::unique("nirender sign")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -16.0)).show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).fill(egui::Color32::from_black_alpha(190)).show(ui, |ui| {
                         ui.style_mut().override_font_id = Some(egui::FontId::monospace(22.0));
                         ui.label(SIGN[step as usize % SIGN.len()]);
@@ -334,7 +334,7 @@ impl Overlay {
             if !on {
                 // As MGE XE on Direct3D 9 draws it: the message with a shadow, the frame
                 // rate under it. The frame rate has the renderer's colour (`RATE_COLOUR`).
-                let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("nirender status")));
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("nirender status")));
                 let font = egui::FontId::monospace(14.0);
                 if let Some((text, warning)) = &status.message {
                     painter.text(egui::pos2(9.0, 11.0), egui::Align2::LEFT_TOP, text, font.clone(), TEXT_SHADOW);
@@ -347,7 +347,7 @@ impl Overlay {
                 }
                 return;
             }
-            egui::Area::new(egui::Id::new("nirender overlay")).fixed_pos(egui::pos2(8.0, 8.0)).show(ui.ctx(), |ui| {
+            egui::Area::new(egui::Id::unique("nirender overlay")).fixed_pos(egui::pos2(8.0, 8.0)).show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).fill(egui::Color32::from_black_alpha(190)).show(ui, |ui| {
                     ui.style_mut().override_font_id = Some(egui::FontId::monospace(13.0));
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
