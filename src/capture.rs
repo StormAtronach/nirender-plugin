@@ -260,10 +260,11 @@ pub mod tag {
     /// (`geometry_stream::gone`; from the cell worker at the next drain of `worker_events`).
     /// The helper removes the geometry only when its unique id is this one.
     pub const GEOMETRY_GONE: u32 = 38;
-    /// A material record names a device texture that was freed: its handle. The main thread
-    /// sends it at the drain of the freed textures (`material_stream::drain_freed_textures`);
-    /// a later draw with the same content sends the record again. The helper removes the
-    /// material when no instance of its table names it any more.
+    /// A material record went: its handle. The main thread sends it when the record names a
+    /// device texture that was freed (`material_stream::drain_freed_textures`), and when no
+    /// instance names the record and no draw noted it for 1024 to 2048 frames
+    /// (`material_stream::sweep`, W720). A later draw with the same content sends the record
+    /// again. The helper removes the material when no instance of its table names it any more.
     pub const MATERIAL_GONE: u32 = 39;
     /// A move of a sent instance (`instance_stream::send_move`): the id, the rows 0 to 2 of
     /// the world matrix (12 floats), the exact translation (3 doubles), the stored translation
@@ -2625,7 +2626,7 @@ pub unsafe fn geometry_gone(handle: u32, unique: u32) {
     write(tag::GEOMETRY_GONE, &[words(&[handle, unique])]);
 }
 
-/// A material whose texture was freed. See [`tag::MATERIAL_GONE`].
+/// A material record that went. See [`tag::MATERIAL_GONE`].
 pub unsafe fn material_gone(handle: u32) {
     let _lock = crate::sync::device_lock();
     write(tag::MATERIAL_GONE, &[words(&[handle])]);

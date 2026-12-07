@@ -942,6 +942,7 @@ pub unsafe fn frame_tick(mt: &MainThread) {
         note_change(mt, address);
     }
     change_frame_end(mt);
+    crate::material_stream::frame_end(mt);
     crate::effect_chain::frame_tick(mt);
     FRAME_DISPLAYS.get(mt).frame_end();
     crate::scene_kinds::frame_end(mt);
@@ -954,8 +955,8 @@ pub unsafe fn frame_tick(mt: &MainThread) {
         let now = t.frame;
         t.effects.retain(|_, watch| now.wrapping_sub(watch.frame) < EFFECT_FRAMES);
     }
-    // The material handles that went with their textures and that no instance names leave
-    // the material table.
+    // The material handles that went and that no instance names leave the material table, and
+    // the records that no instance names and no draw noted go by their age.
     if t.frame.is_multiple_of(crate::material_stream::SWEEP_FRAMES) {
         let in_use: HashSet<u32> = t.instances.values().map(|instance| instance.material).collect();
         crate::material_stream::sweep(mt, &in_use, t.frame);

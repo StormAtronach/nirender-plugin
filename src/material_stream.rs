@@ -81,9 +81,13 @@ static COLLISIONS: MainCell<u64> = MainCell::new(0);
 struct Handle {
     check: u32,
     sent: bool,
-    /// The record went with a freed texture (`MATERIAL_GONE`): [`GONE_UNAGED`] until a
-    /// sweep notes the frame, then the frame of that sweep; 0 while it is not gone.
+    /// The record went (`MATERIAL_GONE`), with a freed texture or by its age: [`GONE_UNAGED`]
+    /// until a sweep notes the frame, then the frame of that sweep; 0 while it is not gone.
     gone_since: u32,
+    /// A note found this content since the last sweep ([`sweep`]).
+    noted: bool,
+    /// The record went by its age ([`sweep`]) and no note sent it again yet.
+    aged: bool,
 }
 
 /// A gone record whose age the next sweep starts.
@@ -94,6 +98,36 @@ const GONE_UNAGED: u32 = u32::MAX;
 pub const SWEEP_FRAMES: u32 = 1024;
 /// The handles the sweeps took out of the table.
 static SWEPT: MainCell<u64> = MainCell::new(0);
+
+/// The counts of the records that went by their age ([`sweep`], W720), and the frame of the
+/// most records sent, for the frame times near a burst.
+struct AgeCounts {
+    /// The records that went by their age, and those that a note sent again after that, in the
+    /// session.
+    went: u64,
+    sent_again: u64,
+    /// The same since the last sweep.
+    went_since: u64,
+    sent_again_since: u64,
+    /// The records sent in this frame: new contents, records sent again after they went by
+    /// their age, and contents whose handle had left the table.
+    this_frame: u32,
+    /// The most records sent in one frame since the last sweep, and the performance counter
+    /// at the end of that frame (`capture::ticks`, the clock of PresentMon's `TimeInQPC`).
+    most_since: (u32, i64),
+    /// The most records sent in one frame, in the session.
+    most: u32,
+}
+
+static AGE: MainCell<AgeCounts> = MainCell::new(AgeCounts {
+    went: 0,
+    sent_again: 0,
+    went_since: 0,
+    sent_again_since: 0,
+    this_frame: 0,
+    most_since: (0, 0),
+    most: 0,
+});
 
 /// A hash of each group of the words of each sent record ([`GROUP_NAMES`]), made when the
 /// record goes and dropped when it is unsent: what a new note of an instance changed.
@@ -304,6 +338,12 @@ fn handle_of(t: &MainThread, first: u32, check: u32) -> (u32, bool) {
         match table.get_mut(&handle) {
             Some(h) if h.check == check => {
                 h.gone_since = 0;
+                h.noted = true;
+                if core::mem::take(&mut h.aged) {
+                    let mut age = AGE.get(t);
+                    age.sent_again += 1;
+                    age.sent_again_since += 1;
+                }
                 return (handle, !core::mem::replace(&mut h.sent, true));
             }
             Some(_) => {
@@ -317,6 +357,8 @@ fn handle_of(t: &MainThread, first: u32, check: u32) -> (u32, bool) {
                         check,
                         sent: true,
                         gone_since: 0,
+                        noted: true,
+                        aged: false,
                     },
                 );
                 return (handle, true);
@@ -379,15 +421,85 @@ pub unsafe fn drain_freed_textures(t: &MainThread) {
 /// gone material at its next scan when no instance names it, within 64 frames. Only then can
 /// another content take the handle without the helper keeping the old one. A record unsent
 /// by the start of a capture (`reset`) never got a `MATERIAL_GONE`, so it stays.
-pub fn sweep(t: &MainThread, in_use: &HashSet<u32>, frame: u32) {
-    let removed = sweep_table(&mut handles(t), in_use, frame);
+///
+/// A sent record also goes by its age (W720): when no instance names it and no note found its
+/// content since the last sweep, 1024 to 2048 frames, it gets a `MATERIAL_GONE` and its handle
+/// then ages as above. Without this, a record whose textures all stay loaded (the textures that
+/// many cells share) stays in the helper for the session after the last shape that drew it went
+/// (Q-BB, the held materials of the W65 walks). A later note of the content sends it again.
+/// While no stream records, no note comes, so nothing goes by its age.
+///
+/// # Safety
+///
+/// No condition of its own: the function reads no engine memory. `t` is the proof of the main
+/// thread.
+pub unsafe fn sweep(t: &MainThread, in_use: &HashSet<u32>, frame: u32) {
+    let (removed, aged) = sweep_table(&mut handles(t), in_use, frame, crate::capture::recording());
     *SWEPT.get(t) += removed;
+
+    if !aged.is_empty() {
+        let mut groups = sent_groups(t);
+        for handle in &aged {
+            groups.remove(handle);
+        }
+        drop(groups);
+        // A list keeps no handle that went, so that a note that sends it again puts it in once.
+        let went: HashSet<u32> = aged.iter().copied().collect();
+        by_texture(t).retain(|_, materials| {
+            materials.retain(|handle| !went.contains(handle));
+            !materials.is_empty()
+        });
+        for &handle in &aged {
+            crate::capture::material_gone(handle);
+        }
+    }
+
+    let mut age = AGE.get(t);
+    age.went += aged.len() as u64;
+    age.went_since += aged.len() as u64;
+    if age.went_since != 0 || age.sent_again_since != 0 {
+        crate::log!(
+            "material age: frame {frame}, tick {}: {} records went by their age, {} sent again since the last sweep, the most records sent in one frame {} (tick {}); {} handles",
+            crate::capture::ticks(),
+            age.went_since,
+            age.sent_again_since,
+            age.most_since.0,
+            age.most_since.1,
+            handles(t).len()
+        );
+    }
+    age.went_since = 0;
+    age.sent_again_since = 0;
+    age.most_since = (0, 0);
 }
 
-fn sweep_table(table: &mut HashMap<u32, Handle>, in_use: &HashSet<u32>, frame: u32) -> u64 {
+/// The end of a frame: the records sent in it count for the most in one frame.
+pub fn frame_end(t: &MainThread) {
+    let mut age = AGE.get(t);
+    let this_frame = core::mem::take(&mut age.this_frame);
+    if this_frame > age.most_since.0 {
+        age.most_since = (this_frame, crate::capture::ticks());
+    }
+    age.most = age.most.max(this_frame);
+}
+
+/// One sweep of the handles ([`sweep`]): the count of the handles that left the table, and the
+/// handles whose records go by their age now (only with `age`).
+fn sweep_table(table: &mut HashMap<u32, Handle>, in_use: &HashSet<u32>, frame: u32, age: bool) -> (u64, Vec<u32>) {
     let before = table.len();
+    let mut aged = Vec::new();
     table.retain(|handle, h| {
-        if h.gone_since == 0 || h.sent || in_use.contains(handle) {
+        let noted = core::mem::take(&mut h.noted);
+        if h.sent {
+            if age && !noted && !in_use.contains(handle) {
+                h.sent = false;
+                h.gone_since = GONE_UNAGED;
+                h.aged = true;
+                aged.push(*handle);
+            }
+            return true;
+        }
+        if h.gone_since == 0 || in_use.contains(handle) {
             return true;
         }
         if h.gone_since == GONE_UNAGED {
@@ -396,7 +508,7 @@ fn sweep_table(table: &mut HashMap<u32, Handle>, in_use: &HashSet<u32>, frame: u
         }
         frame.wrapping_sub(h.gone_since) < SWEEP_FRAMES
     });
-    (before - table.len()) as u64
+    ((before - table.len()) as u64, aged)
 }
 
 /// # Safety
@@ -410,12 +522,19 @@ pub unsafe fn report(t: &MainThread) -> String {
     };
     // One open of the table: a second open in the same expression is a nested open.
     let [after_eight_stages, without_device_texture] = *NO_STAGE.get(t);
+    let (went, sent_again, most) = {
+        let age = AGE.get(t);
+        (age.went, age.sent_again, age.most)
+    };
     format!(
-        "material: {} records, {} distinct sent now, {} handles in the session, {} gone with their textures ({} of their handles swept), {} steps past the handle of another content (collisions of the first hash, at each note); environment and fog maps with no stage: {} after 8 stages, {} without a device texture",
+        "material: {} records, {} distinct sent now, {} handles in the session, {} gone with their textures, {} gone by their age ({} sent again), the most records sent in one frame {}, {} handles swept, {} steps past the handle of another content (collisions of the first hash, at each note); environment and fog maps with no stage: {} after 8 stages, {} without a device texture",
         *RECORDS.get(t),
         sent,
         all,
         *GONE.get(t),
+        went,
+        sent_again,
+        most,
         *SWEPT.get(t),
         *COLLISIONS.get(t),
         after_eight_stages,
@@ -726,16 +845,28 @@ pub unsafe fn note(t: &MainThread, renderer: usize, property_state: usize, effec
     let (first, check) = hash(words);
     let (handle, new) = handle_of(t, first, check);
     if new {
-        crate::capture::material(handle, words);
-        sent_groups(t).insert(handle, group_hashes(words));
-        *RECORDS.get(t) += 1;
-        for at in TEXTURE_WORDS.into_iter().chain((WORDS..words.len()).step_by(5)) {
-            if words[at] != 0 {
-                by_texture(t).entry(words[at]).or_default().push(handle);
-            }
-        }
+        send(t, handle, words);
     }
     handle
+}
+
+/// Sends the record `words` of `handle`, and notes it as sent: the hashes of its groups, and
+/// the handle under each device texture that the record names.
+///
+/// # Safety
+///
+/// No condition of its own: the function reads no engine memory. `t` is the proof of the main
+/// thread.
+unsafe fn send(t: &MainThread, handle: u32, words: &[u32]) {
+    AGE.get(t).this_frame += 1;
+    crate::capture::material(handle, words);
+    sent_groups(t).insert(handle, group_hashes(words));
+    *RECORDS.get(t) += 1;
+    for at in TEXTURE_WORDS.into_iter().chain((WORDS..words.len()).step_by(5)) {
+        if words[at] != 0 {
+            by_texture(t).entry(words[at]).or_default().push(handle);
+        }
+    }
 }
 
 /// The bit of the flags word of an effect in a record: the effect moves in the play, with a
@@ -833,6 +964,8 @@ mod tests {
             check: 1,
             sent,
             gone_since,
+            noted: false,
+            aged: false,
         }
     }
 
@@ -845,12 +978,87 @@ mod tests {
         table.insert(4, handle(false, 0));
         let in_use: HashSet<u32> = [2u32].into_iter().collect();
         // The first sweep starts the age of 1; 2 is named by an instance; 3 is sent; 4 was
-        // unsent by a capture's start, never gone.
-        assert_eq!(sweep_table(&mut table, &in_use, 100), 0);
-        assert_eq!(sweep_table(&mut table, &in_use, 100 + SWEEP_FRAMES - 1), 0);
-        assert_eq!(sweep_table(&mut table, &in_use, 100 + SWEEP_FRAMES), 1);
+        // unsent by a capture's start, never gone. No stream records: nothing goes by its age.
+        assert_eq!(sweep_table(&mut table, &in_use, 100, false), (0, vec![]));
+        assert_eq!(sweep_table(&mut table, &in_use, 100 + SWEEP_FRAMES - 1, false), (0, vec![]));
+        assert_eq!(sweep_table(&mut table, &in_use, 100 + SWEEP_FRAMES, false), (1, vec![]));
         assert!(!table.contains_key(&1));
         assert!(table.contains_key(&2) && table.contains_key(&3) && table.contains_key(&4));
+    }
+
+    #[test]
+    fn a_sent_record_goes_by_its_age_only_when_no_instance_names_it_and_no_note_found_it() {
+        let mut table: HashMap<u32, Handle> = HashMap::default();
+        // 1 was noted before the first sweep; 2 is named by an instance; 3 is noted again
+        // between the sweeps; 4 was not noted since the sweep before.
+        for id in 1..=3 {
+            let mut noted = handle(true, 0);
+            noted.noted = true;
+            table.insert(id, noted);
+        }
+        table.insert(4, handle(true, 0));
+        let in_use: HashSet<u32> = [2u32].into_iter().collect();
+
+        assert_eq!(sweep_table(&mut table, &in_use, SWEEP_FRAMES, true), (0, vec![4]));
+        table.get_mut(&3).unwrap().noted = true;
+        assert_eq!(sweep_table(&mut table, &in_use, 2 * SWEEP_FRAMES, true), (0, vec![1]));
+        assert!(table.values().filter(|h| h.sent).count() == 2 && table[&2].sent && table[&3].sent);
+        assert!(table[&1].aged && table[&1].gone_since == GONE_UNAGED);
+
+        // A record that went ages as one that went with its texture: the sweep after it went
+        // starts its age, and the sweep after that takes the handle out. 4 leaves at the third
+        // sweep, 1 at the fourth; 2 and 3 are named by instances now.
+        let in_use: HashSet<u32> = [2u32, 3].into_iter().collect();
+        assert_eq!(sweep_table(&mut table, &in_use, 3 * SWEEP_FRAMES, true), (1, vec![]));
+        assert!(!table.contains_key(&4) && table.contains_key(&1));
+        assert_eq!(sweep_table(&mut table, &in_use, 4 * SWEEP_FRAMES, true), (1, vec![]));
+        assert!(!table.contains_key(&1));
+        assert!(table[&2].sent && table[&3].sent);
+    }
+
+    /// A record that went by its age and that a note sends again is once in the list of its
+    /// texture (W720, the Reviewer's condition): the sweep takes it out of the lists, and the
+    /// send puts it in again.
+    #[test]
+    fn a_record_that_went_by_its_age_and_came_again_is_once_in_its_texture_list() {
+        let t = crate::main_thread::MainThread::for_test();
+        crate::capture::test_record_deletes(true);
+        crate::capture::test_record_tags(true);
+        let texture = 0x7200_0101;
+        let mut words = [0u32; WORDS];
+        words[0] = WORDS as u32;
+        words[1] = 0x7200;
+        words[8] = texture;
+        let (first, check) = hash(&words);
+        let in_use = HashSet::default();
+        let listed = |t: &MainThread, handle: u32| {
+            by_texture(t)
+                .get(&texture)
+                .map_or(0, |materials| materials.iter().filter(|&&listed| listed == handle).count())
+        };
+        let sent_again_before = AGE.get(&t).sent_again;
+
+        let (handle, new) = handle_of(&t, first, check);
+        assert!(new);
+        // SAFETY: `send` and `sweep` read no engine memory; `t` is the test's main thread.
+        unsafe { send(&t, handle, &words) };
+        assert_eq!(listed(&t, handle), 1);
+
+        // The first sweep clears the note of the send; the second finds no note: the record goes.
+        unsafe { sweep(&t, &in_use, SWEEP_FRAMES) };
+        unsafe { sweep(&t, &in_use, 2 * SWEEP_FRAMES) };
+        let tags = crate::capture::test_record_tags(true);
+        assert!(tags.contains(&(crate::capture::tag::MATERIAL_GONE, handle)), "{tags:?}");
+        assert_eq!(listed(&t, handle), 0);
+
+        let (again, new) = handle_of(&t, first, check);
+        assert_eq!((again, new), (handle, true));
+        unsafe { send(&t, handle, &words) };
+        assert_eq!(listed(&t, handle), 1);
+        assert_eq!(AGE.get(&t).sent_again, sent_again_before + 1);
+
+        crate::capture::test_record_tags(false);
+        crate::capture::test_record_deletes(false);
     }
 
     #[test]
