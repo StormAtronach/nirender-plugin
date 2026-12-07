@@ -183,6 +183,94 @@ struct Bucket {
     samplers: [[u32; 5]; STAGES],
 }
 
+/// The index of each bucket by its key, and the number of slots that name it: a slot takes a
+/// use when it is made (`retained_insert`) and gives it back when it goes
+/// ([`RetainedSet::remove`]). An index whose last use went keeps its key until the next frame
+/// starts ([`BucketTable::frame_start`]), and only then can a new key take it: an entry of a
+/// view's order (`order`, `kept_sorted`) holds a bucket index until the end of its frame. A key
+/// that comes again in the frame keeps its index.
+struct BucketTable<K> {
+    index_of: HashMap<K, u32>,
+    /// The key and the number of uses of each index.
+    keys: Vec<K>,
+    uses: Vec<u32>,
+    /// The indexes with uses, for the report.
+    in_use: u32,
+    /// The indexes whose uses went to 0 in this frame, and those a new key can take.
+    unused: Vec<u32>,
+    free: Vec<u32>,
+}
+
+impl<K: Clone + Eq + std::hash::Hash> BucketTable<K> {
+    fn new() -> BucketTable<K> {
+        BucketTable {
+            index_of: HashMap::new(),
+            keys: Vec::new(),
+            uses: Vec::new(),
+            in_use: 0,
+            unused: Vec::new(),
+            free: Vec::new(),
+        }
+    }
+
+    /// Takes a use of the index of `key`. True when the index is new to the key: the caller
+    /// then puts the key's bucket at the index, at the end of the list or over a free one.
+    fn take(&mut self, key: K) -> (u32, bool) {
+        if let Some(&index) = self.index_of.get(&key) {
+            let uses = &mut self.uses[index as usize];
+            if *uses == 0 {
+                self.in_use += 1;
+            }
+            *uses += 1;
+            return (index, false);
+        }
+        let index = match self.free.pop() {
+            Some(index) => {
+                self.keys[index as usize] = key.clone();
+                self.uses[index as usize] = 1;
+                index
+            }
+            None => {
+                self.keys.push(key.clone());
+                self.uses.push(1);
+                (self.keys.len() - 1) as u32
+            }
+        };
+        self.index_of.insert(key, index);
+        self.in_use += 1;
+        (index, true)
+    }
+
+    /// Gives a use of the index back.
+    fn give(&mut self, index: u32) {
+        let uses = &mut self.uses[index as usize];
+        debug_assert!(*uses > 0, "a bucket use given back twice");
+        *uses -= 1;
+        if *uses == 0 {
+            self.in_use -= 1;
+            self.unused.push(index);
+        }
+    }
+
+    /// At the start of a frame: the indexes that still have no use lose their key and go to
+    /// the free list. An index can be in `unused` twice (its uses went to 0, came back and
+    /// went again): the map tells whether its key is still there.
+    fn frame_start(&mut self) {
+        for index in self.unused.drain(..) {
+            let key = &self.keys[index as usize];
+            if self.uses[index as usize] == 0 && self.index_of.get(key) == Some(&index) {
+                self.index_of.remove(key);
+                self.free.push(index);
+            }
+        }
+    }
+
+    /// The indexes of the list: those in use, those without use, and the free ones.
+    fn places(&self) -> usize {
+        self.keys.len()
+    }
+}
+
 /// One pass of one instance: a record and an instance of the segments.
 struct Slot {
     #[allow(dead_code)]
@@ -293,7 +381,12 @@ pub struct RetainedCounts {
     /// The sorted blends drawn, in all views.
     pub sorted: u64,
     pub slots: u32,
+    /// The buckets that slots name, and the places of the list (those and the free ones).
     pub buckets: u32,
+    pub bucket_places: u32,
+    /// The entries of a view's order whose slot names another bucket ([`draw_retained`]): not
+    /// drawn. 0 unless an entry outlived its frame.
+    pub stale_bucket_entries: u64,
     pub drawn: u64,
     pub culled: u64,
     pub calls: u64,
@@ -564,8 +657,10 @@ pub struct RetainedSet {
     ranges_total: usize,
     free: Vec<u32>,
     by_id: HashMap<u32, Vec<u32>>,
+    /// The buckets by their index in `bucket_table`: a free index keeps its old bucket until a
+    /// new key takes it.
     buckets: Vec<Bucket>,
-    bucket_of: HashMap<BucketKey, u32>,
+    bucket_table: BucketTable<BucketKey>,
     /// The lights the instances use: the slot of each key in the retained light buffer,
     /// their values, and the slots whose values changed.
     light_slot_of: HashMap<u32, u32>,
@@ -703,7 +798,7 @@ impl RetainedSet {
             free: Vec::new(),
             by_id: HashMap::new(),
             buckets: Vec::new(),
-            bucket_of: HashMap::new(),
+            bucket_table: BucketTable::new(),
             order: Vec::new(),
             order_buffers: Default::default(),
             table_order: Default::default(),
@@ -784,6 +879,7 @@ impl RetainedSet {
         let Some(slots) = self.by_id.remove(&id) else { return pinned };
         for slot in slots {
             if let Some(taken) = self.slots[slot as usize].take() {
+                self.bucket_table.give(taken.bucket);
                 self.ranges_total -= taken.ranges.len();
                 self.refresh_cull(slot);
                 self.light_indexes_live = self
@@ -1453,6 +1549,12 @@ impl RetainedSet {
         }
         self.counts.shown_lists += 1;
         self.counts.shown_ids += self.shown.len() as u64;
+    }
+
+    /// At the start of a frame: the buckets that no slot names since the last frame free their
+    /// indexes ([`BucketTable::frame_start`]).
+    pub fn free_unused_buckets(&mut self) {
+        self.bucket_table.frame_start();
     }
 
     /// The frame starts with no list: a frame without a record draws nothing from an old one.
@@ -2479,7 +2581,8 @@ impl Renderer {
                     .write_buffer(&self.retained_bone_buffer, 0, bytemuck::cast_slice(&matrices));
             }
         }
-        set.counts.buckets = set.buckets.len() as u32;
+        set.counts.buckets = set.bucket_table.in_use;
+        set.counts.bucket_places = set.bucket_table.places() as u32;
     }
 
     /// Makes the indirect call of a run of buckets: `call` is the first argument and the count.
@@ -2559,6 +2662,12 @@ pub fn draw_retained(
             let Some(s) = set.slots[slot as usize].as_ref() else {
                 continue;
             };
+            // An entry kept from an earlier frame (`kept_sorted`) can name a slot or a bucket
+            // index that a new draw took since: the slot would draw with another bucket's state.
+            if s.bucket as usize != b {
+                set.counts.stale_bucket_entries += 1;
+                continue;
+            }
             if !s.fits(slot, renderer.retained_records) {
                 continue;
             }
@@ -3248,23 +3357,23 @@ impl Player {
             let world = self.retained.world_of(r);
             let exact = r.exact_translation();
             let set = &mut self.retained;
-            let bucket = match set.bucket_of.get(&bucket_key) {
-                Some(&b) => b,
-                None => {
-                    set.buckets.push(Bucket {
-                        class: r.class,
-                        key,
-                        stencil: stencil[2],
-                        vertices: vertex.clone(),
-                        indexes: index.clone(),
-                        textures: handles,
-                        samplers: sampler_values,
-                    });
-                    let b = (set.buckets.len() - 1) as u32;
-                    set.bucket_of.insert(bucket_key, b);
-                    b
+            let (bucket, is_new) = set.bucket_table.take(bucket_key);
+            if is_new {
+                let made = Bucket {
+                    class: r.class,
+                    key,
+                    stencil: stencil[2],
+                    vertices: vertex.clone(),
+                    indexes: index.clone(),
+                    textures: handles,
+                    samplers: sampler_values,
+                };
+                match set.buckets.get_mut(bucket as usize) {
+                    Some(free) => *free = made,
+                    None => set.buckets.push(made),
                 }
-            };
+                debug_assert_eq!(set.buckets.len(), set.bucket_table.places());
+            }
             let (slot, overflow) = set.take_slots(&data);
             // A late entry of an earlier instance in this slot has no meaning now.
             set.late.retain(|&(s, _)| s != slot);
@@ -4057,6 +4166,74 @@ mod bone_tests {
 }
 
 #[cfg(test)]
+mod bucket_tests {
+    use super::BucketTable;
+
+    /// Takes 1000 keys of the cycle, gives them back, and starts a frame when `frame_start`.
+    fn cycles(frame_start: bool) -> BucketTable<u64> {
+        let mut table = BucketTable::new();
+        for cycle in 0..5u64 {
+            let indexes: Vec<u32> = (0..1000).map(|k| table.take(cycle * 10_000 + k).0).collect();
+            for index in indexes {
+                table.give(index);
+            }
+            if frame_start {
+                table.frame_start();
+            }
+        }
+        table
+    }
+
+    /// Keys that come and go in cycles, each cycle with new keys (a texture loaded again has a
+    /// new handle), keep the list at the keys of one cycle (W718 B: 20934 buckets after 5
+    /// cycles of a walk). The null test: without the frame starts no index is freed, and the
+    /// list has the keys of all cycles, as with a push for each new key.
+    #[test]
+    fn keys_that_come_and_go_in_cycles_keep_the_list_bounded() {
+        let table = cycles(true);
+        assert_eq!(table.places(), 1000);
+        assert_eq!(table.in_use, 0);
+        assert!(table.index_of.is_empty());
+        assert_eq!(cycles(false).places(), 5000);
+    }
+
+    /// In the frame in which its last use goes, an index keeps its key: the key taken again
+    /// gets the same index, and a new key gets another index. A new key takes it only after
+    /// the frame starts.
+    #[test]
+    fn an_index_is_free_for_a_new_key_only_after_the_frame_starts() {
+        let mut table = BucketTable::new();
+        let (a, new) = table.take(1u64);
+        assert!(new);
+        table.give(a);
+        assert_eq!(table.take(1), (a, false), "the same key in the same frame");
+        table.give(a);
+        let (b, new) = table.take(2);
+        assert!(new && b != a, "a new key in the frame of the free");
+        table.frame_start();
+        assert_eq!(table.take(3), (a, true), "a new key after the frame start");
+        assert_eq!(table.take(2), (b, false));
+        assert_eq!((table.places(), table.in_use), (2, 2));
+    }
+
+    /// An index whose uses went to 0 twice in one frame goes to the free list once.
+    #[test]
+    fn an_index_freed_twice_in_a_frame_is_free_once() {
+        let mut table = BucketTable::new();
+        let (a, _) = table.take(1u64);
+        table.give(a);
+        let _ = table.take(1);
+        table.give(a);
+        table.frame_start();
+        let (b, _) = table.take(2);
+        let (c, _) = table.take(3);
+        assert_eq!(b, a);
+        assert_ne!(c, a);
+        assert_eq!(table.places(), 2);
+    }
+}
+
+#[cfg(test)]
 mod list_tests {
     use super::*;
 
@@ -4092,10 +4269,43 @@ mod list_tests {
         }
     }
 
+    /// A use of the bucket of `texture`, as `retained_insert` takes it for a slot. The list of
+    /// buckets has no bucket at the index: these tests draw nothing.
+    fn bucket_use(set: &mut RetainedSet, texture: u32) -> u32 {
+        let key = PipelineKey {
+            fvf: 0,
+            stride: 0,
+            topology: 0,
+            blend: [0; 3],
+            depth: [0; 3],
+            cull: 0,
+            fill: 0,
+            stencil: [0; 7],
+            color_write: 0,
+            samples: 1,
+            stages: 0,
+            debug: 0,
+        };
+        let mut textures = [0; STAGES];
+        textures[0] = texture;
+        let bucket_key = BucketKey {
+            class: 0,
+            key,
+            stencil: 0,
+            vertices: 1,
+            indexes: 2,
+            textures,
+            samplers: [[0; 5]; STAGES],
+        };
+        set.bucket_table.take(bucket_key).0
+    }
+
     /// A slot of the instance `id` in the table, as `retained_insert` puts it.
     fn put(set: &mut RetainedSet, id: u32) {
         let index = set.slots.len() as u32;
-        set.slots.push(Some(slot(id)));
+        let mut made = slot(id);
+        made.bucket = bucket_use(set, 0);
+        set.slots.push(Some(made));
         set.cull.push(CullEntry::of(set.slots.last().and_then(Option::as_ref)));
         set.by_id.entry(id).or_default().push(index);
     }
@@ -4106,6 +4316,32 @@ mod list_tests {
         let index = set.slots.len() - 1;
         set.slots[index].as_mut().unwrap().bound[0] = 100.0;
         set.cull[index] = CullEntry::of(set.slots[index].as_ref());
+    }
+
+    /// An instance that goes gives back the use of the bucket of each of its slots (W718 B).
+    /// In 5 cycles of 100 instances that come with new texture handles and go, as on a walk that
+    /// passes a place again, the list of buckets keeps the places of one cycle, and no bucket
+    /// is in use at the end.
+    #[test]
+    fn the_buckets_of_removed_instances_are_used_again() {
+        let mut set = RetainedSet::new();
+        for cycle in 0..5u32 {
+            for id in 0..100u32 {
+                let index = set.take_slot();
+                let mut made = slot(id);
+                made.bucket = bucket_use(&mut set, 1 + cycle * 1000 + id);
+                set.slots[index as usize] = Some(made);
+                set.by_id.entry(id).or_default().push(index);
+            }
+            assert_eq!(set.bucket_table.in_use, 100, "cycle {cycle}");
+            for id in 0..100u32 {
+                let _ = set.remove(id);
+            }
+            set.free_unused_buckets();
+            assert_eq!(set.bucket_table.places(), 100, "cycle {cycle}");
+        }
+        assert_eq!(set.bucket_table.in_use, 0);
+        assert!(set.bucket_table.index_of.is_empty());
     }
 
     /// A draw of 8 stages takes a second slot for its overflow record, as `retained_insert` does
@@ -4122,6 +4358,7 @@ mod list_tests {
             let mut taken = slot(id);
             taken.data = data;
             taken.overflow = overflow;
+            taken.bucket = bucket_use(set, 0);
             set.slots[index as usize] = Some(taken);
             set.by_id.entry(id).or_default().push(index);
             (index, overflow)

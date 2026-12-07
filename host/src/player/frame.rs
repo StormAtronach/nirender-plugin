@@ -413,6 +413,7 @@ impl Player {
         self.target_plan.frame_start();
         self.views.frame_start();
         self.retained.clear_shown();
+        self.retained.free_unused_buckets();
         self.renderer.counts.view_times.frame_start(self.renderer.counts.frames);
         self.renderer.counts.close_write_frame();
         // The shade of the last frame, for a view of another camera before any view of the
