@@ -23,8 +23,10 @@ Developers, see `DEVELOPERS.md` on GitHub:
 - A graphics card with a current driver for Vulkan or Direct3D 12. The renderer uses one of the two through
   wgpu, a graphics library. If your card cannot run the renderer, a message box says so at the start. See
   [Message boxes at the start](docs/TROUBLESHOOTING.md#message-boxes-at-the-start).
-- Morrowind with MWSE 2.1 and the Morrowind Code Patch 2.5 beta 19 or later. Install MWSE first. This build
-  replaces only its `MWSE.dll`.
+- Morrowind with MWSE 2.1 and the Morrowind Code Patch 2.5 beta 19. Install MWSE first. This build replaces only
+  its `MWSE.dll`. We have not tested a later version of the Code Patch. If it changes the game's code in a way that
+  the renderer does not know, a message box says so. See
+  [Message boxes at the start](docs/TROUBLESHOOTING.md#message-boxes-at-the-start).
 - The archive's own `MWSE.dll`. The public MWSE does not have the parts that the renderer uses. With the public
   `MWSE.dll`, the game runs without the new renderer, and a message box says why.
 - `MWSE-Update.exe` puts the public `MWSE.dll` back and turns the renderer off, so do not run it with this build.
@@ -46,7 +48,8 @@ Developers, see `DEVELOPERS.md` on GitHub:
 - MGE XE's post shaders, the effects on the whole picture, such as bloom. 25 shader packs port other mods'
   shaders.
 - No shimmer far from the world's centre, for example in province mods.
-- Vulkan or Direct3D 12, with one setting.
+- Vulkan or Direct3D 12, with one setting. See `renderer_backend` in
+  [Settings you can change](docs/INSTALL.md#in-mgexetoml-below-runtime).
 - An autosave when the renderer fails, for example after a driver reset. See
   [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
 - F11 picture captures for bug reports.
@@ -73,18 +76,19 @@ Root Builder does and where to get it. Without Root Builder, or without a mod ma
 2. Make a copy of your own `MWSE.dll`. It is in your MWSE mod's `Root` folder. Keep the copy outside the game and
    the mods.
 3. If your old MGE XE is a mod, untick it in the mod list. If it is in the Morrowind folder, see
-   [Before the steps](docs/INSTALL.md#before-the-steps) first.
+   [An old MGE XE in the Morrowind folder](docs/INSTALL.md#an-old-mge-xe-in-the-morrowind-folder) first.
 4. Unpack the main archive into a new folder. In Mod Organizer 2, right-click the mod list, select "Create empty
    mod", and give the mod a name. Then right-click the new mod and select "Open in Explorer".
 5. Make a `Root` folder in the new mod. Put five files and the `mge3` folder of the archive into it: `d3d8.dll`,
    `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`. Put the contents of the archive's `Data Files`
    folder into the mod's main folder, next to `Root`. The game does not need the readme and license files.
-6. Check that the mod has the two DLLs of [Check the install](docs/INSTALL.md#check-the-install).
+6. Check that the mod has the renderer plugin. See [Check the install](docs/INSTALL.md#check-the-install).
 7. Tick the mod. Put it below your MWSE mod in the mod list, so that its `MWSE.dll` wins.
-8. Leave `Water Volumes Kit.esm` off in the plugin list, unless another plugin needs it. It holds True Water's
-   water pieces for mod makers. True Water itself does not need it.
+8. Leave `Water Volumes Kit.esm` off in the list of content files (`.esp` and `.esm`), unless another content file
+   needs it. It holds True Water's water pieces for mod makers. True Water itself does not need it.
 9. Add `MGEXEgui.exe` as an executable in Mod Organizer 2. Take the file in the mod's `Root` folder.
-10. Start `MGEXEgui.exe` from Mod Organizer 2. On the Graphics tab, set the resolution and the monitor.
+10. Start `MGEXEgui.exe` from Mod Organizer 2. On the Graphics tab, set the resolution and the monitor. See
+    [On the Graphics tab](docs/INSTALL.md#on-the-graphics-tab-of-mgexeguiexe).
 11. On the Distant Land tab, click "Distant land generator...", then "Save & Generate...". Do this one time,
     before the first start of the game. This saves the generator's settings and makes the distant land.
 12. Close `MGEXEgui.exe`. When it closes, it saves your other settings into `mgeXE.toml`.
@@ -110,8 +114,10 @@ names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-
 
 The release notes have the full list.
 
-## If something goes wrong
+## Help
 
+- To change the settings, see [Settings you can change](docs/INSTALL.md#settings-you-can-change).
+- To record the game with OBS, see [Record the game with OBS](docs/TROUBLESHOOTING.md#record-the-game-with-obs).
 - When the renderer fails, the game saves an autosave first. Then a message box says what happened, and the game
   closes. See [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
 - To play without MGE XE, see [Turn MGE XE off and on again](docs/TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).

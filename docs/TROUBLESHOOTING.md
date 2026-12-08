@@ -31,12 +31,14 @@ When the renderer cannot be used, a message box at the start says why and what t
   - The `MWSE.dll` is not the archive's own. `mgeXE.log` says "MWSE has no native ABI of version 1". Put the
     archive's `MWSE.dll` back, and do not run `MWSE-Update.exe`.
   - MWSE is turned off, or MWSE refuses an event that the renderer needs. `MWSE.log` says why.
-  - The plugin `MWSE\lib\akulakhan.dll` is missing or does not load. See
+  - The renderer plugin `MWSE\lib\akulakhan.dll` is missing or does not load. See
     [Check the install](INSTALL.md#check-the-install).
-- **The renderer found a change in the game's code that it does not know.** The cause can be the Morrowind Code
-  Patch, or another mod that changes the game's renderer code (not its Lua). The game closes when you close the
-  box. `mgeXE.log` has the reasons. Report the problem. Until we know the cause, play without MGE XE: see
-  [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
+- **The renderer found a change in the game's code that it does not know.** The renderer knows the changes of the
+  Morrowind Code Patch 2.4 and 2.5 beta 19, with each of their options on or off. Another version of the Code
+  Patch can make a change that the renderer does not know. So can another mod that changes the game's renderer
+  code (not its Lua). The game closes when you close the box. `mgeXE.log` has the reasons. When the change is in a
+  part that a Code Patch option changes, `mgeXE.log` names that option. Report the problem. Until we know the
+  cause, play without MGE XE: see [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
 - **The graphics card or its driver lacks a feature.** The box names, for each graphics API, the card and what it
   lacks. When a graphics API did not load or names no card, the box tells you to update the graphics driver. The
   game closes when you close the box. `nirender-host.log` has the details.

@@ -8,10 +8,10 @@ This guide has the other ways to install, the details, the settings, the upgrade
 
 ### Root Builder
 
-Root Builder is a Mod Organizer 2 plugin. When a program that Mod Organizer 2 starts begins, Root Builder copies
-each mod's `Root` folder into the Morrowind folder. When the program closes, it removes the files again. Get Root
-Builder from its [Nexus Mods page](https://www.nexusmods.com/skyrimspecialedition/mods/31720). The page is in the
-Skyrim Special Edition section, but the plugin also works with Morrowind.
+Root Builder is an add-on for Mod Organizer 2. When a program that Mod Organizer 2 starts begins, Root Builder
+copies each mod's `Root` folder into the Morrowind folder. When the program closes, it removes the files again. Get
+Root Builder from its [Nexus Mods page](https://www.nexusmods.com/skyrimspecialedition/mods/31720). The page is in
+the Skyrim Special Edition section, but Root Builder also works with Morrowind.
 
 Root Builder is optional. Mod Organizer 2 alone gives the game only `Data Files`. Without Root Builder, you put the
 game-folder files into the Morrowind folder yourself.
@@ -19,13 +19,14 @@ game-folder files into the Morrowind folder yourself.
 ### What is in the archive
 
 The main archive is a complete MGE XE G7 with the new renderer. It replaces your MGE XE. Install the whole archive:
-the plugin and `numidium.exe` must come from the same one. Its files go into two places.
+the renderer plugin (`akulakhan.dll`) and `numidium.exe` must come from the same one. Its files go into two places.
 
 The Morrowind folder, the one with `Morrowind.exe`, gets:
 
 - the five game-folder files: `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`;
 - the `mge3` folder;
-- the readme and license files, and the `nirender docs` folder.
+- the readme and license files, and the `nirender docs` folder. The game does not need them. An install without a
+  mod manager puts them into the Morrowind folder with the rest. The Mod Organizer 2 steps leave them out.
 
 `Data Files` gets:
 
@@ -33,16 +34,20 @@ The Morrowind folder, the one with `Morrowind.exe`, gets:
 - the textures of MGE XE, `textures\MGE`;
 - the meshes of MGE XE: the `_dist.nif` files in `meshes\x`, `meshes\f` and `meshes\i`;
 - `XE Sky Variations.esp`;
-- the plugin: `MWSE\lib\akulakhan.dll` and `MWSE\mods\nirender`;
+- the renderer plugin: `MWSE\lib\akulakhan.dll` and `MWSE\mods\nirender`;
 - the in-game settings menu of MGE XE, `MWSE\mods\MGE XE Options`;
 - True Water: `MWSE\lib\watervolumes.dll`, `MWSE\mods\waterVolumes`, the `meshes\wv`, `meshes\wvs`, `meshes\wvm`
   and `meshes\wvb` folders, and `Water Volumes Kit.esm`. True Water's own readme is in the archive.
 
 ### An old MGE XE in the Morrowind folder
 
-The new files have the same names as the old ones. Before you install, copy the old `d3d8.dll`, `dinput8.dll`,
-`MGEXEgui.exe` and `mge3` folder to a safe place. We have not tested an old MGE XE in the Morrowind folder together
-with Root Builder.
+The new files have the same names as the old ones. Before you install:
+
+1. Copy the old `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe` and `mge3` folder to a safe place.
+2. Delete them from the Morrowind folder. Then only the new files are used.
+
+We have not tested an old MGE XE in the Morrowind folder together with Root Builder. To go back to the old MGE XE,
+see [Uninstall](#uninstall).
 
 ## Install with Mod Organizer 2, without Root Builder
 
@@ -57,10 +62,10 @@ with Root Builder.
 6. In Mod Organizer 2, right-click the mod list, select "Create empty mod", and give the mod a name. Then
    right-click the new mod and select "Open in Explorer". Put the contents of the archive's `Data Files` folder
    into it.
-7. Check that the mod has the two DLLs of [Check the install](#check-the-install).
+7. Check that the mod has the renderer plugin. See [Check the install](#check-the-install).
 8. Tick the mod. Your MWSE is in the Morrowind folder, so the order does not matter for `MWSE.dll`.
-9. Leave `Water Volumes Kit.esm` off in the plugin list, unless another plugin needs it. True Water itself does not
-   need it.
+9. Leave `Water Volumes Kit.esm` off in the list of content files (`.esp` and `.esm`), unless another content file
+   needs it. True Water itself does not need it.
 10. Add `MGEXEgui.exe` as an executable in Mod Organizer 2. Take the file in the Morrowind folder.
 11. Do steps 10 to 14 of [Install and first start](../README.md#install-and-first-start).
 
@@ -72,18 +77,25 @@ with Root Builder.
 3. If you have an old MGE XE, see [An old MGE XE in the Morrowind folder](#an-old-mge-xe-in-the-morrowind-folder)
    first.
 4. Extract the whole archive into the Morrowind folder. Replace the old files when Windows asks.
-5. Check the two DLLs of [Check the install](#check-the-install) in `Data Files`.
-6. In the Data Files list of the Morrowind Launcher, leave `Water Volumes Kit.esm` off, unless another plugin needs
-   it.
-7. Do steps 10 to 14 of [Install and first start](../README.md#install-and-first-start). Start `MGEXEgui.exe` and
-   `Morrowind.exe` from the Morrowind folder.
+5. Check that `Data Files` has the renderer plugin. See [Check the install](#check-the-install).
+6. In the Data Files list of the Morrowind Launcher, leave `Water Volumes Kit.esm` off, unless another content file
+   needs it.
+7. Start `MGEXEgui.exe` from the Morrowind folder. On the Graphics tab, set the resolution and the monitor. See
+   [On the Graphics tab](#on-the-graphics-tab-of-mgexeguiexe).
+8. On the Distant Land tab, click "Distant land generator...", then "Save & Generate...". Do this one time, before
+   the first start of the game. This saves the generator's settings and makes the distant land.
+9. Close `MGEXEgui.exe`. When it closes, it saves your other settings into `mgeXE.toml`.
+10. Start `Morrowind.exe` from the Morrowind folder.
+11. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
+    shows "Last start: wgpu" and the time of that start.
 
 ## Check the install
 
-The mod (or `Data Files`, without a mod manager) must have `MWSE\lib\akulakhan.dll` and
-`MWSE\lib\watervolumes.dll`. Without them, the game runs without the new renderer, and a message box says so.
-`MWSE.log` then has the line `[nirender] akulakhan.dll not loaded. If you use a mod manager, check that it did not
-leave .dll files out.`
+The mod (or `Data Files`, without a mod manager) must have the renderer plugin, `MWSE\lib\akulakhan.dll`. Without
+it, the game runs without the new renderer, and a message box says so. `MWSE.log` then has the line
+`[nirender] akulakhan.dll not loaded. If you use a mod manager, check that it did not leave .dll files out.`
+
+`MWSE\lib\watervolumes.dll` is the DLL of True Water. The renderer does not need it.
 
 ## Shader packs
 
@@ -207,9 +219,11 @@ Organizer 2.
 
 ### From an earlier test build
 
-- From v0.2.11 or later: with Mod Organizer 2, replace the content of the mod with the new archive. Without Root
-  Builder, also copy the new game-folder files into the Morrowind folder again. Without a mod manager, extract the
-  whole archive over the old files.
+- From v0.2.11 or later, with Mod Organizer 2: delete the content of the mod. Then put the new files in as at the
+  install. With Root Builder, that is step 5 of [Install and first start](../README.md#install-and-first-start).
+  Without Root Builder, it is steps 5 and 6 of
+  [Install with Mod Organizer 2, without Root Builder](#install-with-mod-organizer-2-without-root-builder).
+- From v0.2.11 or later, without a mod manager: extract the whole archive over the old files.
 - If you put the files into the Morrowind folder yourself, delete `MGE XE Renderer Readme.md` there. The
   renderer's player text is now in the `nirender docs` folder.
 - From a build before v0.2.11: the plugin and the renderer had other names. Also delete `MWSE\lib\nirender.dll`
@@ -228,8 +242,8 @@ See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or on GitHub:
 ### With Mod Organizer 2
 
 1. Remove the mod in Mod Organizer 2. Without Root Builder, also delete these from the Morrowind folder:
-   - the five game-folder files and the `mge3` folder;
-   - the readme and license files, and the `nirender docs` folder.
+   - the five game-folder files and `mge3\MGE XE Default Statics Classifiers.toml`;
+   - the readme and license files and the `nirender docs` folder, if you copied them there.
 2. If your MWSE is a mod, its `MWSE.dll` is used again. If your `MWSE.dll` was in the Morrowind folder, put your
    copy back.
 3. If your old MGE XE is a mod, tick it again. If it was in the Morrowind folder, put back the old files that you
@@ -242,7 +256,8 @@ See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or on GitHub:
 1. From the Morrowind folder, delete:
    - `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `mgeXE.toml`;
    - `mge3\MGE XE Default Statics Classifiers.toml`;
-   - the readme and license files of the archive, also `MGE XE Renderer Reference.md`;
+   - the readme and license files of the archive, also `MGE XE Renderer Reference.md` (in older builds,
+     `MGE XE Renderer Readme.md`);
    - the `nirender docs` folder;
    - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1`, the log of the run before;
    - `nirender.log` (from an older build), `mgeXE-shaders.txt` and the `nirender-captures` folder.
