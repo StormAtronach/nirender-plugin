@@ -17,9 +17,8 @@ Developers, see `DEVELOPERS.md`.
 
 - Morrowind with MWSE and the Morrowind Code Patch.
 - 64-bit Windows 10 or 11.
-- A graphics card with a current driver for Vulkan or Direct3D 12. The renderer uses one of the two through the
-  wgpu graphics library.
-- Mod Organizer 2. The steps below use it.
+- A graphics card with a current driver for Vulkan or Direct3D 12. The renderer uses one of the two through
+  wgpu, a graphics library.
 - The archive's own `MWSE.dll`. The public MWSE does not have the parts that the renderer uses. With the public
   `MWSE.dll`, the game runs without the new renderer, and a message box says why.
 
@@ -40,28 +39,14 @@ closes.
 - An autosave when the graphics driver resets or crashes. See "If the game crashes or the driver resets".
 - F11 picture captures for bug reports.
 
-## Where your files are
-
-The game writes its settings file, logs and crash dumps into the Morrowind folder, next to `Morrowind.exe`. The
-files are `mgeXE.toml`, `mgeXE.log`, `MWSE.log`, `nirender-host.log`, `MWSE_MiniDump.dmp` and `numidium.dmp`.
-Picture captures go into the `nirender-captures` folder.
-
-MGE XE's settings program, `MGEXEgui.exe`, writes `mgeXE.toml` the first time that you save in it. A new
-`mgeXE.toml` already has every setting, also `renderer_backend` and `disabled`.
-
-If you do not use Root Builder, the files stay in the Morrowind folder.
-
-If you use Root Builder, the files move when the game closes. You find them in the `Root` folder of Overwrite,
-the last entry in your Mod Organizer 2 mod list. Right-click it and select "Open in Explorer". At the next start,
-Root Builder copies the files back into the Morrowind folder. So a change that you make there is used.
-
-Change `mgeXE.toml` only when the game and `MGEXEgui.exe` are closed.
-
 ## Install with Mod Organizer 2
+
+These steps use Mod Organizer 2. `MGE XE Renderer Readme.md` in the archive has the install without a mod
+manager.
 
 This build is a complete MGE XE G7, and it replaces your MGE XE. Root Builder is a Mod Organizer 2 plugin from
 Nexus Mods. When the game starts, it copies a mod's `Root` folder into the Morrowind folder. When the game closes,
-it removes the files again. `MGE XE Renderer Readme.md` in the archive also has the install without a mod manager.
+it removes the files again. Without Root Builder, you put some files into the Morrowind folder yourself.
 
 1. Download the main archive, `MGE-XE-G7-v0.21.0-nirender-v0.5.0.7z`, from the
    [release page](https://github.com/StormAtronach/nirender-plugin/releases/tag/v0.5.0). It holds MGE XE G7, the
@@ -86,7 +71,7 @@ it removes the files again. `MGE XE Renderer Readme.md` in the archive also has 
    without the renderer, and a message box says so.
 7. Tick the mod. Put it below your MWSE mod in the mod list, so that its `MWSE.dll` wins. If your MWSE is in the
    Morrowind folder and not a mod, the order does not matter for `MWSE.dll`.
-8. Leave `Water Volumes Kit.esm` off in the plugin list, unless a mod needs it as a master. It holds True Water's
+8. Leave `Water Volumes Kit.esm` off in the plugin list, unless another plugin needs it. It holds True Water's
    water pieces for mod makers. True Water itself does not need it.
 9. The shader packs are optional. Install each pack as its own mod, below the mod that it is for. Use only one
    water pack and only one Watch the Skies pack. The packs archive's `README.md` names the mod for each pack.
@@ -101,14 +86,34 @@ it removes the files again. `MGE XE Renderer Readme.md` in the archive also has 
 1. Start `MGEXEgui.exe` from Mod Organizer 2.
 2. On the Graphics tab, set the resolution and the monitor.
 3. On the Distant Land tab, click "Distant land generator...", then "Save & Generate...". Do this one time, before
-   the first start of the game.
+   the first start of the game. "Save & Generate..." first saves your settings into `mgeXE.toml`. A new
+   `mgeXE.toml` has every setting, also the ones in "Settings you can change".
 4. Start `Morrowind.exe` from Mod Organizer 2.
    - After that, the game makes the distant land again by itself when your load order changes. That start can take
      some minutes. The checkbox for this is "Automatically rebuild outdated distant land at game startup." on the
      Distant Land tab. It is on in a new install.
-5. To check that the new renderer is in use, close the game. Then open `mgeXE.log` (see "Where your files are").
-   It has the line `>> Using the wgpu renderer: no Direct3D device`. The line is the same with Vulkan and with
-   Direct3D 12. `nirender-host.log` is there too.
+5. To check that the new renderer is in use, close the game. Then open `mgeXE.log` (see "Where your files are"
+   below). It has the line `>> Using the wgpu renderer: no Direct3D device`. The line is the same with Vulkan and
+   with Direct3D 12. `nirender-host.log` is there too.
+
+## Where your files are
+
+The game writes its logs and crash dumps into the Morrowind folder, next to `Morrowind.exe`. The files are
+`mgeXE.log`, `MWSE.log`, `nirender-host.log`, `MWSE_MiniDump.dmp` and `numidium.dmp`. Picture captures go into the
+`nirender-captures` folder. `mgeXE.toml`, the settings file, is in the Morrowind folder too.
+
+Without Root Builder, the files stay in the Morrowind folder. Edit `mgeXE.toml` there.
+
+With Root Builder, the files are in the Morrowind folder only while the game or `MGEXEgui.exe` runs. When the
+program closes, Root Builder does two things:
+
+- A file that came from a mod's `Root` folder goes back to that folder, with your changes.
+- A new file goes into the `Root` folder of Overwrite. Overwrite is the last entry in your Mod Organizer 2 mod list.
+  It holds the files that the game and its tools make. To open it, right-click it and select "Open in Explorer".
+
+So the first `mgeXE.toml` and the logs are in the `Root` folder of Overwrite. If you moved `mgeXE.toml` into a mod's
+`Root` folder, it stays there. Edit `mgeXE.toml` where it is, when the game and `MGEXEgui.exe` are closed. At the
+next start, Root Builder copies it into the Morrowind folder.
 
 ## Settings you can change
 
@@ -133,9 +138,11 @@ it removes the files again. `MGE XE Renderer Readme.md` in the archive also has 
 - `renderer_backend` chooses the graphics API: `"auto"` (the default), `"vulkan"` or `"dx12"`. With `"auto"`, the
   renderer tries Vulkan first, then Direct3D 12. `nirender-host.log` names the API in use.
 - `disabled = true` turns all of MGE XE off. See "Turn MGE XE off".
-- A window capture of the game in OBS needs `renderer_backend = "dx12"`.
 - An old `mgeXE.toml` can have `renderer_wgpu = false`. This build ignores it, so it does not turn the renderer
   off.
+
+To record the game with a window capture in OBS, set `renderer_backend = "dx12"`. We have not tested this with
+the game in fullscreen. The Direct3D 12 tests in fullscreen are not done yet (see "Safety tests").
 
 ### In the game
 
@@ -168,10 +175,11 @@ This turns off the new renderer and all of MGE XE. You get no distant land and n
 ## Known issues
 
 - The sun shadow ends at the normal view range. The distant land and the distant statics take no sun shadow yet.
-- The distant statics can appear as they load after a door, a silt strider or boat trip, Recall or coc. The move
-  does not wait for them.
+- The distant statics can appear as they load after a move: a door, a silt strider or boat trip, Recall, or `coc`.
+  The console command `coc` moves you to a cell. The move does not wait for the distant statics.
 - The game can crash or hang when it closes, after play has ended. This does not change play.
-- The new renderer does not support MSOC, the occlusion culling mod for MWSE. Switch MSOC off.
+- The new renderer does not support MSOC, the occlusion culling mod for MWSE. Untick the MSOC mod in Mod
+  Organizer 2.
 - **Memory use grows in long sessions.** The longer you play, and the more new land you visit, the more system
   memory and video memory the game uses. In our 8-hour test the game and the renderer together used about 2.7 GB of
   system memory, and the renderer used about 4.3 GB of video memory. The game did not crash. On a card with 2 GB of
@@ -218,9 +226,8 @@ Attach these files (see "Where your files are"):
 The release has `MGE-XE-G7-v0.21.0-nirender-v0.5.0-verify.zip`, with a checksum and a signature for each archive.
 The release notes say how to use them.
 
-## Credits
-
-<!-- CREDITS: the owner's line (open with the owner; the proposal is with the Coordinator). -->
+<!-- CREDITS: a "## Credits" heading and the owner's line (open with the owner; the proposal is with the
+Coordinator). -->
 
 ## License
 
