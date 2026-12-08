@@ -125,7 +125,11 @@ def start(which, build, tag):
     None, with its line."""
     label = LABELS[which] % tag
     wait_clean()
-    log = os.path.join(TREE, "results", label + ".txt")
+    # The runner refuses a --log in a folder that is not there. A worktree has no results folder until its first run; in
+    # the main checkout it is the junction to E:.
+    results = os.path.join(TREE, "results")
+    os.makedirs(results, exist_ok=True)
+    log = os.path.join(results, label + ".txt")
     command = [sys.executable, "tools/run_own_device.py", "--label", label, "--mge-build", build, *START_ARGS,
                "--budget", str(BUDGET_SECONDS), "--log", log]
     say("start %s: %s" % (which, subprocess.list2cmdline(command)))
