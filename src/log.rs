@@ -131,6 +131,27 @@ pub fn rotate(path: &str) {
     }
 }
 
+/// The time of day in UTC as "HH:MM:SS.mmmZ", for lines that another process's log must be put
+/// beside: the helper's window lines have the same clock (W730). mgeXE.log has no time of its own.
+pub fn utc_time() -> String {
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    time_of_day(since_epoch)
+}
+
+/// "HH:MM:SS.mmmZ" of a time since the Unix epoch.
+fn time_of_day(since_epoch: std::time::Duration) -> String {
+    let seconds = since_epoch.as_secs() % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        since_epoch.subsec_millis()
+    )
+}
+
 #[macro_export]
 macro_rules! log {
     ($($arg:tt)*) => { $crate::log::write(&format!($($arg)*)) };
@@ -139,6 +160,15 @@ macro_rules! log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_of_day_is_utc_hours_minutes_seconds_and_milliseconds() {
+        use std::time::Duration;
+        // 2026-12-08 08:19:00.936 UTC.
+        assert_eq!(time_of_day(Duration::from_millis(1_796_717_940_936)), "08:19:00.936Z");
+        assert_eq!(time_of_day(Duration::from_millis(86_399_999)), "23:59:59.999Z");
+        assert_eq!(time_of_day(Duration::ZERO), "00:00:00.000Z");
+    }
 
     #[test]
     fn rotate_keeps_the_log_of_the_run_before() {

@@ -27,6 +27,11 @@
 //! A fullscreen window stays at its target ([`keep_at_target`]): in a start from Mod Organizer,
 //! a show request of another program (SWP_ASYNCWINDOWPOS, with only system code on the game's
 //! stack) moved it to 0, 0 of the cursor's monitor.
+//!
+//! The placement line and the lines of the moves also give the window's placement (its show
+//! state and the rectangle of its normal state, where a restore puts it) and the time of day in
+//! UTC: the helper's window lines have the same clock (W730: which program moves the window,
+//! and when).
 
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -43,6 +48,7 @@ extern "system" {
     fn MonitorFromPoint(point: Point, flags: u32) -> usize;
     fn InSendMessageEx(reserved: usize) -> u32;
     fn IsIconic(window: usize) -> i32;
+    fn GetWindowPlacement(window: usize, placement: *mut WindowPlacement) -> i32;
 }
 
 extern "system" {
@@ -71,6 +77,20 @@ struct WindowPos {
     width: i32,
     height: i32,
     flags: u32,
+}
+
+/// WINDOWPLACEMENT: the show state of a window, and its rectangle in the normal state
+/// (`normal`, in workspace coordinates: the monitor's work area, the same as the screen's when
+/// no taskbar is on the left or the top). A restore of the window goes back to `normal`.
+#[repr(C)]
+#[derive(Default)]
+struct WindowPlacement {
+    length: u32,
+    flags: u32,
+    show: u32,
+    min_position: Point,
+    max_position: Point,
+    normal: [i32; 4],
 }
 
 /// STARTUPINFOW, with its pointers and handles as `usize`.
@@ -412,6 +432,24 @@ fn size_and_place(rect: [i32; 4]) -> String {
     format!("{} x {} at {}, {}", rect[2] - rect[0], rect[3] - rect[1], rect[0], rect[1])
 }
 
+/// The window placement of `window` for a log line: its show state, the placement's flags and
+/// the rectangle of its normal state ([`WindowPlacement`]).
+unsafe fn placement(window: usize) -> String {
+    let mut placement = WindowPlacement {
+        length: core::mem::size_of::<WindowPlacement>() as u32,
+        ..Default::default()
+    };
+    if GetWindowPlacement(window, &mut placement) == 0 {
+        return "placement: not read".to_owned();
+    }
+    placement_text(placement.show, placement.flags, placement.normal)
+}
+
+/// "placement: show N, flags 0xF, normal W x H at L, T".
+fn placement_text(show: u32, flags: u32, normal: [i32; 4]) -> String {
+    format!("placement: show {show}, flags {flags:#x}, normal {}", size_and_place(normal))
+}
+
 /// The sender of a WM_WINDOWPOS* message for a log line, from the result of `InSendMessageEx`
 /// and the message's flags.
 fn sender(sent: u32, flags: u32) -> String {
@@ -425,7 +463,8 @@ fn sender(sent: u32, flags: u32) -> String {
 }
 
 /// The facts of a window message of `window` with `flags` for a log line: the sender
-/// ([`sender`]), the cursor and its monitor, and the foreground window. True with the text when
+/// ([`sender`]), the cursor and its monitor, the foreground window, the window's placement
+/// ([`placement`]) and the time of day in UTC (`log::utc_time`). True with the text when
 /// the message runs on this thread with no send of another thread (a call of this thread, or an
 /// asynchronous request): then the stack shows where this thread was.
 unsafe fn circumstances(window: usize, flags: u32) -> (String, bool) {
@@ -438,7 +477,7 @@ unsafe fn circumstances(window: usize, flags: u32) -> (String, bool) {
         0
     };
     let text = format!(
-        "{}; the cursor at {}, {}, monitor {cursor_monitor:#x}; the foreground window is {}",
+        "{}; the cursor at {}, {}, monitor {cursor_monitor:#x}; the foreground window is {}; {}; at {}",
         sender(sent, flags),
         cursor.x,
         cursor.y,
@@ -447,6 +486,8 @@ unsafe fn circumstances(window: usize, flags: u32) -> (String, bool) {
         } else {
             "another window"
         },
+        placement(window),
+        crate::log::utc_time(),
     );
     (text, sent == 0)
 }
@@ -667,7 +708,7 @@ pub unsafe fn place(window: usize, rect: [i32; 4], flags: u32, monitor: usize, w
     let now_monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
     let done = read && placed(rect, monitor, now, now_monitor);
     crate::log!(
-        "own device: {what}: {} (target {} x {} at {left}, {top}, monitor {monitor:#x}); the window is {} x {} at {}, {}, monitor {now_monitor:#x}; the style call gave {previous_style:#x} (error {style_error}), the move gave {moved} (error {move_error})",
+        "own device: {what}: {} (target {} x {} at {left}, {top}, monitor {monitor:#x}); the window is {} x {} at {}, {}, monitor {now_monitor:#x}; the style call gave {previous_style:#x} (error {style_error}), the move gave {moved} (error {move_error}); {}; at {}",
         if done { "placed" } else { "NOT PLACED" },
         right - left,
         bottom - top,
@@ -675,6 +716,8 @@ pub unsafe fn place(window: usize, rect: [i32; 4], flags: u32, monitor: usize, w
         now[3] - now[1],
         now[0],
         now[1],
+        placement(window),
+        crate::log::utc_time(),
     );
     let now_ms = GetTickCount();
     watch(window, rect, monitor, what, now_ms);
@@ -783,6 +826,18 @@ mod tests {
         // Another resolution, or another place on the desktop.
         assert!(!monitor_still_target(Some([-2560, 0, 0, 1440]), LEFT));
         assert!(!monitor_still_target(Some([3840, 0, 7680, 2160]), LEFT));
+    }
+
+    #[test]
+    fn the_placement_text_has_the_show_state_the_flags_and_the_normal_rectangle() {
+        assert_eq!(
+            placement_text(1, 0, [0, 0, 3840, 2160]),
+            "placement: show 1, flags 0x0, normal 3840 x 2160 at 0, 0"
+        );
+        assert_eq!(
+            placement_text(3, 2, [-3840, 0, 0, 2160]),
+            "placement: show 3, flags 0x2, normal 3840 x 2160 at -3840, 0"
+        );
     }
 
     #[test]
