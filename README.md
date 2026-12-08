@@ -44,6 +44,10 @@ closes.
 These steps use Mod Organizer 2. `MGE XE Renderer Readme.md` in the archive has the install without a mod
 manager.
 
+Root Builder is optional. The steps say what to do with it and without it. Get Root Builder from its
+[Nexus Mods page](https://www.nexusmods.com/skyrimspecialedition/mods/31720). The page is in the Skyrim Special
+Edition section, but the plugin also works with Morrowind.
+
 This build is a complete MGE XE G7, and it replaces your MGE XE. Root Builder is a Mod Organizer 2 plugin from
 Nexus Mods. When the game starts, it copies a mod's `Root` folder into the Morrowind folder. When the game closes,
 it removes the files again. Without Root Builder, you put some files into the Morrowind folder yourself.
@@ -79,6 +83,7 @@ it removes the files again. Without Root Builder, you put some files into the Mo
 10. Add `MGEXEgui.exe` as an executable in Mod Organizer 2. With Root Builder, take the file in the mod's `Root`
     folder.
 11. `MWSE-Update.exe` puts the public `MWSE.dll` back and turns the renderer off, so do not run it with this build.
+    If your Mod Organizer 2 runs `MWSE-Update.exe` before the game, remove that step.
 12. Now do "The first start" below. Always start `MGEXEgui.exe` and the game (`Morrowind.exe`) from Mod Organizer 2.
 
 ## The first start
@@ -93,8 +98,10 @@ it removes the files again. Without Root Builder, you put some files into the Mo
      some minutes. The checkbox for this is "Automatically rebuild outdated distant land at game startup." on the
      Distant Land tab. It is on in a new install.
 5. To check that the new renderer is in use, close the game. Then open `mgeXE.log` (see "Where your files are"
-   below). It has the line `>> Using the wgpu renderer: no Direct3D device`. The line is the same with Vulkan and
-   with Direct3D 12. `nirender-host.log` is there too.
+   below). It has the line `>> Using the wgpu renderer: no Direct3D device`.
+6. To see the graphics API in use, open `nirender-host.log`. Find the line that starts with `adapter:`. It names
+   the graphics card and the API: `Vulkan` or `Dx12` (Direct3D 12). The line has this form:
+   `adapter: <card> (Dx12, driver <driver version>)`.
 
 ## Where your files are
 
@@ -136,7 +143,8 @@ next start, Root Builder copies it into the Morrowind folder.
 ### In `mgeXE.toml`, below `[runtime]`
 
 - `renderer_backend` chooses the graphics API: `"auto"` (the default), `"vulkan"` or `"dx12"`. With `"auto"`, the
-  renderer tries Vulkan first, then Direct3D 12. `nirender-host.log` names the API in use.
+  renderer tries Vulkan first, then Direct3D 12. The file `nirender-host.log` names the API in use (see step 6
+  of "The first start").
 - `disabled = true` turns all of MGE XE off. See "Turn MGE XE off".
 - An old `mgeXE.toml` can have `renderer_wgpu = false`. This build ignores it, so it does not turn the renderer
   off.
@@ -178,8 +186,9 @@ This turns off the new renderer and all of MGE XE. You get no distant land and n
 - The distant statics can appear as they load after a move: a door, a silt strider or boat trip, Recall, or `coc`.
   The console command `coc` moves you to a cell. The move does not wait for the distant statics.
 - The game can crash or hang when it closes, after play has ended. This does not change play.
-- The new renderer does not support MSOC, the occlusion culling mod for MWSE. Untick the MSOC mod in Mod
-  Organizer 2.
+- The new renderer does not support MSOC, the occlusion culling mod for MWSE. Remove MSOC. If it is a mod in Mod
+  Organizer 2, untick it. If you put its files into `Data Files` yourself, remove `MWSE\lib\msoc.dll` and the
+  `MWSE\mods\msoc` folder.
 - **Memory use grows in long sessions.** The longer you play, and the more new land you visit, the more system
   memory and video memory the game uses. In our 8-hour test the game and the renderer together used about 2.7 GB of
   system memory, and the renderer used about 4.3 GB of video memory. The game did not crash. On a card with 2 GB of
@@ -204,7 +213,10 @@ Every code change passes automatic tests and picture comparisons before it goes 
 - When the graphics driver resets or crashes during play, the game saves an autosave, shows a message box and
   closes. Load that autosave to go on.
 - A crash of the game itself gives no autosave. Load your last save.
-- After a crash, copy `MWSE_MiniDump.dmp` before you start the game again, because the next start deletes it.
+- After a crash, copy `MWSE_MiniDump.dmp` before you start the game again. Without Root Builder, the next start
+  deletes it.
+- With Root Builder, `MWSE_MiniDump.dmp` is in the `Root` folder of Overwrite after the game closes. From the code
+  of MWSE and Root Builder, it stays there until a new crash replaces it. We have not tested this.
 - Then report the problem (below).
 
 ## Report a problem
