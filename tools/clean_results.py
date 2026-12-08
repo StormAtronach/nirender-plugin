@@ -67,8 +67,10 @@ runs no game lapses after 15 minutes, so a hold cannot keep the game free. It re
 reservation of the game runs, and when a game hold stands (`clean_common.game_kept_free`).
 """
 import argparse
+import contextlib
 import ctypes
 import glob
+import io
 import os
 import shutil
 import subprocess
@@ -461,9 +463,8 @@ def label_names(plans, evidence):
     return sorted({row["name"] for _, rows in plans for row in rows if row["treatment"] != "kept" and evidence.label_only(row["name"])})
 
 
-def print_labels(plans, evidence):
+def print_labels(names):
     """The uncited runs whose label the text holds, for the Archivist (`label_names`): a citation by its time keeps each one."""
-    names = label_names(plans, evidence)
     print("\nUNCITED RUNS WHOSE LABEL THE TEXT HOLDS, for the Archivist (%d):" % len(names))
     for name in names:
         print("  " + name)
@@ -524,6 +525,25 @@ def main():
         return 1
 
 
+def plan(args, evidence, running, now):
+    """The treatment of each run, dump and set, and the uncited runs whose label the text holds: (plans, the links of the
+    run roots, dumps, the current set, sets, labels). Every question to the evidence comes from here (Evidence.recording)."""
+    roots, links = run_roots()
+    plans = [(root, plan_root(root, evidence, now)) for root in roots]
+    dumps = plan_dumps(DUMP_PLACES + sorted(glob.glob(os.path.join(KEEP_ROOT, "full-dumps-*"))), evidence, now, dump_owners(plans))
+    current = current_set()
+    plugin_main = shared.checkout_of(os.path.dirname(os.path.abspath(__file__)))
+    pairs = merge_step_pairs(plugin_main, os.path.join(os.path.dirname(plugin_main), "MGE-XE-G7-render-link") if plugin_main else None)
+    sets_export = next((export for export in common.exports() if export.covers(SETS)), None)
+    sizes_csv = args.sizes_csv or (sets_export.path if sets_export else None)
+    sizes = read_sizes_csv(sizes_csv, SETS) if sizes_csv else None
+    sets = plan_sets(SETS, evidence, current, running, now, sizes, pairs)
+    if sizes is not None:
+        # Verdict 613: a CSV of another form gives no size, and this line says so.
+        print("the CSV %s gave the sizes of %d of the %d sets" % (sizes_csv, sum(row["size"] is not None for row in sets), len(sets)))
+    return plans, links, dumps, current, sets, label_names(plans, evidence)
+
+
 def clean(args):
     """The list, and with --apply the acts (inside `game_kept_free`)."""
     running, _ = processes()
@@ -539,27 +559,20 @@ def clean(args):
         print("the WizTree export of %s: %s, %s, made %s (%.1f hours ago)" % (
             export.root, export.path, kind, time.strftime("%Y-%m-%d %H:%M", time.localtime(export.made)), export.hours_old(now)))
     evidence = Evidence.load()
-    print("The evidence: %.1f MB of text, %d full and %d short citations; %d runs on the keep list %s." % (len(evidence.text) / 1e6, len(evidence.stamps), len(evidence.shorts), len(evidence.kept), common.KEEP_LIST))
+    # The plan asks its questions of the evidence first, with no output, and the text is read once for all of them
+    # (W744). The plan's own lines come from the second plan.
+    with evidence.recording(), contextlib.redirect_stdout(io.StringIO()):
+        plan(args, evidence, running, now)
+    evidence.read()
+    print("The evidence: %.1f MB of text, %d full and %d short citations; %d runs on the keep list %s." % (evidence.characters / 1e6, len(evidence.stamps), len(evidence.shorts), len(evidence.kept), common.KEEP_LIST))
     for problem in evidence.problems:
         print("THE EVIDENCE IS NOT WHOLE: " + problem)
     if evidence.problems and args.apply:
         print("NOTHING DONE: a run may lose what a citation or the keep list keeps.")
         return 1
-    roots, links = run_roots()
-    plans = [(root, plan_root(root, evidence, now)) for root in roots]
-    dumps = plan_dumps(DUMP_PLACES + sorted(glob.glob(os.path.join(KEEP_ROOT, "full-dumps-*"))), evidence, now, dump_owners(plans))
-    current = current_set()
-    plugin_main = shared.checkout_of(os.path.dirname(os.path.abspath(__file__)))
-    pairs = merge_step_pairs(plugin_main, os.path.join(os.path.dirname(plugin_main), "MGE-XE-G7-render-link") if plugin_main else None)
-    sets_export = next((export for export in common.exports() if export.covers(SETS)), None)
-    sizes_csv = args.sizes_csv or (sets_export.path if sets_export else None)
-    sizes = read_sizes_csv(sizes_csv, SETS) if sizes_csv else None
-    sets = plan_sets(SETS, evidence, current, running, now, sizes, pairs)
-    if sizes is not None:
-        # Verdict 613: a CSV of another form gives no size, and this line says so.
-        print("the CSV %s gave the sizes of %d of the %d sets" % (sizes_csv, sum(row["size"] is not None for row in sets), len(sets)))
+    plans, links, dumps, current, sets, labels = plan(args, evidence, running, now)
     print_runs(plans, links, args.list)
-    print_labels(plans, evidence)
+    print_labels(labels)
     print_dumps(dumps, other_dumps())
     print("\nlocal.bat names the set %s" % current)
     print_sets(sets, args.list)
@@ -751,19 +764,19 @@ def self_test_exports(temp, now):
         keep_list = os.path.join(temp, "keep-e.txt")
         with open(keep_list, "w") as out:
             out.write("")
-        evidence = Evidence.load(folders=[os.path.join(place, "other")], names=[], repos=[], least=0, keep_list=keep_list)
+        evidence = Evidence.load(folders=[os.path.join(place, "other")], names=[], repos=[], least=0, keep_list=keep_list).read()
         assert evidence.cites_run(new) and evidence.problems == [], evidence.problems
         # The older export of folders only stays older, or it would be the newest of the root.
         os.utime(os.path.join(temp, "wiztree-1", "folders.csv"), (now - 30 * 3600, now - 30 * 3600))
         os.utime(export.path, (now - 25 * 3600, now - 25 * 3600))
         common.EXPORTS = None
-        stale = Evidence.load(folders=[os.path.join(place, "other")], names=[], repos=[], least=0, keep_list=keep_list)
+        stale = Evidence.load(folders=[os.path.join(place, "other")], names=[], repos=[], least=0, keep_list=keep_list).read()
         assert any("hours old, more than 24" in problem for problem in stale.problems), stale.problems
         # A folder of the place that the export does not hold is no text, and the load says so.
         os.makedirs(os.path.join(place, "later"))
         os.utime(export.path, (now, now))
         common.EXPORTS = None
-        later = Evidence.load(folders=[os.path.join(place, "later")], names=[], repos=[], least=0, keep_list=keep_list)
+        later = Evidence.load(folders=[os.path.join(place, "later")], names=[], repos=[], least=0, keep_list=keep_list).read()
         assert any("cannot be read" in problem and "later" in problem for problem in later.problems), later.problems
     finally:
         common.EXPORT_PLACES, common.EXPORT_GLOB, common.EXPORTS = saved

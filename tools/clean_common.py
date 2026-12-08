@@ -82,9 +82,16 @@ STAMP = re.compile(r"\d{8}-\d{6}")
 # The short form of a run's name, `-HHMMSS-`, with no word character before it. The label may differ.
 SHORT_CITATION = re.compile(r"(?<!\w)-\d{6}(?=-)")
 DUMP_NUMBER = re.compile(r"(?i)(?:dump|pid)\W{0,3}(\d+)")
-# A run of word characters, and the size of the parts of the text that word_parts reads at a time.
+# A run of word characters.
 WORD_PART = re.compile(r"\w+")
-WORD_PARTS_CHUNK = 1 << 24
+# A place with no word character on either side: where the empty word stands as a word of its own.
+WORD_EDGE = re.compile(r"(?<!\w)(?!\w)")
+# The read of the evidence goes in parts of READ_CHARACTERS (W744): the text is never whole in memory. Each part
+# also holds the last READ_OVERLAP characters of the one before, so that a citation or a word that a cut splits is
+# found whole in the next part: longer than any searched word and any citation (a dump number of more digits than
+# this would be found cut).
+READ_CHARACTERS = 1 << 22
+READ_OVERLAP = 1 << 16
 
 
 def is_word_char(char):
@@ -787,63 +794,230 @@ def read_keep_list(path=KEEP_LIST):
     return kept, problems
 
 
-class Evidence:
-    """What the docs, the notes, the accepted baselines and the commit messages name, and the runs of the keep list."""
+class TextRead:
+    """One read of the evidence text, part by part (W744): the citations of runs and dumps, the number of characters,
+    and which of `words` the text holds as a word of its own, (?<!\\w)word(?!\\w). `add` takes the text in its order,
+    in pieces of any size; `finish` ends the read."""
 
-    def __init__(self, text, problems=(), kept=()):
-        self.text = text
-        # The \w+ runs of the text, made at the first need (word_parts).
-        self.parts = None
+    def __init__(self, words=()):
+        self.stamps, self.shorts, self.dump_numbers = set(), set(), set()
+        self.found = set()
+        self.characters = 0
+        # The words by their first run of word characters and by their length. A word stands in the text only where its
+        # first run stands as a whole run. A word that starts with no word character is looked for by itself, and the
+        # empty word by WORD_EDGE.
+        self.by_run = {}
+        self.loose = set()
+        self.empty = "" in words
+        for word in words:
+            first = WORD_PART.match(word)
+            if first:
+                self.by_run.setdefault(first.group(), {}).setdefault(len(word), set()).add(word)
+            elif word:
+                self.loose.add(word)
+        self.waiting, self.waiting_size = [], 0
+        # The end of the part before, and where a match may start in the next part: 0 at the start of the text, else 1
+        # (the first character of the carry only shows what stands before the second).
+        self.carry, self.begin = "", 0
+        # Where the parts read so far end in the text, and for each citation pattern where its last match ended: a
+        # search of the whole text finds no match that overlaps the one before, so neither does the next part.
+        self.part_end = 0
+        self.resume = {STAMP: 0, SHORT_CITATION: 0, DUMP_NUMBER: 0}
+
+    def add(self, text):
+        self.characters += len(text)
+        self.waiting.append(text)
+        self.waiting_size += len(text)
+        if self.waiting_size >= READ_CHARACTERS:
+            self.read_part(last=False)
+
+    def finish(self):
+        self.read_part(last=True)
+        return self
+
+    def read_part(self, last):
+        new = "".join(self.waiting)
+        part = self.carry + new
+        self.waiting, self.waiting_size = [], 0
+        self.search(part, self.part_end - len(self.carry), self.begin, last)
+        self.part_end += len(new)
+        if len(part) > READ_OVERLAP:
+            self.carry, self.begin = part[-READ_OVERLAP:], 1
+        else:
+            self.carry = part
+
+    def search(self, part, start, begin, last):
+        """The matches in `part`, which starts at `start` in the text, from `begin`. A match that reaches the end of a
+        part that is not the last may be cut there, and is left for the next part, which repeats the end of this one."""
+        size = len(part)
+
+        def whole(stop):
+            return last or stop < size
+
+        for pattern, found in ((STAMP, self.stamps), (SHORT_CITATION, self.shorts), (DUMP_NUMBER, self.dump_numbers)):
+            for match in pattern.finditer(part, max(begin, self.resume[pattern] - start)):
+                if not whole(match.end()):
+                    break
+                found.add(match.group(match.re.groups))
+                self.resume[pattern] = start + match.end()
+        if self.by_run:
+            present = self.by_run.keys() & set(WORD_PART.findall(part, begin))
+            if present:
+                runs = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(map(re.escape, present)))
+                for match in runs.finditer(part, begin):
+                    self.match_words(part, match.start(), match.group(), whole)
+        for word in list(self.loose):
+            at = part.find(word, begin)
+            while at >= 0:
+                stop = at + len(word)
+                if whole(stop) and (at == 0 or not is_word_char(part[at - 1])) and (stop == size or not is_word_char(part[stop])):
+                    self.found.add(word)
+                    self.loose.discard(word)
+                    break
+                at = part.find(word, at + 1)
+        if self.empty:
+            for match in WORD_EDGE.finditer(part, begin):
+                if whole(match.start()):
+                    self.found.add("")
+                    self.empty = False
+                    break
+
+    def match_words(self, part, start, run, whole):
+        """The words that begin with the whole run `run` at `start`."""
+        lengths = self.by_run.get(run)
+        if lengths is None:
+            return
+        for length in list(lengths):
+            stop = start + length
+            if stop > len(part) or not whole(stop) or (stop < len(part) and is_word_char(part[stop])):
+                continue
+            word = part[start:stop]
+            if word in lengths[length]:
+                self.found.add(word)
+                lengths[length].discard(word)
+                if not lengths[length]:
+                    del lengths[length]
+        if not lengths:
+            del self.by_run[run]
+
+
+class Evidence:
+    """What the docs, the notes, the accepted baselines and the commit messages name, and the runs of the keep list.
+
+    The text is never held whole (W744: 2.7 GB of text took 10 GB as one str and hours of searches). A tool asks its
+    questions first inside `recording()`, where each answer is False, so that it asks every question that a True could
+    lead to. Then `read()` reads the text once, part by part, and answers them. A question that the read did not answer
+    raises: a False there could remove what a citation keeps. An Evidence made from a text (the tests, the records of
+    clean_merged_worktrees.py) holds its text, is read at once and reads its text again for each new word."""
+
+    def __init__(self, text="", problems=(), kept=(), sources=None, least=0):
+        # The text of an Evidence made from a text; None for one of `load`, whose text is in `sources`.
+        self.text = text if sources is None else None
+        # The parts of the text in their order, joined by "\n": ("text", str), ("file", path), or ("problem", text) for
+        # a part that could not be listed, so that the problems keep the order of the parts.
+        self.sources = [("text", text)] if sources is None else sources
+        self.least = least
+        self.given_problems = list(problems)
         # Why the text may lack a citation, or the keep list a run. A removal must not run on it: every run
         # would read as uncited, or a kept run as not kept.
         self.problems = list(problems)
         # The kept paths, each with its line of the list; a plain set of paths (the tests) gets the path as its line.
         lines = kept if isinstance(kept, dict) else {path: path for path in kept}
         self.kept = {keep_key(path): line for path, line in lines.items()}
-        self.stamps = set(STAMP.findall(text))
-        self.shorts = set(SHORT_CITATION.findall(text))
-        self.dump_numbers = set(DUMP_NUMBER.findall(text))
+        self.stamps, self.shorts, self.dump_numbers = set(), set(), set()
+        self.characters = 0
+        self.answers = {}
+        self.asked = set()
+        self.is_recording = False
+        self.is_read = False
+        if self.text is not None:
+            self.read()
 
     @classmethod
     def load(cls, folders=None, names=None, repos=COMMIT_REPOS, least=LEAST_EVIDENCE, keep_list=KEEP_LIST):
-        """The text of each folder and each commit message, and the keep list. `names` are folders whose own name
-        counts too."""
+        """The list of the text of each folder and each commit message, and the keep list. `names` are folders whose own
+        name counts too. Reads no file of the folders: `read` does."""
         folders = evidence_folders() if folders is None else folders
         names = glob.glob(os.path.join(KEEP_ROOT, "baseline-*")) + glob.glob(os.path.join(KEEP_ROOT, "gate-*")) if names is None else names
         # The name of a baseline can hold the set that it needs: baseline-accepted-20261102-f194.
-        parts = [os.path.basename(name) for name in names]
+        sources = [("text", os.path.basename(name)) for name in names]
         # The folders on E come from the WizTree exports: with no export, an old one or one of folders only, the text
         # may lack a citation (D587, W565).
         problems = export_problems() if any(needs_export(folder) for folder in folders) else []
+        sources += [("problem", problem) for problem in problems]
         for folder in folders:
             try:
                 found = files_in(folder)
             except NotExported as error:
                 if not any("no WizTree export" in problem for problem in problems):
-                    problems.append("a folder cannot be read: %s (%s)" % (folder, error))
+                    sources.append(("problem", "a folder cannot be read: %s (%s)" % (folder, error)))
                 continue
             except OSError as error:
-                problems.append("a folder cannot be read: %s (%s)" % (folder, error))
+                sources.append(("problem", "a folder cannot be read: %s (%s)" % (folder, error)))
                 continue
-            for path, _, _ in found:
-                if not path.lower().endswith(EVIDENCE_TEXT) or os.sep + ".git" + os.sep in path:
-                    continue
-                try:
-                    with open(long_path(path), encoding="utf-8", errors="replace") as file:
-                        parts.append(file.read())
-                except OSError as error:
-                    problems.append("a file cannot be read: %s (%s)" % (path, error))
+            sources += [("file", path) for path, _, _ in found if path.lower().endswith(EVIDENCE_TEXT) and os.sep + ".git" + os.sep not in path]
         for repo in repos:
             log = git(repo, "log", "--all", "--format=%B") if os.path.isdir(repo) else None
             if log is None or log.returncode != 0 or not log.stdout.strip():
-                problems.append("no commit messages from %s" % repo)
+                sources.append(("problem", "no commit messages from %s" % repo))
             else:
-                parts.append(log.stdout)
-        text = "\n".join(parts)
-        if len(text) < least:
-            problems.append("only %d characters of text, and at least %d are expected" % (len(text), least))
+                sources.append(("text", log.stdout))
         kept, keep_problems = read_keep_list(keep_list)
-        return cls(text, problems + keep_problems, kept)
+        return cls(None, keep_problems, kept, sources, least)
+
+    @contextlib.contextmanager
+    def recording(self):
+        """Each question inside answers False and is kept for `read`."""
+        self.is_recording = True
+        try:
+            yield self
+        finally:
+            self.is_recording = False
+
+    def read(self):
+        """Reads the text once: the citations, the number of characters, the answers to the questions asked inside
+        `recording()`, and the problems of the read. Returns self."""
+        reading, problems = self.read_text(self.asked)
+        self.stamps, self.shorts, self.dump_numbers = reading.stamps, reading.shorts, reading.dump_numbers
+        self.characters = reading.characters
+        if self.characters < self.least:
+            problems.append("only %d characters of text, and at least %d are expected" % (self.characters, self.least))
+        self.problems = problems + self.given_problems
+        self.answers.update((word, word in reading.found) for word in self.asked)
+        self.asked = set()
+        self.is_read = True
+        return self
+
+    def read_text(self, words):
+        """A TextRead of the whole text for `words`, and the problems of the parts in their order."""
+        reading, problems, joined = TextRead(words), [], False
+        for kind, value in self.sources:
+            if kind == "problem":
+                problems.append(value)
+                continue
+            if kind == "text":
+                reading.add("\n" if joined else "")
+                reading.add(value)
+                joined = True
+                continue
+            try:
+                file = open(long_path(value), encoding="utf-8", errors="replace")
+            except OSError as error:
+                problems.append("a file cannot be read: %s (%s)" % (value, error))
+                continue
+            with file:
+                reading.add("\n" if joined else "")
+                joined = True
+                try:
+                    for chunk in iter(lambda: file.read(READ_CHARACTERS), ""):
+                        reading.add(chunk)
+                except OSError as error:
+                    problems.append("a file cannot be read: %s (%s)" % (value, error))
+        return reading.finish(), problems
+
+    def check_read(self):
+        if not self.is_read and not self.is_recording:
+            raise RuntimeError("the evidence is not read: ask the questions inside recording(), then read()")
 
     def keeps(self, path):
         """True for a path that the keep list names, or that lies in a folder that it names."""
@@ -856,39 +1030,23 @@ class Evidence:
     def cites_run(self, name):
         """A full citation counts by its date and time, as a record can shorten the label. A short
         citation counts by its time alone: a false keep costs little, and a false removal loses evidence."""
+        if self.is_recording:
+            return False
+        self.check_read()
         return name[:15] in self.stamps or name[8:15] in self.shorts
 
-    def word_parts(self):
-        """The set of the \\w+ runs of the text, made once. A word that the text holds as a word of its own has each of
-        its \\w+ runs among them (each is bounded in the text by its own non-word characters or by the word's bounds),
-        so a word with a run that the set lacks is no citation, with no search of the text (W565 part speed)."""
-        if self.parts is None:
-            parts, text, start = set(), self.text, 0
-            while start < len(text):
-                end = min(len(text), start + WORD_PARTS_CHUNK)
-                # A cut never falls inside a run.
-                while end < len(text) and is_word_char(text[end]):
-                    end += 1
-                parts.update(WORD_PART.findall(text, start, end))
-                start = end
-            self.parts = parts
-        return self.parts
-
     def cites_word(self, word):
-        """True when the text holds this name as a word of its own: f94 is not in f945 or xf94. The same answer as the
-        regex (?<!\\w)word(?!\\w): each hit of str.find is checked at its two ends, behind word_parts. A regex search of
-        the 737 MB of text took about 1.3 s for each word (W565 part speed, cProfile)."""
-        if not word:
-            return re.search(r"(?<!\w)(?!\w)", self.text) is not None
-        parts = self.word_parts()
-        if not all(part in parts for part in WORD_PART.findall(word)):
+        """True when the text holds this name as a word of its own, (?<!\\w)word(?!\\w): f94 is not in f945 or xf94."""
+        if word in self.answers:
+            return self.answers[word]
+        if self.is_recording:
+            self.asked.add(word)
             return False
-        text, size, at = self.text, len(word), self.text.find(word)
-        while at >= 0:
-            if (at == 0 or not is_word_char(text[at - 1])) and (at + size == len(text) or not is_word_char(text[at + size])):
-                return True
-            at = text.find(word, at + 1)
-        return False
+        self.check_read()
+        if self.text is None:
+            raise LookupError("the read of the evidence did not answer %r: ask it inside recording() before read()" % word)
+        self.answers[word] = word in self.read_text({word})[0].found
+        return self.answers[word]
 
     def cites_dump(self, path):
         """True when the text names a dump by its file, its name with no extension, or the number
@@ -1171,8 +1329,9 @@ def self_test_game_kept_free(harness=None):
 
 
 def self_test_cites_word():
-    """W565 part speed: cites_word gives the regex's answer, (?<!\\w)word(?!\\w), on the edges of a word and of the text,
-    and on random texts and words of few characters; a cut of word_parts never splits a run."""
+    """W565 part speed, W744: cites_word gives the regex's answer, (?<!\\w)word(?!\\w), on the edges of a word and of the
+    text, and on random texts and words of few characters. A read in parts gives the answers and the citations of one
+    search of the whole text, wherever the cuts fall."""
     import random
 
     def regex(text, word):
@@ -1189,14 +1348,50 @@ def self_test_cites_word():
         text = "".join(draw.choice(letters) for _ in range(draw.randint(0, 30)))
         word = "".join(draw.choice(letters) for _ in range(draw.randint(1, 4)))
         assert Evidence(text).cites_word(word) == regex(text, word), (text, word)
-    # A cut every 4 characters: the runs stay whole, and a word found at the cut is found.
-    saved = globals()["WORD_PARTS_CHUNK"]
-    globals()["WORD_PARTS_CHUNK"] = 4
+    # Parts of a few characters, the text added in pieces of random size: each cut falls inside a word, a stamp, a
+    # short citation or a dump number somewhere. The null: a part with no overlap loses a word at a cut.
+    saved = globals()["READ_CHARACTERS"], globals()["READ_OVERLAP"]
+    globals()["READ_CHARACTERS"], globals()["READ_OVERLAP"] = 5, 24
     try:
-        evidence = Evidence("abcdefgh ij-klmnop qr")
-        assert evidence.word_parts() == {"abcdefgh", "ij", "klmnop", "qr"} and evidence.cites_word("ij-klmnop") and not evidence.cites_word("defg")
+        letters = "ab1_-. é²d"
+        pieces = ["20261103-010838", "-012408-", "dump ", "pid", "11", "-", "ab", "1"]
+        for _ in range(2000):
+            text = "".join(draw.choice(letters) if draw.random() < 0.7 else draw.choice(pieces) for _ in range(draw.randint(0, 25)))
+            asked = {"".join(draw.choice(letters) for _ in range(draw.randint(0, 4))) for _ in range(6)} | {"ab-1", "dump", "-012408-"}
+            reading, at = TextRead(asked), 0
+            while at < len(text):
+                size = draw.randint(1, 7)
+                reading.add(text[at:at + size])
+                at += size
+            reading.finish()
+            assert reading.found == {word for word in asked if (regex(text, word) if word else WORD_EDGE.search(text))}, (text, asked, reading.found)
+            assert reading.stamps == set(STAMP.findall(text)) and reading.shorts == set(SHORT_CITATION.findall(text)), text
+            assert reading.dump_numbers == set(DUMP_NUMBER.findall(text)) and reading.characters == len(text), text
+        globals()["READ_OVERLAP"] = 1
+        reading = TextRead({"abcdef"})
+        for piece in ("xx abc", "def yy"):
+            reading.add(piece)
+        assert reading.finish().found == set(), "the null: with an overlap shorter than the word, a word at a cut is lost"
     finally:
-        globals()["WORD_PARTS_CHUNK"] = saved
+        globals()["READ_CHARACTERS"], globals()["READ_OVERLAP"] = saved
+    # The order of a tool: the questions inside recording() answer False, read() answers them, and a question that the
+    # read did not answer raises. The sources join with "\n", as one text.
+    loaded = Evidence(None, [], (), [("text", "see f94"), ("problem", "a part is missing"), ("text", "and 20261103-010838-x")], least=1)
+    try:
+        loaded.cites_word("f94")
+        raise AssertionError("a question before the read must raise")
+    except RuntimeError:
+        pass
+    with loaded.recording():
+        assert not loaded.cites_word("f94") and not loaded.cites_word("f95") and not loaded.cites_run("20261103-010838-x")
+    loaded.read()
+    assert loaded.cites_word("f94") and not loaded.cites_word("f95") and loaded.cites_run("20261103-010838-x")
+    assert loaded.characters == len("see f94\nand 20261103-010838-x") and loaded.problems == ["a part is missing"], loaded.problems
+    try:
+        loaded.cites_word("f96")
+        raise AssertionError("a question that the read did not answer must raise")
+    except LookupError:
+        pass
 
 
 def self_test_common():
@@ -1294,19 +1489,19 @@ def self_test_common():
         assert git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "a commit names 20261103-020202-x").returncode == 0
         # The tests never read the real keep list: no file is an empty list.
         no_list = os.path.join(temp, "no-keep-runs.txt")
-        good = Evidence.load([docs], [], [repo], least=100, keep_list=no_list)
+        good = Evidence.load([docs], [], [repo], least=100, keep_list=no_list).read()
         assert good.problems == [] and good.cites_run("20261103-010838-h14-w2") and good.cites_run("20261103-020202-x"), good.problems
         assert good.kept == {} and not good.keeps("C:\\r\\20261103-010838-h14-w2")
-        assert "cannot be read" in " ".join(Evidence.load([os.path.join(temp, "no-docs")], [], [repo], least=1, keep_list=no_list).problems)
-        assert "no commit messages" in " ".join(Evidence.load([docs], [], [os.path.join(temp, "no-repo")], least=1, keep_list=no_list).problems)
+        assert "cannot be read" in " ".join(Evidence.load([os.path.join(temp, "no-docs")], [], [repo], least=1, keep_list=no_list).read().problems)
+        assert "no commit messages" in " ".join(Evidence.load([docs], [], [os.path.join(temp, "no-repo")], least=1, keep_list=no_list).read().problems)
         no_commits = os.path.join(temp, "empty-repo")
         assert git(temp, "init", "-q", "-b", "master", no_commits).returncode == 0
-        assert "no commit messages" in " ".join(Evidence.load([docs], [], [no_commits], least=1, keep_list=no_list).problems), "a git log that fails"
-        assert "characters" in " ".join(Evidence.load([docs], [], [repo], keep_list=no_list).problems), "too little text"
+        assert "no commit messages" in " ".join(Evidence.load([docs], [], [no_commits], least=1, keep_list=no_list).read().problems), "a git log that fails"
+        assert "characters" in " ".join(Evidence.load([docs], [], [repo], keep_list=no_list).read().problems), "too little text"
         # A file held open with no sharing cannot be read.
         held = subprocess.Popen(["powershell", "-NoProfile", "-Command", "$f=[IO.File]::Open('%s','Open','ReadWrite','None'); Write-Output held; [Console]::In.ReadLine() | Out-Null; $f.Close()" % os.path.join(docs, "a.md")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         assert held.stdout.readline().strip() == "held"
-        assert "a file cannot be read" in " ".join(Evidence.load([docs], [], [repo], least=1, keep_list=no_list).problems)
+        assert "a file cannot be read" in " ".join(Evidence.load([docs], [], [repo], least=1, keep_list=no_list).read().problems)
         held.communicate("\n")
 
         # The keep list (D152), in the Archivist's form: path, reason, date, split by tabs. Each good line keeps its
@@ -1323,7 +1518,7 @@ def self_test_common():
                        "# runs that stay whole\n#   open: <id>\tthe evidence\n\n")
         kept, problems = read_keep_list(keep_list)
         assert problems == [] and len(kept) == 4, (kept, problems)
-        listed = Evidence.load([docs], [], [repo], least=1, keep_list=keep_list)
+        listed = Evidence.load([docs], [], [repo], least=1, keep_list=keep_list).read()
         assert listed.problems == [] and listed.keeps("c:\\R\\results\\20261101-010101-open") and listed.keeps("E:\\keep\\named-folder\\20261001-000000-y")
         assert listed.keeps("E:/keep/mgebuilds/f199") and not listed.keeps("E:/keep/mgebuilds/f19") and not listed.keeps("C:/r/results/20261101-010101-opener")
         assert listed.kept_line("C:/r/results/20261101-010101-open/a.png") == "line 1: " + good_line.replace("\t", " | ") and listed.kept_line("C:/r/x") is None
@@ -1346,7 +1541,7 @@ def self_test_common():
                 file.write(good_line + "\n" + path + "\towner\t2026-11-09\n")
             kept, problems = read_keep_list(keep_list)
             assert len(kept) == 1 and len(problems) == 1 and words in problems[0] and "line 2" in problems[0], (path, problems)
-            assert words in " ".join(Evidence.load([docs], [], [repo], least=1, keep_list=keep_list).problems), path
+            assert words in " ".join(Evidence.load([docs], [], [repo], least=1, keep_list=keep_list).read().problems), path
             if words == "through a link":
                 assert "name the real path, " + os.path.realpath(path) in problems[0], problems[0]
         for bad, words in (("C:/r/20261101-040404-x\t\t2026-11-09", "no reason"), ("C:/r/20261101-040404-x\tbecause it is cited\t2026-11-09", "no reason"),
@@ -1358,7 +1553,7 @@ def self_test_common():
                 file.write(good_line + "\n" + bad + "\n")
             kept, problems = read_keep_list(keep_list)
             assert set(kept) == {keep_key("C:/r/results/20261101-010101-open")} and len(problems) == 1 and words in problems[0] and "line 2" in problems[0], (bad, problems)
-            assert words in " ".join(Evidence.load([docs], [], [repo], least=1, keep_list=keep_list).problems), bad
+            assert words in " ".join(Evidence.load([docs], [], [repo], least=1, keep_list=keep_list).read().problems), bad
         # A keep list that cannot be read is a problem too: a folder of that name.
         assert "cannot be read" in read_keep_list(docs)[1][0]
         # A copy of a run and the sets are no evidence, and each named folder is.
