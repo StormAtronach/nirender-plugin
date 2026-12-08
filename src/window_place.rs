@@ -166,6 +166,10 @@ const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
 const SWP_SHOWWINDOW: u32 = 0x0040;
+/// The request came from SetWindowPos of another thread or process with this flag. Windows
+/// runs it on the window's own thread when that thread reads its messages, so
+/// `InSendMessageEx` gives 0 for it, as for a call of this thread.
+const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
 const MEM_COMMIT: u32 = 0x1000;
 /// PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY.
 const PAGE_EXECUTABLE: u32 = 0x10 | 0x20 | 0x40 | 0x80;
@@ -408,10 +412,23 @@ fn size_and_place(rect: [i32; 4]) -> String {
     format!("{} x {} at {}, {}", rect[2] - rect[0], rect[3] - rect[1], rect[0], rect[1])
 }
 
-/// The facts of a window message of `window` for a log line: the sender (this thread, or
-/// another thread by `InSendMessageEx`), the cursor and its monitor, and the foreground window.
-/// True with the text when this thread sent it.
-unsafe fn circumstances(window: usize) -> (String, bool) {
+/// The sender of a WM_WINDOWPOS* message for a log line, from the result of `InSendMessageEx`
+/// and the message's flags.
+fn sender(sent: u32, flags: u32) -> String {
+    if sent != 0 {
+        format!("sent by another thread (InSendMessageEx {sent:#x})")
+    } else if flags & SWP_ASYNCWINDOWPOS != 0 {
+        "an asynchronous request (SWP_ASYNCWINDOWPOS) of another thread or process, run on this thread".to_owned()
+    } else {
+        "sent by this thread".to_owned()
+    }
+}
+
+/// The facts of a window message of `window` with `flags` for a log line: the sender
+/// ([`sender`]), the cursor and its monitor, and the foreground window. True with the text when
+/// the message runs on this thread with no send of another thread (a call of this thread, or an
+/// asynchronous request): then the stack shows where this thread was.
+unsafe fn circumstances(window: usize, flags: u32) -> (String, bool) {
     let sent = InSendMessageEx(0);
     let mut cursor = Point::default();
     let cursor_read = GetCursorPos(&mut cursor) != 0;
@@ -421,12 +438,8 @@ unsafe fn circumstances(window: usize) -> (String, bool) {
         0
     };
     let text = format!(
-        "sent {}; the cursor at {}, {}, monitor {cursor_monitor:#x}; the foreground window is {}",
-        if sent == 0 {
-            "by this thread".to_owned()
-        } else {
-            format!("by another thread (InSendMessageEx {sent:#x})")
-        },
+        "{}; the cursor at {}, {}, monitor {cursor_monitor:#x}; the foreground window is {}",
+        sender(sent, flags),
         cursor.x,
         cursor.y,
         if GetForegroundWindow() == window {
@@ -499,7 +512,7 @@ pub unsafe fn keep_at_target(window: usize, message: u32, lparam: isize) -> bool
 
     let logged = KEEPS_LOGGED.fetch_add(1, Ordering::Relaxed);
     if logged < KEEP_LINES {
-        let (facts, this_thread) = circumstances(window);
+        let (facts, this_thread) = circumstances(window, asked_flags);
         crate::log!(
             "own device: fullscreen window kept at the target: a WM_WINDOWPOSCHANGING asked for {} (flags {asked_flags:#x}) and gets {}; {facts}",
             size_and_place(requested),
@@ -539,8 +552,10 @@ pub fn stop_keeping() {
 /// A note of the window procedure on the game's top window (`resolution`), for a
 /// WM_WINDOWPOSCHANGING or WM_WINDOWPOSCHANGED that changes the place or the size of the placed
 /// window: one line with the old and the new rectangle, the flags, the sender, the cursor and its
-/// monitor, and the foreground window; for a change that this thread asks for, a second line with
-/// the return addresses on the stack (a scan for addresses just after a call). A
+/// monitor, and the foreground window; for a change that runs on this thread with no send of
+/// another thread (a call of this thread, or an asynchronous request of another thread or
+/// process), a second line with the return addresses on the stack (a scan for addresses just
+/// after a call). A
 /// WM_WINDOWPOSCHANGING that asks for the window's current place gets a line too when it names a
 /// place, a size or a show (no SWP_NOMOVE, no SWP_NOSIZE, or SWP_SHOWWINDOW): a request of
 /// another program that the keep has nothing to change in shows so. A request that the keep
@@ -599,7 +614,7 @@ pub unsafe fn note_window_pos(window: usize, message: u32, lparam: isize, kept: 
     } else {
         format!("from {} to {}", size_and_place(from), size_and_place(to))
     };
-    let (facts, this_thread) = circumstances(window);
+    let (facts, this_thread) = circumstances(window, pos.flags);
     crate::log!(
         "own device: {} window, {name} ({elapsed} ms after its placement): {change}, flags {:#x}; {facts}",
         moves.what,
@@ -779,6 +794,20 @@ mod tests {
         assert!(names_a_place(0));
         // A change of the z-order alone, as an activation sends it.
         assert!(!names_a_place(SWP_NOMOVE | SWP_NOSIZE | 0x0010));
+    }
+
+    #[test]
+    fn an_asynchronous_request_is_not_named_a_call_of_this_thread() {
+        // The flags of start 5 of W730 and of the R1 runs: SWP_ASYNCWINDOWPOS with no send.
+        for flags in [0xc061, 0xc063, 0xc077] {
+            assert_eq!(
+                sender(0, flags),
+                "an asynchronous request (SWP_ASYNCWINDOWPOS) of another thread or process, run on this thread"
+            );
+        }
+        assert_eq!(sender(0, SWP_NOZORDER | SWP_NOACTIVATE), "sent by this thread");
+        // A send of another thread names the send, whatever the flags.
+        assert_eq!(sender(0x1, 0xc061), "sent by another thread (InSendMessageEx 0x1)");
     }
 
     #[test]
