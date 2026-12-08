@@ -68,6 +68,9 @@ The steps:
    SOURCES.txt is the written offer of the source of the GPL binaries in the archive, and no
    later step would catch a part without one. The license files are made before the build,
    so that a problem with them costs no build.
+   The player docs of this repository (W738: `README.md`, `docs/INSTALL.md`,
+   `docs/TROUBLESHOOTING.md`) go into the folder `nirender docs` with their repository paths,
+   so that their relative links work there; a missing doc stops the release before the build.
    Then the gate: the archive is unpacked into `target/release-gate` of the MGE XE repository
    and `tools/validate_retained.py baseline` replays the captures of the baseline on the
    helper in it, the one that ships. A failed gate stops the release, and so does a gate
@@ -154,10 +157,15 @@ def stop(text, dry_run):
     print("dry run, a release would stop here: " + text)
 
 
+# The player docs of nirender (W738), as repository paths. They ship in one folder of the archive with these paths,
+# so that their relative links work in the archive as on GitHub; the folder's name is unique in the game folder.
+PLAYER_DOCS = ("README.md", "docs/INSTALL.md", "docs/TROUBLESHOOTING.md")
+PLAYER_DOCS_FOLDER = "nirender docs"
 # The paths of each repository that the build reads or the archive takes: an untracked file
 # under one of them would go into the binaries or the archive without being in the tag.
-PLUGIN_SOURCES = ("src/", "host/", "d3d8/", "mod/", "contract/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE")
-MGE_SOURCES = ("d3d8/", "dinput8/", "mgeHost64/", "mge-config/", "MGEXEgui/", "distantland/", "xtask/", "assets/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "license.txt")
+PLUGIN_SOURCES = ("src/", "host/", "d3d8/", "mod/", "contract/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE") + PLAYER_DOCS
+MGE_SOURCES = ("d3d8/", "dinput8/", "mgeHost64/", "mge-config/", "MGEXEgui/", "distantland/", "xtask/", "assets/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "license.txt",
+               "README.md", "RENDERER.md")
 
 # The Cargo.lock files that a release packages: (the repository, the lock's path in it).
 PACKAGED_LOCKS = (("nirender-plugin", "Cargo.lock"), ("nirender-plugin", "host/Cargo.lock"), ("render-link", "Cargo.lock"))
@@ -949,6 +957,38 @@ def license_additions(mge, plugin_url, plugin_tag, sources, stage):
     return [(gpl, "COPYING-GPL-2.0.txt"), (plugin_license, "LICENSE-nirender.txt"), (notices_path, "THIRD-PARTY-NOTICES.txt"), (sources_path, "SOURCES.txt")]
 
 
+def player_doc_additions(plugin=PLUGIN):
+    """The player docs (PLAYER_DOCS) as (source, path) pairs for the archive, each under PLAYER_DOCS_FOLDER with its
+    repository path. A doc that is not a file of `plugin` stops the release before the build."""
+    additions = []
+    for name in PLAYER_DOCS:
+        source = os.path.join(plugin, *name.split("/"))
+        assert os.path.isfile(source), "the player doc %s is not in %s" % (name, plugin)
+        additions.append((source, PLAYER_DOCS_FOLDER + "/" + name))
+    return additions
+
+
+def test_player_docs():
+    """W738: the three player docs go into one folder with their repository paths; a missing doc is named."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="release-docs-") as folder:
+        for name in PLAYER_DOCS:
+            os.makedirs(os.path.dirname(os.path.join(folder, name)) or folder, exist_ok=True)
+            write_text(os.path.join(folder, name), name)
+        paths = [path for _, path in player_doc_additions(folder)]
+        assert paths == ["nirender docs/README.md", "nirender docs/docs/INSTALL.md", "nirender docs/docs/TROUBLESHOOTING.md"], paths
+        os.remove(os.path.join(folder, "docs", "TROUBLESHOOTING.md"))
+        try:
+            player_doc_additions(folder)
+        except AssertionError as error:
+            assert "docs/TROUBLESHOOTING.md" in str(error), error
+        else:
+            raise AssertionError("a missing player doc did not stop the release")
+    # This repository has the three docs, and each ships as a path that an untracked file stops.
+    assert len(player_doc_additions()) == len(PLAYER_DOCS)
+    assert all(name in PLUGIN_SOURCES for name in PLAYER_DOCS)
+
+
 def gate_steps_self_test(head, adapter):
     """W704: the gate's pictures within one brightness step. Each stage must make its own M, a line with no such number
     needs N = M, and a part of the number that cannot be read in full fails with exit code 0 too. `head` is a passing
@@ -1253,6 +1293,7 @@ def self_test():
     """The tests of the pure parts: no git, no cargo, no GitHub. The signature's live test runs Windows' ssh-keygen
     on a throwaway key in a temp folder."""
     test_git_source_guard()
+    test_player_docs()
     test_signature_rules()
     test_signature_live()
     # W545: the gate names the unpacked archive with --archive, never with --mge-build, which replay.py refuses for a
@@ -1428,6 +1469,7 @@ def main():
     # The license texts, the notices of the crates and the sources of the parts: before the
     # build, so that a stop here costs no build.
     additions += license_additions(args.mge, "https://github.com/" + args.repo, tag, sources, os.path.join(args.mge, "target", "release-licenses"))
+    additions += player_doc_additions()
 
     cargo = shutil.which("cargo") or os.path.join(os.path.expanduser("~"), ".cargo", "bin", "cargo.exe")
     # Each release check keeps its numbers and its pass rule in dist/checks-<tag>.txt, an asset
