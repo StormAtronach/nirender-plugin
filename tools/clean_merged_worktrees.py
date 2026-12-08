@@ -488,6 +488,22 @@ def kept_runs(results, names, keep):
     return [(name, line) for name, line in found if line is not None]
 
 
+def result_treatment(source, evidence, now):
+    """The treatment of a folder of a results folder (run_treatment), or None for a folder that is no run."""
+    age = run_age_days(os.path.basename(source), now)
+    return None if age is None else run_treatment(age, evidence.cites_run_with(os.path.basename(source), files_in(source)), evidence.keeps(source))
+
+
+def ask_results(rows, evidence, now):
+    """Asks the evidence each question that the copy of the results of `rows` asks (Evidence.recording)."""
+    for row in rows:
+        results = real_results(row["path"])
+        for name in sorted(os.listdir(results)) if results else ():
+            source = os.path.join(results, name)
+            if not is_link(source) and os.path.isdir(source):
+                result_treatment(source, evidence, now)
+
+
 def copy_results(results, keep_root, date, evidence, now):
     """Copies what the expiry leaves of each entry of a real results folder, when it is not kept yet,
     to runs-<date>. Returns what it copied. Raises OSError when a copy does not agree, and before any
@@ -509,8 +525,7 @@ def copy_results(results, keep_root, date, evidence, now):
                 raise OSError("the copy of %s differs" % source)
             copied.append(target)
             continue
-        age = run_age_days(name, now)
-        treatment = None if age is None else run_treatment(age, evidence.cites_run_with(name, files_in(source)), evidence.keeps(source))
+        treatment = result_treatment(source, evidence, now)
         if treatment == "expired":
             continue
         pictures = treatment != "trim"
@@ -765,6 +780,12 @@ def clean(args):
     for size, path in others:
         print("  %9s  %s" % (gigabytes(size), path))
     evidence = Evidence.load()
+    # The copies ask their questions of the evidence first, and the text is read once for all of them (W744). The
+    # list reads it too, for its problems.
+    if args.apply:
+        with evidence.recording():
+            ask_results(go, evidence, time.time())
+    evidence.read()
     for problem in evidence.problems:
         print("THE EVIDENCE IS NOT WHOLE: " + problem)
     if not args.apply:
