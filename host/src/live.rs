@@ -3,7 +3,7 @@
 
 use crate::objects::{Create, CreateSurfaceView, CreateView};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::platform::windows::WindowExtWindows;
+use winit::platform::windows::{WindowAttributesExtWindows, WindowExtWindows};
 use winit::raw_window_handle::{RawWindowHandle, Win32WindowHandle};
 use winit::window::{Window, WindowId};
 
@@ -573,6 +573,40 @@ struct App {
     spread: WaitSpread,
 }
 
+/// The time of day in UTC as "HH:MM:SS.mmmZ", for the window's lines: the plugin's lines of
+/// the game's window have the same clock (W730: the moves of the game's window against the
+/// child window's creation and its first present).
+fn utc_time() -> String {
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    time_of_day(since_epoch)
+}
+
+/// "HH:MM:SS.mmmZ" of a time since the Unix epoch.
+fn time_of_day(since_epoch: Duration) -> String {
+    let seconds = since_epoch.as_secs() % 86_400;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}Z",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        since_epoch.subsec_millis()
+    )
+}
+
+/// The first present and the first size that the child window takes from the game's window
+/// get one line each, with the time.
+static FIRST_PRESENT_LOGGED: AtomicBool = AtomicBool::new(false);
+static FIRST_RESIZE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// One line at the first present of the window.
+fn note_first_present() {
+    if !FIRST_PRESENT_LOGGED.swap(true, Ordering::Relaxed) {
+        println!("window: the first present at {}", utc_time());
+    }
+}
+
 /// The time without a record after which the window shows the sign that the game sends no
 /// frames, and the time of one step of the sign.
 const SIGN_AFTER: Duration = Duration::from_millis(500);
@@ -988,6 +1022,7 @@ impl App {
         );
         crate::gpu::submit(queue, [encoder.finish()]);
         queue.present(frame);
+        note_first_present();
     }
 
     fn finish(&mut self, event_loop: &ActiveEventLoop, why: &str) {
@@ -1137,6 +1172,14 @@ impl App {
         let own = window.inner_size();
         if parent_size.0 != 0 && parent_size.1 != 0 && (own.width, own.height) != parent_size {
             let _ = window.request_inner_size(PhysicalSize::new(parent_size.0, parent_size.1));
+            if !FIRST_RESIZE_LOGGED.swap(true, Ordering::Relaxed) {
+                println!(
+                    "window: the first resize to the game's window, {} x {} at {}",
+                    parent_size.0,
+                    parent_size.1,
+                    utc_time()
+                );
+            }
         }
     }
 
@@ -1189,7 +1232,7 @@ impl ApplicationHandler for App {
             .and_then(std::num::NonZeroIsize::new)
             .filter(|_| switches().game_window);
         if let Some(handle) = game_window {
-            println!("window: the surface goes on the window of the game");
+            println!("window: the surface goes on the window of the game at {}", utc_time());
             return self.start(super::WindowTarget::Game(handle));
         }
         let mut attributes = Window::default_attributes()
@@ -1197,12 +1240,17 @@ impl ApplicationHandler for App {
             .with_inner_size(PhysicalSize::new(self.size.0, self.size.1))
             .with_resizable(false)
             .with_active(false);
+        let child_tab = switches().child_tab;
         if let Some(parent) = self.parent.and_then(std::num::NonZeroIsize::new) {
-            // A child window of the window of the game, over all of it.
+            // A child window of the window of the game, over all of it. winit gives each new
+            // window a tab of the taskbar (`ITaskbarList::AddTab`) unless it skips the taskbar;
+            // a child window needs none. W730 tests whether the tab lets another process move
+            // the game's window to 0, 0 (`MGE_XE_CHILD_TAB=1` gives the tab back for the A/B).
             let handle = RawWindowHandle::Win32(Win32WindowHandle::new(parent));
             attributes = unsafe { attributes.with_parent_window(Some(handle)) }
                 .with_decorations(false)
-                .with_position(PhysicalPosition::new(0, 0));
+                .with_position(PhysicalPosition::new(0, 0))
+                .with_skip_taskbar(!child_tab);
         }
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
@@ -1211,6 +1259,11 @@ impl ApplicationHandler for App {
         if self.parent.is_some() {
             // A window that is not enabled takes no mouse and no keys: they go to the game.
             window.set_enable(false);
+            println!(
+                "window: the child window of the game's window made at {}, taskbar tab: {}",
+                utc_time(),
+                if child_tab { "added" } else { "removed" }
+            );
         }
         self.start(super::WindowTarget::Own(window));
     }
@@ -1580,6 +1633,7 @@ impl ApplicationHandler for App {
             super::watchdog::phase(super::watchdog::Phase::Present);
             if let Some(frame) = frame {
                 player.renderer.queue.present(frame);
+                note_first_present();
             }
             player.renderer.counts.times[super::TIME_PRESENT] += clock.elapsed();
             // The frame is shown: its busy time (all the timed parts, the waits for the GPU
@@ -1797,7 +1851,16 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
 
 #[cfg(test)]
 mod tests {
-    use super::{look_action, LookAction};
+    use super::{look_action, time_of_day, Duration, LookAction};
+
+    #[test]
+    fn the_time_of_day_is_utc_hours_minutes_seconds_and_milliseconds() {
+        // 2026-12-08 08:19:00.936 UTC.
+        let since_epoch = Duration::from_millis(1_796_717_940_936);
+        assert_eq!(time_of_day(since_epoch), "08:19:00.936Z");
+        assert_eq!(time_of_day(Duration::from_millis(86_399_999)), "23:59:59.999Z");
+        assert_eq!(time_of_day(Duration::ZERO), "00:00:00.000Z");
+    }
 
     /// The actions of the looks 1, 2, ... until the first that is not a yield.
     fn looks_until_not_yield(yields: u32, game_writes: bool) -> (u32, LookAction) {

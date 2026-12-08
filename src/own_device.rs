@@ -762,7 +762,7 @@ unsafe fn start_stream(s: &State) {
     // The process stays open: `check_host` asks it whether it has ended.
     HOST_PROCESS.store(information[0] as isize, Ordering::Relaxed);
     CloseHandle(information[1] as isize);
-    crate::log!("own device: host program started: {command}");
+    crate::log!("own device: host program started at {}: {command}", crate::log::utc_time());
 }
 
 /// Puts data of another program into the stream, for its part in the renderer: `id` is a

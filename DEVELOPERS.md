@@ -364,6 +364,9 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   `AutoNoVsync`).
 - `MGE_XE_WINDOW=game`: the surface goes on the window of the game itself, not on a child
   window of it: for an A/B of the mouse's lag.
+- `MGE_XE_CHILD_TAB=1`: the child window gets a tab of the taskbar, as winit gives each new
+  window; unset or `0`: no tab. A temporary switch for the A/B of W730 (a fullscreen window
+  that a start from Mod Organizer moved to 0, 0); the arm that loses goes.
 - `MGE_XE_WATCHDOG=0`: no watchdog of the frame thread in the helper (`host/src/watchdog.rs`):
   for a test of the plugin's own limit, the allowance plus 5 s, on a helper that reads no record.
   It also turns off the limit of the request of the device (30 s, then the box "The graphics
