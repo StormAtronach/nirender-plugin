@@ -18,6 +18,11 @@
 //! - From the first frame after each placement ([`check_frame`], at MWSE's FRAME_STARTED): the
 //!   window's rectangle, its monitor and the foreground window, at the first frame and at each
 //!   change, for at most [`WATCH_MS`] ms and [`WATCH_LINES`] lines.
+//! - At each move of the placed window by another caller than the placement ([`note_window_pos`],
+//!   from the plugin's window procedure on the game's top window): the old and the new
+//!   rectangle, the sender, the cursor and its monitor, the foreground window, and the return
+//!   addresses on the stack, for at most [`MOVES_MS`] ms and [`MOVES_LINES`] lines (W730: in a
+//!   start by hand the window went to 0, 0 of the primary monitor before the first frame).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -30,6 +35,9 @@ extern "system" {
     fn MonitorFromWindow(window: usize, flags: u32) -> usize;
     fn GetForegroundWindow() -> usize;
     fn GetMonitorInfoA(monitor: usize, info: *mut u8) -> i32;
+    fn GetCursorPos(point: *mut Point) -> i32;
+    fn MonitorFromPoint(point: Point, flags: u32) -> usize;
+    fn InSendMessageEx(reserved: usize) -> u32;
 }
 
 extern "system" {
@@ -37,6 +45,27 @@ extern "system" {
     fn SetLastError(code: u32);
     fn GetStartupInfoW(info: *mut StartupInfo);
     fn GetTickCount() -> u32;
+    fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
+}
+
+/// POINT.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+/// WINDOWPOS, the lParam of WM_WINDOWPOSCHANGING and WM_WINDOWPOSCHANGED.
+#[repr(C)]
+struct WindowPos {
+    window: usize,
+    after: usize,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    flags: u32,
 }
 
 /// STARTUPINFOW, with its pointers and handles as `usize`.
@@ -91,6 +120,39 @@ struct Seen {
 
 static WATCHING: AtomicBool = AtomicBool::new(false);
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+
+/// How long, and for how many lines, the window procedure logs the moves of the placed window
+/// ([`note_window_pos`]).
+pub const MOVES_MS: u32 = 300_000;
+pub const MOVES_LINES: u32 = 12;
+/// The most return addresses in a line of a move's callers.
+const MOST_CALLERS: usize = 16;
+/// How far up the stack the scan for return addresses reads.
+const STACK_SCAN_BYTES: usize = 16 * 1024;
+
+/// The last placement, whose moves the window procedure logs.
+struct Moves {
+    window: usize,
+    what: &'static str,
+    placed_at: u32,
+    lines: u32,
+    /// The window's rectangle at the last WM_WINDOWPOSCHANGED, or at the placement.
+    last: [i32; 4],
+}
+
+static MOVES_WATCHED: AtomicBool = AtomicBool::new(false);
+static MOVES: Mutex<Option<Moves>> = Mutex::new(None);
+/// The plugin's own placement runs: its moves are not logged as moves.
+static PLACING: AtomicBool = AtomicBool::new(false);
+
+const WM_WINDOWPOSCHANGING: u32 = 0x0046;
+const WM_WINDOWPOSCHANGED: u32 = 0x0047;
+const SWP_NOSIZE: u32 = 0x0001;
+const SWP_NOMOVE: u32 = 0x0002;
+const MEM_COMMIT: u32 = 0x1000;
+/// PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY.
+const PAGE_EXECUTABLE: u32 = 0x10 | 0x20 | 0x40 | 0x80;
+const PAGE_GUARD: u32 = 0x100;
 
 const GWL_STYLE: i32 = -16;
 /// WS_POPUP | WS_VISIBLE.
@@ -252,6 +314,175 @@ pub unsafe fn check_frame() {
     }
 }
 
+/// The rectangle that a WINDOWPOS asks for, from the window's `current` rectangle: SWP_NOMOVE
+/// keeps the place and SWP_NOSIZE keeps the size.
+fn requested_rect(current: [i32; 4], pos: [i32; 4], flags: u32) -> [i32; 4] {
+    let [x, y] = if flags & SWP_NOMOVE != 0 {
+        [current[0], current[1]]
+    } else {
+        [pos[0], pos[1]]
+    };
+    let [width, height] = if flags & SWP_NOSIZE != 0 {
+        [current[2] - current[0], current[3] - current[1]]
+    } else {
+        [pos[2], pos[3]]
+    };
+    [x, y, x + width, y + height]
+}
+
+/// Whether the 6 bytes before an address end with a call: a `call rel32` (E8), or a `call` of
+/// the group FF /2 with a ModRM of 1, 2 or 5 bytes in all (a register, a register with an 8-bit
+/// offset, an address or a register with a 32-bit offset). The stack scan keeps such addresses
+/// as return addresses.
+fn follows_a_call(before: [u8; 6]) -> bool {
+    let call_group = |opcode: u8, modrm: u8| opcode == 0xFF && modrm & 0x38 == 0x10;
+    before[1] == 0xE8
+        || call_group(before[4], before[5])
+        || call_group(before[3], before[4])
+        || call_group(before[0], before[1])
+}
+
+/// Whether the page of `address` is committed code that can be read.
+unsafe fn readable_code(address: usize) -> bool {
+    matches!(
+        crate::overlay::page_state(address),
+        Some((state, protect)) if state == MEM_COMMIT && protect & PAGE_EXECUTABLE != 0 && protect & PAGE_GUARD == 0
+    )
+}
+
+/// The return addresses on the current stack, the nearest first, as `module+offset`: the
+/// values that point into code of a module just after a call ([`follows_a_call`]). A scan of
+/// the stack and not a walk of its frames, as a release build of the plugin keeps no frame
+/// pointers; so a line can hold an old address that a returned call left there. The plugin's
+/// own addresses are left out.
+unsafe fn callers() -> Vec<String> {
+    let mut low = 0usize;
+    let mut high = 0usize;
+    GetCurrentThreadStackLimits(&mut low, &mut high);
+    let here = &low as *const usize as usize;
+    if here < low || here >= high {
+        return Vec::new();
+    }
+    let own = crate::census::module_base_of(callers as *const () as usize);
+    let end = high.min(here + STACK_SCAN_BYTES);
+
+    let mut found = Vec::new();
+    let mut slot = here & !(core::mem::size_of::<usize>() - 1);
+    while slot + core::mem::size_of::<usize>() <= end && found.len() < MOST_CALLERS {
+        let value = (slot as *const usize).read();
+        slot += core::mem::size_of::<usize>();
+        let module = crate::census::module_base_of(value);
+        if module == 0 || module == own || value < module + 6 {
+            continue;
+        }
+        if !readable_code(value - 6) || !readable_code(value - 1) {
+            continue;
+        }
+        let before = ((value - 6) as *const [u8; 6]).read_unaligned();
+        if follows_a_call(before) {
+            found.push(crate::crash::place(value));
+        }
+    }
+    found
+}
+
+/// A note of the window procedure on the game's top window (`resolution`), for a
+/// WM_WINDOWPOSCHANGING or WM_WINDOWPOSCHANGED that changes the place or the size of the placed
+/// window: one line with the old and the new rectangle, the flags, the sender (this thread, or
+/// another thread by `InSendMessageEx`), the cursor and its monitor, and the foreground window;
+/// for a change that this thread asks for, a second line with the return addresses on the
+/// stack (a scan for addresses just after a call). Nothing for the plugin's own placement, and
+/// nothing after
+/// [`MOVES_MS`] ms or [`MOVES_LINES`] lines.
+///
+/// # Safety
+///
+/// `message` and `lparam` are those of the window procedure of `window`, on its thread.
+pub unsafe fn note_window_pos(window: usize, message: u32, lparam: isize) {
+    if !MOVES_WATCHED.load(Ordering::Relaxed)
+        || PLACING.load(Ordering::Relaxed)
+        || (message != WM_WINDOWPOSCHANGING && message != WM_WINDOWPOSCHANGED)
+        || lparam == 0
+    {
+        return;
+    }
+    // The procedure can run inside a call that holds the lock: no wait.
+    let Ok(mut guard) = MOVES.try_lock() else {
+        return;
+    };
+    let Some(moves) = guard.as_mut().filter(|moves| moves.window == window) else {
+        return;
+    };
+    let elapsed = GetTickCount().wrapping_sub(moves.placed_at);
+    if elapsed >= MOVES_MS || moves.lines >= MOVES_LINES {
+        crate::log!("own device: {} window: the moves' log ends", moves.what);
+        *guard = None;
+        MOVES_WATCHED.store(false, Ordering::Relaxed);
+        return;
+    }
+
+    let mut current = [0i32; 4];
+    if GetWindowRect(window, current.as_mut_ptr()) == 0 {
+        return;
+    }
+    let pos = &*(lparam as *const WindowPos);
+    let (name, from, to) = if message == WM_WINDOWPOSCHANGING {
+        let to = requested_rect(current, [pos.x, pos.y, pos.width, pos.height], pos.flags);
+        ("WM_WINDOWPOSCHANGING", current, to)
+    } else {
+        let from = moves.last;
+        moves.last = current;
+        ("WM_WINDOWPOSCHANGED", from, current)
+    };
+    if from == to {
+        return;
+    }
+    moves.lines += 1;
+
+    let sent = InSendMessageEx(0);
+    let mut cursor = Point::default();
+    let cursor_read = GetCursorPos(&mut cursor) != 0;
+    let cursor_monitor = if cursor_read {
+        MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL)
+    } else {
+        0
+    };
+    crate::log!(
+        "own device: {} window, {name} ({elapsed} ms after its placement): from {} x {} at {}, {} to {} x {} at {}, {}, flags {:#x}; sent {}; the cursor at {}, {}, monitor {cursor_monitor:#x}; the foreground window is {}",
+        moves.what,
+        from[2] - from[0],
+        from[3] - from[1],
+        from[0],
+        from[1],
+        to[2] - to[0],
+        to[3] - to[1],
+        to[0],
+        to[1],
+        pos.flags,
+        if sent == 0 { "by this thread".to_owned() } else { format!("by another thread (InSendMessageEx {sent:#x})") },
+        cursor.x,
+        cursor.y,
+        if GetForegroundWindow() == window { "the game's" } else { "another window" },
+    );
+    if message == WM_WINDOWPOSCHANGING && sent == 0 {
+        crate::log!("  return addresses on the stack, the nearest first: {}", callers().join(", "));
+    }
+}
+
+/// Notes the placement for the window procedure's log of its moves, in place of the one before.
+fn watch_moves(window: usize, what: &'static str, now_ms: u32, rect: [i32; 4]) {
+    if let Ok(mut last) = MOVES.lock() {
+        *last = Some(Moves {
+            window,
+            what,
+            placed_at: now_ms,
+            lines: 0,
+            last: rect,
+        });
+        MOVES_WATCHED.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Puts `window` (a top window) at `rect`, without a border, and logs where it is after the
 /// move: "placed", or "NOT PLACED" with the rectangle and the monitor that Windows gives. `what`
 /// names the case in the line, and `monitor` is the target monitor's handle. No retry. True
@@ -264,6 +495,8 @@ pub unsafe fn check_frame() {
 pub unsafe fn place(window: usize, rect: [i32; 4], flags: u32, monitor: usize, what: &'static str) -> bool {
     log_startup_info();
     let [left, top, right, bottom] = rect;
+    // The window procedure logs no move of the plugin's own placement.
+    PLACING.store(true, Ordering::Relaxed);
     // SetWindowLongA gives the old style, which can be 0 without a fault: the error tells.
     SetLastError(0);
     let previous_style = SetWindowLongA(window, GWL_STYLE, POPUP_VISIBLE);
@@ -271,6 +504,7 @@ pub unsafe fn place(window: usize, rect: [i32; 4], flags: u32, monitor: usize, w
     SetLastError(0);
     let moved = SetWindowPos(window, 0, left, top, right - left, bottom - top, flags);
     let move_error = GetLastError();
+    PLACING.store(false, Ordering::Relaxed);
 
     let mut now = [0i32; 4];
     let read = GetWindowRect(window, now.as_mut_ptr()) != 0;
@@ -286,7 +520,9 @@ pub unsafe fn place(window: usize, rect: [i32; 4], flags: u32, monitor: usize, w
         now[0],
         now[1],
     );
-    watch(window, rect, monitor, what, GetTickCount());
+    let now_ms = GetTickCount();
+    watch(window, rect, monitor, what, now_ms);
+    watch_moves(window, what, now_ms, now);
     done
 }
 
@@ -355,6 +591,35 @@ mod tests {
     #[test]
     fn a_move_and_a_foreground_change_in_one_frame_give_the_move() {
         assert_eq!(frame_event(Some(PLACED_BEHIND), MOVED_IN_FRONT), Some("MOVED"));
+    }
+
+    #[test]
+    fn a_move_asks_for_its_place_and_size_unless_its_flags_keep_them() {
+        let current = [-3840, 0, 0, 2160];
+        let pos = [0, 0, 3840, 2160];
+        assert_eq!(requested_rect(current, pos, 0), [0, 0, 3840, 2160]);
+        assert_eq!(requested_rect(current, pos, SWP_NOMOVE), current);
+        assert_eq!(
+            requested_rect(current, [0, 0, 1920, 1080], SWP_NOMOVE),
+            [-3840, 0, -1920, 1080]
+        );
+        assert_eq!(requested_rect(current, pos, SWP_NOSIZE), [0, 0, 3840, 2160]);
+        assert_eq!(requested_rect(current, pos, SWP_NOMOVE | SWP_NOSIZE), current);
+    }
+
+    #[test]
+    fn a_return_address_follows_a_call() {
+        // call rel32
+        assert!(follows_a_call([0x90, 0xE8, 1, 2, 3, 4]));
+        // call [address]: FF 15 and 4 bytes
+        assert!(follows_a_call([0xFF, 0x15, 1, 2, 3, 4]));
+        // call eax: FF D0
+        assert!(follows_a_call([0, 0, 0, 0, 0xFF, 0xD0]));
+        // call [esi+8]: FF 56 08
+        assert!(follows_a_call([0, 0, 0, 0xFF, 0x56, 0x08]));
+        // jmp eax (FF E0) and plain data are no calls.
+        assert!(!follows_a_call([0, 0, 0, 0, 0xFF, 0xE0]));
+        assert!(!follows_a_call([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]));
     }
 
     #[test]

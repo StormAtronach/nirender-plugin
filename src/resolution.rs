@@ -125,8 +125,10 @@ fn goes_to_the_game(message: u32) -> bool {
 /// The plugin's window procedure on the game's top window, before the game's: the end of a
 /// drag, and a maximise or a restore outside a drag (no WM_EXITSIZEMOVE comes then), ask for
 /// a restart at the window's new size; a move notes the window's place. A WM_SIZE goes to
-/// `DefWindowProcA` after its note, not to the game ([`goes_to_the_game`]).
+/// `DefWindowProcA` after its note, not to the game ([`goes_to_the_game`]). A move of a placed
+/// window is logged first (`window_place::note_window_pos`).
 unsafe extern "system" fn window_procedure(window: usize, message: u32, wparam: usize, lparam: isize) -> isize {
+    crate::window_place::note_window_pos(window, message, lparam);
     match message {
         WM_ENTERSIZEMOVE => DRAGGING.store(true, Ordering::Relaxed),
         WM_MOVE => note_place(window),

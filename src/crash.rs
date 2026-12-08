@@ -62,7 +62,7 @@ pub fn backtrace() -> Vec<String> {
 }
 
 /// `module+offset` for an address, or the address alone when no module holds it.
-fn place(address: usize) -> String {
+pub(crate) fn place(address: usize) -> String {
     let mut module = core::ptr::null_mut();
     // SAFETY: the flags ask for the module that holds the address, without a reference count
     // on it.
