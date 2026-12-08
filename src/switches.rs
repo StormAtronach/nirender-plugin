@@ -2,8 +2,8 @@
 //! read goes through here. At the install the log gets one line with each switch that is set
 //! and its value, so that a leftover variable of a test leaves a trace. A value that a read
 //! cannot take gives one line that names the switch, the value and what is taken instead, in
-//! place of a silent fallback. README.md names every switch, and `tools/check_readme.py`
-//! checks that it does.
+//! place of a silent fallback. DEVELOPERS.md and the player docs name every switch, and
+//! `tools/check_readme.py` checks that they do.
 
 use core::fmt::Display;
 use core::str::FromStr;
@@ -163,7 +163,7 @@ mod tests {
     }
 
     /// A name of a test switch, from the prefix: a name in quotes would look like a read of
-    /// the code to `tools/check_readme.py`, which wants every read in README.md.
+    /// the code to `tools/check_readme.py`, which wants every read in the docs.
     fn test_switch(suffix: &str) -> String {
         format!("{}TEST_SWITCH_{suffix}", PREFIXES[0])
     }
