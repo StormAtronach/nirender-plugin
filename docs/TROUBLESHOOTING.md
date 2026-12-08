@@ -21,29 +21,37 @@ The install is in [the main page](../README.md#install-and-first-start) and in [
 
 ## Message boxes at the start
 
-When the renderer cannot be used, a message box at the start says why and what to do. The fixes:
+When the renderer cannot be used, a message box at the start says why and what to do. Each item below starts with
+the first words of its box. The fixes:
 
-- **The renderer is not in use for this game.** The game then runs as it does without MGE XE. It uses its own
-  Direct3D 8, with MWSE and its mods. You get no distant land and no MGE XE graphics. In `mgeXE.log`, a line starts
-  with `!! wgpu renderer: not in use`. The causes:
-  - `numidium.exe` or `MWSE.dll` is not in the Morrowind folder. A virus scanner can take a program away, and an
-    archive can be extracted only in part. Install the archive again.
-  - The `MWSE.dll` is not the archive's own. `mgeXE.log` says "MWSE has no native ABI of version 1". Put the
-    archive's `MWSE.dll` back, and do not run `MWSE-Update.exe`.
-  - MWSE is turned off, or MWSE refuses an event that the renderer needs. `MWSE.log` says why.
-  - The renderer plugin `MWSE\lib\akulakhan.dll` is missing or does not load. See
-    [Check the install](INSTALL.md#check-the-install).
-- **The renderer found a change in the game's code that it does not know.** The renderer knows the changes of the
+- **"MGE XE's renderer is not in use in this session."** The game then runs as it does without MGE XE, on its own
+  Direct3D 8. You get no distant land and no MGE XE graphics. In `mgeXE.log`, a line starts with
+  `!! wgpu renderer: not in use`. The next part of the box gives the cause:
+  - "A part of MGE XE is missing": `numidium.exe` or `MWSE.dll` is not in the Morrowind folder. A virus scanner can
+    take a program away, and an archive can be extracted only in part. Install the archive again.
+  - "This MWSE is too old for MGE XE": the `MWSE.dll` is not the archive's own. `mgeXE.log` says "MWSE has no
+    native ABI of version 1". Put the archive's `MWSE.dll` back, and do not run `MWSE-Update.exe`.
+  - "MWSE is turned off in MGE XE's settings": `mwse_disabled = true` is below `[runtime]` in `mgeXE.toml`. Then
+    MGE XE does not load MWSE, so the game also runs without MWSE and its mods, and `MWSE.log` says nothing.
+    Change the value to `mwse_disabled = false`.
+  - "MWSE refused a function that the renderer needs": `MWSE.log` says why.
+  - "The renderer's plugin (akulakhan.dll) did not start": `MWSE\lib\akulakhan.dll` is missing or does not load.
+    See [Check the install](INSTALL.md#check-the-install).
+  - "The renderer's plugin (akulakhan.dll) refused": the box names the cause, and the lines of `mgeXE.log` that
+    start with `nirender:` have the details. Report the problem.
+- **"MGE XE's renderer could not start: its plugin (akulakhan.dll) refused after it had changed the game's
+  code."** The renderer found a change in the game's code that it does not know. It knows the changes of the
   Morrowind Code Patch 2.4 and 2.5 beta 19, with each of their options on or off. Another version of the Code
   Patch can make a change that the renderer does not know. So can another mod that changes the game's renderer
   code (not its Lua). The game closes when you close the box. `mgeXE.log` has the reasons. When the change is in a
   part that a Code Patch option changes, `mgeXE.log` names that option. Report the problem. Until we know the
   cause, play without MGE XE: see [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
-- **The graphics card or its driver lacks a feature.** The box names, for each graphics API, the card and what it
-  lacks. When a graphics API did not load or names no card, the box tells you to update the graphics driver. The
-  game closes when you close the box. `nirender-host.log` has the details.
-- **The graphics driver gave no answer for 30 s at the start.** The box names the graphics API and the step. The
-  game closes when you close the box. Update the graphics driver.
+- **"The wgpu renderer of MGE XE cannot use this graphics device."** The graphics card or its driver lacks a
+  feature. The box names, for each graphics API, the card and what it lacks. When a graphics API did not load or
+  names no card, the box tells you to update the graphics driver. The game closes when you close the box.
+  `nirender-host.log` has the details.
+- **"The graphics driver gave no answer for 30 s."** This happens at the start. The box names the graphics API and
+  the step. The game closes when you close the box. Update the graphics driver.
 
 ## Turn MGE XE off and on again
 
@@ -112,14 +120,15 @@ There is no other address.
 Attach these files (see [Where your files are](INSTALL.md#where-your-files-are)):
 
 1. `mgeXE.log`, `MWSE.log` and `nirender-host.log`. The line of `mgeXE.log` that starts with `nirender: nirender v`
-   and the first line of `nirender-host.log` name the versions. The `adapter:` line names the graphics card (see
-   [The graphics API in use](INSTALL.md#the-graphics-api-in-use)).
+   and the line of `nirender-host.log` that starts with `nirender-host v` name the versions. The `adapter:` line
+   names the graphics card (see [The graphics API in use](INSTALL.md#the-graphics-api-in-use)).
 2. After a crash, `MWSE_MiniDump.dmp`, and `numidium.dmp` if it is there.
 3. Your `mgeXE.toml` and a save (`.ess`), in a zip. GitHub does not take those file types as they are.
 4. A screenshot.
 5. For a wrong picture, a missing object, or an object that comes late, press F11 at the place. Tell us the place.
    The renderer writes the next 3 frames into a capture file in the `nirender-captures` folder. We can draw
-   that file without your game and your mods. The file can be some hundred MB. Zip it and attach it. If it is too
+   that file without your game and your mods. The file does not hold the distant land: we draw the distant land
+   from our own files, so it can differ from yours. The file can be some hundred MB. Zip it and attach it. If it is too
    large, put it on a file host and paste the link. Some menu pictures are not in the file, so a menu can have
    blank parts in it. The F11 key is `captureKey` in `Data Files\MWSE\config\nirender.json`.
 

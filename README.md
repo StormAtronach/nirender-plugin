@@ -103,13 +103,16 @@ names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-
 ## Known issues
 
 - The sun shadow ends at the normal view range. The distant land and the distant statics take no sun shadow yet.
-- The distant statics can appear as they load after a move: a door, a silt strider or boat trip, Recall, or `coc`.
-  The console command `coc` moves you to a cell. The move does not wait for the distant statics.
+- A move in play does not wait for the distant land. After a door, a silt strider or boat trip, Recall, or `coc`,
+  the distant statics can appear as they load. The console command `coc` moves you to a cell. A game load waits:
+  the loading bar says "MGE XE distant land" and stays until the distant statics around you are there, for at most
+  5 s. To turn that wait off, set `wait_on_load = false` below `[distant_land]` in `mgeXE.toml`.
 - The game can crash or hang when it closes, after play has ended. This does not change play.
 - **Memory use grows in long sessions.** The longer you play, and the more new land you visit, the more system
-  memory and video memory the game uses. In our 8-hour test the game and the renderer together used about 2.7 GB of
-  system memory, and the renderer used about 4.3 GB of video memory. The game did not crash. On a card with 2 GB of
-  video memory, a long session can need more video memory than the card has. Then the frame rate can drop. If the
+  memory and video memory the game uses. In our 8-hour test of an earlier build (s-3e46514b, with Vulkan), the game
+  and the renderer together used about 2.7 GiB of system memory, and the renderer used about 4.3 GiB of video
+  memory. The game did not crash. We have not run this build for 8 hours. On a card with 2 GB of video memory, a
+  long session can need more video memory than the card has. Then the frame rate can drop. If the
   game becomes slower after some hours of play, save, quit and start the game again. We are working on this.
 
 The release notes have the full list.
