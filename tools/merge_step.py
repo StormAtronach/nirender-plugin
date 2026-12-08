@@ -2,6 +2,8 @@
 
     python -I tools/merge_step.py <repo> <commit> --base <tip> [--baseline <folder>] [--sibling-base <commit>] [--mwse <commit>] [--gate-list <file>] [--no-wait] [--dry-run] [--no-pair-check]
     python -I tools/merge_step.py <repo> <commit> --base <tip> --hand-pass "<who: why>" --sibling-head <commit> --round-log <file> [--dry-run]
+    python -I tools/merge_step.py <MWSE tree> <commit> --base <tip> [--no-wait] [--dry-run]    # AN MWSE ROUND (W736)
+    python -I tools/merge_step.py <MWSE tree> <commit> --base <tip> --hand-pass "<who: why>" --round-log <file> [--dry-run]
     python -I tools/merge_step.py --quick [<tree>] [--sibling <tree>] [--base <commit>] [--no-wait] [--dry-run]
     python -I tools/merge_step.py --self-test    # the tests of the pure parts: no build, no game
     python -I tools/merge_step.py --open-deploys # the WITHHELD deploys that no deploy closed
@@ -58,6 +60,22 @@ What the lane does not see:
 - a reader of another form: include_dir!, a file name built from parts (also in a macro of ours, or with format!), a list
   of files by their extension, and a README.txt that the code reads by its name at run time. The search has no rule for
   that name: MGEXEgui/src/plugins.rs names "readme.txt" in a test, and each README.txt would then be a full round.
+
+AN MWSE ROUND (W736). A merge into the shared
+branch of the MWSE repository has a round of its own when <repo> is an MWSE tree (MWSE/LuaManager.cpp and MWSE.sln):
+- the set is the round's MWSE commit with the last pass of nirender (its refs/merge-step/master) and the render-link
+  commit of that pass's kept pair (tips_for), so MWSE is the only part that changes. A line names each shared branch
+  whose tip is not that pair: its own round checks it. No kept pair stops the round before the take;
+- the stages: the set (the maker probes the set's MWSE.dll for the plugin's features), "mwse sites (the set)", the base
+  set (the same pair with the MWSE commit of the installs' records), "mwse start" (tools/mwse_start.py: a short game
+  start of the base set and of the round's set, and their MWSE.log files compared), and the deploy. No replay gate: it
+  replays captures with numidium.exe, and MWSE.dll is in no replay. No fast stages and no A/B: the pair passed;
+- a pass moves the MWSE repository's refs/merge-step/<branch> and writes the close lines with the repo name of the tree's
+  folder ("MWSE"). The refs of nirender and render-link do not move, and no pair is kept;
+- the options of the other rounds are refused, but for --no-wait and --dry-run. A hand pass of an MWSE tree takes no
+  --sibling-head. The text lane, the pair check and the cite check do not apply.
+Limits: a change of CSSE alone is not checked, as the starts run MWSE only; a short start does not reach a later part of
+the game.
 
 <repo> is the tree of nirender-plugin or MGE-XE-G7-render-link, at <commit> and with no tracked change. There is no
 trial merge: the tool refuses another tree state. It takes the build slot for the whole of its work and releases it. It
@@ -353,6 +371,10 @@ SITES_SET_STAGE = "mwse sites (the set)"
 # The stage that puts the round's set into both test installs (tools/deploy_rest.py --set, the owner's D193). It stands after
 # the set and before the replay gate, and it runs only when every stage before it passed: the gate's result does not stop it.
 DEPLOY_STAGE = "deploy rest"
+# W736: the kind of an MWSE tree (is_mwse_tree), and the stage of an MWSE round that starts the game with the base set and
+# with the round's set (tools/mwse_start.py).
+MWSE_KIND = "mwse"
+MWSE_START_STAGE = "mwse start"
 # The exit code of deploy_rest.py when a game or Mod Organizer runs. That refusal does not fail the round: the stage counts as
 # passed (WITHHELD), and the round prints one line for it, in the log and again after the summary. Any other failure of
 # the stage (a fault of the copy, a missing source) is a FAIL.
@@ -1141,11 +1163,11 @@ def run_stages(stages, log, note_stage=lambda name: None):
             results[name] = not_run(name, "%s did not pass, and the round stops at its first failure" % stopped_by)
             continue
         if name in (SITES_SET_STAGE, DEPLOY_STAGE, GAME_FOLDER_STAGE, "replay gate", ORDER_STAGE, HELPER_SOURCES_STAGE, INSTANCE_STAGE, LIGHT_STAGE,
-                    ACCEPT_LIST_STAGE) and not made.get(SET_STAGE, True):
+                    ACCEPT_LIST_STAGE, MWSE_START_STAGE) and not made.get(SET_STAGE, True):
             results[name] = not_run(name, "the round's set was not made")
             stopped_by = name
             continue
-        if name == INSTANCE_STAGE and not made.get(BASE_STAGE, True):
+        if name in (INSTANCE_STAGE, MWSE_START_STAGE) and not made.get(BASE_STAGE, True):
             results[name] = not_run(name, "the base set was not made")
             stopped_by = name
             continue
@@ -1435,7 +1457,7 @@ def is_ancestor(repo, older, newer):
 # a capture of the game with three builds, and the deploy writes its set f<N> to E: and refuses while a game runs (W406:
 # a round can deploy with no gate). A new stage that starts the game or times the GPU belongs here. A check with
 # none of them leaves the game slot to the game runs; before D183 every check held it (D161), and the workers waited.
-GAME_STAGES = ("replay gate", ORDER_STAGE, INSTANCE_STAGE, LIGHT_STAGE, DEPLOY_STAGE)
+GAME_STAGES = ("replay gate", ORDER_STAGE, INSTANCE_STAGE, LIGHT_STAGE, MWSE_START_STAGE, DEPLOY_STAGE)
 
 
 def needs_game(stages):
@@ -2062,12 +2084,17 @@ def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, 
     that did not pass ("== FAIL ..." or "== NOT RUN ..."), or the hand pass is refused. The base is the commit of refs/merge-step/<branch> when the ref exists, so that the close
     lines are those of the merges since the last pass. The log hand-pass-<commit>.log and the close lines of
     base..commit name the hand pass, the round's log and the sibling's commit. No stage runs, so the sibling's own
-    refs/merge-step/<branch> stays. The ref never moves back. The exit code: 0 done, 1 refused."""
-    kind = repo_kind(repo)
+    refs/merge-step/<branch> stays. The ref never moves back. The exit code: 0 done, 1 refused. An MWSE tree (W736) has
+    no sibling: `sibling_named` is None, and no pair is kept."""
+    mwse = is_mwse_tree(repo)
+    kind = MWSE_KIND if mwse else repo_kind(repo)
     if not kind:
-        say("FAIL the hand pass: %s is no tree of nirender or of the render-link" % repo)
+        say("FAIL the hand pass: %s is no tree of nirender, of the render-link or of MWSE" % repo)
         return 1
-    sibling = sibling_of(kind, repo)
+    if mwse != (sibling_named is None):
+        say("FAIL the hand pass: %s" % ("an MWSE tree has no sibling, so no --sibling-head" if mwse else "--sibling-head is needed"))
+        return 1
+    sibling = None if mwse else sibling_of(kind, repo)
     branch = branch_of(repo)
     if not branch:
         say("FAIL the hand pass: %s is on no branch" % repo)
@@ -2078,13 +2105,15 @@ def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, 
     if not is_ancestor(repo, base, commit):
         say("FAIL the hand pass: the base %s is not an ancestor of %s" % (base[:10], commit[:10]))
         return 1
-    sibling_head = resolve(sibling, sibling_named) if os.path.isdir(sibling) else None
-    if sibling_head is None:
-        say("FAIL the hand pass: --sibling-head %s is no commit of the sibling %s" % (sibling_named, sibling))
-        return 1
-    if not is_ancestor(sibling, sibling_head, "HEAD"):
-        say("FAIL the hand pass: --sibling-head %s is not in the HEAD of the sibling %s" % (sibling_head[:10], sibling))
-        return 1
+    sibling_head = None
+    if not mwse:
+        sibling_head = resolve(sibling, sibling_named) if os.path.isdir(sibling) else None
+        if sibling_head is None:
+            say("FAIL the hand pass: --sibling-head %s is no commit of the sibling %s" % (sibling_named, sibling))
+            return 1
+        if not is_ancestor(sibling, sibling_head, "HEAD"):
+            say("FAIL the hand pass: --sibling-head %s is not in the HEAD of the sibling %s" % (sibling_head[:10], sibling))
+            return 1
     passed_ref = "refs/merge-step/%s" % branch
     old = resolve(repo, passed_ref)
     if old and not is_ancestor(repo, old, commit):
@@ -2102,10 +2131,12 @@ def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, 
     if not failed:
         say("FAIL the hand pass: --round-log %s has no line \"== FAIL\" or \"== NOT RUN\": a hand pass is for a round that failed by the tool only" % round_log)
         return 1
-    name, sibling_name = os.path.basename(repo), os.path.basename(sibling)
-    lines = ["hand pass of %s %s from %s, with the sibling %s %s: %s" % (name, commit[:10], base[:10], sibling_name, sibling_head[:10], why),
+    name = os.path.basename(repo)
+    sibling_name = None if mwse else os.path.basename(sibling)
+    with_sibling = "" if mwse else ", with the sibling %s %s" % (sibling_name, sibling_head[:10])
+    lines = ["hand pass of %s %s from %s%s: %s" % (name, commit[:10], base[:10], with_sibling, why),
              "the round's log: %s (its first stage that did not pass: %s)" % (round_log, failed.string[failed.start():].splitlines()[0]),
-             "no stage ran; the sibling's own refs/merge-step/%s stays" % branch]
+             "no stage ran; %s" % ("an MWSE tree has no sibling" if mwse else "the sibling's own refs/merge-step/%s stays" % branch)]
     merges, warning = closing_merges(repo, base, commit)
     for line in lines + ([warning] if warning else []) + unread_item_lines(merges):
         say(line)
@@ -2114,11 +2145,12 @@ def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, 
     log_path = log_path_of(commit, log_folder, prefix="hand-pass")
     with open(log_path, "a", encoding="utf-8") as log:
         log.write("".join(line + "\n" for line in lines))
-    keep_pass(kind, repo, passed_ref, commit, sibling, None, log_path, why="a hand pass")
-    keep_pair(kind, sibling, commit, sibling_head)
-    ref_say(log_path, "the hand pass's pair: %s in the sibling %s: %s" % (pair_ref(kind, commit), sibling_name, sibling_head[:10]))
+    keep_pass(kind, repo, passed_ref, commit, sibling or "", None, log_path, why="a hand pass")
+    if not mwse:
+        keep_pair(kind, sibling, commit, sibling_head)
+        ref_say(log_path, "the hand pass's pair: %s in the sibling %s: %s" % (pair_ref(kind, commit), sibling_name, sibling_head[:10]))
     when = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
-    column = "hand pass, sibling %s %s, round log %s: %s" % (sibling_name, sibling_head[:10], round_log, " ".join(why.split()))
+    column = "hand pass, %sround log %s: %s" % ("" if mwse else "sibling %s %s, " % (sibling_name, sibling_head[:10]), round_log, " ".join(why.split()))
     written = write_closes(closes, when, name, merges, column, log_path)
     if written:
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), closes))
@@ -2394,6 +2426,150 @@ def round_mwse(name, repo=None, installed=installed_commit):
         found = resolve(repo, name)
         return (found, None) if found else (None, "--mwse %s is no commit of %s" % (name, repo))
     return installed()
+
+
+def is_mwse_tree(folder):
+    """True for a tree of the MWSE repository (W736): it has MWSE/LuaManager.cpp and MWSE.sln. repo_kind stays None
+    for it, so that no stage plan of the other rounds takes it."""
+    return os.path.isfile(os.path.join(folder, "MWSE", "LuaManager.cpp")) and os.path.isfile(os.path.join(folder, "MWSE.sln"))
+
+
+def mwse_pair(plugin, mge, lines):
+    """The nirender and render-link commits of an MWSE round's sets (W736): nirender's last pass (refs/merge-step/master)
+    and the render-link commit of that pass's kept pair (tips_for). The line of the pair, and a line for each shared
+    branch whose tip is not the pair's commit, go into `lines`. ({"plugin": sha, "mge": sha}, None), or (None, why)."""
+    passed_ref = "refs/merge-step/%s" % SHARED_BRANCHES["plugin"]
+    passed = resolve(plugin, passed_ref)
+    if passed is None:
+        return None, "%s has no %s: no pass of nirender to take the pair from" % (plugin, passed_ref)
+    pair, why = tips_for("plugin", plugin, passed, lines=lines)
+    if why:
+        return None, why
+    for kind, repo in (("plugin", plugin), ("mge", mge)):
+        tip = resolve(repo, SHARED_BRANCHES[kind])
+        if tip and tip != pair[kind]:
+            lines.append("%s %s is at %s, not the pair's %s: its own round checks it, and this round uses the pair" % (
+                os.path.basename(repo), SHARED_BRANCHES[kind], tip[:10], pair[kind][:10]))
+    return pair, None
+
+
+def mwse_stages(plugin, pair, commit, base_mwse, label):
+    """The stages of an MWSE round (W736), as (name, folder, command): the round's set, the check of its MWSE.dll's
+    patch sites, the base set (the pair with the installs' MWSE), the two starts, and the deploy. The tools are those of
+    the plugin tree."""
+    tool = lambda name, *args: [sys.executable, "-I", os.path.join("tools", name), *args]  # noqa: E731
+    the_set, base_set = round_set(pair, commit), round_set(pair, base_mwse)
+    folder = set_folder_of(the_set)
+    return [set_stage(SET_STAGE, plugin, the_set, label),
+            (SITES_SET_STAGE, plugin, tool("check_mwse_sites.py", os.path.join(folder, "MWSE.dll"))),
+            set_stage(BASE_STAGE, plugin, base_set, label),
+            (MWSE_START_STAGE, plugin, tool("mwse_start.py", "run", "--base-build", set_folder_of(base_set), "--now-build", folder, "--tag", commit[:10])),
+            (DEPLOY_STAGE, plugin, tool("deploy_rest.py", "--set", folder, "--plugin-commit", pair["plugin"], "--mge-commit", pair["mge"]))]
+
+
+# The line of mwse_start.py that names the run folder of a start.
+MWSE_START_RUN = re.compile(r"^start (base|now): exit code .*; the run: (.+)$", re.MULTILINE)
+
+
+def mwse_start_runs(log_text):
+    """The run folders of the starts of an MWSE round, as "start <which>: <folder>" lines, from the round's log."""
+    return ["start %s: %s" % (which, folder.strip()) for which, folder in MWSE_START_RUN.findall(log_text)]
+
+
+def run_mwse_round(args, repo):
+    """An MWSE round (W736): the plan, the take, the stages, then the close lines and the ref. The exit code: 0 a pass,
+    1 a failure or a refusal, 3 when --no-wait finds the slots busy."""
+    refused = [option for option, given in (("--mwse", args.mwse), ("--sibling-base", args.sibling_base), ("--evidence", args.evidence),
+                                            ("--gate-list", args.gate_list), (LIGHT_FLAG, args.light), ("--baseline", args.baseline != BASELINE),
+                                            (NO_PAIR_CHECK, args.no_pair_check)) if given]
+    if refused:
+        say("FAIL the options: an MWSE round takes <repo>, <commit>, --base, --no-wait and --dry-run, not %s" % ", ".join(refused))
+        return 1
+    commit = git(repo, "rev-parse", args.commit)
+    base = git(repo, "rev-parse", args.base)
+    branch = branch_of(repo)
+    tip_before = resolve(repo, branch + "@{1}") if branch else None
+    passed_ref = "refs/merge-step/%s" % branch
+    last_passed = resolve(repo, passed_ref) if branch else None
+    problem = base_problem(base, commit, is_ancestor(repo, base, commit), tip_before, bool(tip_before) and is_ancestor(repo, base, tip_before),
+                           last_passed, bool(last_passed) and is_ancestor(repo, base, last_passed))
+    if problem:
+        say("FAIL the base: %s" % problem)
+        return 1
+    head = git(repo, "rev-parse", "HEAD")
+    if head != commit:
+        say("FAIL the tree: the tree is at %s, not %s: merge first, as this tool makes no trial merge" % (head[:10], commit[:10]))
+        return 1
+    if git(repo, "status", "--porcelain", "--untracked-files=no"):
+        say("FAIL the tree: the tree has tracked changes")
+        return 1
+
+    plugin = main_checkout()
+    mge = sibling_of("plugin", plugin)
+    pair_lines = []
+    pair, why = mwse_pair(plugin, mge, pair_lines)
+    if why:
+        say("FAIL the pair: %s" % why)
+        return 1
+    # The set of a merge with its second parent's tree is the set of that parent (W616 part 1), as in the other rounds.
+    pair, mapped_lines = set_pair(pair, plugin, mge)
+    base_mwse, mwse_why = round_mwse(None)
+    if base_mwse is None:
+        say("FAIL the base set: the MWSE commit of the installs is not known (%s)" % mwse_why)
+        return 1
+    what = "merge_step: %s %s" % (os.path.basename(repo), commit[:10])
+    stages = mwse_stages(plugin, pair, commit, base_mwse, what)
+    the_set, base_set = sets.set_name(round_set(pair, commit)), sets.set_name(round_set(pair, base_mwse))
+    set_notes = ["the round's set: %s" % the_set, "the base set: %s (MWSE %s, the installs' records)" % (base_set, base_mwse[:10])]
+    notes = pair_lines + mapped_lines + set_notes
+    if base_mwse == commit:
+        notes.append("the installs run this MWSE commit already: both starts use the same MWSE")
+    say("%s %s from %s, %d changed paths, an MWSE round; the pair: nirender %s, render-link %s; stages: %s" % (
+        os.path.basename(repo), commit[:10], base[:10], len(changed_paths(repo, base, commit)), pair["plugin"][:10], pair["mge"][:10],
+        ", ".join(name for name, _, _ in stages)))
+    for line in notes:
+        say(line)
+    for line in open_deploy_lines(deploys_open(plugin, mge)):
+        say(line)
+    merges, warning = closing_merges(repo, base, commit)
+    if warning:
+        say(warning)
+    unread = unread_item_lines(merges)
+    for line in unread:
+        say(line)
+    if args.dry_run:
+        return 0
+
+    slots = load_slots()
+    log_path = log_path_of(commit)
+    done = run_round(slots, stages, what, log_path, args.no_wait)
+    if done is None:
+        return 3
+    results, summary = done
+    say(summary)
+    for line in NOT_DEPLOYED:
+        say(line)
+    with open(log_path, encoding="utf-8", errors="replace") as log:
+        runs = mwse_start_runs(log.read())
+    with open(log_path, "a", encoding="utf-8") as log:
+        for line in unread + notes:
+            log.write(line + "\n")
+    when = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    if NOT_DEPLOYED and results and all(results):
+        say(withhold_deploy(DEPLOYS_FILE, when, pair, NOT_DEPLOYED))
+    written = close_after(results, BASELINE, merges,
+                          lambda merges, stages: write_closes(CLOSES_FILE, when, os.path.basename(repo), merges, stages, log_path),
+                          extra=set_notes + runs)
+    if written:
+        say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), CLOSES_FILE))
+    elif written == []:
+        say("closes: nothing to write (no new item in the subjects of %d merge(s): %s)" % (len(merges), "; ".join(subject for _, subject in merges)))
+    if not all(results):
+        ref_say(log_path, "%s: %s stays at %s: a stage did not pass" % (os.path.basename(repo), passed_ref, last_passed[:10] if last_passed else "nothing"))
+        return 1
+    keep_pass(MWSE_KIND, repo, passed_ref, commit, "", None, log_path)
+    ref_say(log_path, "the refs of nirender and render-link stay: an MWSE round checks no diff of theirs")
+    return 0
 
 
 # W567 part C: the line of the round's base set when the base pair has no set of its own (equal_parts_base): the set
@@ -2776,6 +2952,111 @@ def self_test_second_parent(root):
     SET_NOTE[:] = ["set: x"]
     assert set_lines([(SET_STAGE, repo, [])]) == ["set: x"] and set_lines([("checks", repo, [])]) == []
     del SET_NOTE[:]
+
+
+def self_test_mwse(root):
+    """W736: the MWSE round's parts on scratch repos: the tree, the pair, the stages, the refused options, the ref, the
+    close line, the hand pass, the run lines, and the start stage that does not run when the base set was not made."""
+    folder = os.path.join(root, "mwse-round")
+    plugin, mge, mwse = os.path.join(folder, PLUGIN_NAME), os.path.join(folder, MGE_NAME), os.path.join(folder, "MWSE")
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+    def run(tree, *args):
+        subprocess.run(["git", "-C", tree, *author, *args], check=True, capture_output=True, env=git_env())
+
+    def commit(tree, subject):
+        run(tree, "commit", "-q", "--allow-empty", "-m", subject)
+        return resolve(tree, "HEAD")
+
+    for tree in (plugin, mge, mwse):
+        os.makedirs(tree)
+        run(tree, "init", "-q", "-b", "master")
+    os.makedirs(os.path.join(mwse, "MWSE"))
+    os.makedirs(os.path.join(plugin, "host", "src"))
+    for path in (os.path.join(mwse, "MWSE", "LuaManager.cpp"), os.path.join(mwse, "MWSE.sln"), os.path.join(plugin, "host", "src", "shader.wgsl")):
+        with open(path, "w", encoding="ascii"):
+            pass
+    assert is_mwse_tree(mwse) and not is_mwse_tree(plugin) and repo_kind(mwse) is None
+
+    # The pair: no pass of nirender stops; then the pass and its kept pair; a line for each tip that is not the pair's.
+    t1, r1 = commit(plugin, "t1"), commit(mge, "r1")
+    run(mge, "branch", "-m", SHARED_BRANCHES["mge"])
+    lines = []
+    pair, why = mwse_pair(plugin, mge, lines)
+    assert pair is None and "refs/merge-step/master" in why, why
+    run(plugin, "update-ref", "refs/merge-step/master", t1)
+    keep_pair("plugin", mge, t1, r1)
+    lines = []
+    pair, why = mwse_pair(plugin, mge, lines)
+    assert pair == {"plugin": t1, "mge": r1} and why is None and lines == [
+        "base pair: %s %s, from the kept pair %s" % (MGE_NAME, r1[:10], pair_ref("plugin", t1))], (pair, why, lines)
+    t2 = commit(plugin, "t2")
+    lines = []
+    pair, why = mwse_pair(plugin, mge, lines)
+    assert pair == {"plugin": t1, "mge": r1} and lines[-1] == "%s master is at %s, not the pair's %s: its own round checks it, and this round uses the pair" % (
+        PLUGIN_NAME, t2[:10], t1[:10]), lines
+
+    # The stages and their order; the commands name the pair, the round's MWSE and the base MWSE.
+    m1, m0 = "a" * 40, "b" * 40
+    stages = mwse_stages(plugin, pair, m1, m0, "merge_step: MWSE x")
+    assert [name for name, _, _ in stages] == [SET_STAGE, SITES_SET_STAGE, BASE_STAGE, MWSE_START_STAGE, DEPLOY_STAGE], stages
+    now_set, base_set = set_folder_of(round_set(pair, m1)), set_folder_of(round_set(pair, m0))
+    assert stages[0][2][-5:-1] == [r1, "--mwse", m1, IN_HOLD] and stages[0][2][4] == t1, stages[0]
+    assert stages[2][2][stages[2][2].index("--mwse") + 1] == m0, stages[2]
+    assert stages[3][2][-7:] == ["run", "--base-build", base_set, "--now-build", now_set, "--tag", m1[:10]], stages[3]
+    assert stages[4][2][-5:] == [now_set, "--plugin-commit", t1, "--mge-commit", r1], stages[4]
+    # Phase A builds the sets; phase B (the game) starts at the starts; the round takes both.
+    phase_a, phase_b = split_phases(stages)
+    assert [name for name, _, _ in phase_b] == [MWSE_START_STAGE, DEPLOY_STAGE] and round_slot(stages) == "both", (phase_a, phase_b)
+
+    # The options of the other rounds are refused, before any git call.
+    options = argparse.Namespace(mwse="x", sibling_base=None, evidence=None, gate_list=None, light=False, baseline=BASELINE, no_pair_check=True)
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        code = run_mwse_round(options, mwse)
+    assert code == 1 and "not --mwse, %s" % NO_PAIR_CHECK in said.getvalue(), said.getvalue()
+
+    # A pass moves the MWSE ref and keeps no pair; the close line has the repo name.
+    m_first = commit(mwse, "first")
+    m_merge = commit(mwse, "Merge bob/w731 (W731)")
+    with contextlib.redirect_stdout(io.StringIO()):
+        keep_pass(MWSE_KIND, mwse, "refs/merge-step/master", m_merge, "", None)
+    assert resolve(mwse, "refs/merge-step/master") == m_merge
+    pairs = subprocess.run(["git", "-C", mwse, "for-each-ref", PAIR_REFS], capture_output=True, text=True, env=git_env()).stdout
+    assert pairs == "", pairs
+    merges, _ = closing_merges(mwse, m_first, m_merge)
+    row = close_lines([], "now", os.path.basename(mwse), merges, "PASS 5 of 5", "log")
+    assert len(row) == 1 and row[0].split("\t")[1:4] == ["W731", "MWSE", m_merge[:10]], row
+
+    # The hand pass of an MWSE tree: no --sibling-head, no pair.
+    round_log = os.path.join(folder, "merge-step-m.log")
+    with open(round_log, "w", encoding="utf-8") as log, contextlib.redirect_stdout(io.StringIO()):
+        verdict(log, "FAIL mwse start (90 s): exit code 1")
+    closes, logs = os.path.join(folder, "closes.tsv"), os.path.join(folder, "logs")
+    m_next = commit(mwse, "Merge bob/w732 (W732)")
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        code = hand_pass(mwse, m_next, m_merge, r1, "Coordinator: test", round_log, closes=closes, log_folder=logs)
+    assert code == 1 and "no --sibling-head" in said.getvalue(), said.getvalue()
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        code = hand_pass(mwse, m_next, m_merge, None, "Coordinator: a chance kind", round_log, closes=closes, log_folder=logs)
+    assert code == 0 and resolve(mwse, "refs/merge-step/master") == m_next, said.getvalue()
+    with open(closes, encoding="ascii") as file:
+        rows = [line.split("\t") for line in file.read().splitlines()]
+    assert rows[1][1:3] == ["W732", "MWSE"] and rows[1][4] == "hand pass, round log %s: Coordinator: a chance kind" % round_log, rows
+    # A tree of nirender still needs its --sibling-head.
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        code = hand_pass(plugin, t2, t1, None, "Coordinator: test", round_log, closes=closes, log_folder=logs)
+    assert code == 1 and "--sibling-head is needed" in said.getvalue(), said.getvalue()
+
+    # The run lines of the starts, from a round's log.
+    text = "start base: exit code 0; the run: C:\\r\\1-base\nstart now: exit code 5 (a crash at the close after DONE); the run: C:\\r\\2-now\n"
+    assert mwse_start_runs(text) == ["start base: C:\\r\\1-base", "start now: C:\\r\\2-now"], mwse_start_runs(text)
+
+    # A base set that was not made: the start does not run, and the round fails.
+    stop = [sys.executable, "-c", "import sys; sys.exit(%d)" % MISSING_FEATURE_EXIT]
+    with open(os.path.join(folder, "stages.log"), "w+", encoding="utf-8") as log, contextlib.redirect_stdout(io.StringIO()):
+        results = run_stages([(BASE_STAGE, folder, stop), (MWSE_START_STAGE, folder, [sys.executable, "-c", "pass"])], log)
+    assert results == [True, False] and STAGE_WORDS[1] == (MWSE_START_STAGE, NOT_RUN_WORD, "the base set was not made"), (results, STAGE_WORDS)
+    del STAGE_WORDS[:]
 
 
 def self_test_base_pair(root):
@@ -3460,6 +3741,7 @@ def self_test():
         self_test_second_parent(root)
         self_test_pair(root)
         self_test_base_pair(root)
+        self_test_mwse(root)
         self_test_text_lane(root)
         # The set of the commits under test and the round's MWSE commit: the maker in the round's take (--in-hold, C2), in
         # the plugin's tree; the deploy and the gate name its folder (C3).
@@ -5032,12 +5314,14 @@ def main():
         return 0
     LIGHT_FORCED[0] = args.light
     if args.hand_pass is not None or args.sibling_head or args.round_log:
-        if args.hand_pass is None or not args.sibling_head or not args.round_log or not args.repo or not args.commit or not args.base:
-            parser.error("%s takes <repo>, <commit>, --base, --sibling-head and --round-log" % HAND_PASS)
+        # An MWSE tree has no sibling (W736): its hand pass takes no --sibling-head.
+        mwse = bool(args.repo) and is_mwse_tree(os.path.abspath(args.repo))
+        if args.hand_pass is None or bool(args.sibling_head) == mwse or not args.round_log or not args.repo or not args.commit or not args.base:
+            parser.error("%s takes <repo>, <commit>, --base, --sibling-head (none for an MWSE tree) and --round-log" % HAND_PASS)
         if args.quick or args.sibling_base or args.mwse or args.evidence or args.gate_list or args.light or args.baseline != BASELINE:
             parser.error("%s takes <repo>, <commit>, --base, --sibling-head, --round-log and --dry-run only" % HAND_PASS)
         repo = os.path.abspath(args.repo)
-        return hand_pass(repo, git(repo, "rev-parse", args.commit), git(repo, "rev-parse", args.base), args.sibling_head, args.hand_pass,
+        return hand_pass(repo, git(repo, "rev-parse", args.commit), git(repo, "rev-parse", args.base), args.sibling_head or None, args.hand_pass,
                          os.path.abspath(args.round_log), args.dry_run)
     if args.quick:
         if args.commit or args.baseline != BASELINE or args.sibling_base or args.mwse or args.evidence or args.gate_list or args.light:
@@ -5047,6 +5331,8 @@ def main():
         parser.error("--sibling is for --quick; a merge check takes the tree beside <repo>")
     if not args.repo or not args.commit or not args.base:
         parser.error("it needs <repo>, <commit> and --base <the tip before the merge>")
+    if is_mwse_tree(os.path.abspath(args.repo)):
+        return run_mwse_round(args, os.path.abspath(args.repo))
     evidence = evidence_of(args.evidence)
     if isinstance(evidence, str):
         say("FAIL the evidence: %s" % evidence)
