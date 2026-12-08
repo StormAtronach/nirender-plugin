@@ -1,4 +1,4 @@
-Test build of MGE XE G7 with the wgpu renderer. Read `MGE XE Renderer Readme.md` in the archive first.
+Test build of MGE XE G7 with the wgpu renderer. Read `nirender docs\README.md` in the archive first.
 
 ## Before you install
 
