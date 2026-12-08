@@ -151,9 +151,10 @@ static MOVES: Mutex<Option<Moves>> = Mutex::new(None);
 static PLACING: AtomicBool = AtomicBool::new(false);
 
 /// The fullscreen window that the window procedure keeps at its target ([`keep_at_target`]), 0
-/// for none, and the target (left, top, right, bottom).
+/// for none, the target (left, top, right, bottom), and the handle of the target's monitor.
 static KEPT_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static KEPT_RECT: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
+static KEPT_MONITOR: AtomicUsize = AtomicUsize::new(0);
 /// The keeps so far; the first [`KEEP_LINES`] get a line.
 static KEEPS_LOGGED: AtomicU32 = AtomicU32::new(0);
 pub const KEEP_LINES: u32 = 20;
@@ -444,6 +445,13 @@ fn keeps_target(current: [i32; 4], requested: [i32; 4], target: [i32; 4], minimi
     !minimised && !minimises && requested != current && requested != target
 }
 
+/// Whether the target's monitor still has the target's rectangle (`None`: the monitor is gone).
+/// When it was unplugged, or its place or resolution changed, Windows moves the window to fit,
+/// and the keep ends: the target would be off the desktop or on another place of it.
+fn monitor_still_target(monitor: Option<[i32; 4]>, target: [i32; 4]) -> bool {
+    monitor == Some(target)
+}
+
 /// The window procedure's keep of a fullscreen window at its target (W730): a
 /// WM_WINDOWPOSCHANGING that would move or size the window off the target gets the target's
 /// place and size, and the rest of the request (its show and z-order parts) stays. A Direct3D 8
@@ -473,6 +481,13 @@ pub unsafe fn keep_at_target(window: usize, message: u32, lparam: isize) {
     if !keeps_target(current, requested, target, IsIconic(window) != 0) {
         return;
     }
+    let monitor = monitor_rect(KEPT_MONITOR.load(Ordering::Relaxed));
+    if !monitor_still_target(monitor, target) {
+        stop_keeping();
+        let now = monitor.map_or_else(|| "gone".to_owned(), size_and_place);
+        crate::log!("own device: fullscreen window: its monitor changed (now {now}); the keep ends");
+        return;
+    }
     let asked_flags = pos.flags;
     pos.x = target[0];
     pos.y = target[1];
@@ -496,11 +511,13 @@ pub unsafe fn keep_at_target(window: usize, message: u32, lparam: isize) {
     }
 }
 
-/// The window procedure keeps `window`, a fullscreen window, at `rect` ([`keep_at_target`]).
-pub fn keep_fullscreen(window: usize, rect: [i32; 4]) {
+/// The window procedure keeps `window`, a fullscreen window, at `rect`, the rectangle of the
+/// monitor `monitor` ([`keep_at_target`]).
+pub fn keep_fullscreen(window: usize, rect: [i32; 4], monitor: usize) {
     for (side, value) in KEPT_RECT.iter().zip(rect) {
         side.store(value, Ordering::Relaxed);
     }
+    KEPT_MONITOR.store(monitor, Ordering::Relaxed);
     KEPT_WINDOW.store(window, Ordering::Relaxed);
 }
 
@@ -721,6 +738,16 @@ mod tests {
         // A request that keeps the rectangle, or asks for the target, is left as it is.
         assert!(!keeps_target(target, target, target, false));
         assert!(!keeps_target(PRIMARY, target, target, false));
+    }
+
+    #[test]
+    fn the_keep_ends_when_the_monitor_is_gone_or_has_another_rectangle() {
+        assert!(monitor_still_target(Some(LEFT), LEFT));
+        // Unplugged.
+        assert!(!monitor_still_target(None, LEFT));
+        // Another resolution, or another place on the desktop.
+        assert!(!monitor_still_target(Some([-2560, 0, 0, 1440]), LEFT));
+        assert!(!monitor_still_target(Some([3840, 0, 7680, 2160]), LEFT));
     }
 
     #[test]

@@ -617,7 +617,7 @@ unsafe fn place(placement: Option<Placement>) {
     };
     crate::window_place::place(window, rect, crate::window_place::COVER_FLAGS, monitor, "fullscreen");
     // The window stays there: a move of another program off the target is undone (W730).
-    crate::window_place::keep_fullscreen(window, rect);
+    crate::window_place::keep_fullscreen(window, rect, monitor);
 }
 
 /// The window of a fullscreen game over the adapter's monitor, without a border ([`place`]).
