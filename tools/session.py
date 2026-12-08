@@ -339,7 +339,7 @@ class Run:
         return spec
 
     def launch(self, spec, timeout, tag, mods=(), disable=(), facts=(), full_dump=False, enable=(), plugins=(), stop=None, before_restore=None,
-               stall_watch=True):
+               stall_watch=True, max_fps=None):
         """Starts the game with `spec` and follows it until the scenario says DONE.
 
         `mods` are the other mods of the run, as (name, {path in the mod: source file}); the
@@ -354,6 +354,8 @@ class Run:
         `before_restore`: the step that harness.run_game calls after the game and Mod Organizer are closed and before
         the restore (the distant land of the run, `distant_land.RunLand.end`).
         `stall_watch` False: the harness's stall watch only measures (`harness.run_game` stall_seconds None; W63).
+        `max_fps`: the game's frame limit for the run, a timing run's (W741; `harness.Deployment.raise_max_fps`): the
+        profile's Morrowind.ini gets it for the run and is put back byte for byte after; None changes nothing.
 
         A run is a background run unless NIRENDER_FOREGROUND=1 (the owner, 2026-10-20): the
         runner stages MWSE.json with RunInBackground = true (stage_mwse_config) and does
@@ -382,6 +384,8 @@ class Run:
                 deployment.use_mod(name, files)
             for plugin in plugins:
                 deployment.enable_plugin(plugin)
+            if max_fps:
+                deployment.raise_max_fps(max_fps)
             problem = ring_problem_of_instance()
             if problem:
                 raise SystemExit(problem)
