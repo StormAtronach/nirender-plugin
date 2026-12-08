@@ -1240,17 +1240,15 @@ impl ApplicationHandler for App {
             .with_inner_size(PhysicalSize::new(self.size.0, self.size.1))
             .with_resizable(false)
             .with_active(false);
-        let child_tab = switches().child_tab;
         if let Some(parent) = self.parent.and_then(std::num::NonZeroIsize::new) {
             // A child window of the window of the game, over all of it. winit gives each new
             // window a tab of the taskbar (`ITaskbarList::AddTab`) unless it skips the taskbar;
-            // a child window needs none. W730 tests whether the tab lets another process move
-            // the game's window to 0, 0 (`MGE_XE_CHILD_TAB=1` gives the tab back for the A/B).
+            // a child window needs none.
             let handle = RawWindowHandle::Win32(Win32WindowHandle::new(parent));
             attributes = unsafe { attributes.with_parent_window(Some(handle)) }
                 .with_decorations(false)
                 .with_position(PhysicalPosition::new(0, 0))
-                .with_skip_taskbar(!child_tab);
+                .with_skip_taskbar(true);
         }
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
@@ -1260,9 +1258,8 @@ impl ApplicationHandler for App {
             // A window that is not enabled takes no mouse and no keys: they go to the game.
             window.set_enable(false);
             println!(
-                "window: the child window of the game's window made at {}, taskbar tab: {}",
-                utc_time(),
-                if child_tab { "added" } else { "removed" }
+                "window: the child window of the game's window made at {}, with no taskbar tab",
+                utc_time()
             );
         }
         self.start(super::WindowTarget::Own(window));

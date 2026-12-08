@@ -96,10 +96,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_WINDOW=game`: the surface goes on the window of the game itself, not on a
     /// child window of it: for an A/B of the mouse's lag.
     pub(crate) game_window: bool,
-    /// `MGE_XE_CHILD_TAB=1`: the child window gets a tab of the taskbar, as winit gives each
-    /// new window; unset or `0`: no tab. A temporary switch for the A/B of W730 (a fullscreen
-    /// window that a start from Mod Organizer moved to 0, 0); the arm that loses goes (D126).
-    pub(crate) child_tab: bool,
     /// `MGE_XE_WATCHDOG=0`: no watchdog of the frame thread and no limit of the request of the
     /// device ([`crate::watchdog`]): for a test of the plugin's own limit on a stalled helper.
     pub(crate) watchdog: bool,
@@ -183,7 +179,6 @@ impl Switches {
                     _ => AutoNoVsync,
                 }),
             game_window: read.choice("MGE_XE_WINDOW", &["game", "child"]) == Some("game"),
-            child_tab: read.on("MGE_XE_CHILD_TAB") == Some(true),
             watchdog: read.on("MGE_XE_WATCHDOG") != Some(false),
             request_stall: read
                 .choice("MGE_XE_REQUEST_STALL", &["instance", "surface", "adapter", "device"])
