@@ -143,6 +143,23 @@ Other tools: `tools/picture_diff.py` and `tools/diff_crops.py` (two pictures com
 `tools/capture_dump.py` (the records of a capture), `tools/lights_count.py` (what clustered
 distant lights would hold, from a `lights.data`). `tools/README.md` lists every tool.
 
+### The numbers behind the safety tests of README.md
+
+- Every change: the merge round of each change (`tools/merge_step.py`) runs the tests before the merge goes in.
+  The round of e830732 (2026-12-08) passed 8 of 8 stages: 530 tests of the plugin, 562 of the host crate and 22
+  GPU tests of the host crate, the clippy baseline, `tools/checks.py`, `tools/docs.py`, the set and its deploy. A
+  change that can change the picture also runs the gate above: the kept captures are replayed and compared with
+  the accepted pictures.
+- The 8-hour session: the night of W723 (set A, 2026-12-07 18:17 to 2026-12-08 02:49, exit 0). At 8 hours the game
+  and the helper together had 3029.4 MiB committed (the most 3060.8 MiB), and the helper's GPU memory was at most
+  4358 MiB.
+- The lost device: W729 (a loss inside a game load) and its repeat on Direct3D 12, both PASS on 2026-12-08: the
+  autosave, the box, the close; the load of the autosave at the same place; the other saves unchanged.
+- Direct3D 12 in a window, 2026-12-08: a load from the main menu and 3 more loads, then a live part. The runner's
+  line was "check gpu errors: 63848 judged, 0 faults". The fullscreen starts are not done yet.
+
+The records of these results are kept apart from this repo, as the plan is.
+
 ## Switches
 
 Never for a player. Each is an environment variable of the game process. The helper's own
