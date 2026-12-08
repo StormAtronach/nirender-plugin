@@ -1320,6 +1320,32 @@ def part_inputs_test(scratch):
     assert outside is None and "no dep-info file" in why, why
 
 
+def build_id_test():
+    """build_id_faults (W726): a hex byte after an id in a binary. The set s-973074e1-7ab84b33-1add3b93 was refused: its
+    numidium.exe holds "numidium v0.21.0 7ab84b33" and then the byte "9", which BUILD_ID_RE read as 7ab84b339."""
+    render_link = "7ab84b336514103ef4c5b2a0415b40ae3bae58b2"
+    commits = {"nirender": "973074e1" + "a" * 32, "render-link": render_link}
+    contents = {
+        sets.PLUGIN_STAGED: b"MZ..nirender v0.5.0 973074e\0..",
+        "numidium.exe": b"MZ..nirender-host v0.1.0 973074e\0..numidium v0.21.0 7ab84b33" + b"9\xe7\x8a\x42\x01\0..",
+        "d3d8.dll": b"MZ..MGE-XE G7 Fork v0.21.0 7ab84b33\0..",
+    }
+    with tempfile.TemporaryDirectory(prefix="build-set-ids-") as scratch:
+        files = {}
+        for path, data in contents.items():
+            files[path] = os.path.join(scratch, os.path.basename(path))
+            with open(files[path], "wb") as file:
+                file.write(data)
+        assert ids_of(files["numidium.exe"])["numidium"] == {"7ab84b339"}, "the null: the pattern reads the byte after the id"
+        assert build_id_faults(files, commits, {}) == [], build_id_faults(files, commits, {})
+        # The opposite: a commit with the same first 6 digits is still not the set's.
+        other = dict(commits, **{"render-link": "7ab84ba" + render_link[7:]})
+        assert build_id_faults(files, other, {}) == [
+            "numidium.exe is a build of numidium 7ab84b339, not of 7ab84ba3",
+            "d3d8.dll is a build of MGE-XE G7 Fork 7ab84b33, not of 7ab84ba3",
+        ], build_id_faults(files, other, {})
+
+
 def rename_test():
     """rename_folder (W669): a try again after a PermissionError, the check before each new try, the fault at the end,
     and no new try after another error."""
@@ -1366,6 +1392,7 @@ def rename_test():
 
 
 def self_test():
+    build_id_test()
     rename_test()
     commits = {"nirender": "6d1b214" + "a" * 33, "render-link": "d9741db" + "b" * 33, "mwse": "89198b53" + "c" * 32}
     yes = lambda: (True, "e-ok: yes")  # noqa: E731

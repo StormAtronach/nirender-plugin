@@ -77,6 +77,8 @@ PART_PROGRAMS = (
     ("d3d8.dll", "d3d8.dll", ("MGE-XE G7 Fork",)),
 )
 BUILD_ID_RE = re.compile(rb"(nirender-host|nirender|numidium|MGE-XE G7 Fork) v[0-9.]+ ([0-9a-f]{7,40}|unknown)(-dirty)?")
+# The shortest build id: git's shortest abbreviation of a commit (build_support/build_id.rs: `git describe --always`).
+SHORTEST_ID = 7
 
 
 def part_ids(build):
@@ -100,9 +102,19 @@ def part_ids(build):
 
 
 def same_commit(one, other):
-    """True when two short hashes name one commit: the longer starts with the shorter (git may give more than 7 digits)."""
+    """True when two hashes name one commit. Each is a full or short hash (git gives 7 digits or more), or a build id
+    that BUILD_ID_RE read from a binary.
+
+    A binary ends its id with no mark, so the pattern also takes the hex digits of the bytes after it: numidium.exe of
+    7ab84b33 with the byte "9" after its id reads as 7ab84b339 (W726). So the two name one commit when they agree up to
+    the end of the shorter, or when at least SHORTEST_ID digits agree before the first digit that differs. The limit:
+    two commits that agree in their first SHORTEST_ID digits pass as one, as a short hash of that length does in git.
+    The root fix for later: an end mark after the id in the binaries (build_support/build_id.rs of both repos)."""
     one, other = one.lower(), other.lower()
-    return bool(one) and bool(other) and (one.startswith(other) or other.startswith(one))
+    if not one or not other:
+        return False
+    agree = len(os.path.commonprefix([one, other]))
+    return agree == min(len(one), len(other)) or agree >= SHORTEST_ID
 
 
 def parts_problems(build, plugin_commit=None, mge_commit=None):
@@ -726,6 +738,21 @@ def parts_test():
         assert parts_problems(root) == (("79c752d", "c610f3b"), [])
         assert parts_problems(root, "79c752d", "c610f3b") == (("79c752d", "c610f3b"), [])
         assert parts_problems(root, "79c752d1234", "c610f3b")[1] == [], "a longer hash of the same commit"
+        # W726: a hex byte after an id. The set s-973074e1-7ab84b33-1add3b93: numidium.exe of 7ab84b33 and then "9".
+        full = "7ab84b336514103ef4c5b2a0415b40ae3bae58b2"
+        fake_parts(root, mge="7ab84b33")
+        with open(os.path.join(root, "numidium.exe"), "wb") as file:
+            file.write(b"MZ..nirender-host v0.1.0 79c752d\0..numidium v0.21.0 7ab84b33" + b"9\xe7\x8a\x42\x01\0")
+        assert part_ids(root)[0]["numidium"] == "7ab84b339", "the null: the pattern reads the byte after the id"
+        assert not ("7ab84b339".startswith(full) or full.startswith("7ab84b339")), "the null: the old rule refused it"
+        assert parts_problems(root, "79c752d", full) == (("79c752d", "7ab84b339"), []), parts_problems(root, "79c752d", full)
+        # The opposite: another commit with the same first 6 digits is still refused.
+        other = "7ab84b" + "a" + full[7:]
+        assert parts_problems(root, "79c752d", other)[1] == [
+            "numidium is 7ab84b339, but the commit of render-link under test is %s" % other], parts_problems(root, "79c752d", other)
+        assert same_commit("7ab84b33", full) and same_commit(full, "7ab84b33") and same_commit("unknown", "unknown")
+        assert not same_commit("7ab84b3", "7ab84b4") and not same_commit("", full)
+        fake_parts(root)
         # The commits under test, not a HEAD: master moved on to 319e3c6 while this build of 79c752d waited.
         assert parts_problems(root, "319e3c6", "c610f3b")[1] == ["nirender is 79c752d, but the commit of nirender-plugin under test is 319e3c6"]
         # A plugin of an older commit than its helper, as the brief of 79c752d feared: refused also with no commits given.
