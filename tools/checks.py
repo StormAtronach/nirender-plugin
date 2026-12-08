@@ -137,6 +137,8 @@ CHECKS = {
     "the close of a game": (PLUGIN / "tools" / "play.py", PLUGIN, ["--self-test"]),
     "the play set": (PLUGIN / "tools" / "make_play_set.py", PLUGIN, ["--self-test"]),
     "the merge step": (PLUGIN / "tools" / "merge_step.py", PLUGIN, ["--self-test"]),
+    # The MWSE round's two game starts and their compare of MWSE.log (W736): the kinds and the rule, no game.
+    "the mwse start": (PLUGIN / "tools" / "mwse_start.py", PLUGIN, ["--self-test"]),
     # The scan of NIFs for the exhibits that depend on the order of the draws (small NIFs made by the test).
     "the NIF order scan": (PLUGIN / "tools" / "nif_order_scan.py", PLUGIN, ["--self-test"]),
     # The deploy of the resting build into the test installs (scratch installs; the real ones are not touched).
