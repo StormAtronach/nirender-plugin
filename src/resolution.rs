@@ -200,9 +200,11 @@ pub unsafe fn frame_for_sizing(window: usize) {
     crate::log!("resolution: the game's window has a sizing frame and a maximise box: it can be resized with graphics.borderless off (with it on, MGE XE takes the frame away)");
 }
 
-/// The start of a frame (MWSE's native event, on the main thread): the size that the window
-/// asked for, when it is still another than the back buffer's, restarts the renderer at it.
+/// The start of a frame (MWSE's native event, on the main thread): the check of the window's
+/// last placement (`window_place`), and the size that the window asked for, when it is still
+/// another than the back buffer's, restarts the renderer at it.
 unsafe extern "C" fn frame_started(_user: *mut core::ffi::c_void, _packet: *const core::ffi::c_void) {
+    crate::window_place::check_frame();
     let wanted = WANTED.swap(0, Ordering::Relaxed);
     if wanted == 0 {
         return;

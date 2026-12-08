@@ -35,8 +35,6 @@ extern "system" {
     fn MonitorFromWindow(window: usize, flags: u32) -> usize;
     fn GetClientRect(window: usize, rect: *mut i32) -> i32;
     fn GetAncestor(window: usize, flags: u32) -> usize;
-    fn SetWindowPos(window: usize, after: usize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
-    fn SetWindowLongA(window: usize, index: i32, value: u32) -> u32;
 }
 
 extern "system" {
@@ -605,22 +603,18 @@ unsafe fn accept_parameters(s: &mut State, parameters: *mut u32) -> Option<Place
 struct Placement {
     window: usize,
     rect: [i32; 4],
+    /// The handle of the adapter's monitor, for the read-back.
+    monitor: usize,
 }
 
-/// Puts the window of a fullscreen game over its monitor, without a border. Outside the
-/// state's guard ([`Placement`]).
+/// Puts the window of a fullscreen game over its monitor, without a border, and logs where it
+/// is after the move ([`crate::window_place::place`]). Outside the state's guard
+/// ([`Placement`]).
 unsafe fn place(placement: Option<Placement>) {
-    let Some(Placement {
-        window,
-        rect: [left, top, right, bottom],
-    }) = placement
-    else {
+    let Some(Placement { window, rect, monitor }) = placement else {
         return;
     };
-    // GWL_STYLE: WS_POPUP | WS_VISIBLE.
-    SetWindowLongA(window, -16, 0x8000_0000 | 0x1000_0000);
-    // SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-    SetWindowPos(window, 0, left, top, right - left, bottom - top, 0x0004 | 0x0010 | 0x0020);
+    crate::window_place::place(window, rect, crate::window_place::COVER_FLAGS, monitor, "fullscreen");
 }
 
 /// The window of a fullscreen game over the adapter's monitor, without a border ([`place`]).
@@ -660,6 +654,7 @@ unsafe fn placement(s: &State, window: usize, size: [u32; 2]) -> Option<Placemen
     Some(Placement {
         window: top,
         rect: monitor.rect,
+        monitor: monitor.handle,
     })
 }
 
@@ -776,6 +771,50 @@ pub unsafe extern "C" fn nirender_stream_extension(id: u32, data: *const u8, len
     if !data.is_null() && length != 0 && length < (1 << 20) {
         crate::capture::extension(id, core::slice::from_raw_parts(data, length as usize));
     }
+}
+
+/// Puts MGE XE's borderless window (a windowed game, `width` x `height`) on the monitor of the
+/// device's adapter, without a border, with MGE XE's alignment (`align_x`, `align_y`: 0 the
+/// monitor's left or top edge, 1 its middle, 2 its right or bottom edge;
+/// [`crate::window_place::borderless_rect`]). The adapter is the one of `CreateDevice`, which
+/// the game takes from its `Adapter` setting, so the borderless window goes where a fullscreen
+/// game would (W732). The `d3d8.dll` of MGE XE calls it when the engine has made its UI. 1 when
+/// the window is placed, 0 when it is not (no window, no monitor, or the read-back differs).
+///
+/// # Safety
+///
+/// On the window's own thread (the game's main thread), outside a call of the device.
+#[no_mangle]
+pub unsafe extern "C" fn nirender_place_borderless(
+    window: usize,
+    width: u32,
+    height: u32,
+    align_x: i32,
+    align_y: i32,
+) -> u32 {
+    // GA_ROOT: the game's top window.
+    let top = if window != 0 { GetAncestor(window, 2) } else { 0 };
+    let target = {
+        let lock = crate::sync::device_lock();
+        let mut s = state(&lock);
+        read_monitors(&mut s);
+        let adapter = s.adapter;
+        monitor(&s, adapter).map(|monitor| (adapter, monitor.name().to_owned(), monitor.rect, monitor.handle))
+    };
+    let Some((adapter, name, monitor_rect, monitor)) = target.filter(|_| top != 0) else {
+        crate::log!("own device: borderless: no window or no monitor; the window stays where it is");
+        return 0;
+    };
+    let rect = crate::window_place::borderless_rect(monitor_rect, [width, height], [align_x, align_y]);
+    crate::log!("own device: borderless on adapter {adapter} ({name}), {width} x {height}, alignment {align_x}, {align_y}");
+    // Outside the state's guard: the move sends the window's messages at once.
+    u32::from(crate::window_place::place(
+        top,
+        rect,
+        crate::window_place::BORDERLESS_FLAGS,
+        monitor,
+        "borderless",
+    ))
 }
 
 /// The build id of this plugin, zero-ended, for the log of the `d3d8.dll` of MGE XE at the
