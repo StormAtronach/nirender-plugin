@@ -24,13 +24,16 @@ With `--mge`: checks 1 and 2 for MGE XE's code (`mgeHost64/src`, `d3d8/src` of t
 MGE-XE-G7-render-link worktree next to this repo) against its RENDERER.md. A switch that the C++
 of `d3d8/cpp` names counts as read for check 2 (a RENDERER.md row of a switch that d3d8.dll
 reads is not "named but not read"); check 1 does not yet ask a row for each C++ read: the trees
-of 2026-10-27 lack the rows of MGE_XE_STALL_LOG and NIRENDER_HOST_EXE.
+of 2026-10-27 lack the rows of MGE_XE_STALL_LOG and NIRENDER_HOST_EXE. A switch that this repo's
+host crate (`host/src`) reads counts as read for check 2 too: the helper includes the crate, so
+RENDERER.md can name a switch of the crate (`MGE_XE_GPU_TIME`). Check 1 asks no row for it.
 
 The exit code is 0 when all checks pass.
 """
 import os
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import REPO  # noqa: E402
@@ -119,6 +122,22 @@ def self_test():
         "a.md links to `docs/b.md#gone`, whose anchor is no heading of that file",
         "a.md links to `DEVELOPERS.md`, which is not one of the player docs",
     ], link_problems(docs)
+    # A switch that only the host crate reads: RENDERER.md can name it (check 2), and check 1
+    # asks no row for a crate switch that RENDERER.md does not name. The names are made of parts,
+    # so that this file does not read them for check 1 of the plain run.
+    own, crate, unnamed = ("MGE_XE_" + part for part in ("OWN", "CRATE", "UNNAMED"))
+    with tempfile.TemporaryDirectory() as mge:
+        os.makedirs(os.path.join(mge, "mgeHost64", "src"))
+        with open(os.path.join(mge, "mgeHost64", "src", "a.rs"), "w", encoding="utf-8") as code:
+            code.write(f'switches::on("{own}")\n')
+        renderer = os.path.join(mge, "RENDERER.md")
+        with open(renderer, "w", encoding="utf-8") as doc:
+            doc.write(f"- `{own}=1`: a switch of MGE XE.\n- `{crate}=1`: a switch of the crate.\n")
+        folders = ("mgeHost64/src",)
+        problems, _ = switches(mge, folders, (renderer,))
+        assert problems == [f"RENDERER.md names `{crate}`, which no code reads"], problems
+        problems, _ = switches(mge, folders, (renderer,), read_elsewhere={crate: "x", unnamed: "y"})
+        assert problems == [], problems
 
 
 def code_files(repo, folders):
@@ -139,14 +158,14 @@ def reads_in(repo, folders):
     return read
 
 
-def switches(repo, folders, documents, also_read=()):
+def switches(repo, folders, documents, also_read=(), read_elsewhere=()):
     """Checks 1 and 2 over `documents` together: the problems, and the switches read. A switch is
-    documented when one of the documents names it. The code of `also_read` counts as read for
-    check 2 only."""
+    documented when one of the documents names it. The code of `also_read` and the names of
+    `read_elsewhere` (the switches of another repo's code) count as read for check 2 only."""
     texts = {os.path.basename(document): open(document, encoding="utf-8").read() for document in documents}
     documented = {name for text in texts.values() for name in NAME.findall(text)}
     read = reads_in(repo, folders)
-    known = set(read) | set(reads_in(repo, also_read))
+    known = set(read) | set(reads_in(repo, also_read)) | set(read_elsewhere)
     names_of_documents = " or ".join(texts)
     problems = [f"{name} is read in {where} and not in {names_of_documents}" for name, where in sorted(read.items()) if name not in documented]
     for doc, text in texts.items():
@@ -159,7 +178,9 @@ def main():
         # `--mge-dir DIR`: another MGE XE tree than the render-link sibling (a worktree's hook).
         arguments = sys.argv[1:]
         mge = arguments[arguments.index("--mge-dir") + 1] if "--mge-dir" in arguments else MGE
-        problems, read = switches(mge, ("mgeHost64/src", "d3d8/src"), (os.path.join(mge, "RENDERER.md"),), also_read=("d3d8/cpp",))
+        crate_reads = reads_in(REPO, ("host/src",))
+        problems, read = switches(mge, ("mgeHost64/src", "d3d8/src"), (os.path.join(mge, "RENDERER.md"),),
+                                  also_read=("d3d8/cpp",), read_elsewhere=crate_reads)
         for problem in problems:
             print(problem)
         print(f"{len(read)} switches read in MGE XE's code, {len(problems)} problems")
