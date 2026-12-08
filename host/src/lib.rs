@@ -1219,6 +1219,13 @@ struct Player {
     /// frame: before the call the world draws that blend and write no depth are drawn only
     /// on its far side, and after it (`split`) only on the side of the camera.
     plane_ahead: Option<[f64; 4]>,
+    /// The scene slots of the water-plane split for the table: the far side and the camera's
+    /// side, taken together at their first use in the picture ([`Player::split_slots`]).
+    split_slots: Option<[u32; 2]>,
+    /// The table's entries that blend and write no depth, drawn on the far side before the
+    /// class's call, with their view: [`Player::replace_class`] draws them again on the
+    /// camera's side after the call.
+    split_kept: Vec<retained::SplitRun>,
     /// A split flush did the world's start's [`Player::prepare_world`] before a texture run
     /// that went ahead of it: the run of the held world start does not do it again.
     world_prepared: bool,

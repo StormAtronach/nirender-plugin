@@ -1665,7 +1665,7 @@ impl Player {
     /// write no depth and come after the call go into the picture first, on the far side of
     /// the plane (those before the call are there already, on that side only); after the
     /// call each of them that came before it goes on the side of the camera, over the call's
-    /// drawing.
+    /// drawing. The table's blends take the same split (`split_table_ahead`, `split_table_behind`).
     pub(crate) fn replace_class(&mut self, class: u32, facts: &WorldFacts, drawn: usize) {
         let Some(mut extension) = self.extension.take() else { return };
         let plane = self
@@ -1677,6 +1677,7 @@ impl Player {
         let drawn = drawn.min(self.world_draws.len());
         if let Some(plane) = plane {
             self.replay_blended(drawn.., plane.map(|v| -v), facts.target_size);
+            self.split_table_ahead();
             self.plane_ahead = None;
             self.split = Some(plane);
         }
@@ -1714,7 +1715,10 @@ impl Player {
             self.world_draws = world;
         }
         if let Some(plane) = plane {
+            // The table's blends from before the call go after the engine path's: the two keep
+            // their own orders, not one order between them.
             self.replay_blended(..drawn, plane, facts.target_size);
+            self.split_table_behind();
         }
         self.extension = Some(extension);
     }

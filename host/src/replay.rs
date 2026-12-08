@@ -118,7 +118,7 @@ pub(crate) fn record_with_range(data: &DrawData, range: Option<(f32, f32)>) -> O
 impl Draw {
     /// The draw blends and writes no depth: a surface drawn after it hides it.
     pub(crate) fn translucent(&self) -> bool {
-        self.key.blend[0] != 0 && self.key.depth[1] == 0
+        self.key.translucent()
     }
 }
 
