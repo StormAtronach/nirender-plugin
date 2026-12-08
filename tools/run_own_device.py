@@ -755,6 +755,94 @@ def read_profile_ini():
         return None
 
 
+def frame_limit(args, ini_bytes, harness=None):
+    """The game's frame limit of a run (W741): (the line "frame limit: Max FPS N (profile M)" of the run's header, the
+    limit that the run gives the profile's Morrowind.ini or None, a problem or None). A timing run (`is_timing_run`) with
+    a limit under harness.TIMING_MAX_FPS raises it for the run (`harness.Deployment.raise_max_fps`, which puts the file
+    back byte for byte after); any other run changes nothing. A timing run is refused when the profile's file or its
+    "Max FPS" line of [General] is missing, or when the harness of the docs tree has no raise."""
+    harness = harness or session.harness
+    timing = is_timing_run(args)
+    if not hasattr(harness, "max_fps_plan"):
+        return ("frame limit: not known (the harness of the docs tree has no frame-limit code, W741)", None,
+                "a timing run raises the game's frame limit, and the harness of the docs tree has no code for it (W741): "
+                "update the docs tree" if timing else None)
+    if ini_bytes is None:
+        return ("frame limit: the profile has no Morrowind.ini", None,
+                "a timing run raises \"Max FPS\" of the profile's Morrowind.ini, and the profile has none" if timing else None)
+    limit, found = harness.max_fps_of_ini(ini_bytes)
+    # 0 (also the value as read for less than 0) is no limit: the game never sleeps (harness.max_fps_plan).
+    profile = ("0: no limit" if limit <= 0 else str(limit)) if found else "no line: the game takes %d" % limit
+    if not timing or limit <= 0 or limit >= harness.TIMING_MAX_FPS:
+        return "frame limit: Max FPS %d (profile %s)" % (limit, profile), None, None
+    if not found:
+        return ("frame limit: Max FPS %d (profile %s)" % (limit, profile), None,
+                "a timing run raises \"Max FPS\" in [General] of the profile's Morrowind.ini, and the file has no such line")
+    return "frame limit: Max FPS %d (profile %s)" % (harness.TIMING_MAX_FPS, profile), harness.TIMING_MAX_FPS, None
+
+
+class DisplayDevice(ctypes.Structure):
+    """DISPLAY_DEVICEW."""
+    _fields_ = [("cb", wintypes.DWORD), ("DeviceName", wintypes.WCHAR * 32), ("DeviceString", wintypes.WCHAR * 128),
+                ("StateFlags", wintypes.DWORD), ("DeviceID", wintypes.WCHAR * 128), ("DeviceKey", wintypes.WCHAR * 128)]
+
+
+class DevMode(ctypes.Structure):
+    """DEVMODEW (220 bytes), with the display part of its first union."""
+    _fields_ = [("dmDeviceName", wintypes.WCHAR * 32), ("dmSpecVersion", wintypes.WORD), ("dmDriverVersion", wintypes.WORD),
+                ("dmSize", wintypes.WORD), ("dmDriverExtra", wintypes.WORD), ("dmFields", wintypes.DWORD),
+                ("dmPositionX", wintypes.LONG), ("dmPositionY", wintypes.LONG), ("dmDisplayOrientation", wintypes.DWORD),
+                ("dmDisplayFixedOutput", wintypes.DWORD), ("dmColor", ctypes.c_short), ("dmDuplex", ctypes.c_short),
+                ("dmYResolution", ctypes.c_short), ("dmTTOption", ctypes.c_short), ("dmCollate", ctypes.c_short),
+                ("dmFormName", wintypes.WCHAR * 32), ("dmLogPixels", wintypes.WORD), ("dmBitsPerPel", wintypes.DWORD),
+                ("dmPelsWidth", wintypes.DWORD), ("dmPelsHeight", wintypes.DWORD), ("dmDisplayFlags", wintypes.DWORD),
+                ("dmDisplayFrequency", wintypes.DWORD), ("dmICMMethod", wintypes.DWORD), ("dmICMIntent", wintypes.DWORD),
+                ("dmMediaType", wintypes.DWORD), ("dmDitherType", wintypes.DWORD), ("dmReserved1", wintypes.DWORD),
+                ("dmReserved2", wintypes.DWORD), ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
+
+
+DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x1
+DISPLAY_DEVICE_PRIMARY_DEVICE = 0x4
+ENUM_CURRENT_SETTINGS = 0xFFFFFFFF
+
+
+def attached_displays():
+    """The displays on the desktop, each as a dict: name (\\\\.\\DISPLAYn), monitor (the monitor's name), width, height,
+    hz, x, y (the place on the desktop), primary. EnumDisplayDevicesW over the adapters, EnumDisplaySettingsW with
+    ENUM_CURRENT_SETTINGS for the mode of each. A call that fails leaves its display out."""
+    user32 = ctypes.WinDLL("user32")
+    user32.EnumDisplayDevicesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(DisplayDevice), wintypes.DWORD]
+    user32.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(DevMode)]
+    found = []
+    index = 0
+    while True:
+        adapter = DisplayDevice(cb=ctypes.sizeof(DisplayDevice))
+        if not user32.EnumDisplayDevicesW(None, index, ctypes.byref(adapter), 0):
+            break
+        index += 1
+        if not adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP:
+            continue
+        mode = DevMode(dmSize=ctypes.sizeof(DevMode))
+        if not user32.EnumDisplaySettingsW(adapter.DeviceName, ENUM_CURRENT_SETTINGS, ctypes.byref(mode)):
+            continue
+        monitor = DisplayDevice(cb=ctypes.sizeof(DisplayDevice))
+        name = monitor.DeviceString if user32.EnumDisplayDevicesW(adapter.DeviceName, 0, ctypes.byref(monitor), 0) else ""
+        found.append(dict(name=adapter.DeviceName, monitor=name, width=mode.dmPelsWidth, height=mode.dmPelsHeight,
+                          hz=mode.dmDisplayFrequency, x=mode.dmPositionX, y=mode.dmPositionY,
+                          primary=bool(adapter.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)))
+    return found
+
+
+def displays_line(displays):
+    """The line of a run's header that names the displays (W741): for each, its name, monitor, size, Hz and place, and
+    which one is the primary. The game's own monitor is the plugin's line "own device: adapter N" in mgeXE.log."""
+    if not displays:
+        return "displays: none read"
+    return "displays: " + "; ".join("%s (%s) %dx%d %d Hz at %d,%d%s" % (
+        entry["name"], entry["monitor"] or "no monitor name", entry["width"], entry["height"], entry["hz"], entry["x"], entry["y"],
+        ", primary" if entry["primary"] else "") for entry in displays)
+
+
 def weather_summary(pinned, lines):
     """What the result summary says of the weather: `pinned N, held (k re-pins)` when the mod read the
     pinned weather back after its switch (`weather pinned N: now N ...`), `pinned N, NOT applied (k
@@ -785,12 +873,13 @@ def weather_note(pinned, lines):
     return "".join(line + "\n" for line in ["weather: " + weather_summary(pinned, lines)] + kept)
 
 
-def launch_run(run, spec, args, mods, facts=(), land=None):
+def launch_run(run, spec, args, mods, facts=(), land=None, max_fps=None):
     """Starts the run (`session.Run.launch`) with the options of the command line. A refusal of
     the renderer by the plugin ends the run at once, with its cause (`session.Run.refusal`), not at
     the end of the budget; not in a --plain-case run, which tests the game after that refusal. `facts` are the lines
     for the record of the run: the set's line first. `land` (`distant_land.RunLand`): the run's distant land mod is on
-    and every other one off, and its end is the step before the restore (W521 step 4)."""
+    and every other one off, and its end is the step before the restore (W521 step 4). `max_fps`: the frame limit of a
+    timing run (`frame_limit`), None for no change."""
     stop = None if getattr(args, "plain_case", False) else run.refusal
     disable, enable = list(args.disable_mod), list(args.enable_mod)
     if land:
@@ -799,7 +888,7 @@ def launch_run(run, spec, args, mods, facts=(), land=None):
         enable = [own] + enable
     return run.launch(spec, args.budget, TAG, mods=mods, disable=disable, facts=list(facts), full_dump=args.full_dump,
                       enable=enable, plugins=args.enable_plugin, stop=stop, before_restore=land.end if land else None,
-                      stall_watch=not getattr(args, "no_stall_watch", False))
+                      stall_watch=not getattr(args, "no_stall_watch", False), max_fps=max_fps)
 
 
 def stall_note(args):
@@ -1536,6 +1625,11 @@ def self_test_check_command():
         game = os.path.join(instance, "game")
         os.makedirs(os.path.join(game, "Saves"))
         os.makedirs(os.path.join(instance, "profiles", "Default"))
+        # The profile's Morrowind.ini with the game's frame limit: a command with no --steps is a timing run, which needs
+        # the line (W741). Its shadows are on: a command with no --steps has the capture step (shadow_problem).
+        profile_ini = os.path.join(instance, "profiles", "Default", "Morrowind.ini")
+        with open(profile_ini, "wb") as fh:
+            fh.write(b"[General]\r\nMax FPS=300\r\nNumber of Shadows=6\r\n")
         # The mgeXE.toml of the instance's configuration mod: it has no [views] section.
         config = os.path.join(instance, "mods", "Configuration", "Root")
         os.makedirs(config)
@@ -1560,6 +1654,10 @@ def self_test_check_command():
         code, text = check()
         assert code == 0 and "nothing started" in text, text
         assert "--full-dump" not in text, text
+        # The frame limit and the displays (W741): a timing run's raise, and the null of a run that is not one.
+        assert "run_own_device: frame limit: Max FPS 2000 (profile 300)\n" in text and "run_own_device: displays: \\\\.\\DISPLAY" in text, text
+        code, text = check("--steps", "exterior")
+        assert code == 0 and "run_own_device: frame limit: Max FPS 300 (profile 300)\n" in text, text
         # The set's line: its name and its manifest's md5 (test 4 of the design).
         assert "set: %s (" % name in text and "manifest md5 %s" % sets.manifest_md5(folder) in text, text
         # W521: a gone option stops the run with the tool that makes a set; --no-build is taken and does nothing; the
@@ -1625,10 +1723,17 @@ def self_test_check_command():
         assert code != 0 and "no mod folder" in text, text
         os.makedirs(os.path.join(instance, "mods", "Some mod"))
         open(os.path.join(instance, "mods", "Some mod", "some.esp"), "wb").close()
+        os.remove(profile_ini)
         code, text = check("--engine-reference", "--reference-plugin", "--enable-mod", "Some mod", "--enable-plugin", "some.esp")
         assert code != 0 and "the profile has no Morrowind.ini" in text, text
-        with open(os.path.join(instance, "profiles", "Default", "Morrowind.ini"), "wb") as fh:
+        # A timing run needs the file, and in it the line (W741).
+        code, text = check()
+        assert code != 0 and "raises \"Max FPS\" of the profile's Morrowind.ini, and the profile has none" in text, text
+        with open(profile_ini, "wb") as fh:
             fh.write(b"[Game Files]\r\nGameFile0=Morrowind.esm\r\n")
+        # The step rate: a timing run without the capture, whose check of the shadows comes first.
+        code, text = check("--steps", "rate")
+        assert code != 0 and "the file has no such line" in text, text
         # The steps without a capture: the ini has no "Number of Shadows", so the game's level is 0.
         code, text = check("--engine-reference", "--reference-plugin", "--enable-mod", "Some mod", "--enable-plugin", "some.esp", "--steps", "exterior")
         assert code == 0 and "some.esp becomes GameFile1" in text and "Some mod is on for the run" in text, text
@@ -2494,6 +2599,11 @@ def self_test_full_dump():
     assert run.options["enable"] == ["Mirror test"] and run.options["plugins"] == ["mirrorTest.esp"], run.options
     # A refusal of the renderer ends the run (self_test_refusal).
     assert run.options["stop"] == run.refusal, run.options
+    # The frame limit of a timing run goes to the launch (W741); without one, None changes nothing.
+    assert run.options["max_fps"] is None, run.options
+    launch_run(run, {}, argparse.Namespace(budget=10, disable_mod=[], mge_build=None, full_dump=False, enable_mod=[], enable_plugin=[]), [],
+               max_fps=2000)
+    assert run.options["max_fps"] == 2000, run.options
 
 
 def self_test_enable():
@@ -2736,6 +2846,9 @@ def self_test_enable():
         def enable_plugin(self, plugin):
             calls.append("plugin " + plugin)
 
+        def raise_max_fps(self, value):
+            calls.append("max fps %d" % value)
+
         def restore(self):
             calls.append("restore")
 
@@ -2756,6 +2869,13 @@ def self_test_enable():
                 raise AssertionError("Run.launch started with a ring problem")
             assert calls == ["off Old", "mod Mirror test", "mod Other mod", "mod " + session.MOD_NAME, "mod Harness - MGE XE",
                              "plugin mirrorTest.esp", "restore"], calls
+            # The frame limit of a timing run (W741): after the plugins, and the restore after it.
+            calls.clear()
+            try:
+                session.Run("frame-limit-test").launch({}, 10, "[t] ", plugins=["mirrorTest.esp"], max_fps=2000)
+            except SystemExit as stop:
+                assert "the rings differ" in str(stop), stop
+            assert calls == ["mod " + session.MOD_NAME, "plugin mirrorTest.esp", "max fps 2000", "restore"], calls
         finally:
             (harness.Deployment, harness.run_game, session.ring_problem_of_instance, session.RESULTS, session.stage_mwse_config) = saved
 
@@ -2957,6 +3077,43 @@ def self_test_hover():
     assert done.returncode == 0 and "hover check: ok" in done.stdout, done.stdout + done.stderr
 
 
+def self_test_frame_limit():
+    """The frame limit of a run (W741): a timing run raises a limit under the harness's TIMING_MAX_FPS, any other run
+    changes nothing; the refusals of a timing run; the displays line. The harness's parser has its own test."""
+    def args(**changes):
+        return argparse.Namespace(**dict(dict(timing=False, steps="exterior", shader_batch=None), **changes))
+
+    ini = b"[General]\r\nMax FPS=300\r\n"
+    timing = args(timing=True)
+    assert frame_limit(timing, ini) == ("frame limit: Max FPS 2000 (profile 300)", 2000, None)
+    # The null: the same file in a run that is not a timing run changes nothing.
+    assert frame_limit(args(), ini) == ("frame limit: Max FPS 300 (profile 300)", None, None)
+    # The timing steps and a run with no --steps are timing runs (is_timing_run).
+    assert frame_limit(args(steps="rate"), ini)[1] == 2000 and frame_limit(args(steps=None), ini)[1] == 2000
+    # A limit that is the value or more stays.
+    assert frame_limit(timing, b"[General]\r\nMax FPS=5000\r\n") == ("frame limit: Max FPS 5000 (profile 5000)", None, None)
+    # 0 is no limit: a timing run keeps it (N1 of verdict 969).
+    assert frame_limit(timing, b"[General]\r\nMax FPS=0\r\n") == ("frame limit: Max FPS 0 (profile 0: no limit)", None, None)
+    assert frame_limit(timing, b"[General]\r\nMax FPS=0\r\n")[1] is None
+    # No line: the game takes 240; a timing run is refused, another run only names it.
+    line, raised, problem = frame_limit(timing, b"[Other]\r\n")
+    assert line == "frame limit: Max FPS 240 (profile no line: the game takes 240)" and raised is None and "no such line" in problem
+    assert frame_limit(args(), b"[Other]\r\n") == (line, None, None)
+    # No file, and a harness from before W741.
+    assert frame_limit(timing, None)[2] and frame_limit(args(), None) == ("frame limit: the profile has no Morrowind.ini", None, None)
+    old = argparse.Namespace()
+    assert "W741" in frame_limit(timing, ini, harness=old)[2] and frame_limit(args(), ini, harness=old)[2] is None
+
+    assert ctypes.sizeof(DevMode) == 220 and ctypes.sizeof(DisplayDevice) == 840
+    assert displays_line([]) == "displays: none read"
+    entries = [dict(name="\\\\.\\DISPLAY1", monitor="LG", width=3840, height=2160, hz=144, x=0, y=0, primary=True),
+               dict(name="\\\\.\\DISPLAY2", monitor="", width=1920, height=1080, hz=60, x=-1920, y=0, primary=False)]
+    assert displays_line(entries) == ("displays: \\\\.\\DISPLAY1 (LG) 3840x2160 144 Hz at 0,0, primary; "
+                                      "\\\\.\\DISPLAY2 (no monitor name) 1920x1080 60 Hz at -1920,0"), displays_line(entries)
+    # This computer's displays: at least one, with a mode.
+    found = attached_displays()
+    assert found and all(entry["width"] and entry["height"] and entry["hz"] for entry in found), found
+
 
 def self_test():
     """The tests of the argument handling: no game, no build."""
@@ -2990,6 +3147,7 @@ def self_test():
     self_test_set()
     self_test_mgeview()
     self_test_hover()
+    self_test_frame_limit()
     assert env_of([]) == {}
     assert env_of(["MGE_XE_BOX_SECONDS=90", "A=1=2", "B=", "A=3"]) == {"MGE_XE_BOX_SECONDS": "90", "A": "3", "B": ""}
     for bad in ["NOVALUE", "=1"] + ["%s=E:/x" % name for name in RUNNER_VARIABLES]:
@@ -3221,12 +3379,17 @@ def main():
         shadows, level = shadow_level_line(registry, ini_shadows(read_profile_ini()), source)
         if not problem:
             problem = shadow_problem(args, level, shadows)
+        limit_line, _, limit_problem = frame_limit(args, read_profile_ini())
+        if not problem:
+            problem = limit_problem
         if problem:
             raise SystemExit("run_own_device: " + problem)
         print("run_own_device: the arguments are good; nothing started (--check)")
         print("run_own_device: " + build_line)
         print("run_own_device: " + shadows)
         print("run_own_device: " + registry_window_line())
+        print("run_own_device: " + limit_line)
+        print("run_own_device: " + displays_line(attached_displays()))
         print("run_own_device: plugin: %s" % ("none" if no_plugin else "the archive's" if args.archive else "the set's"))
         for note in enable_notes:
             print("run_own_device: " + note)
@@ -3296,6 +3459,13 @@ def main():
     problem = shadow_problem(args, level, shadows)
     if problem:
         raise SystemExit("run_own_device: " + problem)
+    # The game's frame limit and the displays (W741): a timing run raises the limit for the run.
+    limit_line, max_fps, problem = frame_limit(args, read_profile_ini())
+    if problem:
+        raise SystemExit("run_own_device: " + problem)
+    displays = displays_line(attached_displays())
+    print("run_own_device: " + limit_line, flush=True)
+    print("run_own_device: " + displays, flush=True)
     problem = overwrite_problem(session.harness.MO2_ROOT, overwrite_paths)
     if problem:
         raise SystemExit("run_own_device: " + problem)
@@ -3361,7 +3531,8 @@ def main():
     except distant_land.Problem as problem:
         raise SystemExit("run_own_device: %s" % problem)
     with PluginWatch(path=run.path("plugin-watch.txt")) as watch:
-        done = launch_run(run, spec, args, mods, facts=[build_line, shadows, window, videos_note(args), stall_note(args)], land=land)
+        done = launch_run(run, spec, args, mods, facts=[build_line, shadows, window, limit_line, displays, videos_note(args), stall_note(args)],
+                          land=land, max_fps=max_fps)
 
     print()
     progress = run.progress_lines(TAG)
