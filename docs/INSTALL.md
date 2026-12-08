@@ -100,7 +100,8 @@ it, the game runs without the new renderer, and a message box says so. `MWSE.log
 ## Shader packs
 
 The second archive, whose name ends in `-wgpu-shader-packs.7z`, is optional. It has 25 shader packs. A pack holds
-the `.wgsl` files that port the post shaders of one mod.
+the `.wgsl` files that port the shaders of one mod. Most packs port post shaders. Five packs also give a water, sky
+or grass shader.
 
 - Install each pack as its own mod, below the mod that it is for, and below MGE XE.
 - Use only one water pack and only one Watch the Skies pack.
@@ -185,7 +186,8 @@ says which file to edit.
 Open the mod configuration menu, select "MGE XE", then "Open settings window".
 
 - The Rendering page has the shader list. Click a shader's name to switch it on or off.
-- "Parameters" opens a shader's settings. A change shows at once, and it is not saved. The "(renderer)" rows open
+- "Parameters" opens a shader's settings. A change shows at once, and it is not saved. The "Save" button does not
+  save it either. The "(renderer)" rows open
   the renderer's own settings for water, lights, statics, shadow and grass.
 - "Save" writes the menu's settings into `mgeXE.toml`.
 
@@ -198,6 +200,8 @@ Builder, the files move when the program closes.
 | --- | --- | --- |
 | `mgeXE.toml`, the settings file | the Morrowind folder | the `Root` folder of Overwrite, or the `Root` folder of the mod that you moved it into |
 | `mgeXE.log`, `MWSE.log`, `nirender-host.log` | the Morrowind folder | the `Root` folder of Overwrite |
+| `mgeXE-shaders.txt`, the result of each post shader | the Morrowind folder | the `Root` folder of Overwrite |
+| `mgeXE-last-start.toml`, the last start that the Graphics tab shows | the Morrowind folder | the `Root` folder of Overwrite |
 | `MWSE_MiniDump.dmp`, `numidium.dmp` (after a crash) | the Morrowind folder | the `Root` folder of Overwrite |
 | The `nirender-captures` folder (F11 captures) | the Morrowind folder | the `Root` folder of Overwrite |
 
@@ -235,7 +239,7 @@ Organizer 2.
 
 See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or on GitHub:
 <https://github.com/StormAtronach/MGE-XE-G7/blob/feature/wgpu-renderer/README.md>. This build does not need the
-`d3d9.dll` (DXVK) of older MGE XE G7 releases.
+`d3d9.dll` (DXVK) of older MGE XE G7 releases. If it is in the Morrowind folder, delete it.
 
 ## Uninstall
 
@@ -260,7 +264,8 @@ See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or on GitHub:
      `MGE XE Renderer Readme.md`);
    - the `nirender docs` folder;
    - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1`, the log of the run before;
-   - `nirender.log` (from an older build), `mgeXE-shaders.txt` and the `nirender-captures` folder.
+   - `nirender.log` (from an older build), `mgeXE-shaders.txt`, `mgeXE-last-start.toml` and the
+     `nirender-captures` folder.
 2. `MWSE.dll`: put your copy back, or run `MWSE-Update.exe` to get the public MWSE back.
 3. From `Data Files`, delete:
    - `MWSE\lib\akulakhan.dll`, `MWSE\mods\nirender`, and `MWSE\config\nirender.json` if it is there;

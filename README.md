@@ -12,7 +12,8 @@ This is a test build. The latest build is on the
 changes, the known issues and the checks to do by hand.
 
 This page has the quick install. [The install guide](docs/INSTALL.md) has the other ways to install, the settings,
-the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the failures and the bug report.
+the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the failures, the bug report and the
+OBS setting.
 
 Developers, see `DEVELOPERS.md` on GitHub:
 <https://github.com/StormAtronach/nirender-plugin/blob/master/DEVELOPERS.md>.

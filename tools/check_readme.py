@@ -49,7 +49,7 @@ NAME = re.compile(r"\b(?:NIRENDER|MGE_XE)_[A-Z0-9_]+\b")
 NAMED = re.compile(r"`((?:NIRENDER|MGE_XE)_[A-Z0-9_]+)[=`]")
 PATH = re.compile(r"`([A-Za-z0-9_./-]+/[A-Za-z0-9_./-]*|[A-Za-z0-9_-]+\.(?:md|py|rs|lua|toml|h|nircap))`")
 # README names a file of a run, a build or a player's game folder, not of the repo.
-NOT_IN_REPO = ("results/", "target/", "tools/out", "MWSE/", "Data Files", "nirender-<", "<", "mgeXE.toml")
+NOT_IN_REPO = ("results/", "target/", "tools/out", "MWSE/", "Data Files", "nirender-<", "<", "mgeXE.toml", "mgeXE-last-start.toml")
 # A Markdown link `[text](target)`; an autolink `<https://...>` has no parentheses and is not one.
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^\s*```")

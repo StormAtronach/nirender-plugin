@@ -48,7 +48,9 @@ When the renderer cannot be used, a message box at the start says why and what t
 ## Turn MGE XE off and on again
 
 This turns off the new renderer and all of MGE XE. You get no distant land and no MGE XE graphics, and no message
-box at the start.
+box at the start. After the first game load, a message in the game says that the renderer is not in use. To stop
+that message, put `"offNotice": false` into `Data Files\MWSE\config\nirender.json`. If the file is not there, make
+it with the text `{ "offNotice": false }`.
 
 1. Close the game.
 2. Start `MGEXEgui.exe`. On the In-Game tab, tick "Disable MGE in-game". Then close `MGEXEgui.exe` to save it.
@@ -97,8 +99,9 @@ The new renderer runs only post shaders in `.wgsl` files, in `Data Files\shaders
 the shader chain that has no `.wgsl` file, and `mgeXE.log` names it. Old shaders in `.fx` files do not run.
 
 - The nine stock shaders of MGE XE come as `.wgsl` files in the archive.
-- The shader packs port the shaders of 25 mods. See [Shader packs](INSTALL.md#shader-packs).
-- `mgeXE-shaders.txt` in the Morrowind folder says whether each post shader compiled.
+- 25 shader packs port the shaders of other mods. See [Shader packs](INSTALL.md#shader-packs).
+- `mgeXE-shaders.txt` says whether each post shader compiled. See
+  [Where your files are](INSTALL.md#where-your-files-are).
 
 ## Record the game with OBS
 
