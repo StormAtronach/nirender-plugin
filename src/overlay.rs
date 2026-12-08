@@ -170,6 +170,19 @@ fn memory_line(seconds: i64, memory: &MemoryNow) -> String {
     )
 }
 
+/// The state and the protection of the page of `address` (`VirtualQuery`), or `None` for an
+/// address that the call cannot read.
+///
+/// # Safety
+///
+/// No condition: any value of `address` is allowed. It is `unsafe` because of the call of the
+/// Windows function.
+pub(crate) unsafe fn page_state(address: usize) -> Option<(u32, u32)> {
+    let mut region: Region = core::mem::zeroed();
+    let read = VirtualQuery(address as *const c_void, &mut region, core::mem::size_of::<Region>()) != 0;
+    read.then_some((region.state, region.protect))
+}
+
 /// The largest free block of the address space of the process.
 unsafe fn largest_free(total: u64) -> u64 {
     let mut largest = 0usize;
