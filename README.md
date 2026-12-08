@@ -540,6 +540,13 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   RENDERER.md has the form). `tools/instance_ab.py` sets it for its replays.
 - `MGE_XE_RUNS_DUMP=1`: the runs of the table of each frame.
 - `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
+- `MGE_XE_HELD_DUMP=<folder>`: a mark whose text starts with `held dump ` writes the geometries
+  that the helper holds to `<folder>/held-<the rest of the text, spaces as _>.tsv`: a header, then
+  one line for each geometry, split by tabs: the serial, the unique id (`-` for the quads of
+  particles), the vertices (a count, not bytes), the index entries, `strips` or `list`, the fvf
+  in hex, the bones needed, particles (0 or 1), the frame of the last draw (0: never drawn) and
+  the frame of the dump (W723 step B). The mark report gets one `held dump:` line. Off when it
+  is not set or is empty.
 - `MGE_XE_REPLAY_DEBUG=1`: a line for each draw a replay issues, and the values of the
   world's start.
 

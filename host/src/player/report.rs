@@ -77,6 +77,13 @@ impl Player {
         self.mark_passes = passes;
         self.mark_named = named;
         println!("  {}", self.renderer.held_line());
+        if let Some(file) = crate::switches::switches()
+            .held_dump
+            .as_deref()
+            .and_then(|folder| held_dump_file(folder, text))
+        {
+            self.write_held_dump(&file);
+        }
         let errors = gpu::errors();
         if errors != self.mark_errors {
             println!("  gpu errors: {}", errors - self.mark_errors);
@@ -88,6 +95,21 @@ impl Player {
         self.mark_frames = counts.frames;
         self.mark_draws = counts.draws;
         self.mark_runs = counts.pipeline_runs;
+    }
+
+    /// Writes the held dump ([`Renderer::held_dump`]) to `file`, and one line of the mark
+    /// report with the count and the file, or with the error of the write.
+    fn write_held_dump(&self, file: &std::path::Path) {
+        let lines = self.renderer.held_dump();
+        let geometries = lines.len() - 1;
+        let written = file
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(file, lines.join("\n") + "\n"));
+        match written {
+            Ok(()) => println!("  held dump: {geometries} geometries to {}", file.display()),
+            Err(error) => println!("  held dump: not written to {}: {error}", file.display()),
+        }
     }
 
     pub(crate) fn print_counts(&self) {
@@ -564,6 +586,16 @@ impl Player {
     }
 }
 
+/// The text of a mark that asks for the held dump starts with this.
+const HELD_DUMP_MARK: &str = "held dump ";
+
+/// The file of the held dump for a mark in `folder`: `held-<the rest of the mark's text, with
+/// spaces as _>.tsv`. [`None`] when the mark does not ask for the dump, or names no label.
+fn held_dump_file(folder: &std::path::Path, mark: &str) -> Option<std::path::PathBuf> {
+    let label = mark.strip_prefix(HELD_DUMP_MARK).filter(|label| !label.is_empty())?;
+    Some(folder.join(format!("held-{}.tsv", label.replace(' ', "_"))))
+}
+
 /// The GPU totals of [`Counts`] for a mark ([`data::GpuMark`]).
 fn gpu_mark(c: &Counts) -> crate::data::GpuMark {
     crate::data::GpuMark {
@@ -611,6 +643,31 @@ pub(crate) fn gpu_line(totals: &crate::data::GpuMark, first: Option<(f64, f64, u
         );
     }
     line
+}
+
+#[cfg(test)]
+mod held_dump_file_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn a_held_dump_mark_names_its_file_with_spaces_as_underscores() {
+        let folder = Path::new("C:/tmp/run-held");
+        assert_eq!(
+            held_dump_file(folder, "held dump return 2"),
+            Some(folder.join("held-return_2.tsv"))
+        );
+        assert_eq!(held_dump_file(folder, "held dump w3"), Some(folder.join("held-w3.tsv")));
+    }
+
+    /// The null: other marks, a mark with no label, and a mark without the space write nothing.
+    #[test]
+    fn other_marks_ask_for_no_held_dump() {
+        let folder = Path::new("C:/tmp/run-held");
+        for mark in ["return 2", "replay frame 10", "held dump ", "held dumpx", "held  dump a"] {
+            assert_eq!(held_dump_file(folder, mark), None, "{mark}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -66,6 +66,17 @@ impl Geometry {
             None => bound,
         })
     }
+
+    /// The number of vertices, not bytes. A geometry record's vertices are the bytes of its
+    /// range divided by the stride: the pool rounds a range up to a multiple of 4, and each FVF
+    /// stride is a multiple of 4 already. The quads of particles have no range of a pool: 4
+    /// vertices for each 6 index entries.
+    pub(crate) fn vertices(&self) -> u32 {
+        match &self.vertex_range {
+            Some(range) => (range.size / u64::from(self.stride.max(1))) as u32,
+            None => self.entries / 6 * 4,
+        }
+    }
 }
 
 pub(crate) const COMMAND_TRANSFORM: u32 = 3;
