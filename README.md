@@ -15,7 +15,8 @@ Developers, see `DEVELOPERS.md`.
 
 ## What you need
 
-- Morrowind with MWSE and the Morrowind Code Patch.
+- Morrowind with MWSE 2.1 and the Morrowind Code Patch 2.5 beta 19 or later. Install MWSE first. This build
+  replaces only its `MWSE.dll`.
 - 64-bit Windows 10 or 11.
 - A graphics card with a current driver for Vulkan or Direct3D 12. The renderer uses one of the two through
   wgpu, a graphics library.
@@ -36,7 +37,7 @@ closes.
   shaders.
 - No shimmer far from the world's centre, for example in province mods.
 - Vulkan or Direct3D 12, with one setting.
-- An autosave when the graphics driver resets or crashes. See "If the game crashes or the driver resets".
+- An autosave when the renderer fails, for example after a driver reset. See "If the game or the renderer fails".
 - F11 picture captures for bug reports.
 
 ## Install with Mod Organizer 2
@@ -91,15 +92,18 @@ it removes the files again. Without Root Builder, you put some files into the Mo
 1. Start `MGEXEgui.exe` from Mod Organizer 2.
 2. On the Graphics tab, set the resolution and the monitor.
 3. On the Distant Land tab, click "Distant land generator...", then "Save & Generate...". Do this one time, before
-   the first start of the game. "Save & Generate..." first saves your settings into `mgeXE.toml`. A new
-   `mgeXE.toml` has every setting, also the ones in "Settings you can change".
-4. Start `Morrowind.exe` from Mod Organizer 2.
+   the first start of the game. This saves the generator's settings and makes the distant land.
+4. Close `MGEXEgui.exe`. When it closes, it saves your other settings into `mgeXE.toml`. The "Save settings"
+   button on the Config tab saves them too. A new `mgeXE.toml` has every setting, also the ones in "Settings you
+   can change".
+5. Start `Morrowind.exe` from Mod Organizer 2.
    - After that, the game makes the distant land again by itself when your load order changes. That start can take
      some minutes. The checkbox for this is "Automatically rebuild outdated distant land at game startup." on the
      Distant Land tab. It is on in a new install.
-5. To check that the new renderer is in use, close the game. Then open `mgeXE.log` (see "Where your files are"
-   below). It has the line `>> Using the wgpu renderer: no Direct3D device`.
-6. To see the graphics API in use, open `nirender-host.log`. Find the line that starts with `adapter:`. It names
+6. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
+   shows "Last start: wgpu" and the time of that start. Also, `mgeXE.log` (see "Where your files are" below) has
+   the line `>> Using the wgpu renderer: no Direct3D device`.
+7. To see the graphics API in use, open `nirender-host.log`. Find the line that starts with `adapter:`. It names
    the graphics card and the API: `Vulkan` or `Dx12` (Direct3D 12). The line has this form:
    `adapter: <card> (Dx12, driver <driver version>)`.
 
@@ -142,14 +146,15 @@ next start, Root Builder copies it into the Morrowind folder.
 
 ### In `mgeXE.toml`, below `[runtime]`
 
-- `renderer_backend` chooses the graphics API: `"auto"` (the default), `"vulkan"` or `"dx12"`. With `"auto"`, the
-  renderer tries Vulkan first, then Direct3D 12. The file `nirender-host.log` names the API in use (see step 6
-  of "The first start").
+- `renderer_backend` chooses the graphics API that the renderer tries first: `"auto"` (the default), `"vulkan"`
+  or `"dx12"`. If the first API fails, the renderer tries the other one. With `"auto"`, it tries Vulkan first.
+  The `adapter:` line of `nirender-host.log` names the API in use (see step 7 of "The first start").
 - `disabled = true` turns all of MGE XE off. See "Turn MGE XE off".
 - An old `mgeXE.toml` can have `renderer_wgpu = false`. This build ignores it, so it does not turn the renderer
   off.
 
-To record the game with a window capture in OBS, set `renderer_backend = "dx12"`. We have not tested this with
+To record the game with a window capture in OBS, set `renderer_backend = "dx12"`. Then check the `adapter:` line:
+if Direct3D 12 fails, the renderer uses Vulkan. We have not tested OBS with
 the game in fullscreen. The Direct3D 12 tests in fullscreen are not done yet (see "Safety tests").
 
 ### In the game
@@ -166,7 +171,18 @@ Open the mod configuration menu, select "MGE XE", then "Open settings window".
 This turns off the new renderer and all of MGE XE. You get no distant land and no MGE XE graphics.
 
 1. Close the game.
-2. In `mgeXE.toml`, below `[runtime]`, change `disabled = false` to `disabled = true`.
+2. Start `MGEXEgui.exe`. On the In-Game tab, tick "Disable MGE in-game". Then close `MGEXEgui.exe` to save it.
+   Or, in `mgeXE.toml`, below `[runtime]`, change `disabled = false` to `disabled = true`.
+
+To turn MGE XE on again, untick the box, or change the value back to `disabled = false`.
+
+## Upgrade from an earlier test build
+
+- From v0.2.11 or later: replace the content of the mod with the new archive. You need not delete a file.
+- From a build before v0.2.11: also delete `MWSE\lib\nirender.dll` and `mgeHost64.exe` from the mod or from the
+  Morrowind folder.
+- Read the release notes of the new build. They say when to make the distant land again. Your `mgeXE.toml` keeps
+  its values.
 
 ## Uninstall
 
@@ -186,6 +202,8 @@ This turns off the new renderer and all of MGE XE. You get no distant land and n
 - The distant statics can appear as they load after a move: a door, a silt strider or boat trip, Recall, or `coc`.
   The console command `coc` moves you to a cell. The move does not wait for the distant statics.
 - The game can crash or hang when it closes, after play has ended. This does not change play.
+- Old post shaders in `.fx` files do not run. The renderer runs only `.wgsl` shaders. It skips a shader without a
+  `.wgsl` file, and `mgeXE.log` names it.
 - The new renderer does not support MSOC, the occlusion culling mod for MWSE. Remove MSOC. If it is a mod in Mod
   Organizer 2, untick it. If you put its files into `Data Files` yourself, remove `MWSE\lib\msoc.dll` and the
   `MWSE\mods\msoc` folder.
@@ -208,10 +226,12 @@ The release notes have the full list.
 
 Every code change passes automatic tests and picture comparisons before it goes in.
 
-## If the game crashes or the driver resets
+## If the game or the renderer fails
 
-- When the graphics driver resets or crashes during play, the game saves an autosave, shows a message box and
-  closes. Load that autosave to go on.
+- The renderer draws in its own program, `numidium.exe`. That program can crash, hang, stop answering, or lose its
+  graphics device, for example after a driver reset. Then the game saves first, as "MGE XE autosave" with the date
+  and the time. A message box says what happened, and the game closes. Load that autosave to go on.
+- If no save is possible, for example when no game is loaded, the message box says so.
 - A crash of the game itself gives no autosave. Load your last save.
 - After a crash, copy `MWSE_MiniDump.dmp` before you start the game again. Without Root Builder, the next start
   deletes it.
@@ -229,9 +249,12 @@ Attach these files (see "Where your files are"):
 
 1. `mgeXE.log`, `MWSE.log` and `nirender-host.log`.
 2. After a crash, `MWSE_MiniDump.dmp`, and `numidium.dmp` if it is there.
-3. Your `mgeXE.toml` and a save (`.ess`), in a zip. GitHub does not take those file types as they are.
+3. Your `mgeXE.toml` and a save (`.ess`), in a zip. GitHub does not take those file types as they are. The saves
+   are in the `Saves` folder of the Morrowind folder. A Mod Organizer 2 profile can keep its own saves. Then
+   they are in the `saves` folder of the profile. The profiles are in the `profiles` folder of Mod Organizer 2.
 4. For a wrong picture, press F11 at the place. The renderer writes a capture file into the `nirender-captures`
-   folder. Zip it and attach it, or put it on a file host and paste the link.
+   folder. The file can be some hundred MB. Zip it and attach it. If it is too large, put it on a file host and
+   paste the link.
 
 ## Check the download (optional)
 
