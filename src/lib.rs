@@ -99,6 +99,7 @@ pub mod texture_paths;
 pub mod view_options;
 pub mod view_slots;
 pub mod win;
+pub mod window_place;
 pub mod worker_events;
 pub mod world_lights;
 pub mod world_walk;

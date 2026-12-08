@@ -59,6 +59,9 @@ impl Monitor {
 }
 
 /// The adapters: the primary monitor first, the others in the order of the system.
+///
+/// MGEXEgui numbers its monitor list by the same rule (render-link MGEXEgui/src/platform.rs,
+/// `monitors`): a change of one needs the same change in the other.
 pub fn adapters(mut monitors: Vec<Monitor>) -> Vec<Monitor> {
     monitors.sort_by_key(|monitor| !monitor.primary);
     monitors
