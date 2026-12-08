@@ -383,7 +383,29 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   code 20); `MGE_XE_OLD_GPU=downlevel` is the other way.
 - `MGE_XE_RECORD_LIMIT=<n>`: at most n draw records (at least 1024), for the test of the
   guard of the device's limit.
-- `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
+- `MGE_XE_GPU_TIME=1`: GPU time stamps of the parts of the frame, live and in a replay
+  (`host/src/stamps.rs`; `make_timing` in `host/src/renderer.rs`). Off by default.
+  - The device needs `TIMESTAMP_QUERY`: without it, the switch has no effect. A stamp outside a
+    pass also needs `TIMESTAMP_QUERY_INSIDE_ENCODERS`, and a stamp inside a pass
+    `TIMESTAMP_QUERY_INSIDE_PASSES`: without them, those stamps are not written.
+  - The stamps cost GPU time at the end of each frame. Do not compare a frame time with the
+    switch against a frame time without it.
+  - At the end of each frame the helper resolves the stamps into one of three staging buffers.
+    It reads a buffer when its map is done, a few frames later, and it never waits for the GPU.
+    A frame that finds all three buffers busy is not timed.
+  - The numbers come in three places. Each mark (`nirender.streamMark(text)` live, or
+    `--marks-every` in a replay) prints a `gpu:` line for the timed frames since the mark before.
+    The counts at the end of a session or a replay print the `gpu:` line of all timed frames, then
+    `gpu by part` (the parts of `host/src/player/items.rs`: the game's draws before, in and after
+    the world, the interface, the views and the extension's parts), `gpu copies and resolves`, and
+    `gpu details` (for example each post shader of MGE XE). With `MGE_XE_LOAD_WATCH=1`, each
+    `load watch:` line has the GPU frame times that the frame read back: they are of earlier
+    frames.
+  - The `gpu:` line: the time in the passes; the time of the frame, which is the sum of its parts
+    (the GPU's commands without its waits between the parts); the count of timed frames; and the
+    span from the first stamp of the frame to its last, with the waits.
+  - MGE XE has one more timer with this switch, for its work before the frame (the shadow map
+    and the reflection). It waits for the GPU, so it runs in a replay only (RENDERER.md).
 - `MGE_XE_LOAD_WATCH=1`: one `load watch: frame N` line for each frame of the helper from a frame
   with no world (a loading screen) to 20 s after the last such frame: the QueryPerformanceCounter
   at the frame's end in ms (the clock of a batch's frame recorder), the frame's interval, its busy
