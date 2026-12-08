@@ -771,8 +771,9 @@ def frame_limit(args, ini_bytes, harness=None):
         return ("frame limit: the profile has no Morrowind.ini", None,
                 "a timing run raises \"Max FPS\" of the profile's Morrowind.ini, and the profile has none" if timing else None)
     limit, found = harness.max_fps_of_ini(ini_bytes)
-    profile = str(limit) if found else "no line: the game takes %d" % limit
-    if not timing or limit >= harness.TIMING_MAX_FPS:
+    # 0 (also the value as read for less than 0) is no limit: the game never sleeps (harness.max_fps_plan).
+    profile = ("0: no limit" if limit <= 0 else str(limit)) if found else "no line: the game takes %d" % limit
+    if not timing or limit <= 0 or limit >= harness.TIMING_MAX_FPS:
         return "frame limit: Max FPS %d (profile %s)" % (limit, profile), None, None
     if not found:
         return ("frame limit: Max FPS %d (profile %s)" % (limit, profile), None,
@@ -3091,6 +3092,9 @@ def self_test_frame_limit():
     assert frame_limit(args(steps="rate"), ini)[1] == 2000 and frame_limit(args(steps=None), ini)[1] == 2000
     # A limit that is the value or more stays.
     assert frame_limit(timing, b"[General]\r\nMax FPS=5000\r\n") == ("frame limit: Max FPS 5000 (profile 5000)", None, None)
+    # 0 is no limit: a timing run keeps it (N1 of verdict 969).
+    assert frame_limit(timing, b"[General]\r\nMax FPS=0\r\n") == ("frame limit: Max FPS 0 (profile 0: no limit)", None, None)
+    assert frame_limit(timing, b"[General]\r\nMax FPS=0\r\n")[1] is None
     # No line: the game takes 240; a timing run is refused, another run only names it.
     line, raised, problem = frame_limit(timing, b"[Other]\r\n")
     assert line == "frame limit: Max FPS 240 (profile no line: the game takes 240)" and raised is None and "no such line" in problem
