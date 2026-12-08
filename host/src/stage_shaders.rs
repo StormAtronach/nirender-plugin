@@ -226,9 +226,11 @@ pub(crate) struct StageKey {
     /// Bit 16 of `light_range.w`: the draw is flat-shaded ([`crate::flat_shading_bit`]).
     flat: bool,
     /// The draw has a plane: the record's `clip_plane` is not 0. A draw with the scene's values
-    /// has none: the scene's plane is always 0 (the test `each_write_of_a_plane_is_known`). The
-    /// record of a draw takes its plane after its key, so the places that give it one take the
-    /// key again ([`StageShaders::id_with_plane`]).
+    /// takes the scene's plane, which is 0 except in the scene slots of the water-plane split
+    /// (`Player::split_slots`); a table draw with such a slot takes its key with the plane
+    /// ([`StageShaders::id_with_scene_plane`]). The record of a draw takes its plane after its
+    /// key, so the places that give it one take the key again ([`StageShaders::id_with_plane`];
+    /// the test `each_write_of_a_plane_is_known`).
     plane: bool,
 }
 
@@ -868,6 +870,21 @@ impl StageShaders {
             self.again_split += 1;
         }
         self.id_of(data)
+    }
+
+    /// The id of the stage key of a table draw (a record with the scene's values) that draws with
+    /// a scene slot of the water-plane split: its key with the plane. 0 (the uber-shader, which
+    /// reads the scene's plane) as [`StageShaders::id_of`].
+    pub(crate) fn id_with_scene_plane(&mut self, data: &DrawData) -> u32 {
+        if !self.on {
+            return 0;
+        }
+        self.again_split += 1;
+        let Some(key) = StageKey::of(data) else {
+            self.no_key += 1;
+            return 0;
+        };
+        self.intern(StageKey { plane: true, ..key })
     }
 
     /// The id of a draw's stage key, 0 (the uber-shader) when the feature is off, the key does
@@ -1890,6 +1907,33 @@ mod tests {
         assert!(!StageKey::of(&data).unwrap().plane);
     }
 
+    /// W746: a table draw in a scene slot of the water-plane split takes its key with the plane,
+    /// or a stage pipeline would draw it whole (`draw_has_plane` is false for a key with none).
+    /// The key differs from the draw's own key only in the plane.
+    #[test]
+    fn a_table_draw_with_a_split_scene_takes_the_key_with_the_plane() {
+        let mut data = DrawData::zeroed();
+        data.counts[3] = 1;
+        data.light_range[3] = 4;
+        let mut shaders = StageShaders::new(true, &world());
+        let own = shaders.id_of(&data);
+        let split = shaders.id_with_scene_plane(&data);
+        assert!(own != 0 && split != 0 && own != split);
+        assert_eq!(shaders.id_with_scene_plane(&data), split);
+        let (own_key, split_key) = (shaders.keys[own as usize], shaders.keys[split as usize]);
+        assert!(split_key.plane && !own_key.plane);
+        assert_eq!(
+            StageKey {
+                plane: false,
+                ..split_key
+            },
+            own_key
+        );
+
+        let mut off = StageShaders::new(false, &world());
+        assert_eq!(off.id_with_scene_plane(&data), 0);
+    }
+
     /// No capture of the play set has a flat-shaded draw or the shadow of a moon. So the key is
     /// their test: a key with the bit and the same key without it share their module, and their
     /// constants differ only in the bit's fact.
@@ -1932,6 +1976,12 @@ mod tests {
             ("replay.rs", "data.clip_plane = plane_of_draw(plane, kept.origin);"),
             ("player/items.rs", "clip_plane: Some(plane),"),
             ("retained.rs", "clip_plane: [0.0; 4],"),
+            // W746: the scene slots of the water-plane split. Their table draws take the key with
+            // the plane (`id_with_scene_plane` in `draw_retained`); slot 0 keeps a plane of 0.
+            (
+                "retained.rs",
+                "scene.clip_plane = plane_of_draw(plane, self.retained.light_origin());",
+            ),
         ];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut folders = vec![root.clone()];

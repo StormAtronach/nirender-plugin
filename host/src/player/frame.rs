@@ -110,6 +110,8 @@ impl Player {
             takes: 0,
             shadow_reach: 0.0,
             plane_ahead: None,
+            split_slots: None,
+            split_kept: Vec::new(),
             world_prepared: false,
             view_world_begun: false,
             view_sky_seen: false,
@@ -533,6 +535,8 @@ impl Player {
         self.world_end_facts = None;
         self.plane_ahead = None;
         self.split = None;
+        self.split_slots = None;
+        self.split_kept.clear();
         self.phase_world = false;
         self.phase_posted = false;
         self.world_matrices = None;
@@ -913,6 +917,8 @@ mod tests {
             ("world_end_facts", player.world_end_facts.is_some().to_string()),
             ("plane_ahead", format!("{:?}", player.plane_ahead)),
             ("split", format!("{:?}", player.split)),
+            ("split_slots", format!("{:?}", player.split_slots)),
+            ("split_kept", player.split_kept.len().to_string()),
             ("phase_world", player.phase_world.to_string()),
             ("phase_posted", player.phase_posted.to_string()),
             ("world_matrices", format!("{:?}", player.world_matrices)),
@@ -928,7 +934,7 @@ mod tests {
 
     /// The fields of [`picture_state`] that [`dirty`] fills: all but `taken` and
     /// `held_sorted_wait`, which hold shapes of an extension.
-    const FILLED: usize = 18;
+    const FILLED: usize = 20;
 
     /// Gives each field of the picture's state that a test can fill a value that a new picture
     /// does not have.
@@ -978,6 +984,19 @@ mod tests {
         player.world_end_facts = Some(player.world_facts(false));
         player.plane_ahead = Some([1.0, 2.0, 3.0, 4.0]);
         player.split = Some([5.0, 6.0, 7.0, 8.0]);
+        player.split_slots = Some([2, 3]);
+        let view = crate::retained::RetainedView {
+            scene_slot: 0,
+            classes: !0,
+            planes: [[0.0; 4]; 6],
+            flip_cull: false,
+            force_depth_test: false,
+            target: None,
+            sorted: crate::retained::Sorted::Only,
+            samples: 1,
+            split: None,
+        };
+        player.split_kept.push((view, vec![(0, 0, 0, 0)]));
         player.phase_world = true;
         player.phase_posted = true;
         player.world_matrices = Some(([2.0; 16], [3.0; 16]));

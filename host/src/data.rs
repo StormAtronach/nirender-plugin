@@ -466,6 +466,15 @@ pub(crate) struct PipelineKey {
     pub(crate) debug: u32,
 }
 
+impl PipelineKey {
+    /// The draw blends and writes no depth: the water-plane split draws it on each side of the
+    /// plane in its turn. A draw that writes depth needs no split: the depth test of the class's
+    /// call keeps it in front where it is.
+    pub(crate) fn translucent(&self) -> bool {
+        self.blend[0] != 0 && self.depth[1] == 0
+    }
+}
+
 /// A texture that the game draws into.
 pub(crate) struct RenderTexture {
     pub(crate) texture: wgpu::Texture,
@@ -830,6 +839,9 @@ pub(crate) struct Counts {
     pub(crate) view_places_no_view: u64,
     pub(crate) view_unknown: u64,
     pub(crate) views_dropped: u64,
+    /// The pictures whose table blends drew without the water plane's split: the scene slots
+    /// of the frame were full (`Player::split_slots`).
+    pub(crate) split_slots_dropped: u64,
     pub(crate) view_shade_late: u64,
     /// The views drawn by kind ([`ViewKind`]: main, picture, other screen), and the ones whose
     /// additions have the shade ([`Additions::SHADE`]).

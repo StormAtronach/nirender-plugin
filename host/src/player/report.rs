@@ -205,6 +205,10 @@ impl Player {
             c.views, c.view_places, c.view_places_empty, c.view_places_no_view, c.view_unknown, c.views_dropped, c.view_shade_late
         );
         println!(
+            "water-plane split of the table: {} pictures whose table blends drew without it because the scene slots were full",
+            c.split_slots_dropped
+        );
+        println!(
             "view kinds: of the views drawn, {} main (the world camera on a root of its own), {} pictures (a texture), {} of another screen; {} of them have the shade in their additions",
             c.view_kinds[ViewKind::Main as usize], c.view_kinds[ViewKind::Picture as usize], c.view_kinds[ViewKind::OtherScreen as usize], c.view_with_shade
         );
