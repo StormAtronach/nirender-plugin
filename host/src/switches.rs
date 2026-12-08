@@ -50,6 +50,9 @@ pub(crate) struct Switches {
     pub(crate) stage_shaders: bool,
     /// `MGE_XE_RUNS_DUMP=1`: the runs of the table of each frame.
     pub(crate) runs_dump: bool,
+    /// `MGE_XE_HELD_DUMP=<folder>`: a mark whose text starts with `held dump ` writes the
+    /// held geometries to a file in that folder (`Player::write_held_dump`, W723 step B).
+    pub(crate) held_dump: Option<PathBuf>,
     /// `MGE_XE_INDIRECT=0`: one draw call for each retained draw, no indirect runs: it rules
     /// the indirect runs out when a picture is wrong, and goes around a driver's fault in them.
     pub(crate) indirect: bool,
@@ -148,6 +151,8 @@ impl Switches {
             load_watch: read.on("MGE_XE_LOAD_WATCH") == Some(true),
             stage_shaders: read.on("MGE_XE_STAGE_SHADERS") != Some(false),
             runs_dump: read.on("MGE_XE_RUNS_DUMP") == Some(true),
+            // An empty value is off: it would name the working folder.
+            held_dump: path("MGE_XE_HELD_DUMP").filter(|folder| !folder.as_os_str().is_empty()),
             indirect: read.on("MGE_XE_INDIRECT") != Some(false),
             array_cap: read.number::<u32>("MGE_XE_ARRAY_CAP"),
             record_limit: read.number::<usize>("MGE_XE_RECORD_LIMIT").map(|n| n.max(1024)),
