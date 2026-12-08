@@ -2,7 +2,8 @@
 //! them is a setting. The log gets one line with each switch that is set and its value at the
 //! start (`log_set`), so that a leftover variable of a test leaves a trace, and one line for
 //! each value that a read cannot take, which names the switch, the value and what is taken
-//! instead. README.md of the plugin names every switch, and `tools/check_readme.py` checks it.
+//! instead. DEVELOPERS.md and the player docs of the plugin name every switch, and
+//! `tools/check_readme.py` checks it.
 
 use core::fmt::Display;
 use core::str::FromStr;
@@ -369,7 +370,7 @@ mod tests {
     }
 
     /// A name of a test switch, from the prefix: a name in quotes would look like a read of
-    /// the code to `tools/check_readme.py`, which wants every read in README.md.
+    /// the code to `tools/check_readme.py`, which wants every read in the docs.
     fn test_switch(suffix: &str) -> String {
         format!("{}TEST_SWITCH_{suffix}", PREFIXES[1])
     }

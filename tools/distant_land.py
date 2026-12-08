@@ -1,7 +1,7 @@
 """The distant land of a run: one Mod Organizer mod for each key (W521 step 4, Part 2).
 
-MGE XE reads and writes the game's `Data Files\\distantland`, and Mod Organizer serves it from the mods (render-link
-RENDERER.md, "Install with Mod Organizer 2"). So each distant land is a mod of the instance, `Distant land <key>`, with
+MGE XE reads and writes the game's `Data Files\\distantland`, and Mod Organizer serves it from the mods
+(docs/INSTALL.md, "Root Builder"). So each distant land is a mod of the instance, `Distant land <key>`, with
 the tool's marker file, and a run switches its own mod on and every other marked mod off. A build of another format
 has another mod, so it never rebuilds the distant land of another build (trap T112).
 
