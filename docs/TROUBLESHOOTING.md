@@ -103,13 +103,6 @@ the shader chain that has no `.wgsl` file, and `mgeXE.log` names it. Old shaders
 - `mgeXE-shaders.txt` says whether each post shader compiled. See
   [Where your files are](INSTALL.md#where-your-files-are).
 
-## Record the game with OBS
-
-To record the game with a window capture in OBS, set `renderer_backend = "dx12"` below `[runtime]` in
-`mgeXE.toml`. Then check the line of [The graphics API in use](INSTALL.md#the-graphics-api-in-use): if Direct3D 12
-fails, the renderer uses Vulkan. We have not tested OBS with the game in fullscreen. The Direct3D 12 tests in
-fullscreen are not done yet (see [Safety tests](../README.md#safety-tests)).
-
 ## Report a problem
 
 You need a GitHub account. First read the known issues in the release notes. Then use the bug report form on the

@@ -12,8 +12,7 @@ This is a test build. The latest build is on the
 changes, the known issues and the checks to do by hand.
 
 This page has the quick install. [The install guide](docs/INSTALL.md) has the other ways to install, the settings,
-the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the failures, the bug report and the
-OBS setting.
+the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the failures and the bug report.
 
 Developers, see `DEVELOPERS.md` on GitHub:
 <https://github.com/StormAtronach/nirender-plugin/blob/master/DEVELOPERS.md>.
@@ -118,7 +117,6 @@ The release notes have the full list.
 ## Help
 
 - To change the settings, see [Settings you can change](docs/INSTALL.md#settings-you-can-change).
-- To record the game with OBS, see [Record the game with OBS](docs/TROUBLESHOOTING.md#record-the-game-with-obs).
 - When the renderer fails, the game saves an autosave first. Then a message box says what happened, and the game
   closes. See [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
 - To play without MGE XE, see [Turn MGE XE off and on again](docs/TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).
