@@ -165,6 +165,7 @@ const WM_WINDOWPOSCHANGING: u32 = 0x0046;
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
+const SWP_SHOWWINDOW: u32 = 0x0040;
 const MEM_COMMIT: u32 = 0x1000;
 /// PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY.
 const PAGE_EXECUTABLE: u32 = 0x10 | 0x20 | 0x40 | 0x80;
@@ -462,31 +463,32 @@ fn monitor_still_target(monitor: Option<[i32; 4]>, target: [i32; 4]) -> bool {
 ///
 /// # Safety
 ///
-/// `message` and `lparam` are those of the window procedure of `window`, on its thread.
-pub unsafe fn keep_at_target(window: usize, message: u32, lparam: isize) {
+/// `message` and `lparam` are those of the window procedure of `window`, on its thread. True when
+/// the request was changed to the target.
+pub unsafe fn keep_at_target(window: usize, message: u32, lparam: isize) -> bool {
     if message != WM_WINDOWPOSCHANGING
         || lparam == 0
         || PLACING.load(Ordering::Relaxed)
         || KEPT_WINDOW.load(Ordering::Relaxed) != window
     {
-        return;
+        return false;
     }
     let mut current = [0i32; 4];
     if GetWindowRect(window, current.as_mut_ptr()) == 0 {
-        return;
+        return false;
     }
     let target = KEPT_RECT.each_ref().map(|side| side.load(Ordering::Relaxed));
     let pos = &mut *(lparam as *mut WindowPos);
     let requested = requested_rect(current, [pos.x, pos.y, pos.width, pos.height], pos.flags);
     if !keeps_target(current, requested, target, IsIconic(window) != 0) {
-        return;
+        return false;
     }
     let monitor = monitor_rect(KEPT_MONITOR.load(Ordering::Relaxed));
     if !monitor_still_target(monitor, target) {
         stop_keeping();
         let now = monitor.map_or_else(|| "gone".to_owned(), size_and_place);
         crate::log!("own device: fullscreen window: its monitor changed (now {now}); the keep ends");
-        return;
+        return false;
     }
     let asked_flags = pos.flags;
     pos.x = target[0];
@@ -509,6 +511,14 @@ pub unsafe fn keep_at_target(window: usize, message: u32, lparam: isize) {
     } else if logged == KEEP_LINES {
         crate::log!("own device: fullscreen window kept at the target: the next keeps are not logged");
     }
+    true
+}
+
+/// Whether a request that leaves the window's rectangle as it is still names a place, a size or a
+/// show: one without SWP_NOMOVE, without SWP_NOSIZE, or with SWP_SHOWWINDOW. A change of the
+/// z-order alone (both NOMOVE and NOSIZE, no show), which every activation sends, does not.
+fn names_a_place(flags: u32) -> bool {
+    flags & SWP_SHOWWINDOW != 0 || flags & (SWP_NOMOVE | SWP_NOSIZE) != SWP_NOMOVE | SWP_NOSIZE
 }
 
 /// The window procedure keeps `window`, a fullscreen window, at `rect`, the rectangle of the
@@ -529,18 +539,24 @@ pub fn stop_keeping() {
 /// A note of the window procedure on the game's top window (`resolution`), for a
 /// WM_WINDOWPOSCHANGING or WM_WINDOWPOSCHANGED that changes the place or the size of the placed
 /// window: one line with the old and the new rectangle, the flags, the sender, the cursor and its
-/// monitor, and the foreground window; for a change that this thread asks for, a second line with the return addresses on the stack (a scan
-/// for addresses just after a call). Nothing for the plugin's own placement, and nothing after
-/// [`MOVES_MS`] ms or [`MOVES_LINES`] lines.
+/// monitor, and the foreground window; for a change that this thread asks for, a second line with
+/// the return addresses on the stack (a scan for addresses just after a call). A
+/// WM_WINDOWPOSCHANGING that asks for the window's current place gets a line too when it names a
+/// place, a size or a show (no SWP_NOMOVE, no SWP_NOSIZE, or SWP_SHOWWINDOW): a request of
+/// another program that the keep has nothing to change in shows so. A request that the keep
+/// changed (`kept`) has the keep's line.
+/// Nothing for the plugin's own placement, and nothing after [`MOVES_MS`] ms or [`MOVES_LINES`]
+/// lines.
 ///
 /// # Safety
 ///
 /// `message` and `lparam` are those of the window procedure of `window`, on its thread.
-pub unsafe fn note_window_pos(window: usize, message: u32, lparam: isize) {
+pub unsafe fn note_window_pos(window: usize, message: u32, lparam: isize, kept: bool) {
     if !MOVES_WATCHED.load(Ordering::Relaxed)
         || PLACING.load(Ordering::Relaxed)
         || (message != WM_WINDOWPOSCHANGING && message != WM_WINDOWPOSCHANGED)
         || lparam == 0
+        || kept
     {
         return;
     }
@@ -572,17 +588,21 @@ pub unsafe fn note_window_pos(window: usize, message: u32, lparam: isize) {
         moves.last = current;
         ("WM_WINDOWPOSCHANGED", from, current)
     };
-    if from == to {
+    let same_place = from == to;
+    if same_place && !(message == WM_WINDOWPOSCHANGING && names_a_place(pos.flags)) {
         return;
     }
     moves.lines += 1;
 
+    let change = if same_place {
+        format!("a request for its current place, {}", size_and_place(to))
+    } else {
+        format!("from {} to {}", size_and_place(from), size_and_place(to))
+    };
     let (facts, this_thread) = circumstances(window);
     crate::log!(
-        "own device: {} window, {name} ({elapsed} ms after its placement): from {} to {}, flags {:#x}; {facts}",
+        "own device: {} window, {name} ({elapsed} ms after its placement): {change}, flags {:#x}; {facts}",
         moves.what,
-        size_and_place(from),
-        size_and_place(to),
         pos.flags,
     );
     if message == WM_WINDOWPOSCHANGING && this_thread {
@@ -748,6 +768,17 @@ mod tests {
         // Another resolution, or another place on the desktop.
         assert!(!monitor_still_target(Some([-2560, 0, 0, 1440]), LEFT));
         assert!(!monitor_still_target(Some([3840, 0, 7680, 2160]), LEFT));
+    }
+
+    #[test]
+    fn a_request_for_the_current_place_is_logged_when_it_names_a_place_or_a_show() {
+        // Start 5 of W730: 0xc061, SWP_NOSIZE with a place and a show.
+        assert!(names_a_place(0xc061));
+        assert!(names_a_place(SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW));
+        assert!(names_a_place(SWP_NOSIZE));
+        assert!(names_a_place(0));
+        // A change of the z-order alone, as an activation sends it.
+        assert!(!names_a_place(SWP_NOMOVE | SWP_NOSIZE | 0x0010));
     }
 
     #[test]

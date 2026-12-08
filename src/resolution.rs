@@ -130,8 +130,8 @@ fn goes_to_the_game(message: u32) -> bool {
 /// logged (`window_place::note_window_pos`).
 unsafe extern "system" fn window_procedure(window: usize, message: u32, wparam: usize, lparam: isize) -> isize {
     // The keep first: the log then sees the request as the window gets it.
-    crate::window_place::keep_at_target(window, message, lparam);
-    crate::window_place::note_window_pos(window, message, lparam);
+    let kept = crate::window_place::keep_at_target(window, message, lparam);
+    crate::window_place::note_window_pos(window, message, lparam, kept);
     match message {
         WM_ENTERSIZEMOVE => DRAGGING.store(true, Ordering::Relaxed),
         WM_MOVE => note_place(window),
