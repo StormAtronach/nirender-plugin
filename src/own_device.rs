@@ -612,9 +612,12 @@ struct Placement {
 /// ([`Placement`]).
 unsafe fn place(placement: Option<Placement>) {
     let Some(Placement { window, rect, monitor }) = placement else {
+        crate::window_place::stop_keeping();
         return;
     };
     crate::window_place::place(window, rect, crate::window_place::COVER_FLAGS, monitor, "fullscreen");
+    // The window stays there: a move of another program off the target is undone (W730).
+    crate::window_place::keep_fullscreen(window, rect);
 }
 
 /// The window of a fullscreen game over the adapter's monitor, without a border ([`place`]).
@@ -807,7 +810,9 @@ pub unsafe extern "C" fn nirender_place_borderless(
     };
     let rect = crate::window_place::borderless_rect(monitor_rect, [width, height], [align_x, align_y]);
     crate::log!("own device: borderless on adapter {adapter} ({name}), {width} x {height}, alignment {align_x}, {align_y}");
-    // Outside the state's guard: the move sends the window's messages at once.
+    // Outside the state's guard: the move sends the window's messages at once. The player may
+    // move a borderless window: no keep.
+    crate::window_place::stop_keeping();
     u32::from(crate::window_place::place(
         top,
         rect,

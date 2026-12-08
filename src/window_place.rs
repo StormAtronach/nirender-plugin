@@ -23,8 +23,12 @@
 //!   rectangle, the sender, the cursor and its monitor, the foreground window, and the return
 //!   addresses on the stack, for at most [`MOVES_MS`] ms and [`MOVES_LINES`] lines (W730: in a
 //!   start by hand the window went to 0, 0 of the primary monitor before the first frame).
+//!
+//! A fullscreen window stays at its target ([`keep_at_target`]): in a start from Mod Organizer,
+//! a show request of another program (SWP_ASYNCWINDOWPOS, with only system code on the game's
+//! stack) moved it to 0, 0 of the cursor's monitor.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 #[link(name = "user32")]
@@ -38,6 +42,7 @@ extern "system" {
     fn GetCursorPos(point: *mut Point) -> i32;
     fn MonitorFromPoint(point: Point, flags: u32) -> usize;
     fn InSendMessageEx(reserved: usize) -> u32;
+    fn IsIconic(window: usize) -> i32;
 }
 
 extern "system" {
@@ -142,8 +147,18 @@ struct Moves {
 
 static MOVES_WATCHED: AtomicBool = AtomicBool::new(false);
 static MOVES: Mutex<Option<Moves>> = Mutex::new(None);
-/// The plugin's own placement runs: its moves are not logged as moves.
+/// The plugin's own placement runs: its moves are not logged as moves, and not kept.
 static PLACING: AtomicBool = AtomicBool::new(false);
+
+/// The fullscreen window that the window procedure keeps at its target ([`keep_at_target`]), 0
+/// for none, and the target (left, top, right, bottom).
+static KEPT_WINDOW: AtomicUsize = AtomicUsize::new(0);
+static KEPT_RECT: [AtomicI32; 4] = [AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0), AtomicI32::new(0)];
+/// The keeps so far; the first [`KEEP_LINES`] get a line.
+static KEEPS_LOGGED: AtomicU32 = AtomicU32::new(0);
+pub const KEEP_LINES: u32 = 20;
+/// The place of a minimised window.
+const MINIMISED_PLACE: i32 = -32000;
 
 const WM_WINDOWPOSCHANGING: u32 = 0x0046;
 const WM_WINDOWPOSCHANGED: u32 = 0x0047;
@@ -386,13 +401,119 @@ unsafe fn callers() -> Vec<String> {
     found
 }
 
+/// "W x H at L, T" for a rectangle (left, top, right, bottom).
+fn size_and_place(rect: [i32; 4]) -> String {
+    format!("{} x {} at {}, {}", rect[2] - rect[0], rect[3] - rect[1], rect[0], rect[1])
+}
+
+/// The facts of a window message of `window` for a log line: the sender (this thread, or
+/// another thread by `InSendMessageEx`), the cursor and its monitor, and the foreground window.
+/// True with the text when this thread sent it.
+unsafe fn circumstances(window: usize) -> (String, bool) {
+    let sent = InSendMessageEx(0);
+    let mut cursor = Point::default();
+    let cursor_read = GetCursorPos(&mut cursor) != 0;
+    let cursor_monitor = if cursor_read {
+        MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL)
+    } else {
+        0
+    };
+    let text = format!(
+        "sent {}; the cursor at {}, {}, monitor {cursor_monitor:#x}; the foreground window is {}",
+        if sent == 0 {
+            "by this thread".to_owned()
+        } else {
+            format!("by another thread (InSendMessageEx {sent:#x})")
+        },
+        cursor.x,
+        cursor.y,
+        if GetForegroundWindow() == window {
+            "the game's"
+        } else {
+            "another window"
+        },
+    );
+    (text, sent == 0)
+}
+
+/// Whether the fullscreen window keeps its target in place of a requested rectangle: a request
+/// that changes the window's rectangle to another than the target. A minimised window, and its
+/// minimise (the place -32000, -32000), stay as Windows asks.
+fn keeps_target(current: [i32; 4], requested: [i32; 4], target: [i32; 4], minimised: bool) -> bool {
+    let minimises = requested[0] == MINIMISED_PLACE && requested[1] == MINIMISED_PLACE;
+    !minimised && !minimises && requested != current && requested != target
+}
+
+/// The window procedure's keep of a fullscreen window at its target (W730): a
+/// WM_WINDOWPOSCHANGING that would move or size the window off the target gets the target's
+/// place and size, and the rest of the request (its show and z-order parts) stays. A Direct3D 8
+/// fullscreen device kept its window on its adapter's monitor in the same way; without the keep,
+/// a show request of another program in a start from Mod Organizer put the window at 0, 0 of the
+/// cursor's monitor. One line for each keep, with the facts of the request, at most
+/// [`KEEP_LINES`] lines.
+///
+/// # Safety
+///
+/// `message` and `lparam` are those of the window procedure of `window`, on its thread.
+pub unsafe fn keep_at_target(window: usize, message: u32, lparam: isize) {
+    if message != WM_WINDOWPOSCHANGING
+        || lparam == 0
+        || PLACING.load(Ordering::Relaxed)
+        || KEPT_WINDOW.load(Ordering::Relaxed) != window
+    {
+        return;
+    }
+    let mut current = [0i32; 4];
+    if GetWindowRect(window, current.as_mut_ptr()) == 0 {
+        return;
+    }
+    let target = KEPT_RECT.each_ref().map(|side| side.load(Ordering::Relaxed));
+    let pos = &mut *(lparam as *mut WindowPos);
+    let requested = requested_rect(current, [pos.x, pos.y, pos.width, pos.height], pos.flags);
+    if !keeps_target(current, requested, target, IsIconic(window) != 0) {
+        return;
+    }
+    let asked_flags = pos.flags;
+    pos.x = target[0];
+    pos.y = target[1];
+    pos.width = target[2] - target[0];
+    pos.height = target[3] - target[1];
+    pos.flags &= !(SWP_NOMOVE | SWP_NOSIZE);
+
+    let logged = KEEPS_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if logged < KEEP_LINES {
+        let (facts, this_thread) = circumstances(window);
+        crate::log!(
+            "own device: fullscreen window kept at the target: a WM_WINDOWPOSCHANGING asked for {} (flags {asked_flags:#x}) and gets {}; {facts}",
+            size_and_place(requested),
+            size_and_place(target),
+        );
+        if this_thread {
+            crate::log!("  return addresses on the stack, the nearest first: {}", callers().join(", "));
+        }
+    } else if logged == KEEP_LINES {
+        crate::log!("own device: fullscreen window kept at the target: the next keeps are not logged");
+    }
+}
+
+/// The window procedure keeps `window`, a fullscreen window, at `rect` ([`keep_at_target`]).
+pub fn keep_fullscreen(window: usize, rect: [i32; 4]) {
+    for (side, value) in KEPT_RECT.iter().zip(rect) {
+        side.store(value, Ordering::Relaxed);
+    }
+    KEPT_WINDOW.store(window, Ordering::Relaxed);
+}
+
+/// No window is kept: the game is not fullscreen.
+pub fn stop_keeping() {
+    KEPT_WINDOW.store(0, Ordering::Relaxed);
+}
+
 /// A note of the window procedure on the game's top window (`resolution`), for a
 /// WM_WINDOWPOSCHANGING or WM_WINDOWPOSCHANGED that changes the place or the size of the placed
-/// window: one line with the old and the new rectangle, the flags, the sender (this thread, or
-/// another thread by `InSendMessageEx`), the cursor and its monitor, and the foreground window;
-/// for a change that this thread asks for, a second line with the return addresses on the
-/// stack (a scan for addresses just after a call). Nothing for the plugin's own placement, and
-/// nothing after
+/// window: one line with the old and the new rectangle, the flags, the sender, the cursor and its
+/// monitor, and the foreground window; for a change that this thread asks for, a second line with the return addresses on the stack (a scan
+/// for addresses just after a call). Nothing for the plugin's own placement, and nothing after
 /// [`MOVES_MS`] ms or [`MOVES_LINES`] lines.
 ///
 /// # Safety
@@ -439,32 +560,15 @@ pub unsafe fn note_window_pos(window: usize, message: u32, lparam: isize) {
     }
     moves.lines += 1;
 
-    let sent = InSendMessageEx(0);
-    let mut cursor = Point::default();
-    let cursor_read = GetCursorPos(&mut cursor) != 0;
-    let cursor_monitor = if cursor_read {
-        MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL)
-    } else {
-        0
-    };
+    let (facts, this_thread) = circumstances(window);
     crate::log!(
-        "own device: {} window, {name} ({elapsed} ms after its placement): from {} x {} at {}, {} to {} x {} at {}, {}, flags {:#x}; sent {}; the cursor at {}, {}, monitor {cursor_monitor:#x}; the foreground window is {}",
+        "own device: {} window, {name} ({elapsed} ms after its placement): from {} to {}, flags {:#x}; {facts}",
         moves.what,
-        from[2] - from[0],
-        from[3] - from[1],
-        from[0],
-        from[1],
-        to[2] - to[0],
-        to[3] - to[1],
-        to[0],
-        to[1],
+        size_and_place(from),
+        size_and_place(to),
         pos.flags,
-        if sent == 0 { "by this thread".to_owned() } else { format!("by another thread (InSendMessageEx {sent:#x})") },
-        cursor.x,
-        cursor.y,
-        if GetForegroundWindow() == window { "the game's" } else { "another window" },
     );
-    if message == WM_WINDOWPOSCHANGING && sent == 0 {
+    if message == WM_WINDOWPOSCHANGING && this_thread {
         crate::log!("  return addresses on the stack, the nearest first: {}", callers().join(", "));
     }
 }
@@ -605,6 +709,25 @@ mod tests {
         );
         assert_eq!(requested_rect(current, pos, SWP_NOSIZE), [0, 0, 3840, 2160]);
         assert_eq!(requested_rect(current, pos, SWP_NOMOVE | SWP_NOSIZE), current);
+    }
+
+    #[test]
+    fn a_fullscreen_window_keeps_its_target_against_a_move_or_a_size() {
+        let target = LEFT;
+        // Start 5 of W730: a move to 0, 0 of the primary.
+        assert!(keeps_target(target, PRIMARY, target, false));
+        // A new size on the target's monitor.
+        assert!(keeps_target(target, [-3840, 0, -1920, 1080], target, false));
+        // A request that keeps the rectangle, or asks for the target, is left as it is.
+        assert!(!keeps_target(target, target, target, false));
+        assert!(!keeps_target(PRIMARY, target, target, false));
+    }
+
+    #[test]
+    fn a_minimise_and_a_minimised_window_are_left_to_windows() {
+        let minimise = [-32000, -32000, -32000 + 160, -32000 + 28];
+        assert!(!keeps_target(LEFT, minimise, LEFT, false));
+        assert!(!keeps_target(minimise, PRIMARY, LEFT, true));
     }
 
     #[test]
