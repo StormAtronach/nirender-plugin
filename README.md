@@ -56,7 +56,8 @@ Developers, see `DEVELOPERS.md` on GitHub:
 
 ## Safety tests
 
-- **One 8-hour game session: PASS.** The game did not crash. The memory use is in "Known issues" below.
+- **One 8.5-hour game session: PASS.** The test build of 2026-12-07 (nirender 3e46514b) on Vulkan. The game did
+  not crash, and the renderer had no graphics errors. The memory use is in "Known issues" below.
 - **A lost graphics device during a game load, on Vulkan and on Direct3D 12: PASS.** The autosave put the player
   back at the same place, and the other saves did not change.
 - **Direct3D 12 in a window: PASS.** The test covered game loads, weapons, spells, a torch, the menus, the water
@@ -109,11 +110,30 @@ names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-
   5 s. To turn that wait off, set `wait_on_load = false` below `[distant_land]` in `mgeXE.toml`.
 - The game can crash or hang when it closes, after play has ended. This does not change play.
 - **Memory use grows in long sessions.** The longer you play, and the more new land you visit, the more system
-  memory and video memory the game uses. In our 8-hour test of an earlier build (s-3e46514b, with Vulkan), the game
-  and the renderer together used about 2.7 GiB of system memory, and the renderer used about 4.3 GiB of video
-  memory. The game did not crash. We have not run this build for 8 hours. On a card with 2 GB of video memory, a
-  long session can need more video memory than the card has. Then the frame rate can drop. If the
-  game becomes slower after some hours of play, save, quit and start the game again. We are working on this.
+  memory and video memory the game uses. We measured one session of 8.5 hours on one PC: the test build of
+  2026-12-07 (nirender 3e46514b) on Vulkan, with an NVIDIA GeForce RTX 5070. The game did not crash. Another PC, other
+  mods or another route can give other numbers. The renderer draws in its own program, `numidium.exe`, the helper.
+
+  ![System memory of the game and the helper over 8.5 hours](https://raw.githubusercontent.com/StormAtronach/nirender-plugin/master/docs/img/memory-ram.png)
+
+  System memory: after 8 hours, the game and the helper together used 3,029 MiB. Of this, the game used 1,021 MiB,
+  and the helper used 2,008 MiB without its video memory. At the end, after 8.5 hours, the two used 3,093 MiB. Our
+  target is 4 GB (4,096 MiB) for the two together, so that a PC with 8 GB of RAM has enough.
+
+  ![Video memory of the helper over 8.5 hours](https://raw.githubusercontent.com/StormAtronach/nirender-plugin/master/docs/img/memory-gpu.png)
+
+  Video memory: the helper used at most 4,358 MiB, from hour 7 to the end. The driver gave this card a budget of
+  11,175 MiB.
+
+  ![Address space of the game over 8.5 hours](https://raw.githubusercontent.com/StormAtronach/nirender-plugin/master/docs/img/memory-address.png)
+
+  Address space: the game is a 32-bit program. The Large Address Aware flag of the Morrowind Code Patch lets it use
+  4 GB of addresses. Without the flag, it can use 2 GB. Our working limit is 3,712 MiB: 4 GB less a reserve of
+  384 MiB. The game used 1,416 MiB after 8 hours and 1,438 MiB at the end.
+
+  On a card with 2 GB of video memory, a long session can need more video memory than the card has. Then the frame
+  rate can drop. If the game becomes slower after some hours of play, save, quit and start the game again. We are
+  working on this.
 
 The release notes have the full list.
 
