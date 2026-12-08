@@ -1,0 +1,129 @@
+# nirender: when something goes wrong
+
+The install is in [the main page](../README.md#install-and-first-start) and in [the install guide](INSTALL.md).
+[Where your files are](INSTALL.md#where-your-files-are) says where the logs, the dumps and `mgeXE.toml` are.
+
+## If the game or the renderer fails
+
+- The renderer draws in its own program, `numidium.exe`. That program can crash, hang, stop answering, or lose its
+  graphics device, for example after a driver reset. Then the game saves first, as "MGE XE autosave" with the date
+  and the time. A message box says what happened, and the game closes. Load that autosave to go on.
+- If no save is possible, for example when no game is loaded, the message box says so.
+- A fault of the graphics card that is not a lost device does not stop the game. A part of the picture can be
+  missing, and `nirender-host.log` has lines with `gpu error`.
+- A crash of the game itself gives no autosave. Load your last save.
+- Alt+F4 closes the game. The game does not ask, and it does not save.
+- After a crash, copy `MWSE_MiniDump.dmp` before you start the game again. Without Root Builder, the next start
+  deletes it.
+- With Root Builder, `MWSE_MiniDump.dmp` is in the `Root` folder of Overwrite after the game closes. From the code
+  of MWSE and Root Builder, it stays there until a new crash replaces it. We have not tested this.
+- Then report the problem: see [Report a problem](#report-a-problem).
+
+## Message boxes at the start
+
+When the renderer cannot be used, a message box at the start says why and what to do. The fixes:
+
+- **The renderer is not in use for this game.** The game then runs as it does without MGE XE. It uses its own
+  Direct3D 8, with MWSE and its mods. You get no distant land and no MGE XE graphics. In `mgeXE.log`, a line starts
+  with `!! wgpu renderer: not in use`. The causes:
+  - `numidium.exe` or `MWSE.dll` is not in the Morrowind folder. A virus scanner can take a program away, and an
+    archive can be extracted only in part. Install the archive again.
+  - The `MWSE.dll` is not the archive's own. `mgeXE.log` says "MWSE has no native ABI of version 1". Put the
+    archive's `MWSE.dll` back, and do not run `MWSE-Update.exe`.
+  - MWSE is turned off, or MWSE refuses an event that the renderer needs. `MWSE.log` says why.
+  - The plugin `MWSE\lib\akulakhan.dll` is missing or does not load. See
+    [Check the install](INSTALL.md#check-the-install).
+- **The renderer found a change in the game's code that it does not know.** The cause can be the Morrowind Code
+  Patch, or another mod that changes the game's renderer code (not its Lua). The game closes when you close the
+  box. `mgeXE.log` has the reasons. Report the problem. Until we know the cause, play without MGE XE: see
+  [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
+- **The graphics card or its driver lacks a feature.** The box names, for each graphics API, the card and what it
+  lacks. When a graphics API did not load or names no card, the box tells you to update the graphics driver. The
+  game closes when you close the box. `nirender-host.log` has the details.
+- **The graphics driver gave no answer for 30 s at the start.** The box names the graphics API and the step. The
+  game closes when you close the box. Update the graphics driver.
+
+## Turn MGE XE off and on again
+
+This turns off the new renderer and all of MGE XE. You get no distant land and no MGE XE graphics, and no message
+box at the start.
+
+1. Close the game.
+2. Start `MGEXEgui.exe`. On the In-Game tab, tick "Disable MGE in-game". Then close `MGEXEgui.exe` to save it.
+   Or, in `mgeXE.toml`, below `[runtime]`, change `disabled = false` to `disabled = true`.
+
+To turn MGE XE on again, untick the box, or change the value back to `disabled = false`.
+
+## Some textures draw white
+
+The renderer keeps the textures of a frame in one list on the graphics card. The size of the list is
+`renderer_texture_slots` below `[runtime]` in `mgeXE.toml`. The default, `0`, lets the renderer choose: what the
+card allows, and at most 16384.
+
+Some textures of a place can draw white. Then look in `nirender-host.log` for a line that starts with
+`texture slots: the room of`. If it is there, close the game and set a larger number:
+
+```toml
+renderer_texture_slots = 32768
+```
+
+The F10 panel shows the slots in use in the line `textures`.
+
+## The frame rate drops after hours of play
+
+The memory use of the game grows in long sessions. See "Memory use grows in long sessions" in
+[Known issues](../README.md#known-issues).
+
+To see the memory, press F10 in the game. A panel shows:
+
+- the frame rate;
+- the time of each of the last 600 frames, as a graph with the long frames in red;
+- the memory of the renderer and of the graphics card;
+- the memory of the game, with its address space and the largest free block of it.
+
+The game is a 32-bit program. Its address space can be near 4096 MB, or its largest free block can be small. Then
+the game is near a crash for lack of memory. The panel is not in screenshots.
+
+The line `picture` of the panel tells how old the picture is, in ms, when the renderer gives it to the window. If
+the mouse pointer of the menus follows your hand late, send us this line.
+
+The key is `overlayKey` in `Data Files\MWSE\config\nirender.json`. The value `"none"` turns it off.
+
+## Old shaders do not run
+
+The new renderer runs only post shaders in `.wgsl` files, in `Data Files\shaders\XEshaders`. It skips a shader of
+the shader chain that has no `.wgsl` file, and `mgeXE.log` names it. Old shaders in `.fx` files do not run.
+
+- The nine stock shaders of MGE XE come as `.wgsl` files in the archive.
+- The shader packs port the shaders of 25 mods. See [Shader packs](INSTALL.md#shader-packs).
+- `mgeXE-shaders.txt` in the Morrowind folder says whether each post shader compiled.
+
+## Record the game with OBS
+
+To record the game with a window capture in OBS, set `renderer_backend = "dx12"` below `[runtime]` in
+`mgeXE.toml`. Then check the line of [The graphics API in use](INSTALL.md#the-graphics-api-in-use): if Direct3D 12
+fails, the renderer uses Vulkan. We have not tested OBS with the game in fullscreen. The Direct3D 12 tests in
+fullscreen are not done yet (see [Safety tests](../README.md#safety-tests)).
+
+## Report a problem
+
+You need a GitHub account. First read the known issues in the release notes. Then use the bug report form on the
+[issues page](https://github.com/StormAtronach/nirender-plugin/issues), and name the archive that you installed.
+There is no other address.
+
+Attach these files (see [Where your files are](INSTALL.md#where-your-files-are)):
+
+1. `mgeXE.log`, `MWSE.log` and `nirender-host.log`. The line of `mgeXE.log` that starts with `nirender: nirender v`
+   and the first line of `nirender-host.log` name the versions. The `adapter:` line names the graphics card (see
+   [The graphics API in use](INSTALL.md#the-graphics-api-in-use)).
+2. After a crash, `MWSE_MiniDump.dmp`, and `numidium.dmp` if it is there.
+3. Your `mgeXE.toml` and a save (`.ess`), in a zip. GitHub does not take those file types as they are.
+4. A screenshot.
+5. For a wrong picture, a missing object, or an object that comes late, press F11 at the place. Tell us the place.
+   The renderer writes the next 3 frames into a capture file in the `nirender-captures` folder. We can draw
+   that file without your game and your mods. The file can be some hundred MB. Zip it and attach it. If it is too
+   large, put it on a file host and paste the link. Some menu pictures are not in the file, so a menu can have
+   blank parts in it. The F11 key is `captureKey` in `Data Files\MWSE\config\nirender.json`.
+
+If the game does not start or shows nothing, send the same logs. Meanwhile, you can play without MGE XE: see
+[Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).

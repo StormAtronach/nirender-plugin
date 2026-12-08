@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thank you. Read "When something is wrong" in `MGE XE Renderer Readme.md` of your archive first: it says how to make the capture file and where the log files are. The known issues of your build are in its release notes.
+        Thank you. Read "Report a problem" first: https://github.com/StormAtronach/nirender-plugin/blob/master/docs/TROUBLESHOOTING.md#report-a-problem (in your archive: `nirender docs\docs\TROUBLESHOOTING.md`). It says how to make the capture file and where the log files are. The known issues of your build are in its release notes.
   - type: checkboxes
     id: known
     attributes:
