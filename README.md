@@ -39,20 +39,57 @@ Developers, see `DEVELOPERS.md` on GitHub:
 
 ## What it can do
 
-- Distant land and distant statics: the land and the buildings far past the normal view range.
-- MGE XE's grass, water reflections and sun shadows. The sun shadows reach to the normal view range.
+nirender draws the game with wgpu 31, on Vulkan or Direct3D 12. It keeps what MGE XE gives, and it uses the GPU in
+ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on the GPU.
+
+### For players
+
+- **No light limit.** Every light in reach lights each pixel. The game's own limit of 8 lights for each object is
+  gone. Per-pixel lighting is on by default.
+- **Work on the GPU.** Compute shaders choose the distant buildings to draw, for each of 6 views in each frame:
+  the main view, the water reflection and 4 shadow layers. Compute shaders also choose the distant lamps and the
+  smoke columns, and they make the particles and the morph animations. The GPU writes its own draw lists (indirect
+  draws). Where the card supports them, the textures go to the shaders as binding arrays ("bindless").
+- **A 64-bit renderer.** The renderer draws in a 64-bit program of its own, `numidium.exe`. The 32-bit game makes
+  no Direct3D device, and the distant land and its GPU data stay in the 64-bit program.
+- **Vulkan or Direct3D 12**, with one setting. See `renderer_backend` in
+  [Settings you can change](docs/INSTALL.md#in-mgexetoml-below-runtime).
+- **Distant land and distant statics:** the land and the buildings far past the normal view range. When the load
+  order or the settings change, the game makes the distant land again at the start (on by default).
+- **Distant lamps and fires.** In cells that are not loaded, lamps and fires show as points of light and light the
+  land. Fires have smoke columns.
+- **Sun shadows** in 4 layers, to the normal view range, with edges that stay in place. The distant land and the
+  distant statics cast them. The characters keep the game's own shadows.
+- MGE XE's grass and water reflections, and the game's sky with the sun, the moons and the weathers.
 - The ponds and rivers of True Water, which comes with this build. True Water is a mod that puts water anywhere,
   for example a pond on a hill.
-- The game's sky, with the sun, the moons and the weathers.
-- Per-pixel lighting.
-- MGE XE's post shaders, the effects on the whole picture, such as bloom. 25 shader packs port other mods'
-  shaders.
+- **Post shaders**, the effects on the whole picture. MGE XE's shaders run, and 3 new ones use several passes:
+  Bloom S_A, SSAO S_A and Depth of Field S_A. 25 shader packs port other mods' shaders.
 - No shimmer far from the world's centre, for example in province mods.
-- Vulkan or Direct3D 12, with one setting. See `renderer_backend` in
-  [Settings you can change](docs/INSTALL.md#in-mgexetoml-below-runtime).
-- An autosave when the renderer fails, for example after a driver reset. See
+- **The F10 overlay** shows the frame rate, the worst frames and the memory of the renderer, the GPU and the game.
+- An autosave, `numidium-autosave`, when the renderer fails, for example after a driver reset. See
   [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
-- F11 picture captures for bug reports.
+- F11 writes a capture of 3 frames for bug reports. Developers can play it again without the game.
+
+### For modders
+
+- **WGSL post shaders.** A shader can have several passes, a pass at a part of the screen size, up to 10
+  textures, and the frame's lights and weather. A `//! settings:` line names the values that a player can change,
+  and the game keeps them.
+- **Hook files.** A mod can replace named WGSL functions of the water, the clouds, the grass, the shadows and the
+  particles. The particle hook is new. The renderer leaves out a broken file alone and writes the error to the log.
+- **Water shaders** for each water surface.
+- **Shader work in the game.** A shader loads again when you save its file. The Parameters window changes its
+  values, and a compile error names the line of the file.
+- **Lua.** The `mge` API works on wgpu, but its HUD calls do nothing. `mge.camera.setViewOptions` gives a mod's
+  own view the distant land, the statics, the grass, the water and the shaders. The `nirender` Lua table has the
+  overlay, 19 live settings, debug views (lights, shadow layers, shadow map, water, post, fog) and debug shapes
+  (lines, boxes and spheres).
+
+### What it makes possible
+
+- wgpu 31 has experimental ray queries on Vulkan and Direct3D 12, for cards that support them. The renderer does
+  not use ray tracing today.
 
 ## Safety tests
 
