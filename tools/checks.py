@@ -7,8 +7,8 @@
 
 The checks of each list:
 
-- `check_readme.py`: every switch the code reads is in README.md, and every switch README.md
-  names is read; every path README names exists. With `--mge` (the MGE XE list): MGE XE's
+- `check_readme.py`: every switch the code reads is in README.md or DEVELOPERS.md, and every
+  switch they name is read; every path they name exists. With `--mge` (the MGE XE list): MGE XE's
   switches against its RENDERER.md.
 - `check_contract.py`: `contract/mge_render_link.h` against `src/link.rs`; with `--mge` (the MGE XE
   list): also each export of the plugin that d3d8.dll looks up by name against the plugin's
