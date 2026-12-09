@@ -58,6 +58,11 @@ FORMAT_CHANGE_EXIT = 6
 # other FAILs (noise, an empty hash line, a replay that does not play) exit with 1. merge_step.py passes this code only
 # with an evidence file, as a planned change that the Coordinator judged from the numbers (W574).
 DIFFERS_EXIT = 7
+# The exit code of the replay gate (validate_retained.py baseline) when the distant land of its replays is not the one of
+# its accepted pictures (W759): it stops before the replays, and merge_step.py prints "NOT RUN" with the reason of the
+# tool's last "NOT RUN" line, as for NOT_RUN_EXIT. Its own code, so that a reader can tell it from a check that could not
+# judge.
+DISTANT_LAND_EXIT = 9
 
 # The summary line of one test binary in the output of cargo test, quiet or not. The one reader of it in the tools:
 # merge_step.py --require-tests and check_mwse_sites.py (W527).
