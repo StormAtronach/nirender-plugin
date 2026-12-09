@@ -90,7 +90,7 @@ unsafe fn d3d_format_of(this: usize, converted: usize) -> u32 {
 /// as it is on the cell worker, so its format comes from the engine's table there, which has no
 /// BC7. Its arguments are those of MGE XE's `patchLoadTexture2DCreate`.
 unsafe extern "system" fn create_texture_call(device: usize, this: usize, converted: usize, table_format: u32) -> u32 {
-    crate::d3d::device_create_texture(
+    let result = crate::d3d::device_create_texture(
         device,
         rd(this, SD::width),
         rd(this, SD::height),
@@ -99,7 +99,15 @@ unsafe extern "system" fn create_texture_call(device: usize, this: usize, conver
         format_of_pixels(converted, table_format),
         POOL_MANAGED,
         this + SD::d3dTexture,
-    )
+    );
+    // The PBR maps of the texture (W755). The game function holds its critical section here, so
+    // the main thread reads them later (`pbr_maps::drain`).
+    let handle: usize = rd(this, SD::d3dTexture);
+    let texture: usize = rd(this, SD::vtbl_sgTexture);
+    if result == 0 && handle != 0 && texture != 0 {
+        crate::pbr_maps::queue(handle, rd(texture, ST::filenameOnPC));
+    }
+    result
 }
 
 /// The bytes that put `function` at [`CREATE_TEXTURE_CALL`]: the shape of MGE XE's patch, so that
@@ -345,6 +353,89 @@ pub unsafe fn read_for_file(texture: usize, data: usize, write: impl FnOnce(&Tex
     result
 }
 
+/// The format preferences of a PBR map (W755): `PIX_DEFAULT`, mipmaps, `ALPHA_DEFAULT`, in the
+/// order of `NiFormatPrefs` (pixel layout, mipmap flags, alpha format). A map has no
+/// `NiSourceTexture` of its own, so the preferences of its base texture would decide its format,
+/// and a base with no alpha would lose the height and the subsurface value.
+static COMPANION_PREFS: [u32; 3] = [6, 1, 3];
+
+/// True when the file `name` opens through the engine's file system (the BSAs and the folders),
+/// as [`read_companion`] needs before its read.
+///
+/// # Safety
+///
+/// On a thread of the game, without the device lock.
+pub unsafe fn file_opens_named(name: &core::ffi::CStr) -> bool {
+    file_opens(name.as_ptr() as usize)
+}
+
+/// Reads the image file `name` with the engine's image converter (`ReadImageFile` 0x6F6570,
+/// only after [`file_opens`], so that its error menu cannot come), converts it as [`create`]
+/// does, and gives `write` its record (W755: a PBR map, which has no `NiSourceTexture`). The
+/// engine's pixel data goes at the return. False when the file does not open, its size is not a
+/// power of two, or the device has no fitting format.
+///
+/// # Safety
+///
+/// On a thread of the game, without the device lock (the readers take their critical section),
+/// with the renderer made.
+pub unsafe fn read_companion(name: &core::ffi::CStr, write: impl FnOnce(&TextureV1)) -> bool {
+    let renderer = crate::engine::renderer();
+    if renderer == 0 || !file_opens(name.as_ptr() as usize) {
+        return false;
+    }
+    let converter = get_image_converter();
+    let pixel_data = textures::converter_read_file(converter, name.as_ptr() as usize, 0);
+    if pixel_data == 0 {
+        return false;
+    }
+    ni::add_reference(pixel_data);
+    let sized = power_of_two(rd(rd::<usize>(pixel_data, PD::mipmapWidths), 0))
+        && power_of_two(rd(rd::<usize>(pixel_data, PD::mipmapHeights), 0));
+    let format = if sized {
+        textures::find_matching_pixel_format(
+            0,
+            pixel_data + PD::format,
+            COMPANION_PREFS.as_ptr() as usize,
+            renderer + R::arrayArrayTextureFormats,
+        )
+    } else {
+        0
+    };
+    let mut written = false;
+    if format != 0 {
+        // The pixels were read here, so they may be the converter's destination.
+        let converted = textures::converter_convert(converter, pixel_data, format, pixel_data, 1);
+        if converted != 0 {
+            let levels: u32 = rd(converted, PD::mipmapLevels);
+            let widths: *const u32 = rd(converted, PD::mipmapWidths);
+            let heights: *const u32 = rd(converted, PD::mipmapHeights);
+            write(&TextureV1 {
+                struct_size: core::mem::size_of::<TextureV1>() as u32,
+                flags: 0,
+                width: *widths,
+                height: *heights,
+                levels,
+                d3d_format: format_of_pixels(converted, cdecl1(D3D_FORMAT_FOR_PIXEL_FORMAT, format as u32)),
+                pixel_format: rd(converted, PD::format_format),
+                pixel_format_tag: rd(converted, PD::format_channelMasks),
+                bytes_per_pixel: rd(converted, PD::bytesPerPixel),
+                pixels: rd(converted, PD::pixelsAllMips),
+                level_offsets: rd::<usize>(converted, PD::mipmapOffsets) as *const u32,
+                level_widths: widths,
+                level_heights: heights,
+            });
+            written = true;
+            // New pixel data has no reference; the source has the one from above.
+            if rd::<u32>(converted, REF_COUNT) == 0 {
+                ni::delete_object(converted);
+            }
+        }
+    }
+    ni::release(pixel_data);
+    written
+}
+
 /// The source textures whose `create` is in progress on the main thread, innermost last.
 static IN_PROGRESS: MainCell<Vec<usize>> = MainCell::new(Vec::new());
 /// The nested calls that took the default texture without a read, for the log.
@@ -449,6 +540,10 @@ pub unsafe fn create(t: &MainThread, texture: usize, renderer: usize) -> usize {
             critical_section_unlock(CREATE_CRITICAL_SECTION);
             wr(this, SD::d3dTexture, handle);
             texture_made(converted);
+            // The PBR maps of a texture with a file (W755): after the critical section.
+            if handle != 0 && filename != 0 && !unreadable {
+                crate::pbr_maps::made(t, handle, filename);
+            }
         }
 
         let palette: usize = rd(pixel_data, PD::palette);

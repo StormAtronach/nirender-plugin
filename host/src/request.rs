@@ -152,12 +152,19 @@ pub fn tier_c_shader_source(source: &str) -> String {
             &format!("t{stage}"),
         );
     }
+    // The PBR maps (W755, `pbr_map`): tier C has no draw with PBR_BIT (`Renderer::pbr_maps`), so the
+    // read takes stage 0's pair and nothing calls it.
+    assert!(out.contains(PBR_MAP_PAIR), "the world shader does not read the PBR maps");
+    out = out.replace(PBR_MAP_PAIR, "t0, s0");
     assert!(
         !out.contains("textures[") && !out.contains("samplers["),
         "the world shader reads the arrays in another place"
     );
     out
 }
+
+/// The texture and the sampler of the read of a PBR map in the world shader (`pbr_map`).
+const PBR_MAP_PAIR: &str = "textures[slot], samplers[draws[record].stages[0].slots.y]";
 
 /// The text of the world shader that reads the texture and the sampler of stage `stage` from the
 /// binding arrays: a stage of the record by its index, a later stage from the overflow record

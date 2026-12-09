@@ -67,7 +67,8 @@ const LIST_HEADER: &str = "numidium stage pipelines";
 /// key's shade bits have [`crate::NO_LIGHTS_BIT`]. 4: the key has the add bit (`adds`). 5: the
 /// key has the flat and the plane bits, and its shade bits have the sky bits 4 and 8 (W300). 6:
 /// the key has 8 stages (W20). The area bit 8192 (W632, [`crate::AREA_READ_BIT`]) is in the shade
-/// word; a line of format 6 written before it reads as before, so the format does not change.
+/// word; a line of format 6 written before it reads as before, so the format does not change. The
+/// same holds for the PBR bit 4096 (W755, [`crate::PBR_BIT`]).
 const LIST_FORMAT: u32 = 6;
 /// The frames between two writes of a changed list.
 const SAVE_FRAMES: u32 = 600;
@@ -180,7 +181,8 @@ const UBER_SET: [PipelineKey; 48] = [
 /// extension's shade (1 the extension shades, 2, the sky's [`SKY_BITS`], 16, 32 the sun's
 /// shadow, 128 the light for each pixel, 512, and this crate's [`crate::CLOUDS_HOOK_BIT`], 1024:
 /// the clouds with the extension's colour, [`crate::PARTICLE_HOOK_BIT`], 2048: a particle with
-/// the extension's colour, [`crate::AREA_READ_BIT`], 8192: stage 0 reads a sky map with W632's
+/// the extension's colour, [`crate::PBR_BIT`], 4096: the draw reads its PBR maps (W755),
+/// [`crate::AREA_READ_BIT`], 8192: stage 0 reads a sky map with W632's
 /// read, and [`crate::NO_LIGHTS_BIT`], 32768: no light loop). A draw of the retained table also takes
 /// the bits of its kind from the scene (`draw_counts_w`): those stay values of the frame, but
 /// for the sky's bits. The key keeps the bits in a `u16`.
@@ -194,6 +196,7 @@ const SHADE_BITS: u32 = 1
     | crate::CLOUDS_HOOK_BIT
     | crate::PARTICLE_HOOK_BIT
     | crate::AREA_READ_BIT
+    | crate::PBR_BIT
     | crate::NO_LIGHTS_BIT;
 /// The sky's bits of `counts.w`: 4 the dome, 8 the shadow of a moon. Only the stream sets them
 /// (`stream::sky_bits`). The scene's bits of a table's kind never have them (`retained::apply_shade`
@@ -1756,6 +1759,9 @@ mod tests {
         assert!(shader.contains(&format!("\nconst SKY_BITS: u32 = {SKY_BITS}u;\n")));
         let light_facts = 4 | 16 | crate::ADDS_BIT;
         assert!(shader.contains(&format!("\nconst LIGHT_FACT_BITS: u32 = {light_facts}u;\n")));
+        assert!(shader.contains(&format!("\nconst PBR_BIT: u32 = {}u;\n", crate::PBR_BIT)));
+        assert!(shader.contains(&format!("\nconst PBR_NORMAL: u32 = {}u;\n", crate::PBR_NORMAL)));
+        assert!(shader.contains(&format!("\nconst PBR_GREEN_FLIP: u32 = {}u;\n", crate::PBR_GREEN_FLIP)));
     }
 
     /// Every stage key shares one module, whatever its facts and codes (W530 step 2); the general
@@ -1873,7 +1879,7 @@ mod tests {
     #[test]
     fn the_key_takes_the_facts_of_the_record() {
         let mut data = DrawData::zeroed();
-        data.counts[3] = 1 | 4 | 32 | 4096;
+        data.counts[3] = 1 | 4 | 32 | 64;
         data.flags = [1, 1, 0, 0];
         data.light_range[3] = 4 | 1 | crate::ADDS_BIT;
         let key = StageKey::of(&data).unwrap();
@@ -1881,7 +1887,7 @@ mod tests {
             (key.shade, key.lit, key.normal, key.scene, key.adds, key.flat, key.plane),
             (1 | 4 | 32, 1, 1, true, true, false, false)
         );
-        // A bit outside SHADE_BITS (4096) does not split a key.
+        // A bit outside SHADE_BITS (64) does not split a key.
         let mut other = data;
         other.counts[3] = 1 | 4 | 32;
         assert_eq!(StageKey::of(&other), Some(key));
@@ -2258,7 +2264,7 @@ mod tests {
         assert_eq!(StageKey::from_words(&own.words()), Some(own));
         // A bit outside SHADE_BITS is not a key of this build.
         let mut words = stage.words();
-        words[2] |= 4096;
+        words[2] |= 64;
         assert_eq!(StageKey::from_words(&words), None);
         // The add bit is a flag: another value is not a key of this build.
         let mut words = stage.words();

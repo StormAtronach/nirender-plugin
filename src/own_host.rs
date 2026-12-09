@@ -74,6 +74,9 @@ struct Object {
     /// changes (a new revision of its pixel data). Its unlocks keep their blocks from then on,
     /// so that each change reuses them.
     dynamic: bool,
+    /// A texture with PBR maps (W755, [`crate::pbr_maps`]): the textures of its normal map and
+    /// its spec map (0 for none). It holds one reference to each, and its free releases them.
+    companions: [u32; 2],
 }
 
 /// The bytes of a level with this width and height, and the bytes of one of its rows.
@@ -435,6 +438,7 @@ unsafe fn new_object(lock: &DeviceLock, kind: Kind, table: &'static Table) -> *m
         level_memory: Vec::new(),
         freed_levels: 0,
         dynamic: false,
+        companions: [0; 2],
     }));
     LIVE.get(&lock).push(object as usize);
     object
@@ -567,9 +571,15 @@ unsafe extern "system" fn release(this: *mut Object) -> u32 {
         if (*this).kind == Kind::Texture {
             FREED_TEXTURES.get(&lock).push((*this).serial);
         }
+        let companions = (*this).companions;
         drop(Box::from_raw(this));
         if !owner.is_null() {
             release(owner);
+        }
+        // The PBR maps go with their texture (W755): each release sends its own TEXTURE_GONE.
+        for companion in companions.into_iter().filter(|&c| c != 0) {
+            crate::pbr_maps::note_freed();
+            release(companion as usize as *mut Object);
         }
     }
     left
@@ -877,6 +887,37 @@ pub unsafe fn texture_size(handle: u32) -> Option<(u32, u32)> {
     own(handle)
         .filter(|object| object.kind == Kind::Texture)
         .map(|object| (object.width, object.height))
+}
+
+/// Gives the texture `base` its PBR maps (W755): it takes over one reference to each
+/// (`companions`, 0 for none), and its free releases them. False when `base` is no texture of
+/// this host, or already has maps: the caller keeps its references then.
+///
+/// # Safety
+///
+/// `base` is 0, a live object of this host, or another host's; the caller holds a reference to it.
+pub unsafe fn set_companions(base: u32, companions: [u32; 2]) -> bool {
+    let _lock = crate::sync::device_lock();
+    match own(base) {
+        Some(object) if object.kind == Kind::Texture && object.companions == [0; 2] => {
+            object.companions = companions;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The PBR maps of the texture `base` (W755): the normal map and the spec map, 0 for none.
+///
+/// # Safety
+///
+/// As for [`set_companions`].
+pub unsafe fn companions_of(base: u32) -> [u32; 2] {
+    let _lock = crate::sync::device_lock();
+    match own(base) {
+        Some(object) if object.kind == Kind::Texture => object.companions,
+        _ => [0; 2],
+    }
 }
 
 pub unsafe fn texture_of(surface: u32) -> u32 {

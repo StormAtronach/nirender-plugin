@@ -374,6 +374,14 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   the start: after 30 s the helper's box names the backend and the step, and the helper ends
   with the exit code 21.
 - `MGE_XE_CORES=0`: the threads of the helper are left to the scheduler.
+- `MGE_XE_PBR=1`: PBR lighting (W755), off by default. The plugin reads the PBR maps of each
+  texture with a file (`<name>_nh.dds` or `<name>_n.dds`, and `<name>_spec.dds`, as the PBR
+  texture packs name them; `src/pbr_maps.rs`) and sends them in `TEXTURE_COMPANIONS` records.
+  The helper lights a draw whose base texture has a spec map with the PBR path of the extension
+  (`PBR_BIT`). Every spec map counts as a PBR map (the owner's D1118). Both the game and a replay
+  read the switch: a replay of a capture with the maps and without the switch draws as before.
+- `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
+  way. It is for the test of the sign (W755 T5).
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit

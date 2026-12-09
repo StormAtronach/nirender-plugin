@@ -925,6 +925,7 @@ impl Renderer {
             stage_groups: StageGroups::default(),
             geometries: FxHashMap::default(),
             gone_textures: Vec::new(),
+            companions: FxHashMap::default(),
             // Storage too: the morph pass writes the positions of a morphed geometry in place.
             vertex_pool: pool::Pool::new(
                 "game vertices",
@@ -2062,12 +2063,90 @@ impl Renderer {
     /// sets another target, then frees it, in one frame). A pinned slot keeps its view until
     /// the instances that use it go.
     pub(crate) fn texture_gone(&mut self, handle: u32) {
+        // The maps of a base go with it at once: a texture that comes later at the same handle
+        // has its own record of maps, or none. A draw of this frame does not name a freed base.
+        self.companions.remove(&handle);
         let surface = self.surfaces.remove(&handle).is_some();
         match self.textures.get(&handle) {
             Some(view) => self.gone_textures.push((handle, view.clone())),
             None if surface => self.counts.textures_gone += 1,
             None => self.counts.textures_gone_not_held += 1,
         }
+    }
+
+    /// The record `TEXTURE_COMPANIONS` (W755): the PBR maps of a base texture. Without the switch
+    /// `MGE_XE_PBR` the record is ignored, so the draws are those of a stream without it.
+    /// `base_pinned`: a slot of the table had pinned the base already (a count).
+    pub(crate) fn texture_companions(&mut self, base: u32, maps: [u32; 3], base_pinned: bool) {
+        if !crate::switches::switches().pbr {
+            self.counts.pbr_records_ignored += 1;
+            return;
+        }
+        self.counts.pbr_records += 1;
+        if base_pinned {
+            self.counts.pbr_after_pin += 1;
+        }
+        self.companions.insert(base, maps);
+    }
+
+    /// The PBR maps of a draw whose stage 0 reads `base` (W755): the handles of the normal map
+    /// (0 for none) and of the spec map, and the flags of `pbr.z` ([`crate::PBR_NORMAL`],
+    /// [`crate::PBR_GREEN_FLIP`] and the plugin's). `None` when the base has no spec map, or when
+    /// the draw cannot take the PBR light ([`Renderer::pbr_stage`]): tier C, a map not held, or a
+    /// stage 0 that does not multiply the texture by the light.
+    pub(crate) fn pbr_maps(&mut self, data: &DrawData, base: u32) -> Option<[u32; 3]> {
+        let &[normal, spec, flags] = self.companions.get(&base)?;
+        if spec == 0 {
+            return None;
+        }
+        let held = |handle: u32| self.textures.contains_key(&handle);
+        let normal = if held(normal) { normal } else { 0 };
+        if self.tier != request::TextureTier::A || !held(spec) || !Self::pbr_stage(data) {
+            self.counts.pbr_refused += 1;
+            return None;
+        }
+        let mut flags = flags & 3;
+        if normal != 0 {
+            flags |= crate::PBR_NORMAL;
+        }
+        if crate::switches::switches().pbr_green_flip {
+            flags |= crate::PBR_GREEN_FLIP;
+        }
+        Some([normal, spec, flags])
+    }
+
+    /// The draw is lit, its vertices have normals, and stage 0 multiplies its texture by the
+    /// light (MODULATE of the texture and the diffuse colour, which is the current colour at
+    /// stage 0). The PBR light keeps the stages and their exposure only for such a draw: the
+    /// stage multiplies the base texel by the shade colour, and a pure power of a product is the
+    /// product of the powers (design W755 section 3.2).
+    pub(crate) fn pbr_stage(data: &DrawData) -> bool {
+        const MODULATE: u32 = 4;
+        const DIFFUSE: u32 = 0;
+        const CURRENT: u32 = 1;
+        const TEXTURE: u32 = 2;
+        let [operation, first, second, _] = data.stages[0].color;
+        let light = |argument: u32| argument == DIFFUSE || argument == CURRENT;
+        let multiplies =
+            operation == MODULATE && ((first == TEXTURE && light(second)) || (light(first) && second == TEXTURE));
+        data.flags[0] != 0 && data.flags[1] != 0 && data.counts[1] >= 1 && multiplies
+    }
+
+    /// The report's line of the PBR maps (W755): with the switch `MGE_XE_PBR`, or when records of
+    /// the maps came without it (a capture made with the switch).
+    pub(crate) fn pbr_line(&self) -> Option<String> {
+        let wanted = crate::switches::switches().pbr || self.counts.pbr_records_ignored != 0;
+        wanted.then(|| {
+            format!(
+                "pbr: {} bases with maps; records {} taken, {} ignored, {} after a pin; draws {} with the maps, {} refused",
+                self.companions.len(),
+                self.counts.pbr_records,
+                self.counts.pbr_records_ignored,
+                self.counts.pbr_after_pin,
+                self.counts.pbr_draws,
+                self.counts.pbr_refused
+            )
+        })
     }
 
     /// The textures freed in the frame before go. A handle that got a new texture since its

@@ -103,6 +103,10 @@ struct Draw {
     // A plane in the space of the world of the draw: a pixel on its negative side is not
     // drawn. All 0: no plane. For a draw that the renderer makes again in a reflection.
     clip_plane: vec4f,
+    // The PBR maps of a draw with PBR_BIT (W755, `lib.rs`): the slot of the normal map, the slot
+    // of the spec map, the flags (4 the draw has a normal map, 1 the normal map has a height, 2
+    // the spec map is a PBR map), and the stage of the base map. All 0 for another draw.
+    pbr: vec4u,
 }
 
 // The values of the extension for the frame, and its texture: see `FrameParameters`.
@@ -227,10 +231,16 @@ const FIXED_ALPHA_7: u32 = 0u;
 // STAGE FACTS END
 // The bits of `counts.w` that a stage key holds (`stage_shaders::SHADE_BITS`), and the sky's bits
 // among them, which the scene's part never has (`stage_shaders::SKY_BITS`).
-const SHADE_BITS: u32 = 44735u;
+const SHADE_BITS: u32 = 48831u;
 const SKY_BITS: u32 = 12u;
 // Stage 0 reads a BILERP map of the sky with W632's read (`lib.rs` AREA_READ_BIT, `sky_map_read`).
 const AREA_READ_BIT: u32 = 8192u;
+// Stage 0 has PBR maps (W755, `lib.rs` PBR_BIT, `draw_pbr`), and the flags of `pbr.z`: the draw
+// has a normal map (`lib.rs` PBR_NORMAL), the green of the normal map points the other way
+// (`lib.rs` PBR_GREEN_FLIP).
+const PBR_BIT: u32 = 4096u;
+const PBR_NORMAL: u32 = 4u;
+const PBR_GREEN_FLIP: u32 = 8u;
 // The bits of `light_range.w` that a stage key holds: 4, 16 and 64.
 const LIGHT_FACT_BITS: u32 = 84u;
 
@@ -480,6 +490,12 @@ var<private> record: u32;
 // branch: `particle_texture` reads at the level of the stage's own read with them.
 var<private> first_stage_dx: vec2f;
 var<private> first_stage_dy: vec2f;
+// The first stage's coordinate and the two gradients of the world position on the screen, made
+// in `fs` before any branch in a pipeline that can have PBR_BIT: the PBR reads take them
+// (`pbr_normal`, W755).
+var<private> first_stage_uv: vec2f;
+var<private> world_dx: vec3f;
+var<private> world_dy: vec3f;
 // The textures and the samplers of the frame in binding arrays: a stage names its slots
 // in its record (x the texture, y the sampler; the slot 0 is white and plain).
 @group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;
@@ -951,6 +967,58 @@ fn particle_texture(uv: vec2f) -> vec4f {
     return textureSampleGrad(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv, first_stage_dx, first_stage_dy);
 }
 
+// The draw takes the PBR light (W755): stage 0 has PBR maps (PBR_BIT) and the extension lights
+// the draw for each pixel (128). The PBR reads below are for such a draw only; each one reads with
+// stage 0's sampler at the level of stage 0's own read, so the extension may call them in a branch.
+fn draw_pbr() -> bool {
+    let bits = PBR_BIT | 128u;
+    return (draw_counts_w() & bits) == bits;
+}
+// A map of the draw's PBR maps at stage 0's coordinate.
+fn pbr_map(slot: u32) -> vec4f {
+    return textureSampleGrad(textures[slot], samplers[draws[record].stages[0].slots.y], first_stage_uv, first_stage_dx, first_stage_dy);
+}
+// The base texel of a PBR draw: the texel that stage 0 reads.
+fn pbr_base() -> vec4f {
+    return pbr_map(draws[record].stages[0].slots.x);
+}
+// The texel of the spec map of a PBR draw. The convention of the PBR texture packs: r the metal
+// part, g the roughness before its square, b the ambient occlusion, a 1 - the subsurface part.
+fn pbr_spec() -> vec4f {
+    return pbr_map(draws[record].pbr.y);
+}
+// The normal of a PBR draw at the pixel: `normal` (of length 1, in the space of the world
+// position) turned by the normal map. The frame of the map comes from the gradients of the world
+// position and of stage 0's coordinate (no tangents in the vertices, so skinned and morphed shapes
+// take it too). A draw without a normal map, or a pixel whose gradients give no frame, keeps
+// `normal`.
+fn pbr_normal(normal: vec3f) -> vec3f {
+    let pbr = draws[record].pbr;
+    if (pbr.z & PBR_NORMAL) == 0u {
+        return normal;
+    }
+    var turned = pbr_map(pbr.x).xyz * 2.0 - 1.0;
+    if (pbr.z & PBR_GREEN_FLIP) != 0u {
+        turned.y = -turned.y;
+    }
+    // The directions on the surface in which the coordinate's u and v grow, of one length.
+    let across_y = cross(world_dy, normal);
+    let across_x = cross(normal, world_dx);
+    let u_way = across_y * first_stage_dx.x + across_x * first_stage_dy.x;
+    let v_way = across_y * first_stage_dx.y + across_x * first_stage_dy.y;
+    let longest = max(dot(u_way, u_way), dot(v_way, v_way));
+    if longest <= 1e-30 {
+        return normal;
+    }
+    let scale = inverseSqrt(longest);
+    let turned_normal = (u_way * turned.x + v_way * turned.y) * scale + normal * turned.z;
+    let length_now = length(turned_normal);
+    if length_now <= 1e-6 {
+        return normal;
+    }
+    return turned_normal / length_now;
+}
+
 // The first texture of the draw for `sky_map_read`: its size at level 0, its number of levels, a
 // read at an explicit level and a read with explicit gradients, with the stage's sampler.
 fn first_map_size() -> vec2f {
@@ -1102,6 +1170,11 @@ fn fs(stage_in: StageOut) -> @location(0) vec4f {
     // gradients of the first stage's coordinate are made here for the same reason.
     first_stage_dx = dpdx(final_coordinate(0u, inp.coordinate0));
     first_stage_dy = dpdy(final_coordinate(0u, inp.coordinate0));
+    if !FIXED || (FIXED_SHADE & PBR_BIT) != 0u {
+        first_stage_uv = final_coordinate(0u, inp.coordinate0);
+        world_dx = dpdx(inp.world_position);
+        world_dy = dpdy(inp.world_position);
+    }
     var texels: array<vec4f, 8>;
     // A bump stage moves the coordinate of the stage after it.
     texels[0] = first_stage_texel(final_coordinate(0u, inp.coordinate0), textureSample(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], final_coordinate(0u, inp.coordinate0)));

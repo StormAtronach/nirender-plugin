@@ -108,6 +108,10 @@ pub const EFFECT_CHAIN_GONE: u32 = 48;
 /// The instances that the engine displayed in the main view since the last such record
 /// (form D): a count, then the count's ids, each once.
 pub const INSTANCE_SHOWN: u32 = 49;
+/// The PBR maps of a texture (W755, only with the switch `MGE_XE_PBR` on): the handle of the
+/// texture, the handle of its normal map, the handle of its spec map (0 for none), and the flags
+/// (`FLAG_HEIGHT` 1, `FLAG_SPEC_PBR` 2). It follows the TEXTURE records of the three.
+pub const TEXTURE_COMPANIONS: u32 = 50;
 
 /// The tags of the records that can need new GPU objects (a texture, morph targets, a new
 /// size, a new gamma ramp, a texture or a material that went from the arrays that groups
@@ -120,7 +124,7 @@ pub const CONTENT: [u32; 7] = [HEADER, SIZE, TEXTURE, TEXTURE_GONE, MATERIAL_GON
 
 /// Every tag of this build. A new tag goes here with its constant, read by the player or not:
 /// a test asks that each constant is here.
-pub const KNOWN: [u32; 46] = [
+pub const KNOWN: [u32; 47] = [
     TEXTURE,
     SCENE_BEGIN,
     SCENE_END,
@@ -167,6 +171,7 @@ pub const KNOWN: [u32; 46] = [
     EFFECT_TURN_CHECK,
     EFFECT_CHAIN_GONE,
     INSTANCE_SHOWN,
+    TEXTURE_COMPANIONS,
 ];
 
 /// A tag that this build knows ([`KNOWN`]). A record of another tag comes from a plugin of
@@ -240,6 +245,8 @@ pub fn least_length(tag: u32) -> usize {
         EFFECT_CHAIN_GONE => 4,
         // The count of the ids.
         INSTANCE_SHOWN => 4,
+        // The texture, its normal map, its spec map and the flags.
+        TEXTURE_COMPANIONS => 16,
         _ => 0,
     }
 }
@@ -375,6 +382,7 @@ pub fn name(tag: u32) -> &'static str {
         EFFECT_TURN_CHECK => "effect turn check",
         EFFECT_CHAIN_GONE => "effect chain gone",
         INSTANCE_SHOWN => "instance shown",
+        TEXTURE_COMPANIONS => "texture companions",
         _ => "unknown",
     }
 }
@@ -384,7 +392,7 @@ mod tests {
     use super::*;
 
     /// Every tag the player reads: all the known tags.
-    const READ_TAGS: [u32; 46] = [
+    const READ_TAGS: [u32; 47] = [
         HEADER,
         TEXTURE,
         TEXTURE_UPDATE,
@@ -431,11 +439,12 @@ mod tests {
         EFFECT_TURN_CHECK,
         EFFECT_CHAIN_GONE,
         INSTANCE_SHOWN,
+        TEXTURE_COMPANIONS,
     ];
 
     #[test]
     fn the_test_reads_every_known_tag() {
-        let known: Vec<u32> = (1..=INSTANCE_SHOWN).filter(|&tag| is_known(tag)).collect();
+        let known: Vec<u32> = (1..=TEXTURE_COMPANIONS).filter(|&tag| is_known(tag)).collect();
         let mut read = READ_TAGS.to_vec();
         read.sort();
         assert_eq!(read, known);
@@ -608,6 +617,7 @@ mod tests {
             MORPH_WEIGHTS,
             SIZE,
             INSTANCE_SHOWN,
+            TEXTURE_COMPANIONS,
         ] {
             assert!(least_length(tag) > 0, "tag {tag} has no least length");
         }
@@ -654,7 +664,7 @@ mod tests {
         for tag in constants {
             assert!(is_known(tag), "tag {tag} is a constant but not in KNOWN");
         }
-        assert!(!is_known(0) && !is_known(INSTANCE_SHOWN + 1));
+        assert!(!is_known(0) && !is_known(TEXTURE_COMPANIONS + 1));
     }
 
     #[test]

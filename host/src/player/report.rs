@@ -77,6 +77,9 @@ impl Player {
         self.mark_passes = passes;
         self.mark_named = named;
         println!("  {}", self.renderer.held_line());
+        if let Some(line) = self.renderer.pbr_line() {
+            println!("  {line}");
+        }
         if let Some(file) = crate::switches::switches()
             .held_dump
             .as_deref()
@@ -151,6 +154,9 @@ impl Player {
             );
         }
         println!("{}", self.renderer.held_line());
+        if let Some(line) = self.renderer.pbr_line() {
+            println!("{line}");
+        }
         println!("{}", self.renderer.stage_shaders.report());
         println!("{}", self.renderer.stage_shaders.facts_report());
         println!("{}", self.renderer.stage_shaders.uber_set_report());

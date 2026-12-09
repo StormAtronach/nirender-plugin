@@ -320,6 +320,13 @@ pub mod tag {
     /// It goes before `FRAME_END`, and before the `READ_PIXELS` record of a read of the back
     /// buffer (`instance_stream::send_shown_list`).
     pub const INSTANCE_SHOWN: u32 = 49;
+    /// The PBR maps of a texture (W755, `pbr_maps`, only with the switch `MGE_XE_PBR` on): the
+    /// handle of the texture, the handle of its normal map, the handle of its spec map (0 for
+    /// none), and the flags (`pbr_maps::FLAG_*`). It follows the TEXTURE records of the three. The
+    /// maps go with their texture: each map has its own [`TEXTURE_GONE`].
+    pub const TEXTURE_COMPANIONS: u32 = 50;
+    /// The words of a [`TEXTURE_COMPANIONS`].
+    pub const TEXTURE_COMPANIONS_WORDS: usize = 4;
 }
 
 // ---- the ring in shared memory
@@ -1620,6 +1627,7 @@ fn resource_record(tag: u32) -> bool {
     matches!(
         tag,
         tag::TEXTURE
+            | tag::TEXTURE_COMPANIONS
             | tag::CALL
             | tag::INSTANCE_DELETE
             | tag::TEXTURE_GONE
@@ -2614,6 +2622,22 @@ pub unsafe fn light(key: u32, values: &[u32; 26], radius: f32) {
     write(tag::LIGHT, &[words(&[key]), words(values), words(&[radius.to_bits()])]);
 }
 
+/// The PBR maps of a texture (W755). See [`tag::TEXTURE_COMPANIONS`].
+///
+/// # Safety
+///
+/// The three are 0 or live textures of the own host.
+pub unsafe fn texture_companions(base: u32, normal: u32, spec: u32, flags: u32) {
+    let _lock = crate::sync::device_lock();
+    write(tag::TEXTURE_COMPANIONS, &[words(&companion_words(base, normal, spec, flags))]);
+}
+
+/// The words of a [`tag::TEXTURE_COMPANIONS`], with the handles of the stream.
+unsafe fn companion_words(base: u32, normal: u32, spec: u32, flags: u32) -> [u32; tag::TEXTURE_COMPANIONS_WORDS] {
+    let handle = |texture: u32| if texture == 0 { 0 } else { stream_handle(texture) };
+    [handle(base), handle(normal), handle(spec), flags]
+}
+
 /// A texture or a level surface freed. See [`tag::TEXTURE_GONE`].
 pub unsafe fn texture_gone(handle: u32) {
     let _lock = crate::sync::device_lock();
@@ -2961,6 +2985,9 @@ pub unsafe fn name_texture(texture: usize, address: u32) {
             } else {
                 files.read += 1;
             }
+            drop(s);
+            drop(lock);
+            name_companions(texture, address);
         }
         Err(lacks) => {
             files.lacking.insert(handle);
@@ -2971,6 +2998,71 @@ pub unsafe fn name_texture(texture: usize, address: u32) {
             );
         }
     }
+}
+
+/// The PBR maps of a texture that [`name_texture`] just put into the capture file (W755): each map
+/// that the file lacks comes into it from its file, then the [`tag::TEXTURE_COMPANIONS`] record.
+/// The file's alone, as [`name_texture`]. Without the device lock, on the game's thread.
+#[cfg(not(test))]
+unsafe fn name_companions(texture: usize, address: u32) {
+    let companions = crate::own_host::companions_of(address);
+    if companions == [0; 2] {
+        return;
+    }
+    let mut flags = 0;
+    for (map, companion) in companions.into_iter().enumerate() {
+        if companion == 0 {
+            continue;
+        }
+        let have = {
+            let lock = crate::sync::device_lock();
+            let Some(mut s) = state(&lock) else { return };
+            let Some(tee) = s.tee.as_mut() else { return };
+            tee.textures.have.contains_key(&stream_handle(companion))
+        };
+        let lacks = || {
+            crate::log!(
+                "capture: the file lacks the PBR map {map} of the texture {:#x} {}",
+                stream_handle(address),
+                crate::ports::texture_link::file_name_of(texture)
+            )
+        };
+        let Some((name, map_flags)) = crate::pbr_maps::file_of(texture, map) else {
+            lacks();
+            return;
+        };
+        flags |= map_flags;
+        if have {
+            continue;
+        }
+        let read = crate::pbr_maps::read_named(&name, |description| {
+            let TextureParts {
+                head,
+                offsets,
+                widths,
+                heights,
+                pixels,
+            } = texture_parts(description, companion as usize);
+            write_record(
+                tag::TEXTURE,
+                &[words(&head), words(offsets), words(widths), words(heights), pixels],
+                true,
+            );
+        });
+        if !read {
+            lacks();
+            return;
+        }
+        let lock = crate::sync::device_lock();
+        let Some(mut s) = state(&lock) else { return };
+        let Some(tee) = s.tee.as_mut() else { return };
+        tee.textures.have.insert(stream_handle(companion), REVISION_UNKNOWN);
+    }
+    write_record(
+        tag::TEXTURE_COMPANIONS,
+        &[words(&companion_words(address, companions[0], companions[1], flags))],
+        true,
+    );
 }
 
 /// The unit tests run without the game: no file is read.

@@ -191,6 +191,13 @@ impl Player {
                 }
             }
             tag::TEXTURE_GONE => self.renderer.texture_gone(word(data, 0)),
+            // `tag::needed` checked that the record holds its 4 words.
+            tag::TEXTURE_COMPANIONS => {
+                let base = word(data, 0);
+                let pinned = self.renderer.is_pinned(base);
+                self.renderer
+                    .texture_companions(base, [word(data, 4), word(data, 8), word(data, 12)], pinned);
+            }
             tag::MATERIAL_GONE => {
                 self.gone_materials.push(word(data, 0));
                 self.gone_materials_new = true;
