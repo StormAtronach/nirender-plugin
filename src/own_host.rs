@@ -557,9 +557,13 @@ unsafe extern "system" fn release(this: *mut Object) -> u32 {
     let left = (*this).references;
     if left == 0 {
         let owner = (*this).owner;
-        let live = &mut *LIVE.get(&lock);
-        if let Some(at) = live.iter().position(|&o| o == this as usize) {
-            live.swap_remove(at);
+        // The table closes before the releases below: a release that frees its object opens it
+        // again (a texture's PBR maps, W755).
+        {
+            let live = &mut *LIVE.get(&lock);
+            if let Some(at) = live.iter().position(|&o| o == this as usize) {
+                live.swap_remove(at);
+            }
         }
         // A new texture can get the address.
         forget_read(&lock, this as u32);
@@ -1701,6 +1705,31 @@ mod tests {
         let (here_after, global_after) = (COUNTED_HERE.with(Cell::get), Counts::global());
         assert_eq!(here_after.since(here), expected, "{what}: the count of this thread");
         assert!(global_after.since(global).covers(expected), "{what}: the global counters");
+    }
+
+    /// A texture with PBR maps (W755) frees its maps at its own free: each map's last release
+    /// frees it inside the texture's release, so the table of the live objects must be closed
+    /// then. The null: the table open across the releases, the panic of run
+    /// 20261210-013759-w755-on-pack ("a table open at src\own_host.rs:560:31 is opened again").
+    #[test]
+    fn a_texture_frees_its_pbr_maps_with_it() {
+        unsafe {
+            let made = |kind| {
+                let lock = crate::sync::device_lock();
+                new_object(&lock, kind, &TEXTURE_TABLE)
+            };
+            let (base, normal, spec) = (made(Kind::Texture), made(Kind::Texture), made(Kind::Texture));
+            assert!(super::set_companions(base as u32, [normal as u32, spec as u32]));
+            assert_eq!(super::companions_of(base as u32), [normal as u32, spec as u32]);
+            let live = |object: *mut Object| {
+                let lock = crate::sync::device_lock();
+                let found = super::LIVE.get(&lock).contains(&(object as usize));
+                found
+            };
+            assert!(live(base) && live(normal) && live(spec));
+            assert_eq!(super::release(base), 0);
+            assert!(!live(base) && !live(normal) && !live(spec));
+        }
     }
 
     /// A surface of this host of 4 x 4 pixels of 4 bytes, for the tests of the reads.
