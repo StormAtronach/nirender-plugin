@@ -1087,13 +1087,16 @@ def self_test_land():
         record = os.path.join(kept, LAND_FILE)
         checks = "adapter: plant\n" + "".join("check %s: 5 judged, 0 faults\n" % name for name in common.CHECK_NAMES)
         replays = []
+        # True: each replay draws another shade, so an accept fails (its second replays do not give the pictures again).
+        unsteady = [False]
 
         def run(command, env=None):
             if not command[1].endswith("replay.py"):
                 return 0, ""
             replays.append(command[3])
+            shade = (10, 20, 30 + len(replays)) if unsteady[0] else (10, 20, 30)
             for frame in (1, 29):
-                save_plant((10, 20, 30), "%s-%05d.png" % (command[3], frame))
+                save_plant(shade, "%s-%05d.png" % (command[3], frame))
             return 0, checks
 
         def stage(accept=False, add=False, folder=land):
@@ -1130,6 +1133,14 @@ def self_test_land():
             os.remove(record)
             passed, said, _code = stage(add=True)
             assert passed and "warn distant land: UNKNOWN: " in said and read_land_record(kept)["report_md5"] != state["report_md5"], said
+            # A failed accept keeps the old record (verdict 1000's change): it must not name a distant land that the
+            # accepted pictures do not all match.
+            before = open(record, encoding="utf-8").read()
+            write_report(land, fields.replace("0711", "7a71"))
+            unsteady[0] = True
+            passed, said, _code = stage(accept=True)
+            unsteady[0] = False
+            assert not passed and open(record, encoding="utf-8").read() == before and "distant land: recorded in" not in said, said
             # An accept with no distant land state removes the old record: it would name another one.
             passed, said, _code = stage(accept=True, folder=None)
             assert not os.path.isfile(record) and "the old record of %s is removed" % kept in said, said
@@ -2704,7 +2715,8 @@ def stage_baseline(baseline, accept, mge_build, now=None, add=False, hooks=HOOK_
     if hooks is not None:
         hooks_out = os.path.join(baseline, HOOKS_ACCEPTED) if accept else os.path.join(now, "hooks")
         ok = hooks_pass(baseline, captures, accept, mge_build, hooks_out, add, hooks) and ok
-    if accept or (add and ok):
+    # Only after a pass: a failed accept keeps the old record, so the next gate stops until an accept passes.
+    if (accept or add) and ok:
         record_land(folders, land_now, add)
     return gate_list_verdict() and ok
 
