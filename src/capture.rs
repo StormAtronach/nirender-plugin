@@ -3002,7 +3002,8 @@ pub unsafe fn name_texture(texture: usize, address: u32) {
 
 /// The PBR maps of a texture that [`name_texture`] just put into the capture file (W755): each map
 /// that the file lacks comes into it from its file, then the [`tag::TEXTURE_COMPANIONS`] record.
-/// The file's alone, as [`name_texture`]. Without the device lock, on the game's thread.
+/// The file's alone, as [`name_texture`]. On the game's thread: the reads without the device lock,
+/// the last check and the record with it.
 #[cfg(not(test))]
 unsafe fn name_companions(texture: usize, address: u32) {
     let companions = crate::own_host::companions_of(address);
@@ -3057,6 +3058,12 @@ unsafe fn name_companions(texture: usize, address: u32) {
         let Some(mut s) = state(&lock) else { return };
         let Some(tee) = s.tee.as_mut() else { return };
         tee.textures.have.insert(stream_handle(companion), REVISION_UNKNOWN);
+    }
+    // The base can go on another thread during the reads above: then its maps are not its own
+    // any more, and the file gets no record of them.
+    let _lock = crate::sync::device_lock();
+    if crate::own_host::companions_of(address) != companions {
+        return;
     }
     write_record(
         tag::TEXTURE_COMPANIONS,
