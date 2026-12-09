@@ -380,6 +380,8 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   The helper lights a draw whose base texture has a spec map with the PBR path of the extension
   (`PBR_BIT`). Every spec map counts as a PBR map (the owner's D1118). Both the game and a replay
   read the switch: a replay of a capture with the maps and without the switch draws as before.
+  With PBR materials, a shadow removes the sun's light; the shadow colour of a shadow shader mod
+  acts only on draws without PBR maps.
 - `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
   way. It is for the test of the sign (W755 T5).
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
