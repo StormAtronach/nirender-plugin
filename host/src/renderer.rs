@@ -945,13 +945,7 @@ impl Renderer {
             ),
             index_pool: pool::Pool::new("game indexes", wgpu::BufferUsages::INDEX, INDEX_CHUNK),
             influences,
-            tangent_method: crate::switches::switches().pbr.then(|| {
-                if crate::switches::switches().tangent_sum {
-                    crate::tangents::Method::Sum
-                } else {
-                    crate::tangents::Method::Mikkelsen
-                }
-            }),
+            make_tangents: crate::switches::switches().pbr,
             retired: Vec::new(),
             retired_indexes: Vec::new(),
             retired_influences: Vec::new(),
@@ -2180,11 +2174,13 @@ impl Renderer {
         entries: u32,
         strips: &[u16],
     ) -> Option<Vec<u32>> {
-        let method = self.tangent_method?;
+        if !self.make_tangents {
+            return None;
+        }
         let layout = crate::tangents::Layout::of(fvf, stride)?;
         let clock = ticks::Clock::now();
         let triangles = crate::tangents::triangles(index_bytes, entries, strips, vertices);
-        let made = crate::tangents::tangents(method, layout, vertex_bytes, &triangles);
+        let made = crate::tangents::tangents(layout, vertex_bytes, &triangles);
         self.counts.tangent_geometries += 1;
         self.counts.tangent_vertices += made.packed.len() as u64;
         self.counts.tangent_none += u64::from(made.none);
@@ -4620,7 +4616,7 @@ mod tangent_pool_tests {
             1,
         )
         .expect("a device");
-        renderer.tangent_method = Some(crate::tangents::Method::Mikkelsen);
+        renderer.make_tangents = true;
         renderer
     }
 
@@ -4808,7 +4804,7 @@ mod tangent_pool_tests {
             assert_eq!(game_parts(&renderer, 1), moved);
 
             // The null: with PBR off no geometry gets tangents, and the pool keeps the game's stride.
-            renderer.tangent_method = None;
+            renderer.make_tangents = false;
             assert!(!renderer.geometry(&record(2, PLAIN, 32, &first, None)));
             assert_eq!((renderer.geometries[&2].fvf, renderer.geometries[&2].stride), (PLAIN, 32));
         }

@@ -3,15 +3,15 @@
 //! The PBR shader turns the value of a normal map into the surface's frame: the tangent (the
 //! way in which the coordinate u of stage 0 grows), the bitangent (the way in which v grows) and
 //! the normal. Without tangents it takes that frame from the screen derivatives, which are the
-//! same for each block of 2 x 2 pixels, so a fine normal map shows square blocks in its
-//! highlights. With the tangents of this module the frame is smooth across each triangle.
+//! same for each block of 2 x 2 pixels. With the tangents of this module the frame is smooth
+//! across each triangle.
 //!
 //! - The tangents come from the positions, the normals and coordinate set 0 of the vertices, and
 //!   from the triangles of the index list or of the strips, once, when the geometry record
 //!   arrives (`Renderer::geometry`), while the switch `MGE_XE_PBR` is on.
-//! - Two methods: the Mikkelsen tangent space (`bevy_mikktspace`, the default), and a sum of
-//!   the tangents of each vertex's triangles (`MGE_XE_TANGENT_SUM=1`, a test switch for the
-//!   comparison of verdict 1022). One of them goes before the merge.
+//! - The method is the Mikkelsen tangent space (`bevy_mikktspace`). A sum of the tangents of
+//!   each vertex's triangles gave the same picture of the seyda-day h1 trunk, at most 2 levels
+//!   apart (W767 C1), and was removed.
 //! - A tangent is packed as Snorm8x4 in a u32: x, y, z of the direction, and in w the sign of
 //!   the bitangent (+1 when the bitangent is cross(normal, tangent), -1 when it is the other
 //!   way: the coordinates are mirrored). A vertex with no tangent gets 0: the shader then keeps
@@ -44,15 +44,6 @@ impl Layout {
     }
 }
 
-/// The method of the tangents.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Method {
-    /// The Mikkelsen tangent space (`bevy_mikktspace`).
-    Mikkelsen,
-    /// The sum of the tangents of each vertex's triangles, made at a right angle to its normal.
-    Sum,
-}
-
 /// The tangents of one geometry, and its counts for the report.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Tangents {
@@ -60,7 +51,7 @@ pub(crate) struct Tangents {
     pub(crate) packed: Vec<u32>,
     /// The vertices with no tangent (0).
     pub(crate) none: u32,
-    /// [`Method::Mikkelsen`]: the vertices whose corners got tangents more than 1 degree apart,
+    /// The vertices whose corners got tangents more than 1 degree apart,
     /// or bitangents of the other sign (a seam of the coordinates). The first corner is kept.
     pub(crate) split: u32,
 }
@@ -138,22 +129,14 @@ pub(crate) fn pool_vertices<'a>(vertices: &'a [u8], stride: u32, packed: Option<
 }
 
 /// The tangents of the vertices `vertex_bytes` (laid out as `layout` says) over `triangles`.
-pub(crate) fn tangents(method: Method, layout: Layout, vertex_bytes: &[u8], triangles: &[[u32; 3]]) -> Tangents {
-    let mesh = Mesh::new(layout, vertex_bytes);
-    match method {
-        Method::Sum => mesh.sum(triangles),
-        Method::Mikkelsen => mesh.mikkelsen(triangles),
-    }
+pub(crate) fn tangents(layout: Layout, vertex_bytes: &[u8], triangles: &[[u32; 3]]) -> Tangents {
+    Mesh::new(layout, vertex_bytes).mikkelsen(triangles)
 }
 
 type Vec3 = [f32; 3];
 
 fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn add(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 fn scale(a: Vec3, s: f32) -> Vec3 {
@@ -192,7 +175,7 @@ fn packed(normal: Vec3, tangent: Vec3, bitangent: Vec3) -> Option<u32> {
     Some(pack(tangent, sign))
 }
 
-/// The values of the vertices that the methods read.
+/// The values of the vertices that the method reads.
 struct Mesh {
     positions: Vec<Vec3>,
     normals: Vec<Vec3>,
@@ -242,34 +225,6 @@ impl Mesh {
             packed,
             split: 0,
         }
-    }
-
-    /// For each triangle, the ways in which u and v grow (from its edges and the edges of its
-    /// coordinates), added into each of its vertices; then each vertex's sum, at a right angle
-    /// to its normal.
-    fn sum(&self, triangles: &[[u32; 3]]) -> Tangents {
-        let mut u_ways = vec![[0.0f32; 3]; self.positions.len()];
-        let mut v_ways = vec![[0.0f32; 3]; self.positions.len()];
-        for &[a, b, c] in triangles {
-            let (a, b, c) = (a as usize, b as usize, c as usize);
-            let (edge_1, edge_2) = (
-                sub(self.positions[b], self.positions[a]),
-                sub(self.positions[c], self.positions[a]),
-            );
-            let (st, s1, s2) = (self.coordinates[a], self.coordinates[b], self.coordinates[c]);
-            let (du_1, dv_1, du_2, dv_2) = (s1[0] - st[0], s1[1] - st[1], s2[0] - st[0], s2[1] - st[1]);
-            let area = du_1 * dv_2 - du_2 * dv_1;
-            if area.abs() <= 1e-12 {
-                continue;
-            }
-            let u_way = scale(sub(scale(edge_1, dv_2), scale(edge_2, dv_1)), 1.0 / area);
-            let v_way = scale(sub(scale(edge_2, du_1), scale(edge_1, du_2)), 1.0 / area);
-            for vertex in [a, b, c] {
-                u_ways[vertex] = add(u_ways[vertex], u_way);
-                v_ways[vertex] = add(v_ways[vertex], v_way);
-            }
-        }
-        self.finish(|v| packed(self.normals[v], u_ways[v], v_ways[v]))
     }
 
     /// The Mikkelsen tangent space of the triangles. The crate gives a tangent for each corner
@@ -393,21 +348,17 @@ mod tests {
         let list = indexes(&[0, 1, 2, 0, 2, 3]);
         let triangles = triangles(&list, 6, &[], 4);
         assert_eq!(triangles.len(), 2);
-        for method in [Method::Sum, Method::Mikkelsen] {
-            let made = tangents(method, layout(), &quad(false), &triangles);
-            assert_eq!(made.packed, vec![pack([1.0, 0.0, 0.0], 1.0); 4], "{method:?}");
-            assert_eq!((made.none, made.split), (0, 0), "{method:?}");
-        }
+        let made = tangents(layout(), &quad(false), &triangles);
+        assert_eq!(made.packed, vec![pack([1.0, 0.0, 0.0], 1.0); 4]);
+        assert_eq!((made.none, made.split), (0, 0));
     }
 
     #[test]
     fn mirrored_coordinates_give_the_sign_minus_1() {
         let list = indexes(&[0, 1, 2, 0, 2, 3]);
         let triangles = triangles(&list, 6, &[], 4);
-        for method in [Method::Sum, Method::Mikkelsen] {
-            let made = tangents(method, layout(), &quad(true), &triangles);
-            assert_eq!(made.packed, vec![pack([1.0, 0.0, 0.0], -1.0); 4], "{method:?}");
-        }
+        let made = tangents(layout(), &quad(true), &triangles);
+        assert_eq!(made.packed, vec![pack([1.0, 0.0, 0.0], -1.0); 4]);
         // The null: the sign differs from the quad that is not mirrored.
         assert_ne!(pack([1.0, 0.0, 0.0], -1.0), pack([1.0, 0.0, 0.0], 1.0));
     }
@@ -417,15 +368,9 @@ mod tests {
         // The strip 1 0 2 3 is the list (1 0 2) (0 2 3) after the second is turned back: (2 0 3).
         let strip = triangles(&indexes(&[1, 0, 2, 3]), 4, &[4], 4);
         assert_eq!(strip, vec![[1, 0, 2], [2, 0, 3]]);
-        for method in [Method::Sum, Method::Mikkelsen] {
-            let from_strip = tangents(method, layout(), &quad(false), &strip);
-            let list = triangles(&indexes(&[0, 1, 2, 0, 2, 3]), 6, &[], 4);
-            assert_eq!(
-                from_strip.packed,
-                tangents(method, layout(), &quad(false), &list).packed,
-                "{method:?}"
-            );
-        }
+        let from_strip = tangents(layout(), &quad(false), &strip);
+        let list = triangles(&indexes(&[0, 1, 2, 0, 2, 3]), 6, &[], 4);
+        assert_eq!(from_strip.packed, tangents(layout(), &quad(false), &list).packed);
     }
 
     #[test]
@@ -441,20 +386,8 @@ mod tests {
         let mut bytes = quad(false);
         bytes.extend(vertex([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.5]));
         let triangles = triangles(&indexes(&[0, 1, 2, 0, 2, 3]), 6, &[], 5);
-        for method in [Method::Sum, Method::Mikkelsen] {
-            let made = tangents(method, layout(), &bytes, &triangles);
-            assert_eq!((made.packed[4], made.none), (0, 1), "{method:?}");
-        }
-    }
-
-    #[test]
-    fn coordinates_of_no_area_give_no_tangent_by_the_sum() {
-        let flat: Vec<u8> = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]
-            .iter()
-            .flat_map(|&[x, y]| vertex([x, y, 0.0], [0.0, 0.0, 1.0], [0.25, 0.25]))
-            .collect();
-        let made = tangents(Method::Sum, layout(), &flat, &[[0, 1, 2]]);
-        assert_eq!((made.packed, made.none), (vec![0; 3], 3));
+        let made = tangents(layout(), &bytes, &triangles);
+        assert_eq!((made.packed[4], made.none), (0, 1));
     }
 
     #[test]
@@ -466,7 +399,7 @@ mod tests {
             .flat_map(|&[x, y]| vertex([x, y, 0.0], n, [x, y]))
             .collect();
         let triangles = triangles(&indexes(&[0, 1, 2, 0, 2, 3]), 6, &[], 4);
-        let made = tangents(Method::Sum, layout(), &bytes, &triangles);
+        let made = tangents(layout(), &bytes, &triangles);
         assert_eq!(made.packed[0], pack([0.8, 0.0, -0.6], 1.0));
     }
 
@@ -879,7 +812,7 @@ struct Out {{
             .flat_map(|v| v.world.iter().chain(&v.normal).chain(&v.uv).flat_map(|f| f.to_le_bytes()))
             .collect();
         let layout = Layout::of(0x2 | 0x10 | 0x100, 32).expect("the layout");
-        let made = tangents(Method::Mikkelsen, layout, &bytes, &[[0, 1, 2], [0, 2, 3]]);
+        let made = tangents(layout, &bytes, &[[0, 1, 2], [0, 2, 3]]);
         assert_eq!(made.none, 0);
         made.packed[0]
             .to_le_bytes()

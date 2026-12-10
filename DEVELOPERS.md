@@ -384,9 +384,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   acts only on draws without PBR maps.
 - `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
   way. It is for the test of the sign (W755 T5).
-- `MGE_XE_TANGENT_SUM=1`: with `MGE_XE_PBR=1`, the helper makes the tangents of the vertices
-  with a sum over the triangles of each vertex, in place of the Mikkelsen method
-  (`host/src/tangents.rs`, W767). It is for the A/B of the two methods.
 - `MGE_XE_NO_MADE_LEVELS=1`: the helper makes no mip levels. Without it, a block texture (DXT1,
   DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
   its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture

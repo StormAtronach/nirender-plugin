@@ -1016,9 +1016,8 @@ struct Renderer {
     /// The bone influences of the shapes that the game skins in software.
     influences: influences::Influences,
     retired_influences: Vec<influences::ListRange>,
-    /// The method of the tangents, from the switches `MGE_XE_PBR` and `MGE_XE_TANGENT_SUM`;
-    /// [`None`] with PBR off: no geometry gets tangents.
-    tangent_method: Option<tangents::Method>,
+    /// Whether the geometries get tangents: the switch `MGE_XE_PBR`.
+    make_tangents: bool,
     /// The number of the frame, 1 for the first: a geometry keeps the frame of its last draw
     /// (`Geometry::drawn_in`).
     geometry_frame: u32,
