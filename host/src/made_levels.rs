@@ -389,6 +389,12 @@ pub(crate) struct MadeLevels {
     jobs: VecDeque<Job>,
     pipelines: Option<Pipelines>,
     pub(crate) counts: Counts,
+    /// Each frame makes all the queued levels, with no budget: set for a replay (`cli.rs`), so
+    /// that a replay's picture does not depend on the frames since a texture's load. The dual
+    /// tour of the replay gate compares mode gpu at frame 2 of a stop with mode off at frame 4,
+    /// and a texture that loads at the stop swapped between them (W755, the gate of 208ed37). The
+    /// live game keeps the budget of [`BLOCKS_PER_FRAME`].
+    pub(crate) drain: bool,
 }
 
 impl MadeLevels {
@@ -423,8 +429,8 @@ impl MadeLevels {
         self.jobs.iter().any(|job| job.handle == handle)
     }
 
-    /// Makes levels within the frame's budget into `encoder`, and gives the textures whose levels
-    /// are all made, for the swap of their views.
+    /// Makes levels within the frame's budget (all of them with [`MadeLevels::drain`]) into
+    /// `encoder`, and gives the textures whose levels are all made, for the swap of their views.
     pub(crate) fn run(
         &mut self,
         device: &wgpu::Device,
@@ -439,7 +445,7 @@ impl MadeLevels {
         let mut spent = 0u32;
         while let Some(job) = self.jobs.front_mut() {
             let blocks = level_blocks(job.texture.width(), job.texture.height(), job.next);
-            if spent > 0 && spent.saturating_add(blocks) > BLOCKS_PER_FRAME {
+            if !self.drain && spent > 0 && spent.saturating_add(blocks) > BLOCKS_PER_FRAME {
                 break;
             }
             make_level(device, encoder, pipelines, job);
