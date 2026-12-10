@@ -904,7 +904,10 @@ impl Renderer {
             variant_shader: None,
             textures: FxHashMap::default(),
             texture_objects: FxHashMap::default(),
-            made_levels: made_levels::MadeLevels::new(crate::switches::switches().no_tail_batch),
+            made_levels: made_levels::MadeLevels::new(
+                crate::switches::switches().no_tail_batch,
+                crate::switches::switches().made_levels_all == Some(true),
+            ),
             made_level_kinds: FxHashMap::default(),
             rgba8_levels: FxHashMap::default(),
             bump_textures: FxHashSet::default(),

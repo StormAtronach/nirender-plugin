@@ -388,7 +388,7 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
   its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
   draws its level 0 until its levels are made at the start of later frames, within
-  `BLOCKS_PER_FRAME` blocks a frame; a replay makes them at the same frames. The levels stay in
+  `BLOCKS_PER_FRAME` blocks a frame; a replay makes all of them in each frame. The levels stay in
   the block format: a filter of the texture's role (a colour in linear light, a normal map
   renormalized, a spec map as stored) into an `Rgba16Float` level, then the block encoder of
   block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
@@ -399,6 +399,11 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
 - `MGE_XE_NO_TAIL_BATCH=1`: the made levels go on the per-level path only, with no tail batch
   (W762). It is for the arm before W762 in one build.
   A test switch only.
+- `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). `budget`:
+  at most `BLOCKS_PER_FRAME` blocks a frame, also in a replay. `all`: all the queued levels in
+  each frame, also in the live game (the arm "all at once"). Without it, the live game keeps the
+  budget and a replay makes all. The line `made mip levels: ...` names the arm. It is a
+  measuring switch until the owner sets the default.
 - `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
   takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the

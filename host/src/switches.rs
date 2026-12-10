@@ -53,6 +53,12 @@ pub(crate) struct Switches {
     /// batch (`made_levels::MadeLevels::per_level_only`, W762), for the arm before W762 in one
     /// build. A test switch only.
     pub(crate) no_tail_batch: bool,
+    /// `MGE_XE_MADE_LEVELS=budget|all` (W762 M1, M2): `budget` keeps the block budget of each
+    /// frame also in a replay, `all` makes all the queued levels in each frame also in the live
+    /// game (`made_levels::MadeLevels::drain`, the arm "all at once" of the design's 4.6).
+    /// Unset, [`None`]: the live game keeps the budget and a replay makes all. A measuring switch
+    /// until the owner sets the default; then a setting.
+    pub(crate) made_levels_all: Option<bool>,
     /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
     /// test 8). A test switch only.
@@ -165,6 +171,7 @@ impl Switches {
             pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
             no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
             no_tail_batch: read.on("MGE_XE_NO_TAIL_BATCH") == Some(true),
+            made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {

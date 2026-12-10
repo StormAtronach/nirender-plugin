@@ -594,16 +594,29 @@ pub(crate) struct MadeLevels {
     /// that a replay's picture does not depend on the frames since a texture's load. The dual
     /// tour of the replay gate compares mode gpu at frame 2 of a stop with mode off at frame 4,
     /// and a texture that loads at the stop swapped between them (W755, the gate of 208ed37). The
-    /// live game keeps the budget of [`BLOCKS_PER_FRAME`].
+    /// live game keeps the budget of [`BLOCKS_PER_FRAME`]. The measuring switch
+    /// `MGE_XE_MADE_LEVELS` sets it in both (`all`) or in neither (`budget`): the arms "all at
+    /// once" and "budget" of W762.
     pub(crate) drain: bool,
 }
 
 impl MadeLevels {
-    /// An empty queue; `per_level_only` from the switch `MGE_XE_NO_TAIL_BATCH`.
-    pub(crate) fn new(per_level_only: bool) -> MadeLevels {
+    /// An empty queue; `per_level_only` from the switch `MGE_XE_NO_TAIL_BATCH`, `drain` from
+    /// `MGE_XE_MADE_LEVELS=all` (a replay sets it again, `cli.rs`).
+    pub(crate) fn new(per_level_only: bool, drain: bool) -> MadeLevels {
         MadeLevels {
             per_level_only,
+            drain,
             ..Default::default()
+        }
+    }
+
+    /// The stop of [`MadeLevels::run`], for the report lines: the budget, or "all at once".
+    fn arm(&self) -> String {
+        if self.drain {
+            "all at once".to_owned()
+        } else {
+            format!("budget {BLOCKS_PER_FRAME}")
         }
     }
 
@@ -818,7 +831,7 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
             c.queued,
             c.done,
             c.dropped,
@@ -828,6 +841,7 @@ impl MadeLevels {
             c.blocks,
             c.level_blocks,
             c.blocks_most,
+            self.arm(),
             c.frames_most,
             // MB of 10^6 bytes, as the renderer's "held:" line.
             c.bytes as f64 / 1e6,
@@ -1255,6 +1269,16 @@ mod tests {
                 assert!(encoded_width >= width && encoded_width - width < 256 / block_bytes * 4);
             }
         }
+    }
+
+    /// W762 M1 and M2: the counts line names the arm of the run, so that a log shows which stop
+    /// it measured.
+    #[test]
+    fn the_counts_line_names_the_arm() {
+        let budget = MadeLevels::new(false, false).report_line();
+        let all = MadeLevels::new(false, true).report_line();
+        assert!(budget.contains(&format!("(budget {BLOCKS_PER_FRAME})")), "{budget}");
+        assert!(all.contains("(all at once)"), "{all}");
     }
 
     /// W762 design 4.3: the charge of a level is the blocks that the encoder writes. The table of
