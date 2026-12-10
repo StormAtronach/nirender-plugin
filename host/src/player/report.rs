@@ -473,6 +473,7 @@ impl Player {
             c.texture_updates, c.texture_updates_lost, c.textures_decoded
         );
         println!("{}", self.renderer.made_levels.report_line());
+        println!("{}", self.renderer.made_levels.frame_line());
         println!("sky map filter: {}", self.renderer.sky_map_filter.name());
         for (reason, count) in &c.lost_reasons {
             println!("  not written: {reason}: {count}");

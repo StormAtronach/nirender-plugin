@@ -31,8 +31,8 @@ use std::collections::VecDeque;
 
 use crate::objects::{Create, CreateView};
 
-/// The most blocks of made levels in one frame. A level larger than this runs alone in its frame.
-/// A start value. A block count does not limit the GPU time of a frame: each level also has a
+/// The most blocks of made levels in one frame: the blocks that the encoder writes
+/// ([`encoded_blocks`]). A level larger than this runs alone in its frame. A start value. A block count does not limit the GPU time of a frame: each level also has a
 /// fixed cost, and the cost of 65536 blocks rose from 0.31 to 3.8 ms in the replays of a town
 /// load (E:/nirender-keep/w755-mips-2026-12-10/NUMBERS.txt). W762 replaces this budget. The GPU
 /// tests (`made_levels_gpu_tests`) print only the time of a submit and its wait.
@@ -279,6 +279,16 @@ pub(crate) fn level_blocks(width: u32, height: u32, level: u32) -> u32 {
     (physical(level_side(width, level)) / 4) * (physical(level_side(height, level)) / 4)
 }
 
+/// The blocks that the encoder writes for level `level` of a `width` x `height` texture of
+/// `block`: the level's rows of blocks at the encoded width of [`level_layout`]. The charge of a
+/// level (W762 design 4.3): a small level is encoded wider than its own blocks, and the encoder
+/// does that work.
+pub(crate) fn encoded_blocks(width: u32, height: u32, level: u32, block: Block) -> u32 {
+    let physical_height = physical(level_side(height, level));
+    let layout = level_layout(physical(level_side(width, level)), physical_height, block.bytes());
+    layout.encoded_width / 4 * (physical_height / 4)
+}
+
 /// Whether a texture of this record gets made levels: one level, both sides 8 or more, a block
 /// format that the GPU takes as it is (not decoded to pixels), and not a texture that the game
 /// writes again (`TEXTURE_DYNAMIC`). A BC1 texture with a transparent texel (a cut-out) needs
@@ -442,6 +452,36 @@ pub(crate) struct Done {
     pub(crate) levels: wgpu::Texture,
 }
 
+/// The work of one frame's made levels (the W762 design, test M0). [`Counts::frame_most`] keeps
+/// the most of each count over the frames, each count on its own.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FrameCounts {
+    /// The levels made.
+    pub(crate) levels: u32,
+    /// The compute passes, their dispatches, and the copies into the textures.
+    pub(crate) passes: u32,
+    pub(crate) dispatches: u32,
+    pub(crate) copies: u32,
+    /// The charge of the frame against the budget: the blocks that the encoder writes
+    /// ([`encoded_blocks`]), and [`level_blocks`] for the levels of `Rgba8`.
+    pub(crate) charged: u32,
+    /// The blocks of the levels themselves ([`level_blocks`]): the charge before W762.
+    pub(crate) level_blocks: u32,
+}
+
+impl FrameCounts {
+    fn most(self, other: FrameCounts) -> FrameCounts {
+        FrameCounts {
+            levels: self.levels.max(other.levels),
+            passes: self.passes.max(other.passes),
+            dispatches: self.dispatches.max(other.dispatches),
+            copies: self.copies.max(other.copies),
+            charged: self.charged.max(other.charged),
+            level_blocks: self.level_blocks.max(other.level_blocks),
+        }
+    }
+}
+
 /// The counts of the report ([`MadeLevels::report_line`]).
 #[derive(Default, Debug)]
 pub(crate) struct Counts {
@@ -462,6 +502,11 @@ pub(crate) struct Counts {
     pub(crate) rgba8_bytes: u64,
     /// The textures with made levels that a mark of a bump map made again (`Renderer::mark_bump`).
     pub(crate) remade_as_bump: u32,
+    /// The most of each count of one frame's work.
+    pub(crate) frame_most: FrameCounts,
+    /// The sum of [`FrameCounts::level_blocks`] over the frames ([`Counts::blocks`] is the sum of
+    /// the charges).
+    pub(crate) level_blocks: u64,
 }
 
 /// The queue of the textures whose levels are made, and its pipelines.
@@ -542,21 +587,28 @@ impl MadeLevels {
             return done;
         }
         let pipelines = self.pipelines.get_or_insert_with(|| Pipelines::new(device));
-        let mut spent = 0u32;
+        let mut work = FrameCounts::default();
         let mut temporaries = 0u64;
         while let Some(job) = self.jobs.front_mut() {
-            let blocks = level_blocks(job.texture.width(), job.texture.height(), job.next);
-            if !self.drain && spent > 0 && spent.saturating_add(blocks) > BLOCKS_PER_FRAME {
+            let (width, height) = (job.texture.width(), job.texture.height());
+            let own_blocks = level_blocks(width, height, job.next);
+            let charge = match job.storage {
+                Storage::Blocks(block) => encoded_blocks(width, height, job.next, block),
+                Storage::Rgba8 => own_blocks,
+            };
+            if !self.drain && work.charged > 0 && work.charged.saturating_add(charge) > BLOCKS_PER_FRAME {
                 break;
             }
             match job.storage {
                 Storage::Blocks(block) => {
-                    temporaries += temporary_bytes(job.texture.width(), job.texture.height(), job.next, block);
-                    make_level(device, encoder, pipelines, job, block);
+                    temporaries += temporary_bytes(width, height, job.next, block);
+                    make_level(device, encoder, pipelines, job, block, &mut work);
                 }
-                Storage::Rgba8 => make_rgba8_level(device, encoder, pipelines, job),
+                Storage::Rgba8 => make_rgba8_level(device, encoder, pipelines, job, &mut work),
             }
-            spent = spent.saturating_add(blocks);
+            work.levels += 1;
+            work.charged = work.charged.saturating_add(charge);
+            work.level_blocks = work.level_blocks.saturating_add(own_blocks);
             if job.next >= job.texture.mip_level_count() {
                 let job = self.jobs.pop_front().expect("the front job");
                 self.counts.done += 1;
@@ -568,8 +620,10 @@ impl MadeLevels {
                 });
             }
         }
-        self.counts.blocks += u64::from(spent);
-        self.counts.blocks_most = self.counts.blocks_most.max(spent);
+        self.counts.blocks += u64::from(work.charged);
+        self.counts.blocks_most = self.counts.blocks_most.max(work.charged);
+        self.counts.level_blocks += u64::from(work.level_blocks);
+        self.counts.frame_most = self.counts.frame_most.most(work);
         self.counts.temporary_most = self.counts.temporary_most.max(temporaries);
         done
     }
@@ -578,7 +632,7 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot;{} blocks, at most {} in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
             c.queued,
             c.done,
             c.dropped,
@@ -586,6 +640,7 @@ impl MadeLevels {
             c.skipped_cutout,
             c.swapped,
             c.blocks,
+            c.level_blocks,
             c.blocks_most,
             c.frames_most,
             // MB of 10^6 bytes, as the renderer's "held:" line.
@@ -594,6 +649,21 @@ impl MadeLevels {
             c.rgba8,
             c.remade_as_bump,
             c.rgba8_bytes as f64 / 1e6
+        )
+    }
+
+    /// The line of the most work of one frame (test M0), each count on its own.
+    pub(crate) fn frame_line(&self) -> String {
+        let FrameCounts {
+            levels,
+            passes,
+            dispatches,
+            copies,
+            charged,
+            level_blocks,
+        } = self.counts.frame_most;
+        format!(
+            "made mip levels, the most in a frame: {levels} levels, {passes} compute passes, {dispatches} dispatches, {copies} copies, {charged} blocks charged, {level_blocks} blocks of the levels"
         )
     }
 }
@@ -650,7 +720,13 @@ fn level_view(texture: &wgpu::Texture, level: u32) -> wgpu::TextureView {
 /// Makes level `job.next` of a job of [`Storage::Rgba8`], straight into the level: level 0 by the
 /// unpack of the blocks of the texture of the handle, each level below by the filter from the
 /// level above.
-fn make_rgba8_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, job: &mut Job) {
+fn make_rgba8_level(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    pipelines: &Pipelines,
+    job: &mut Job,
+    work: &mut FrameCounts,
+) {
     let level = job.next;
     let (width, height) = (job.texture.width(), job.texture.height());
     let size = [level_side(width, level), level_side(height, level)];
@@ -712,6 +788,8 @@ fn make_rgba8_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, p
     pass.set_bind_group(0, &group, &[]);
     pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
     drop(pass);
+    work.passes += 1;
+    work.dispatches += 1;
     job.next += 1;
 }
 
@@ -723,6 +801,7 @@ fn make_level(
     pipelines: &Pipelines,
     job: &mut Job,
     block: Block,
+    work: &mut FrameCounts,
 ) {
     let level = job.next;
     let (width, height) = (job.texture.width(), job.texture.height());
@@ -854,8 +933,12 @@ fn make_level(
             pass.set_pipeline(&pipelines.opaque);
             pass.set_bind_group(0, &opaque_group, &[]);
             pass.dispatch_workgroups(block_count.div_ceil(64), 1, 1);
+            work.dispatches += 1;
         }
     }
+    work.passes += 1;
+    work.dispatches += 2;
+    work.copies += 1;
 
     encoder.copy_buffer_to_texture(
         wgpu::TexelCopyBufferInfo {
@@ -983,6 +1066,32 @@ mod tests {
                 assert!(encoded_width >= width && encoded_width - width < 256 / block_bytes * 4);
             }
         }
+    }
+
+    /// W762 design 4.3: the charge of a level is the blocks that the encoder writes. The table of
+    /// section 1, one 1024 x 1024 BC1 texture: the levels of 64 and less are charged 963 blocks,
+    /// not their own 343; the large levels are charged their own blocks.
+    #[test]
+    fn the_charge_of_a_level_is_the_blocks_that_the_encoder_writes() {
+        let tail = |block| {
+            (4..11)
+                .map(|level| encoded_blocks(1024, 1024, level, block))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tail(Block::Bc1), [512, 256, 128, 64, 1, 1, 1]);
+        assert_eq!((4..11).map(|level| level_blocks(1024, 1024, level)).sum::<u32>(), 343);
+        // BC3 rows of 256 bytes are 64 texels: from 32 down they are encoded wider.
+        assert_eq!(tail(Block::Bc3), [256, 128, 64, 32, 1, 1, 1]);
+        for level in 0..4 {
+            for block in [Block::Bc1, Block::Bc2, Block::Bc3] {
+                assert_eq!(encoded_blocks(1024, 1024, level, block), level_blocks(1024, 1024, level));
+            }
+        }
+        // A side that is not a power of 2: 300 x 200, level 2 is 75 x 50, physically 76 x 52, encoded
+        // at 128 texels for BC1 (32 blocks a row) and at 128 for BC3 (19 blocks of 16 bytes = 304
+        // bytes, rounded up to 512 bytes, 32 blocks).
+        assert_eq!(encoded_blocks(300, 200, 2, Block::Bc1), 32 * 13);
+        assert_eq!(encoded_blocks(300, 200, 2, Block::Bc3), 32 * 13);
     }
 
     /// C1 of verdict 1013: the temporaries of a level are its `Rgba16Float` target at the encoded

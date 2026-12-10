@@ -4057,7 +4057,9 @@ mod made_levels_gpu_tests {
     #[ignore = "needs a GPU"]
     fn made_levels_gpu_a_dxt5_colour_texture_of_1024() {
         let frames = check_levels(DXT5, 1024, 1024, 0, 1.0 / 255.0);
-        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 21847);
+        // The charge: the encoder's blocks (W762 4.3), 21847 blocks of the levels and 140 more
+        // in the encoded width of the levels of 32, 16 and 8.
+        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 21847 + 140);
         print_times("1024 DXT5", &frames);
     }
 
@@ -4066,7 +4068,7 @@ mod made_levels_gpu_tests {
     #[ignore = "needs a GPU"]
     fn made_levels_gpu_a_dxt5_normal_map_of_2048() {
         let frames = check_levels(DXT5, 2048, 2048, made_levels::TEXTURE_NORMAL_MAP, 1.0 / 255.0);
-        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 87383);
+        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 87383 + 140);
         assert!(
             frames.len() >= 2,
             "87383 blocks fit one frame of {}",
