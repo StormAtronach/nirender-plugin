@@ -24,9 +24,10 @@ use std::collections::VecDeque;
 use crate::objects::{Create, CreateView};
 
 /// The most blocks of made levels in one frame. A level larger than this runs alone in its frame.
-/// [I] A start value: test 2 (`made_levels_gpu_tests`) prints the GPU time of a round of blocks,
-/// and the value becomes the count that takes 0.5 ms on the owner's GPU, divided by 4 for a
-/// slower GPU (design section 4; NUMBERS.txt).
+/// A start value, not measured yet: the GPU timer of a replay (`MGE_XE_GPU_TIME`) gives the time
+/// of a frame of jobs, and the value becomes the count that takes 0.5 ms on the owner's GPU,
+/// divided by 4 for a slower GPU (design section 4; NUMBERS.txt). The GPU tests
+/// (`made_levels_gpu_tests`) print only the time of a submit and its wait.
 pub(crate) const BLOCKS_PER_FRAME: u32 = 65536;
 
 /// The encoder of the blocks: the WGSL of block_compression v0.11.0 (MIT; Nils Hasenbanck and
@@ -242,7 +243,8 @@ pub(crate) fn wanted(levels: u32, width: u32, height: u32, format: wgpu::Texture
 /// Whether the BC1 blocks `bc1` have a transparent texel: a block of three colours (its first
 /// colour not above its second, as u16) that uses index 3 (verdict 1003, F3).
 pub(crate) fn has_cutout(bc1: &[u8]) -> bool {
-    bc1.chunks_exact(8).any(|block| {
+    let (blocks, _) = bc1.as_chunks::<8>();
+    blocks.iter().any(|block| {
         let first = u16::from_le_bytes([block[0], block[1]]);
         let second = u16::from_le_bytes([block[2], block[3]]);
         if first > second {
@@ -279,7 +281,7 @@ pub(crate) fn level_copies(width: u32, height: u32, block_bytes: u32) -> Vec<Lev
             bytes_per_row: None,
         }];
     }
-    if row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT == 0 {
+    if row.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) {
         return vec![LevelCopy {
             offset: 0,
             y: 0,
