@@ -10,9 +10,10 @@ crate in the registry or in a git checkout. Only the normal dependencies count: 
 serves the build or the tests only (a build dependency, a dev dependency) is not in a program.
 The license files beside the manifest (LICENSE*, COPYING*, NOTICE*, UNLICENSE, and the font
 licenses in a `fonts` folder) go into the file, each distinct text once, and each crate
-names its texts. A crate without a license file gets the standard text of its license id
-with its authors, or the Apache-2.0 text of another crate; a crate with neither stops the
-run and names itself. The output is sorted and carries no date. The roots are `mgeHost64`
+names its texts. A crate from a git source names the repository and the commit that the lock
+pins, and its own repository URL when that differs (the egui fork pin, D1172). A crate
+without a license file gets the standard text of its license id with its authors, or the
+Apache-2.0 text of another crate; a crate with neither stops the run and names itself. The output is sorted and carries no date. The roots are `mgeHost64`
 (numidium.exe) and `MGEXEgui` by default; `d3d8` and `dinput8` have a subset of the same
 crates.
 
@@ -191,6 +192,28 @@ def license_ids(expression):
     return [t.strip("() ") for t in expression.replace(" OR ", "|").replace(" AND ", "|").replace("/", "|").split("|")]
 
 
+def plain_url(url):
+    """A repository URL without a last slash and a last ".git", so that two spellings of one repository compare equal."""
+    url = url.rstrip("/")
+    return url[:-len(".git")] if url.endswith(".git") else url
+
+
+def source_of(package):
+    """Where the crate's code came from. A crate from a git source names the repository and the commit that the lock
+    file pins, as the build took the code from there; when the crate's own `repository` is another URL (a fork of
+    it, or a folder of it), that URL follows in brackets. Another crate names its `repository`, else its source."""
+    source = package["source"]
+    if not source.startswith("git+"):
+        return package.get("repository") or source
+    url = plain_url(source[len("git+"):].split("#", 1)[0].split("?", 1)[0])
+    commit = source.split("#", 1)[1] if "#" in source else ""
+    where = "%s at commit %s" % (url, commit) if commit else url
+    named = package.get("repository")
+    if named and plain_url(named) != url:
+        where += " (the crate names %s)" % named
+    return where
+
+
 def notices(meta, roots, fixed=()):
     """The text of the notices file: the crates of `roots`, then the fixed entries `fixed` (`shader_sources`)."""
     packages = reachable(meta, roots)
@@ -252,7 +275,7 @@ def notices(meta, roots, fixed=()):
     out.append("THE CRATES\n")
     for p in packages:
         numbers, names = rows[p["id"]]
-        where = p.get("repository") or p["source"]
+        where = source_of(p)
         out.append("%s %s\n  license: %s\n  authors: %s\n  from: %s\n  texts: %s (%s)" % (
             p["name"], p["version"], p.get("license") or "not named in the crate", ", ".join(p.get("authors") or []) or "not named",
             where, ", ".join(str(n) for n in numbers), ", ".join(names)))
@@ -313,6 +336,17 @@ def self_test():
         assert "two-files 1.0.0\n  license: MIT OR Apache-2.0\n  authors: A. Author\n  from: registry+x\n  texts: 1, 2 (LICENSE-APACHE, LICENSE-MIT)" in text, text
         assert "Copyright (c) B. Author" in text and "the mit text of two-files" in text, text
         assert text == notices(meta, ["app"]), "the output is not deterministic"
+
+        # A git crate names the repository and the commit of its source; the crate's own other URL follows.
+        fork = "git+https://github.com/M0Rf30/egui?rev=919318047be52750242306255afcc20126c56cd9#919318047be52750242306255afcc20126c56cd9"
+        egui = {"source": fork, "repository": "https://github.com/emilk/egui"}
+        assert source_of(egui) == ("https://github.com/M0Rf30/egui at commit 919318047be52750242306255afcc20126c56cd9"
+                                   " (the crate names https://github.com/emilk/egui)"), source_of(egui)
+        tes3 = {"source": "git+https://github.com/Greatness7/tes3.git#bf6aa1af", "repository": "https://github.com/Greatness7/tes3/"}
+        assert source_of(tes3) == "https://github.com/Greatness7/tes3 at commit bf6aa1af", source_of(tes3)
+        assert source_of({"source": "git+https://x.org/y.git#abc", "repository": None}) == "https://x.org/y at commit abc"
+        assert source_of({"source": "registry+x", "repository": "https://r"}) == "https://r"
+        assert source_of({"source": "registry+x", "repository": None}) == "registry+x"
         meta["packages"].append(package("odd", "EUPL-1.2", [], {}))
         meta["resolve"]["nodes"][0]["deps"].append(dep("odd"))
         meta["resolve"]["nodes"].append({"id": "odd", "deps": []})
