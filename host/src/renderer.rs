@@ -200,6 +200,9 @@ pub(crate) fn instance_buffer(device: &wgpu::Device, instances: usize) -> wgpu::
     })
 }
 
+/// The part of the GPU time of a frame's made levels ([`Renderer::run_made_levels`]).
+pub(crate) const MADE_LEVELS_PART: &str = "made mip levels";
+
 /// The render passes of a frame that get a pair of time stamps, and the pair of the frame
 /// after them.
 pub(crate) const TIMING_PASSES: u32 = 126;
@@ -1677,7 +1680,11 @@ impl Renderer {
     /// The textures whose levels are all made take the view of all their levels: a texture
     /// that its handle still holds (it was not made again since the job started).
     pub(crate) fn run_made_levels(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        // A part of its own in the GPU time, so that the cost of a frame's made levels is read
+        // directly (W762 M1, criterion 1).
+        let at = self.stamps.begin(encoder, MADE_LEVELS_PART, crate::stamps::StampKind::Part);
         let done = self.made_levels.run(&self.device, encoder, self.counts.frames);
+        self.stamps.end(encoder, at);
         for made_levels::Done { handle, held, levels } in done {
             if !self.texture_objects.get(&handle).is_some_and(|(now, _)| *now == held) {
                 continue;
