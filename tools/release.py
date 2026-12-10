@@ -18,7 +18,7 @@ The steps:
    repository that is not on `ALLOWED_GIT_REPOSITORIES` in a packaged Cargo.lock (`PACKAGED_LOCKS`:
    this repository's two and the MGE XE repository's) stops the release, with the package, its
    source and the way out (D1049). The exception is `ALLOWED_GIT_PACKAGES`: the 6 crates of the
-   egui fork at one commit, which ship as a known issue (the owner, 2026-12-10, release 0.6.0).
+   egui fork at one commit, which ship as a known issue (D1172: the owner, 2026-12-10, release 0.6.0).
 2. `tools/checks.py all --strict` runs the content checks of both repositories (a check
    whose repository is not on this machine is a failure, not a skip); `tools/docs.py`
    checks the doc comments of the plugin, the host crate and the helper (no broken link).
@@ -182,9 +182,9 @@ ALLOWED_GIT_REPOSITORIES = (
 )
 # The single packages that ship from a repository off the list: (repository, commit, package name). The match is
 # exact: another commit, another package of the repository or another repository still stops the release. The egui
-# fork pin of W723 ships as a known issue (the owner, 2026-12-10, release 0.6.0: "The wgpu 31 versioning issues of
-# the dependencies can go as known issues"); the notes name it. Remove these lines when egui on crates.io supports
-# wgpu 31 (the wgpu 31 page, section 11.1, "The way back").
+# fork pin of W723 ships as a known issue (D1172, the owner, 2026-12-10, release 0.6.0: "The wgpu 31 versioning
+# issues of the dependencies can go as known issues"; for this release it replaces D1082); the notes name it. Remove
+# these lines when egui on crates.io supports wgpu 31 (the wgpu 31 page, section 11.1, "The way back").
 EGUI_FORK = "https://github.com/M0Rf30/egui"
 EGUI_FORK_COMMIT = "919318047be52750242306255afcc20126c56cd9"
 ALLOWED_GIT_PACKAGES = tuple(
