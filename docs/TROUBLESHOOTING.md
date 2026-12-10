@@ -56,9 +56,8 @@ it with the text `{ "offNotice": false }`.
 
 1. Close the game.
 2. Start `MGEXEgui.exe`. On the In-Game tab, tick "Disable MGE in-game". Then close `MGEXEgui.exe` to save the change.
-   Or, in `mgeXE.toml`, below `[runtime]`, change `disabled = false` to `disabled = true`.
 
-To turn MGE XE on again, untick the box, or change the value back to `disabled = false`.
+To turn MGE XE on again, untick the box in the same place and close `MGEXEgui.exe`.
 
 ## Some textures draw white
 

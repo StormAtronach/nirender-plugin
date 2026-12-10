@@ -13,7 +13,8 @@ licenses in a `fonts` folder) go into the file, each distinct text once, and eac
 names its texts. A crate from a git source names the repository and the commit that the lock
 pins, and its own repository URL when that differs (the egui fork pin, D1172). A crate
 without a license file gets the standard text of its license id with its authors, or the
-Apache-2.0 text of another crate; a crate with neither stops the run and names itself. The output is sorted and carries no date. The roots are `mgeHost64`
+Apache-2.0 text of another crate; a crate with neither stops the run and names itself. The
+output is sorted and carries no date. The roots are `mgeHost64`
 (numidium.exe) and `MGEXEgui` by default; `d3d8` and `dinput8` have a subset of the same
 crates.
 
