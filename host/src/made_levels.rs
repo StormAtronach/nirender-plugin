@@ -69,8 +69,9 @@ pub(crate) enum Limit {
     /// The blocks that the encoder writes ([`BLOCKS_PER_FRAME`]).
     Blocks(u32),
     /// The GPU time that the prices of the parts predict, in ms: the fill stops at `aim` (the
-    /// target less the margin), inside the reach of each part. An item of a part with no price
-    /// yet stops at the blocks of the fallback ([`BLOCKS_PER_FRAME`]).
+    /// target less the margin), inside the reach of each part. A tail with no price of a tail yet
+    /// takes the price of a level; a level with no price yet stops at the blocks of the fallback
+    /// ([`BLOCKS_PER_FRAME`]; addendum 3, rule 6).
     Time {
         aim: f64,
         prices: clock::Prices,
@@ -102,6 +103,7 @@ pub(crate) struct Spent {
     /// The encoded blocks of all items, and of the levels of the per-level path.
     pub(crate) blocks: u32,
     pub(crate) level_blocks: u32,
+    pub(crate) levels: u32,
     pub(crate) tails: u32,
     /// The predicted time of the items with a price, in ms, and whether an item had none.
     pub(crate) ms: f64,
@@ -114,7 +116,10 @@ impl Spent {
         self.items += 1;
         self.blocks = self.blocks.saturating_add(item.blocks());
         match item {
-            Item::Level(blocks) => self.level_blocks = self.level_blocks.saturating_add(blocks),
+            Item::Level(blocks) => {
+                self.levels += 1;
+                self.level_blocks = self.level_blocks.saturating_add(blocks);
+            }
             Item::Tail(_) => self.tails += 1,
         }
         match limit.price(item) {
@@ -132,14 +137,17 @@ impl Spent {
 }
 
 impl Limit {
-    /// The predicted time of `item` in ms: its part's price, or [`None`] with no price.
+    /// The predicted time of `item` in ms, or [`None`] with no price: a level takes the larger of
+    /// its two prices; a tail takes the price of a tail, or before the first reading of the
+    /// batches the price of a level (addendum 3, rule 6: a level costs more than a tail, so this
+    /// errs on the careful side). A level never takes the price of a tail.
     fn price(self, item: Item) -> Option<f64> {
         let Limit::Time { prices, .. } = self else {
             return None;
         };
         match item {
-            Item::Level(blocks) => prices.block.map(|ms| ms * f64::from(blocks)),
-            Item::Tail(_) => prices.tail,
+            Item::Level(blocks) => prices.levels.map(|price| price.of(blocks)),
+            Item::Tail(_) => prices.tail.or(prices.levels.map(|price| price.level)),
         }
     }
 
@@ -153,13 +161,25 @@ impl Limit {
         match self {
             Limit::None => false,
             Limit::Blocks(most) => blocks > most,
-            Limit::Time { aim, reach, .. } => {
+            Limit::Time { aim, prices, reach } => {
                 let Some(ms) = self.price(item) else {
-                    return blocks > BLOCKS_PER_FRAME;
+                    return match item {
+                        // With no price of a level, the fallback counts the frame's level blocks
+                        // only: the tails, if they have a price, stop at their time (verdict 1061
+                        // N1). The levels of a frame run before its batches, so the two counts
+                        // are the same here.
+                        Item::Level(own) => spent.level_blocks.saturating_add(own) > BLOCKS_PER_FRAME,
+                        // No price of either part: the whole frame stops at the fallback.
+                        Item::Tail(_) => blocks > BLOCKS_PER_FRAME,
+                    };
                 };
                 let past_reach = match item {
-                    Item::Level(own) => spent.level_blocks.saturating_add(own) > reach.blocks,
-                    Item::Tail(_) => spent.tails + 1 > reach.tails,
+                    Item::Level(own) => {
+                        spent.levels + 1 > reach.levels || spent.level_blocks.saturating_add(own) > reach.blocks
+                    }
+                    // Tails that take the price of a level have no reach until the first reading
+                    // of the batches: that careful price bounds them (addendum 3, rule 5).
+                    Item::Tail(_) => prices.tail.is_some() && spent.tails + 1 > reach.tails,
                 };
                 past_reach || spent.ms + ms > aim
             }
@@ -953,7 +973,8 @@ impl MadeLevels {
     }
 
     /// Where this frame's fill stops: with the time stamps, the time less the margin, inside the
-    /// reach of each part (a part with no price yet stops at the blocks); else the blocks.
+    /// reach of each part (before the first reading of the per-level part, its levels stop at
+    /// the blocks); else the blocks.
     fn limit(&self) -> Limit {
         if self.drain {
             return Limit::None;
@@ -1013,7 +1034,7 @@ impl MadeLevels {
         c.measured_most = c.measured_most.max(ms);
         if let Some(level_ms) = parts[0] {
             c.part_readings[0] += 1;
-            self.model.add_levels(pending.blocks, level_ms);
+            self.model.add_levels(pending.levels, pending.blocks, level_ms);
         }
         if let Some(tail_ms) = parts[1] {
             c.part_readings[1] += 1;
@@ -1275,7 +1296,7 @@ impl MadeLevels {
         if let Clock::On(clock) = &mut self.clock {
             let pending = clock::Pending {
                 frame,
-                levels: spent.items - spent.tails,
+                levels: spent.levels,
                 blocks: spent.level_blocks,
                 tails: spent.tails,
                 tail_blocks: spent.blocks - spent.level_blocks,
@@ -1444,13 +1465,11 @@ impl MadeLevels {
         if prices == clock::Prices::default() {
             return "no prices (no reading)".to_owned();
         }
-        let reach = self.model.reach(BLOCKS_PER_FRAME);
         format!(
-            "the prices: {}; the margin {:.3} ms; the reach {} blocks and {} tails",
+            "the prices: {}; the margin {:.3} ms; the reach {}",
             prices_text(prices),
             self.model.margin(),
-            reach.blocks,
-            reach.tails
+            reach_text(self.model.reach(BLOCKS_PER_FRAME))
         )
     }
 
@@ -1497,14 +1516,23 @@ impl MadeLevels {
     }
 }
 
-/// The prices of the parts for a report line: ms for [`BLOCKS_PER_FRAME`] blocks of the
-/// per-level part, and ms a tail.
+/// The prices of the parts for a report line (verdict 1061 N3): ms a level and ms for
+/// [`BLOCKS_PER_FRAME`] blocks of the per-level part, and ms a tail.
 fn prices_text(prices: clock::Prices) -> String {
-    let block = prices.block.map_or("no price".to_owned(), |ms| {
-        format!("{:.4} ms for {BLOCKS_PER_FRAME} blocks", ms * f64::from(BLOCKS_PER_FRAME))
+    let levels = prices.levels.map_or("no price".to_owned(), |price| {
+        format!(
+            "{:.5} ms a level and {:.4} ms for {BLOCKS_PER_FRAME} blocks",
+            price.level,
+            price.block * f64::from(BLOCKS_PER_FRAME)
+        )
     });
     let tail = prices.tail.map_or("no price".to_owned(), |ms| format!("{ms:.5} ms a tail"));
-    format!("the per-level part {block}, the batches {tail}")
+    format!("the per-level part {levels}, the batches {tail}")
+}
+
+/// The reach of the parts for a report line.
+fn reach_text(reach: clock::Reach) -> String {
+    format!("{} levels, {} blocks and {} tails", reach.levels, reach.blocks, reach.tails)
 }
 
 /// The line of one reading (`MGE_XE_MADE_LEVELS_FRAMES`, W770 M4): the frame's work and time, the
@@ -1517,11 +1545,10 @@ fn reading_line(frame: u32, pending: &clock::Pending, ms: f64, parts: clock::Par
         Limit::None => "no limit".to_owned(),
         Limit::Blocks(most) => format!("blocks {most}"),
         Limit::Time { aim, prices, reach } => format!(
-            "aim {aim:.3} ms (margin {:.3} ms), {}, the reach {} blocks and {} tails",
+            "aim {aim:.3} ms (margin {:.3} ms), {}, the reach {}",
             target_ms - aim,
             prices_text(prices),
-            reach.blocks,
-            reach.tails
+            reach_text(reach)
         ),
     };
     format!(
@@ -1976,14 +2003,20 @@ mod tests {
     }
 
     /// T4: the stop of the fill. The first item of a frame always runs; the blocks stop at their
-    /// count; the time stops where the prices of the frame's items with the next pass the aim; an
-    /// item of a part with no price stops at the blocks of the fallback; with no limit nothing
-    /// stops.
+    /// count; the time stops where the prices of the frame's items with the next pass the aim; a
+    /// tail with no price of a tail takes the price of a level, with no reach; a level with no
+    /// price stops at the fallback's blocks of the frame's levels; with no price of either part
+    /// the frame stops at the fallback's blocks; with no limit nothing stops.
     #[test]
     fn the_fill_stops_at_the_predicted_time() {
-        // Prices of powers of 2, so that the sums are exact: 1/4096 ms a block, 1/16 ms a tail.
+        // Prices of powers of 2, so that the sums are exact: 1/16 ms a level, 1/4096 ms a block
+        // (so a level of 1024 blocks costs its blocks), 1/16 ms a tail.
+        let levels = clock::LevelPrice {
+            level: 0.0625,
+            block: 1.0 / 4096.0,
+        };
         let prices = clock::Prices {
-            block: Some(1.0 / 4096.0),
+            levels: Some(levels),
             tail: Some(0.0625),
         };
         let time = Limit::Time {
@@ -2012,21 +2045,49 @@ mod tests {
         assert_eq!(three_tails.ms, 0.4375);
         assert!(!time.over(three_tails, Item::Tail(50_000)));
         assert!(time.over(three_tails.with(time, Item::Tail(1)), Item::Tail(1)));
-        // A part with no price: its items stop at the fallback's blocks, with those of the frame.
+        // A small level costs the price of a level, not of its 64 blocks.
+        assert_eq!(after(time, &[Item::Level(64)]).ms, 0.0625);
+        // No price of a tail: a tail takes the price of a level, and the reach of the tails (0
+        // before their first reading) does not stop it.
         let no_tail_price = Limit::Time {
             aim: 0.5,
             prices: clock::Prices { tail: None, ..prices },
-            reach: clock::Reach::ANY,
+            reach: clock::Reach {
+                tails: 0,
+                ..clock::Reach::ANY
+            },
         };
         let level = after(no_tail_price, &[Item::Level(1024)]);
-        assert!(!no_tail_price.over(level, Item::Tail(BLOCKS_PER_FRAME - 1024)));
-        assert!(no_tail_price.over(level, Item::Tail(BLOCKS_PER_FRAME - 1023)));
-        assert_eq!(level.predicted(no_tail_price), Some(0.25));
+        let four_tails = (0..4).fold(level, |spent, _| spent.with(no_tail_price, Item::Tail(50_000)));
+        assert_eq!(four_tails.ms, 0.5);
+        assert!(!no_tail_price.over(level, Item::Tail(50_000)));
+        assert!(no_tail_price.over(four_tails, Item::Tail(1)));
+        assert_eq!(four_tails.predicted(no_tail_price), Some(0.5));
+        // No price of a level: the levels stop at the fallback's blocks of the frame's levels;
+        // the tails after them stop at their own price only (verdict 1061 N1).
+        let no_level_price = Limit::Time {
+            aim: 0.5,
+            prices: clock::Prices { levels: None, ..prices },
+            reach: clock::Reach::ANY,
+        };
+        let level = after(no_level_price, &[Item::Level(60_000)]);
+        assert!(!no_level_price.over(level, Item::Level(BLOCKS_PER_FRAME - 60_000)));
+        assert!(no_level_price.over(level, Item::Level(BLOCKS_PER_FRAME - 59_999)));
+        assert!(!no_level_price.over(level, Item::Tail(50_000)), "a tail with its price");
         assert_eq!(
-            level.with(no_tail_price, Item::Tail(8)).predicted(no_tail_price),
+            level.predicted(no_level_price),
             None,
             "a frame with an item of no price has no prediction"
         );
+        // No price of either part: the whole frame stops at the fallback's blocks.
+        let no_price = Limit::Time {
+            aim: 0.5,
+            prices: clock::Prices::default(),
+            reach: clock::Reach::ANY,
+        };
+        let level = after(no_price, &[Item::Level(1024)]);
+        assert!(!no_price.over(level, Item::Tail(BLOCKS_PER_FRAME - 1024)));
+        assert!(no_price.over(level, Item::Tail(BLOCKS_PER_FRAME - 1023)));
         let all = after(Limit::None, &[Item::Level(u32::MAX)]);
         assert!(!Limit::None.over(all, Item::Level(u32::MAX)));
     }
@@ -2052,12 +2113,13 @@ mod tests {
     #[test]
     fn the_fill_stops_at_the_reach_of_the_readings() {
         let mut model = clock::CostModel::default();
-        model.add_levels(64_512, 0.135);
-        model.add_levels(64_512, 0.135);
+        model.add_levels(9, 64_512, 0.135);
+        model.add_levels(9, 64_512, 0.135);
         let reach = model.reach(BLOCKS_PER_FRAME);
         assert_eq!(
             reach,
             clock::Reach {
+                levels: 18,
                 blocks: 129_024,
                 tails: 0
             }
@@ -2066,14 +2128,51 @@ mod tests {
         let time = Limit::Time { aim: 0.5, prices, reach };
         let level = Spent::default().with(time, Item::Level(64_512));
         // The price alone would go on: 129025 blocks are about 0.27 ms.
-        let price = prices.block.expect("a price of a block");
-        assert!(level.ms + price * 64_513.0 < 0.5, "{prices:?}");
+        let price = prices.levels.expect("a price of the levels");
+        assert!(level.ms + price.of(64_513) < 0.5, "{prices:?}");
         assert!(!time.over(level, Item::Level(64_512)));
         assert!(time.over(level, Item::Level(64_513)), "the blocks past the reach");
         // A larger reading widens the reach; the first item of a frame still runs past it.
-        model.add_levels(129_024, 0.3);
+        model.add_levels(18, 129_024, 0.3);
         assert_eq!(model.reach(BLOCKS_PER_FRAME).blocks, 258_048);
         assert!(!time.over(Spent::default(), Item::Level(1_000_000)));
+        // The levels stop at their own reach too (addendum 3, rule 5): 18 small levels of 1024
+        // blocks are 0.27 ms, under the aim.
+        let small = (0..18).fold(Spent::default(), |spent, _| spent.with(time, Item::Level(1024)));
+        assert!(small.ms < 0.3, "{small:?}");
+        assert!(time.over(small, Item::Level(1024)), "the 19th level, past the reach");
+    }
+
+    /// T4 (addendum 3, rule 3): a move of the mix of levels in either direction. After a window
+    /// of large levels a frame of small ones stops by the price of a level, where the price of a
+    /// block alone would take about 5 times more; after a window of small levels a frame of
+    /// large ones stops by the price of a block.
+    #[test]
+    fn the_price_of_a_level_follows_a_move_of_the_mix() {
+        let taken = |model: &clock::CostModel, blocks: u32| {
+            let time = Limit::Time {
+                aim: 0.4,
+                prices: model.prices(),
+                reach: clock::Reach::ANY,
+            };
+            let mut spent = Spent::default();
+            while spent.items < 1000 && !time.over(spent, Item::Level(blocks)) {
+                spent = spent.with(time, Item::Level(blocks));
+            }
+            spent.items
+        };
+        // Large levels of 7168 blocks in 0.015 ms: 0.015 ms a level.
+        let mut large = clock::CostModel::default();
+        large.add_levels(9, 64_512, 0.135);
+        large.add_levels(9, 64_512, 0.135);
+        // Small levels of 1500 blocks: 26 levels are 0.39 ms, 27 are 0.405 ms. Their blocks alone
+        // would price 127 levels under the aim.
+        assert_eq!(taken(&large, 1500), 26);
+        // Small levels of 1500 blocks in 0.012 ms; a large level of 16384 blocks then costs its
+        // blocks, 0.131 ms: 3 are 0.393 ms.
+        let mut small = clock::CostModel::default();
+        small.add_levels(40, 60_000, 0.48);
+        assert_eq!(taken(&small, 16_384), 3);
     }
 
     /// T4, the reach of each part (verdict 1051 C1; follow-up 2, D1): after only small readings
@@ -2083,13 +2182,14 @@ mod tests {
     fn the_reach_of_the_blocks_never_falls_under_the_fallback() {
         let mut model = clock::CostModel::default();
         for _ in 0..clock::WINDOW {
-            model.add_levels(1056, 0.03);
+            model.add_levels(1, 1056, 0.03);
             model.add_tails(1, 0.03);
         }
         let reach = model.reach(BLOCKS_PER_FRAME);
         assert_eq!(
             reach,
             clock::Reach {
+                levels: 2,
                 blocks: BLOCKS_PER_FRAME,
                 tails: 2
             }
@@ -2138,7 +2238,10 @@ mod tests {
         assert_eq!(
             levels.model.prices(),
             clock::Prices {
-                block: Some(0.8 / 20_000.0),
+                levels: Some(clock::LevelPrice {
+                    level: 0.8 / 2.0,
+                    block: 0.8 / 20_000.0
+                }),
                 tail: None
             }
         );
@@ -2163,7 +2266,10 @@ mod tests {
         assert_eq!(
             both.model.prices(),
             clock::Prices {
-                block: Some(0.25 / 20_000.0),
+                levels: Some(clock::LevelPrice {
+                    level: 0.25 / 2.0,
+                    block: 0.25 / 20_000.0
+                }),
                 tail: Some(0.125 / 4.0)
             }
         );

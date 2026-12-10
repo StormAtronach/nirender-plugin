@@ -410,13 +410,15 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
 - `MGE_XE_MADE_LEVELS_MS=<ms>` (above 0; not set: 0.5): the GPU time of a frame's made levels
   where the budget stops (W770; `host/src/made_levels/clock.rs`). A pair of time stamps goes
   around each of the two parts of a frame's made levels: the per-level path and the tail
-  batches. Each part has a price over its last 16 readings: ms per encoded block of the
-  per-level path, ms per tail of the batches. The fill stops where the prices of the frame's work
+  batches. Each part has prices over its last 16 readings: ms per level and ms per encoded block
+  of the per-level path, ms per tail of the batches. A level costs the larger of the price of a
+  level and the price of its blocks. The fill stops where the prices of the frame's work
   pass the target less a margin (2 standard deviations of the error of the last 16 timed frames,
-  over the square root of 5), and inside the reach of each part (2 times its most count in a
-  reading; the blocks never under `BLOCKS_PER_FRAME`). The first level or tail of a frame always
-  runs. Before a part's first reading its items stop at `BLOCKS_PER_FRAME` blocks; on a device
-  with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
+  over the square root of 5), and inside the reach of each part (2 times its most levels, blocks
+  or tails in a reading; the blocks never under `BLOCKS_PER_FRAME`). The first level or tail of a
+  frame always runs. Before the first reading of the batches a tail costs the price of a level;
+  before the first reading of the per-level path its levels stop at `BLOCKS_PER_FRAME` blocks; on
+  a device with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
   readings in a row, the whole fill does. The line `made mip levels: ...` says which, and gives
   the readings of each part, the frames above the target, the prices, the margin and the reach.
 - `MGE_XE_MADE_LEVELS_FRAMES=1`: a log line for each reading of the GPU time of the made levels

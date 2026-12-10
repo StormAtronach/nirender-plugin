@@ -577,7 +577,7 @@ pub(super) fn make_tails(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        clock::{self, Prices, Reach},
+        clock::{self, LevelPrice, Prices, Reach},
         Item, Limit, Spent,
     };
     use super::*;
@@ -587,6 +587,7 @@ mod tests {
         items: 0,
         blocks: 0,
         level_blocks: 0,
+        levels: 0,
         tails: 0,
         ms: 0.0,
         unpriced: false,
@@ -706,15 +707,20 @@ mod tests {
 
     /// T4: with the prices, a batch takes tails until the predicted time of the frame passes its
     /// aim, each tail at the price of a tail, and inside the reach of the tails. A frame that has
-    /// done nothing takes its first tail. With no price of a tail yet the tails stop at the blocks
-    /// of the fallback.
+    /// done nothing takes its first tail. With no price of a tail yet the tails take the price of
+    /// a level, with no reach; with no price of either part they stop at the blocks of the
+    /// fallback.
     #[test]
     fn a_batch_stops_at_the_predicted_time() {
         let tail = job(1024, 1024, Block::Bc1);
         let many = [tail; 100];
-        // Powers of 2, so that the sums are exact: 0.25 ms a tail, 1/4096 ms a block of a level.
+        // Powers of 2, so that the sums are exact: 0.25 ms a tail; 1/16 ms a level and 1/4096 ms
+        // a block of a level (so a level of 1024 blocks costs 0.25 ms).
         let prices = Prices {
-            block: Some(1.0 / 4096.0),
+            levels: Some(LevelPrice {
+                level: 0.0625,
+                block: 1.0 / 4096.0,
+            }),
             tail: Some(0.25),
         };
         let time = |level_blocks, aim, prices, reach| {
@@ -734,13 +740,16 @@ mod tests {
         assert_eq!(taken(time(1024, 0.75, prices, Reach::ANY)), 2);
         assert_eq!(taken(time(1024, 0.25, prices, Reach::ANY)), 0, "a frame that made a level");
         // The reach of the tails stops the batch before the time does.
-        let reach = Reach {
-            blocks: u32::MAX,
-            tails: 2,
-        };
+        let reach = Reach { tails: 2, ..Reach::ANY };
         assert_eq!(taken(time(0, 100.0, prices, reach)), 2);
-        // No price of a tail yet: the tails stop at the fallback's blocks, with the level's.
-        let unpriced = Prices { tail: None, ..prices };
+        // No price of a tail yet: a tail takes the price of a level (1/16 ms), and the reach of
+        // the tails does not stop it. 8 tails are 0.5 ms; after a level of 0.25 ms, 4 tails.
+        let borrowed = Prices { tail: None, ..prices };
+        let no_tails = Reach { tails: 0, ..Reach::ANY };
+        assert_eq!(taken(time(0, 0.5, borrowed, no_tails)), 8);
+        assert_eq!(taken(time(1024, 0.5, borrowed, no_tails)), 4);
+        // No price of either part: the tails stop at the fallback's blocks, with the level's.
+        let unpriced = Prices::default();
         assert_eq!(taken(time(64512, 100.0, unpriced, Reach::ANY)), 0);
         assert_eq!(taken(time(64512 - 1056, 100.0, unpriced, Reach::ANY)), 1);
         assert_eq!(taken(time(64512 - 2 * 1056, 100.0, unpriced, Reach::ANY)), 2);

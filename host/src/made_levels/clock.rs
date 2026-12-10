@@ -1,16 +1,18 @@
 //! The GPU time of a frame's made levels, and a price of each part of it (W770; the design
-//! `designs/w762-addendum-1-time-budget-2026-12-10.md`, verdict 1033, and its addendum 2, a price
-//! for each part, verdict 1058).
+//! `designs/w762-addendum-1-time-budget-2026-12-10.md`, verdict 1033, its addendum 2, a price
+//! for each part, verdict 1058, and its addendum 3, a price per level, verdict 1061).
 //!
 //! A frame's made levels have two parts: the per-level path ([`super::MadeLevels::run`], the loop
 //! of the front jobs) and the tail batches. A pair of time stamps goes around each part
-//! ([`GpuClock`]), so each part gives its own reading. Each part has one price over its last
-//! [`WINDOW`] readings ([`CostModel`]): ms per encoded block for the per-level path, ms per tail
-//! for the batches. The three-term fit before it could not tell the cost of a unit from the cost
-//! of a block, as the two counts move together within a load (addendum 2, section 1). With the
-//! prices, the fill of a frame stops at the target less a margin ([`CostModel::margin`]) from
-//! the window's own error ([`super::Limit::Time`]); before a part's first reading and on a device
-//! without the stamps that part stops at a number of blocks ([`super::Limit::Blocks`]).
+//! ([`GpuClock`]), so each part gives its own reading. Each part has prices over its last
+//! [`WINDOW`] readings ([`CostModel`]), each a ratio of sums: ms per level and ms per encoded
+//! block for the per-level path ([`LevelPrice`]), ms per tail for the batches. A level costs
+//! mostly per level, not per block: in the replays of M4, ms per level varied by 10 %, and ms per
+//! block by 66 % (addendum 3, section 1). A fit of the two terms could not tell them apart
+//! (addendum 2, section 1), so a level takes the larger of the two ratios. With the prices, the
+//! fill of a frame stops at the target less a margin ([`CostModel::margin`]) from the window's
+//! own error ([`super::Limit::Time`]); before the first reading of the per-level part and on a
+//! device without the stamps the fill stops at a number of blocks ([`super::Limit::Blocks`]).
 //!
 //! The stamps go into a ring of [`RING`] slots: a frame with work takes a free slot, the slot is
 //! resolved and copied in the frame's encoder, mapped after the submit, and read at the start of
@@ -33,10 +35,11 @@ const RING: usize = 4;
 /// The stamps of a slot: a pair around the per-level part, then a pair around the batches.
 const STAMPS: u32 = 4;
 
-/// How far a price is trusted: up to this many times the most blocks (the per-level part) or the
-/// most tails (the batches) of a reading in its window ([`CostModel::reach`], the owner's
-/// option A after W770 M4, D1183). Past that the price extrapolates. So the first timed frames
-/// grow by this factor for each reading. A factor of the estimator, not a figure of a GPU.
+/// How far a price is trusted: up to this many times the most levels and the most blocks (the
+/// per-level part) or the most tails (the batches) of a reading in its window
+/// ([`CostModel::reach`], the owner's option A after W770 M4, D1183). Past that the price
+/// extrapolates. So the first timed frames grow by this factor for each reading. A factor of the
+/// estimator, not a figure of a GPU.
 const REACH: u32 = 2;
 
 /// The confidence factor of the margin ([`CostModel::margin`]): the margin is this many standard
@@ -51,27 +54,50 @@ const SEGMENT: f64 = 5.0;
 /// stops at the blocks again ([`super::MadeLevels::run`]).
 pub(crate) const BAD_IN_A_ROW: u32 = 8;
 
-/// One reading of a part: the count that its price is for (the encoded blocks of the per-level
-/// part, or the tails of the batches), and its GPU time in ms.
+/// One reading of a part: its items (the levels of the per-level part, or the tails of the
+/// batches), their encoded blocks (the per-level part only; 0 for the batches), and its GPU time
+/// in ms.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PartReading {
-    count: u32,
+    items: u32,
+    blocks: u32,
     ms: f64,
 }
 
-/// The prices of the two parts in ms: an encoded block of the per-level path, and a tail of a
-/// batch. [`None`] for a part before its first reading.
+/// The two prices of the per-level part in ms, from the same readings: a level, and an encoded
+/// block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LevelPrice {
+    pub(crate) level: f64,
+    pub(crate) block: f64,
+}
+
+impl LevelPrice {
+    /// The predicted time of a level of `blocks` encoded blocks: the larger of the two prices
+    /// (addendum 3, rule 3). A level smaller than the window's mean takes the price of a level,
+    /// and a larger one the price of its blocks, so a move of the mix to smaller or to larger
+    /// levels than the window's stays on the careful side.
+    pub(crate) fn of(self, blocks: u32) -> f64 {
+        self.level.max(self.block * f64::from(blocks))
+    }
+}
+
+/// The prices of the two parts in ms: a level of the per-level path, and a tail of a batch.
+/// [`None`] for a part before its first reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Prices {
-    pub(crate) block: Option<f64>,
+    pub(crate) levels: Option<LevelPrice>,
     pub(crate) tail: Option<f64>,
 }
 
-/// The most work of each part that its price covers ([`REACH`]): the per-level part's blocks,
-/// never under a floor (the fallback's blocks), and the batches' tails, with no floor (verdict
-/// 1051 follow-up 2, D1: the floor is for blocks only).
+/// The most work of each part that its prices cover ([`REACH`]): the per-level part's levels,
+/// with no floor (addendum 3, rule 5), and its blocks, never under a floor (the fallback's
+/// blocks); the batches' tails, with no floor (verdict 1051 follow-up 2, D1: the floor is for
+/// blocks only). A part with no reading has 0 levels or tails: the limit does not apply the reach
+/// of a part with no price of its own ([`super::Limit::over`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Reach {
+    pub(crate) levels: u32,
     pub(crate) blocks: u32,
     pub(crate) tails: u32,
 }
@@ -80,6 +106,7 @@ impl Reach {
     /// No bound: the tests of the prices alone.
     #[cfg(test)]
     pub(crate) const ANY: Reach = Reach {
+        levels: u32::MAX,
         blocks: u32::MAX,
         tails: u32::MAX,
     };
@@ -99,17 +126,16 @@ impl PartWindow {
         self.readings.push_back(reading);
     }
 
-    /// The part's price: the sum of the times over the sum of the counts. A part's fixed cost
-    /// goes into its price, which errs on the careful side for small work.
-    fn price(&self) -> Option<f64> {
-        let count: u64 = self.readings.iter().map(|reading| u64::from(reading.count)).sum();
+    /// The sum of the times over the sum of a count of the readings, or [`None`] with no count.
+    fn ratio(&self, count: impl Fn(&PartReading) -> u32) -> Option<f64> {
+        let count: u64 = self.readings.iter().map(|reading| u64::from(count(reading))).sum();
         let ms: f64 = self.readings.iter().map(|reading| reading.ms).sum();
         (count > 0).then(|| ms / count as f64)
     }
 
-    /// The most count of a reading in the window, 0 with none.
-    fn most(&self) -> u32 {
-        self.readings.iter().map(|reading| reading.count).max().unwrap_or(0)
+    /// The most of a count of a reading in the window, 0 with none.
+    fn most(&self, count: impl Fn(&PartReading) -> u32) -> u32 {
+        self.readings.iter().map(count).max().unwrap_or(0)
     }
 }
 
@@ -124,11 +150,13 @@ pub(crate) struct CostModel {
 }
 
 impl CostModel {
-    /// The price of each part, from its first reading on.
+    /// The prices of each part, from its first reading on.
     pub(crate) fn prices(&self) -> Prices {
+        let level = self.levels.ratio(|reading| reading.items);
+        let block = self.levels.ratio(|reading| reading.blocks);
         Prices {
-            block: self.levels.price(),
-            tail: self.tails.price(),
+            levels: level.zip(block).map(|(level, block)| LevelPrice { level, block }),
+            tail: self.tails.ratio(|reading| reading.items),
         }
     }
 
@@ -145,24 +173,33 @@ impl CostModel {
         CONFIDENCE * variance.sqrt() / SEGMENT.sqrt()
     }
 
-    /// How far the prices are trusted: [`REACH`] times the most blocks of a reading of the
-    /// per-level part, and at least `floor`; [`REACH`] times the most tails of a reading of the
-    /// batches.
+    /// How far the prices are trusted: [`REACH`] times the most levels of a reading of the
+    /// per-level part, and [`REACH`] times its most blocks, at least `floor`; [`REACH`] times the
+    /// most tails of a reading of the batches.
     pub(crate) fn reach(&self, floor: u32) -> Reach {
         Reach {
-            blocks: self.levels.most().saturating_mul(REACH).max(floor),
-            tails: self.tails.most().saturating_mul(REACH),
+            levels: self.levels.most(|reading| reading.items).saturating_mul(REACH),
+            blocks: self.levels.most(|reading| reading.blocks).saturating_mul(REACH).max(floor),
+            tails: self.tails.most(|reading| reading.items).saturating_mul(REACH),
         }
     }
 
-    /// A reading of the per-level part: its encoded blocks and its time.
-    pub(crate) fn add_levels(&mut self, blocks: u32, ms: f64) {
-        self.levels.add(PartReading { count: blocks, ms });
+    /// A reading of the per-level part: its levels, their encoded blocks and its time.
+    pub(crate) fn add_levels(&mut self, levels: u32, blocks: u32, ms: f64) {
+        self.levels.add(PartReading {
+            items: levels,
+            blocks,
+            ms,
+        });
     }
 
     /// A reading of the batches: their tails and their time.
     pub(crate) fn add_tails(&mut self, tails: u32, ms: f64) {
-        self.tails.add(PartReading { count: tails, ms });
+        self.tails.add(PartReading {
+            items: tails,
+            blocks: 0,
+            ms,
+        });
     }
 
     /// The error of a frame that stopped at a time: its measured less its predicted time.
@@ -360,23 +397,33 @@ impl GpuClock {
 mod tests {
     use super::*;
 
-    /// T5: each part's price is the sum of its times over the sum of its counts, from the first
-    /// reading on, over the last [`WINDOW`] readings; a part with no reading has no price.
+    /// T5: each price is the sum of its part's times over the sum of a count, from the first
+    /// reading on, over the last [`WINDOW`] readings: the per-level part's levels and blocks, the
+    /// batches' tails. A part with no reading has no price.
     #[test]
     fn each_price_is_the_ratio_of_its_readings() {
         let mut model = CostModel::default();
         assert_eq!(model.prices(), Prices::default());
         // Powers of 2, so that the sums are exact.
-        model.add_levels(1024, 0.125);
-        assert_eq!(model.prices().block, Some(0.125 / 1024.0));
+        model.add_levels(4, 1024, 0.125);
+        assert_eq!(
+            model.prices().levels,
+            Some(LevelPrice {
+                level: 0.125 / 4.0,
+                block: 0.125 / 1024.0
+            })
+        );
         assert_eq!(model.prices().tail, None, "the batches have no reading yet");
-        model.add_levels(3072, 0.375);
+        model.add_levels(12, 3072, 0.375);
         model.add_tails(8, 0.0625);
         model.add_tails(24, 0.125);
         assert_eq!(
             model.prices(),
             Prices {
-                block: Some(0.5 / 4096.0),
+                levels: Some(LevelPrice {
+                    level: 0.5 / 16.0,
+                    block: 0.5 / 4096.0
+                }),
                 tail: Some(0.1875 / 32.0),
             }
         );
@@ -385,6 +432,27 @@ mod tests {
             model.add_tails(4, 0.125);
         }
         assert_eq!(model.prices().tail, Some(0.125 / 4.0));
+    }
+
+    /// T5 (addendum 3, rule 3): a level costs the larger of the price of a level and the price of
+    /// its blocks. In the window's own mix the sum of the predictions is at or above the measured
+    /// sum.
+    #[test]
+    fn a_level_costs_the_larger_of_its_two_prices() {
+        let mut model = CostModel::default();
+        // A large level of 7168 blocks in 0.015 ms and a small one of 1024 blocks in 0.012 ms.
+        model.add_levels(1, 7168, 0.015);
+        model.add_levels(1, 1024, 0.012);
+        let price = model.prices().levels.expect("a price of the levels");
+        assert!((price.level - 0.0135).abs() < 1e-12);
+        assert!((price.block - 0.027 / 8192.0).abs() < 1e-15);
+        // The mean level has 4096 blocks: a smaller level takes the price of a level, a larger
+        // one the price of its blocks.
+        assert_eq!(price.of(1024), price.level);
+        assert_eq!(price.of(4096), price.level);
+        assert_eq!(price.of(8192), price.block * 8192.0);
+        let predicted = price.of(7168) + price.of(1024);
+        assert!(predicted >= 0.027, "{predicted}");
     }
 
     /// T5: the margin is 2 standard deviations of the errors over the square root of 5; 0 with
@@ -410,35 +478,51 @@ mod tests {
     }
 
     /// T5: the reach of each part: 2 times its most count in the window; the blocks never under
-    /// the floor, the tails with no floor (D1).
+    /// the floor, the levels and the tails with no floor (D1; addendum 3, rule 5).
     #[test]
     fn the_reach_of_each_part_is_twice_its_most() {
         let mut model = CostModel::default();
-        assert_eq!(model.reach(65536), Reach { blocks: 65536, tails: 0 });
-        model.add_levels(64512, 0.125);
+        assert_eq!(
+            model.reach(65536),
+            Reach {
+                levels: 0,
+                blocks: 65536,
+                tails: 0
+            }
+        );
+        model.add_levels(9, 64512, 0.125);
         model.add_tails(3, 0.0625);
         assert_eq!(
             model.reach(65536),
             Reach {
+                levels: 18,
                 blocks: 129_024,
                 tails: 6
             }
         );
-        model.add_levels(1000, 0.125);
+        model.add_levels(30, 1000, 0.125);
         model.add_tails(40, 0.25);
         assert_eq!(
             model.reach(65536),
             Reach {
+                levels: 60,
                 blocks: 129_024,
                 tails: 80
             }
         );
-        // Only small readings: the blocks keep the floor, the tails do not.
+        // Only small readings: the blocks keep the floor, the levels and the tails do not.
         for _ in 0..WINDOW {
-            model.add_levels(1000, 0.0625);
+            model.add_levels(1, 1000, 0.0625);
             model.add_tails(2, 0.0625);
         }
-        assert_eq!(model.reach(65536), Reach { blocks: 65536, tails: 4 });
+        assert_eq!(
+            model.reach(65536),
+            Reach {
+                levels: 2,
+                blocks: 65536,
+                tails: 4
+            }
+        );
     }
 
     /// T5 (verdict 1033 C2): a change of a part's cost shows fully within [`WINDOW`] readings,
@@ -447,10 +531,10 @@ mod tests {
     fn a_change_of_cost_shows_within_the_window() {
         let mut model = CostModel::default();
         for _ in 0..100 {
-            model.add_levels(65536, 0.125);
+            model.add_levels(8, 65536, 0.125);
             model.add_tails(40, 0.25);
         }
-        let block = model.prices().block;
+        let levels = model.prices().levels;
         for i in 0..WINDOW {
             model.add_tails(40, 0.5);
             if i + 1 < WINDOW {
@@ -458,6 +542,6 @@ mod tests {
             }
         }
         assert_eq!(model.prices().tail, Some(0.5 / 40.0));
-        assert_eq!(model.prices().block, block);
+        assert_eq!(model.prices().levels, levels);
     }
 }
