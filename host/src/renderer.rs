@@ -2460,29 +2460,9 @@ impl Renderer {
     pub(crate) fn sampler(&mut self, values: [u32; 5]) -> Rc<wgpu::Sampler> {
         let device = &self.device;
         let anisotropy = self.anisotropy;
-        // D3DTEXF_NONE is 0: a texture without levels in use keeps its filter.
-        let forced = anisotropy > 1
-            && filter(values[2]) == wgpu::FilterMode::Linear
-            && filter(values[3]) == wgpu::FilterMode::Linear
-            && known(values[4], 0) != 0;
         let sampler = self.samplers.entry(values).or_insert_with(|| {
-            Rc::new(device.counted_sampler(&wgpu::SamplerDescriptor {
-                address_mode_u: address(values[0]),
-                address_mode_v: address(values[1]),
-                // MGE XE gives each texture that the game filters its anisotropic filter, with
-                // a linear filter between the levels. wgpu wants all filters linear for that.
-                anisotropy_clamp: if forced { anisotropy } else { 1 },
-                // D3DTEXF_NONE for the filter between levels: Direct3D reads the first level only.
-                lod_max_clamp: if known(values[4], 0) == 0 { 0.0 } else { 32.0 },
-                mag_filter: filter(values[2]),
-                min_filter: filter(values[3]),
-                mipmap_filter: if filter(values[4]) == wgpu::FilterMode::Linear || forced {
-                    wgpu::MipmapFilterMode::Linear
-                } else {
-                    wgpu::MipmapFilterMode::Nearest
-                },
-                ..Default::default()
-            }))
+            let mip_nearest = crate::switches::switches().mip_nearest;
+            Rc::new(device.counted_sampler(&sampler_descriptor(values, anisotropy, mip_nearest)))
         });
         sampler.clone()
     }
@@ -3165,6 +3145,70 @@ fn bytes_of(texture: &wgpu::Texture) -> u64 {
         texture.sample_count(),
         texture.format(),
     )
+}
+
+/// The sampler of a game's sampler state `values` (address u, address v, magnify, minify, mip
+/// filter, as D3DTEXF values) at MGE XE's anisotropy. With the test switch `MGE_XE_MIP_NEAREST`
+/// (`mip_nearest`), every sampler reads the nearest level, with no anisotropy (W755 test 8).
+fn sampler_descriptor(values: [u32; 5], anisotropy: u16, mip_nearest: bool) -> wgpu::SamplerDescriptor<'static> {
+    // D3DTEXF_NONE is 0: a texture without levels in use keeps its filter.
+    let forced = anisotropy > 1
+        && !mip_nearest
+        && filter(values[2]) == wgpu::FilterMode::Linear
+        && filter(values[3]) == wgpu::FilterMode::Linear
+        && known(values[4], 0) != 0;
+    let linear_levels = (filter(values[4]) == wgpu::FilterMode::Linear || forced) && !mip_nearest;
+    wgpu::SamplerDescriptor {
+        address_mode_u: address(values[0]),
+        address_mode_v: address(values[1]),
+        // MGE XE gives each texture that the game filters its anisotropic filter, with a linear
+        // filter between the levels. wgpu wants all filters linear for that.
+        anisotropy_clamp: if forced { anisotropy } else { 1 },
+        // D3DTEXF_NONE for the filter between levels: Direct3D reads the first level only.
+        lod_max_clamp: if known(values[4], 0) == 0 { 0.0 } else { 32.0 },
+        mag_filter: filter(values[2]),
+        min_filter: filter(values[3]),
+        mipmap_filter: if linear_levels {
+            wgpu::MipmapFilterMode::Linear
+        } else {
+            wgpu::MipmapFilterMode::Nearest
+        },
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod sampler_tests {
+    use super::sampler_descriptor;
+
+    /// The game's trilinear state (wrap, wrap, linear, linear, linear; the filter mode TRILERP of
+    /// the engine's table, IDA 0x6BA840) at anisotropy 16: anisotropic, linear between levels.
+    /// The test switch: the nearest level and no anisotropy, the rest as before. The null: the
+    /// switch off gives the state of before.
+    #[test]
+    fn the_mip_switch_reads_the_nearest_level() {
+        let trilinear = [1, 1, 2, 2, 2];
+        let usual = sampler_descriptor(trilinear, 16, false);
+        assert_eq!(usual.mipmap_filter, wgpu::MipmapFilterMode::Linear);
+        assert_eq!(usual.anisotropy_clamp, 16);
+        let nearest = sampler_descriptor(trilinear, 16, true);
+        assert_eq!(nearest.mipmap_filter, wgpu::MipmapFilterMode::Nearest);
+        assert_eq!(nearest.anisotropy_clamp, 1);
+        assert_eq!(nearest.min_filter, usual.min_filter);
+        assert_eq!(nearest.mag_filter, usual.mag_filter);
+        assert_eq!(nearest.lod_max_clamp, usual.lod_max_clamp);
+        // At anisotropy 1 (a replay without --anisotropy) the game's linear filter between levels.
+        assert_eq!(
+            sampler_descriptor(trilinear, 1, false).mipmap_filter,
+            wgpu::MipmapFilterMode::Linear
+        );
+        assert_eq!(
+            sampler_descriptor(trilinear, 1, true).mipmap_filter,
+            wgpu::MipmapFilterMode::Nearest
+        );
+        // D3DTEXF_NONE between levels keeps level 0 only, with the switch too.
+        assert_eq!(sampler_descriptor([1, 1, 2, 2, 0], 16, true).lod_max_clamp, 0.0);
+    }
 }
 
 /// The changes of the texture arrays that drop their groups ([`Renderer::forget_array_groups`]),

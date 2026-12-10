@@ -49,6 +49,10 @@ pub(crate) struct Switches {
     /// `MGE_XE_NO_MADE_LEVELS=1`: a texture with one level keeps it (`made_levels`, W755), for
     /// the replay test of the levels that the helper makes. A test switch only.
     pub(crate) no_made_levels: bool,
+    /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
+    /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
+    /// test 8). A test switch only.
+    pub(crate) mip_nearest: bool,
     /// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
     pub(crate) draw_dump: u32,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
@@ -156,6 +160,7 @@ impl Switches {
             pbr: read.on("MGE_XE_PBR") == Some(true),
             pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
             no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
+            mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {
                     u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()

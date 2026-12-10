@@ -394,6 +394,11 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
   transparent texel keeps its one level. The counts file has the line `made mip levels: ...`.
   A test switch only.
+- `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
+  takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
+  between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
+  softness test of the made levels (W755 test 8): a replay at anisotropy 1 with and without it
+  shows the share of the linear filter between levels. A test switch only.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit
