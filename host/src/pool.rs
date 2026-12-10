@@ -2,9 +2,11 @@
 //! large buffers, the indexes in others, so that a draw binds no vertex or index buffer of
 //! its own (the draw names its base vertex and first index). A
 //! range goes back to its pool when the geometry record that took it is replaced, one frame
-//! later, when the GPU is done with the draws that used it.
+//! later, when the GPU is done with the draws that used it. The ranges of a chunk are
+//! [`Ranges`] in bytes (W773).
 
 use crate::objects::Create;
+use crate::ranges::Ranges;
 use std::rc::Rc;
 
 /// A range of a buffer of a pool, taken for one geometry record.
@@ -16,8 +18,8 @@ pub struct Range {
 
 struct Chunk {
     buffer: Rc<wgpu::Buffer>,
-    /// The free ranges (offset, size), in the order of the offsets, none touching another.
-    free: Vec<(u64, u64)>,
+    /// The ranges of the buffer, in bytes.
+    ranges: Ranges,
 }
 
 pub struct Pool {
@@ -27,6 +29,8 @@ pub struct Pool {
     chunks: Vec<Chunk>,
     /// The bytes in use.
     pub used: u64,
+    /// The gives of a range of a buffer that is not a chunk of this pool: they do nothing.
+    pub ignored_gives: u64,
 }
 
 /// Writes `bytes` at `at`, with zeros after them up to `size` (a multiple of 4).
@@ -55,40 +59,17 @@ fn alignment(align: u64) -> u64 {
     align * 4 / gcd(align, 4)
 }
 
-/// Takes `size` bytes at a multiple of `align` out of the free ranges (first fit): the offset,
-/// or [`None`] when no range has room.
-pub(crate) fn carve(free: &mut Vec<(u64, u64)>, size: u64, align: u64) -> Option<u64> {
-    let slot = free
-        .iter()
-        .position(|&(offset, room)| offset.next_multiple_of(align) + size <= offset + room)?;
-    let (offset, room) = free.remove(slot);
-    let at = offset.next_multiple_of(align);
-    // What is left before and after the range stays free.
-    let mut back = Vec::with_capacity(2);
-    if at > offset {
-        back.push((offset, at - offset));
-    }
-    if at + size < offset + room {
-        back.push((at + size, offset + room - at - size));
-    }
-    for (i, range) in back.into_iter().enumerate() {
-        free.insert(slot + i, range);
-    }
-    Some(at)
+/// The bytes of a chunk as the units of its [`Ranges`].
+fn chunk_units(bytes: u64) -> u32 {
+    u32::try_from(bytes).expect("a chunk of a pool has fewer than 2^32 bytes")
 }
 
-/// Gives a range back to the free ranges, joined with the neighbours that touch it.
-pub(crate) fn merge(free: &mut Vec<(u64, u64)>, offset: u64, size: u64) {
-    let at = free.partition_point(|&(start, _)| start < offset);
-    free.insert(at, (offset, size));
-    if at + 1 < free.len() && free[at].0 + free[at].1 == free[at + 1].0 {
-        let (_, next) = free.remove(at + 1);
-        free[at].1 += next;
-    }
-    if at > 0 && free[at - 1].0 + free[at - 1].1 == free[at].0 {
-        let (_, this) = free.remove(at);
-        free[at - 1].1 += this;
-    }
+/// Takes `size` bytes at a multiple of `align` in the first chunk that holds them (the best fit
+/// in that chunk): the index of the chunk and the offset, or [`None`] when no chunk has room.
+fn take_in<'a>(chunks: impl Iterator<Item = &'a mut Ranges>, size: u32, align: u32) -> Option<(usize, u32)> {
+    chunks
+        .enumerate()
+        .find_map(|(index, ranges)| ranges.take_aligned(size, align).map(|range| (index, range.start)))
 }
 
 impl Pool {
@@ -99,6 +80,7 @@ impl Pool {
             chunk_size,
             chunks: Vec::new(),
             used: 0,
+            ignored_gives: 0,
         }
     }
 
@@ -115,11 +97,8 @@ impl Pool {
     pub fn take(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], align: u64) -> Range {
         let align = alignment(align);
         let size = (bytes.len() as u64).next_multiple_of(4).max(4);
-        let found = self
-            .chunks
-            .iter_mut()
-            .enumerate()
-            .find_map(|(index, chunk)| carve(&mut chunk.free, size, align).map(|at| (index, at)));
+        let (size_units, align_units) = (chunk_units(size), chunk_units(align));
+        let found = take_in(self.chunks.iter_mut().map(|chunk| &mut chunk.ranges), size_units, align_units);
         let (index, at) = match found {
             Some(found) => found,
             None => {
@@ -130,15 +109,18 @@ impl Pool {
                     usage: self.usage,
                     mapped_at_creation: false,
                 });
-                let mut free = vec![(0, chunk_size)];
-                let at = carve(&mut free, size, align).expect("a new chunk has room for its first range");
+                let mut ranges = Ranges::new(chunk_units(chunk_size));
+                let range = ranges
+                    .take_aligned(size_units, align_units)
+                    .expect("a new chunk has room for its first range");
                 self.chunks.push(Chunk {
                     buffer: Rc::new(buffer),
-                    free,
+                    ranges,
                 });
-                (self.chunks.len() - 1, at)
+                (self.chunks.len() - 1, range.start)
             }
         };
+        let at = at as u64;
         let buffer = &self.chunks[index].buffer;
         write_padded(queue, buffer, at, bytes, size);
         self.used += size;
@@ -159,12 +141,15 @@ impl Pool {
         true
     }
 
-    /// Gives a range back. A range of a buffer that is not a chunk of this pool is ignored.
+    /// Gives a range back. A range of a buffer that is not a chunk of this pool is ignored, and
+    /// counted in [`Pool::ignored_gives`].
     pub fn give(&mut self, range: &Range) {
         let Some(chunk) = self.chunks.iter_mut().find(|chunk| Rc::ptr_eq(&chunk.buffer, &range.buffer)) else {
+            self.ignored_gives += 1;
             return;
         };
-        merge(&mut chunk.free, range.offset, range.size);
+        let start = chunk_units(range.offset);
+        chunk.ranges.give(start..start + chunk_units(range.size));
         self.used -= range.size;
     }
 }
@@ -183,12 +168,17 @@ mod tests {
         assert_eq!(alignment(0), 4);
     }
 
+    /// Takes one range in one chunk: its offset.
+    fn take_one(ranges: &mut Ranges, size: u32, align: u32) -> Option<u32> {
+        take_in(std::iter::once(ranges), size, align).map(|(_, at)| at)
+    }
+
     #[test]
     fn ranges_come_out_aligned_and_apart() {
-        let mut free = vec![(0, 1000)];
-        let a = carve(&mut free, 100, 36).unwrap();
-        let b = carve(&mut free, 100, 36).unwrap();
-        let c = carve(&mut free, 8, 4).unwrap();
+        let mut ranges = Ranges::new(1000);
+        let a = take_one(&mut ranges, 100, 36).unwrap();
+        let b = take_one(&mut ranges, 100, 36).unwrap();
+        let c = take_one(&mut ranges, 8, 4).unwrap();
         assert_eq!(a % 36, 0);
         assert_eq!(b % 36, 0);
         assert_eq!(c % 4, 0);
@@ -198,28 +188,61 @@ mod tests {
                 assert!(x + n <= y || y + m <= x, "{taken:?}");
             }
         }
-        assert_eq!(free.iter().map(|r| r.1).sum::<u64>() + 208, 1000);
+        assert_eq!(ranges.free_units() + 208, 1000);
     }
 
+    /// N1 of verdict 1052: in a chunk the take is the best fit. Free ranges of 400 bytes at 0
+    /// and of 100 bytes at 500: a range of 100 bytes comes from 500; a first fit takes 0.
     #[test]
-    fn a_range_given_back_joins_its_neighbours() {
-        let mut free = vec![(0, 1000)];
-        let a = carve(&mut free, 100, 4).unwrap();
-        let b = carve(&mut free, 100, 4).unwrap();
-        let c = carve(&mut free, 100, 4).unwrap();
-        merge(&mut free, a, 100);
-        merge(&mut free, c, 100);
-        assert_eq!(free.len(), 2, "{free:?}");
-        merge(&mut free, b, 100);
-        assert_eq!(free, vec![(0, 1000)]);
+    fn a_take_in_a_chunk_is_the_best_fit() {
+        let mut ranges = Ranges::new(1000);
+        let a = take_one(&mut ranges, 400, 4).unwrap();
+        let _b = take_one(&mut ranges, 100, 4).unwrap();
+        let c = take_one(&mut ranges, 100, 4).unwrap();
+        let _d = take_one(&mut ranges, 400, 4).unwrap();
+        assert_eq!((a, c), (0, 500));
+        ranges.give(0..400);
+        ranges.give(500..600);
+        assert_eq!(take_one(&mut ranges, 100, 4), Some(500));
+        assert_eq!(take_one(&mut ranges, 100, 4), Some(0));
+    }
+
+    /// The first chunk with room takes the range; a later chunk only when the earlier ones
+    /// have none.
+    #[test]
+    fn the_first_chunk_with_room_takes_the_range() {
+        let mut chunks = vec![Ranges::new(100), Ranges::new(100)];
+        assert_eq!(take_in(chunks.iter_mut(), 80, 4), Some((0, 0)));
+        assert_eq!(take_in(chunks.iter_mut(), 40, 4), Some((1, 0)));
+        assert_eq!(take_in(chunks.iter_mut(), 20, 4), Some((0, 80)));
+        assert_eq!(take_in(chunks.iter_mut(), 80, 4), None);
+    }
+
+    /// Every range given back leaves every chunk empty, with the ranges joined.
+    #[test]
+    fn every_range_given_back_leaves_the_chunks_empty() {
+        let mut chunks = vec![Ranges::new(1000), Ranges::new(1000)];
+        let mut taken = Vec::new();
+        for (size, align) in [(100, 36), (500, 4), (300, 28), (600, 60), (8, 4), (200, 4)] {
+            let (index, at) = take_in(chunks.iter_mut(), size, align).unwrap();
+            taken.push((index, at, size));
+        }
+        assert!(taken.iter().any(|&(index, ..)| index == 1), "{taken:?}");
+        for (index, at, size) in taken.into_iter().rev() {
+            chunks[index].give(at..at + size);
+        }
+        for ranges in &mut chunks {
+            assert!(ranges.is_empty());
+            assert_eq!(ranges.take(1000), Some(0..1000));
+        }
     }
 
     #[test]
     fn no_room_gives_none() {
-        let mut free = vec![(0, 100)];
-        assert_eq!(carve(&mut free, 101, 4), None);
-        assert_eq!(carve(&mut free, 100, 4), Some(0));
-        assert!(free.is_empty());
-        assert_eq!(carve(&mut free, 4, 4), None);
+        let mut ranges = Ranges::new(100);
+        assert_eq!(take_one(&mut ranges, 101, 4), None);
+        assert_eq!(take_one(&mut ranges, 100, 4), Some(0));
+        assert_eq!(ranges.free_units(), 0);
+        assert_eq!(take_one(&mut ranges, 4, 4), None);
     }
 }
