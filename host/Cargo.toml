@@ -26,6 +26,9 @@ exclude = ["vendor/mach-dxcompiler-rs"]
 mach-dxcompiler-rs = { path = "vendor/mach-dxcompiler-rs" }
 
 [dependencies]
+# The memory budget of the GPU for the cap of the made levels' temporaries, through the Vulkan
+# device (`gpu::memory_budget`); the version of wgpu-hal's own.
+ash = "0.38"
 bytemuck = { version = "1", features = ["derive"] }
 # The debug overlay: the text and the graph are egui's, drawn by its wgpu renderer. No input.
 # Pin of egui PR 9018 (contributor fork) until egui merges or releases wgpu 31; no release ships

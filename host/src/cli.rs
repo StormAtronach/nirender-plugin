@@ -197,6 +197,9 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
     // pictures do not depend on the frames since a texture's load; `MGE_XE_MADE_LEVELS=budget`
     // keeps the live budget, for the timing of the budget arm (W762 M1).
     player.renderer.made_levels.drain = crate::switches::switches().made_levels_all != Some(false);
+    // A fixed cap of a frame's temporaries, not the device's free memory, which changes from run
+    // to run (verdict 1032, addendum 2).
+    player.renderer.made_levels.fixed_cap = Some(crate::made_levels::TEMPORARY_CAP);
     // The filter of the extension's settings, as in the live mode; the argument is for a test.
     player.renderer.anisotropy = option(&args, "--anisotropy")
         .and_then(|text| text.parse().ok())

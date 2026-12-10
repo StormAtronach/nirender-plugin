@@ -4972,6 +4972,81 @@ mod made_levels_gpu_tests {
         assert!(frames.len() > 1);
     }
 
+    /// A2 of the W762 design (verdict 1032, addendum 2): with a cap of 16 MB of temporaries, the
+    /// drain makes the levels over more than one frame, and each level has the bytes of the
+    /// drain in one frame (the replay's cap of 1 GB). The levels of one 2048 x 2048 texture take
+    /// about 12 MB, so the second one passes the cap. The null: with 1 GB, one frame.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_capped_drain_makes_the_bytes_of_one_frame() {
+        let textures = [(DXT1, 2048, 2048), (DXT5, 2048, 2048), (DXT1, 1024, 1024), (DXT3, 64, 64)];
+        let made = |cap: u64| {
+            let mut renderer = renderer();
+            renderer.made_levels.drain = true;
+            renderer.made_levels.fixed_cap = Some(cap);
+            let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            for (handle, (d3d_format, width, height)) in (1..).zip(textures) {
+                renderer.texture(&record(
+                    handle,
+                    0,
+                    width,
+                    height,
+                    d3d_format,
+                    &noise(d3d_format, width, height),
+                ));
+            }
+            let frames = run_all(&mut renderer).len();
+            let error = pollster::block_on(scope.pop());
+            assert!(error.is_none(), "{error:?}");
+            let counts = &renderer.made_levels.counts;
+            let facts = (frames, counts.capped_frames, counts.temporary_most, counts.cap_source);
+            let levels: Vec<Vec<Vec<u8>>> = (1..)
+                .zip(textures)
+                .map(|(handle, (d3d_format, ..))| {
+                    levels_of(&renderer, handle, d3d_format)
+                        .into_iter()
+                        .map(|level| level.3)
+                        .collect()
+                })
+                .collect();
+            (facts, levels)
+        };
+        // The live rule (no fixed cap): the lower of 1 GB and the Vulkan budget less its use.
+        let mut live = renderer();
+        live.texture(&record(1, 0, 64, 64, DXT1, &noise(DXT1, 64, 64)));
+        run_all(&mut live);
+        let budget = crate::gpu::memory_budget(&live.device);
+        let counts = &live.made_levels.counts;
+        println!(
+            "the live cap: {} bytes, {:?}; the Vulkan budget and use {budget:?}",
+            counts.cap, counts.cap_source
+        );
+        let want_live = match budget {
+            Some((budget, used)) if budget - used < made_levels::TEMPORARY_CAP => {
+                (budget - used, made_levels::CapSource::VulkanBudget)
+            }
+            _ => (made_levels::TEMPORARY_CAP, made_levels::CapSource::Fallback),
+        };
+        // The use moves between the two reads, so only the source and the 1 GB case are exact.
+        assert_eq!(counts.cap_source, want_live.1);
+        assert!(counts.cap <= made_levels::TEMPORARY_CAP);
+        let (one, want) = made(made_levels::TEMPORARY_CAP);
+        let (split, got) = made(16 << 20);
+        println!("1 GB: frames, capped frames, most temporaries, source {one:?}; 16 MB: {split:?}");
+        assert_eq!(
+            (one.0, one.1, one.3),
+            (1, 0, made_levels::CapSource::Fixed),
+            "the null: one frame"
+        );
+        assert!(split.0 > 1 && split.1 > 0, "the cap splits the drain: {split:?}");
+        assert!(split.2 < one.2, "the cap lowers the most temporaries of a frame");
+        for (index, (want, got)) in want.iter().zip(&got).enumerate() {
+            for (level, (want, got)) in want.iter().zip(got).enumerate() {
+                assert!(want == got, "texture {index} ({:?}): level {level} differs", textures[index]);
+            }
+        }
+    }
+
     /// A batch of all three block formats: its BC2 and BC3 regions start below row 0 of the atlas,
     /// and their tails get the bytes of the per-level path in each level (T2 has one texture in a
     /// batch, so each region starts at row 0). The null: the encoder as the submodule has it,

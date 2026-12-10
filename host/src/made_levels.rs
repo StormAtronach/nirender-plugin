@@ -47,6 +47,36 @@ pub(crate) use tail::tail_start;
 /// tests (`made_levels_gpu_tests`) print only the time of a submit and its wait.
 pub(crate) const BLOCKS_PER_FRAME: u32 = 65536;
 
+/// The cap of a frame's temporaries ([`temporary_bytes`] and the atlases) in a replay, and the
+/// most in the live game (the W762 design's A2; verdict 1032, addendum 2). A frame that reaches it
+/// starts no more levels or batches, after one at least; the rest goes into the next frame. This
+/// acts on both arms; the budget arm stays far under it. The check comes before each item, so the
+/// last item of a frame can end above the cap by its own size (a batch's atlas grows inside it).
+pub(crate) const TEMPORARY_CAP: u64 = 1 << 30;
+
+/// Where the cap of a frame's temporaries comes from ([`MadeLevels::frame_cap`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CapSource {
+    /// [`MadeLevels::fixed_cap`]: a replay (so that its picture does not depend on the free
+    /// memory of the device), or a test.
+    Fixed,
+    /// The Vulkan budget of the largest device-local heap, less its use, under [`TEMPORARY_CAP`].
+    VulkanBudget,
+    /// [`TEMPORARY_CAP`]: the Vulkan budget less its use is larger, or the device gives no budget.
+    #[default]
+    Fallback,
+}
+
+impl CapSource {
+    fn text(self) -> &'static str {
+        match self {
+            CapSource::Fixed => "fixed",
+            CapSource::VulkanBudget => "the Vulkan budget less its use",
+            CapSource::Fallback => "1 GB, the Vulkan budget less its use is larger or not known",
+        }
+    }
+}
+
 /// The encoder of the blocks: the WGSL of block_compression v0.11.0 (MIT; Nils Hasenbanck and
 /// Intel Corporation; its LICENSE beside it), unchanged, from the pinned submodule. The pipelines
 /// take it with one change ([`encoder_shader`]).
@@ -651,6 +681,11 @@ struct Batches<'a> {
     frame: u32,
     work: FrameCounts,
     done: Vec<Done>,
+    /// The bytes of the frame's per-level temporaries, the frame's cap ([`TEMPORARY_CAP`]), and
+    /// whether the frame stopped at it.
+    temporaries: u64,
+    cap: u64,
+    capped: bool,
 }
 
 /// A texture whose levels are all made ([`MadeLevels::run`]).
@@ -717,6 +752,11 @@ pub(crate) struct Counts {
     /// and the value after the last frame (verdict 1032, C2).
     pub(crate) held_most: u64,
     pub(crate) held_last: u64,
+    /// The cap of the temporaries of the last frame with work, its source, and the frames that
+    /// stopped at it ([`TEMPORARY_CAP`]).
+    pub(crate) cap: u64,
+    pub(crate) cap_source: CapSource,
+    pub(crate) capped_frames: u32,
     /// The jobs of [`Storage::Rgba8`], and the bytes of their textures (all levels).
     pub(crate) rgba8: u32,
     pub(crate) rgba8_bytes: u64,
@@ -808,6 +848,10 @@ pub(crate) struct MadeLevels {
     /// `MGE_XE_MADE_LEVELS` sets it in both (`all`) or in neither (`budget`): the arms "all at
     /// once" and "budget" of W762.
     pub(crate) drain: bool,
+    /// A fixed cap of a frame's temporaries: [`TEMPORARY_CAP`] in a replay (`cli.rs`), a lower
+    /// one in a test. [`None`] in the live game: the cap comes from the device
+    /// ([`MadeLevels::frame_cap`]).
+    pub(crate) fixed_cap: Option<u64>,
 }
 
 impl MadeLevels {
@@ -821,6 +865,20 @@ impl MadeLevels {
             at_use,
             small_rgba8,
             ..Default::default()
+        }
+    }
+
+    /// The cap of this frame's temporaries and its source: the fixed cap, else the lower of
+    /// [`TEMPORARY_CAP`] and the Vulkan budget less its use. Read once in a frame with work.
+    fn frame_cap(&self, device: &wgpu::Device) -> (u64, CapSource) {
+        if let Some(cap) = self.fixed_cap {
+            return (cap, CapSource::Fixed);
+        }
+        match crate::gpu::memory_budget(device) {
+            Some((budget, used)) if budget.saturating_sub(used) < TEMPORARY_CAP => {
+                (budget.saturating_sub(used), CapSource::VulkanBudget)
+            }
+            _ => (TEMPORARY_CAP, CapSource::Fallback),
         }
     }
 
@@ -995,6 +1053,11 @@ impl MadeLevels {
             .unwrap_or_else(|| Pipelines::new(device, self.shaders()));
         let mut work = FrameCounts::default();
         let mut temporaries = 0u64;
+        let (cap, source) = self.frame_cap(device);
+        (self.counts.cap, self.counts.cap_source) = (cap, source);
+        // The atlases kept from the frames before are in the frame's memory too.
+        let kept = self.atlas_bytes();
+        let mut capped = false;
         while let Some(job) = self.jobs.front() {
             if self.at_tail(job) {
                 let job = self.jobs.pop_front().expect("the front job");
@@ -1015,9 +1078,17 @@ impl MadeLevels {
             if !self.drain && work.charged > 0 && work.charged.saturating_add(charge) > BLOCKS_PER_FRAME {
                 break;
             }
+            let bytes = match job.storage {
+                Storage::Blocks(block) => temporary_bytes(width, height, job.next, block),
+                Storage::Rgba8 => 0,
+            };
+            if work.levels > 0 && kept + temporaries + bytes > cap {
+                capped = true;
+                break;
+            }
             match job.storage {
                 Storage::Blocks(block) => {
-                    temporaries += temporary_bytes(width, height, job.next, block);
+                    temporaries += bytes;
                     make_level(device, encoder, &pipelines, job, block, &mut work);
                 }
                 Storage::Rgba8 => make_rgba8_level(device, encoder, &pipelines, job, &mut work),
@@ -1038,10 +1109,14 @@ impl MadeLevels {
             frame,
             work,
             done,
+            temporaries,
+            cap,
+            capped,
         };
         self.run_batches(&mut now, false);
         self.run_batches(&mut now, true);
-        let Batches { work, done, .. } = now;
+        let Batches { work, done, capped, .. } = now;
+        self.counts.capped_frames += u32::from(capped);
         self.pipelines = Some(pipelines);
         self.counts.blocks += u64::from(work.charged);
         self.counts.blocks_most = self.counts.blocks_most.max(work.charged);
@@ -1092,6 +1167,14 @@ impl MadeLevels {
         };
         let limits = now.device.limits();
         while !queue.is_empty() {
+            // The cap of the frame's temporaries: the levels, the other family's atlas (in
+            // `self`) and this family's (taken out). One item at least in each frame.
+            let made = now.work.levels > 0 || now.work.batches > 0;
+            let bytes = now.temporaries + self.atlas_bytes() + atlas.as_ref().map_or(0, tail::TailAtlas::bytes);
+            if now.capped || (made && bytes >= now.cap) {
+                now.capped = true;
+                break;
+            }
             let waiting: Vec<tail::TailJob> = queue.iter().map(tail::TailJob::of).collect();
             let layout = tail::batch_layout(
                 waiting.iter().copied(),
@@ -1141,7 +1224,7 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {:.1} MB held after a frame at most, {:.1} MB after the last; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB; {} small textures with Rgba8 levels ({} DXT1 cut-outs taken)",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {:.1} MB held after a frame at most, {:.1} MB after the last; a cap of {:.1} MB of temporaries in a frame ({}), {} frames stopped at it; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB; {} small textures with Rgba8 levels ({} DXT1 cut-outs taken)",
             c.queued,
             c.done,
             c.dropped,
@@ -1162,6 +1245,9 @@ impl MadeLevels {
             c.temporary_most as f64 / 1e6,
             c.held_most as f64 / 1e6,
             c.held_last as f64 / 1e6,
+            c.cap as f64 / 1e6,
+            c.cap_source.text(),
+            c.capped_frames,
             c.rgba8,
             c.remade_as_bump,
             c.rgba8_bytes as f64 / 1e6,
