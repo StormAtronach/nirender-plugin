@@ -904,7 +904,7 @@ impl Renderer {
             variant_shader: None,
             textures: FxHashMap::default(),
             texture_objects: FxHashMap::default(),
-            made_levels: Default::default(),
+            made_levels: made_levels::MadeLevels::new(crate::switches::switches().no_tail_batch),
             made_level_kinds: FxHashMap::default(),
             rgba8_levels: FxHashMap::default(),
             bump_textures: FxHashSet::default(),
@@ -4057,9 +4057,10 @@ mod made_levels_gpu_tests {
     #[ignore = "needs a GPU"]
     fn made_levels_gpu_a_dxt5_colour_texture_of_1024() {
         let frames = check_levels(DXT5, 1024, 1024, 0, 1.0 / 255.0);
-        // The charge: the encoder's blocks (W762 4.3), 21847 blocks of the levels and 140 more
-        // in the encoded width of the levels of 32, 16 and 8.
-        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 21847 + 140);
+        // The charge: the encoder's blocks (W762 4.3). 21847 blocks of the levels; the tail (the
+        // levels of 64 and less, 343 blocks of their own) is charged its 33 rows of blocks at the
+        // 16 blocks of the BC3 region: 528.
+        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 21847 - 343 + 528);
         print_times("1024 DXT5", &frames);
     }
 
@@ -4068,7 +4069,7 @@ mod made_levels_gpu_tests {
     #[ignore = "needs a GPU"]
     fn made_levels_gpu_a_dxt5_normal_map_of_2048() {
         let frames = check_levels(DXT5, 2048, 2048, made_levels::TEXTURE_NORMAL_MAP, 1.0 / 255.0);
-        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 87383 + 140);
+        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 87383 - 343 + 528);
         assert!(
             frames.len() >= 2,
             "87383 blocks fit one frame of {}",
@@ -4186,10 +4187,14 @@ mod made_levels_gpu_tests {
             let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
             let waiting = (1..=4).filter(|&handle| renderer.made_levels.waits(handle)).count();
             let counts = &renderer.made_levels.counts;
-            // The temporaries: all 11 levels of 4 textures (11968408 bytes each, the test
-            // the_temporaries_of_a_level_are_its_target_and_blocks), or level 1 of one texture.
+            // The temporaries: the levels of the per-level path of 4 textures (levels 1 to 4; the
+            // tail batch has its kept atlas, W762), or level 1 of one texture.
             if drain {
-                assert_eq!((waiting, counts.done, counts.temporary_most), (0, 4, 4 * 11_968_408));
+                let per_level: u64 = (1..made_levels::tail_start(2048, 2048))
+                    .map(|level| made_levels::temporary_bytes(2048, 2048, level, made_levels::Block::Bc1))
+                    .sum();
+                assert_eq!(per_level, 11_837_440);
+                assert_eq!((waiting, counts.done, counts.temporary_most), (0, 4, 4 * per_level));
             } else {
                 assert_eq!(
                     (waiting, counts.done, counts.temporary_most),
@@ -4533,5 +4538,163 @@ mod made_levels_gpu_tests {
         renderer.texture(&record(5, made_levels::TEXTURE_DYNAMIC, 64, 64, DXT5, &checker(DXT5, 64, 64)));
         assert!(!renderer.made_levels.waits(5));
         assert_eq!(renderer.texture_objects[&5].0.mip_level_count(), 1);
+    }
+
+    /// The blocks of level 0: each block with its own two colours and indexes from a hash of its
+    /// place, so that the levels hold many values. A DXT1 block has four colours (the first above
+    /// the second): no cut-out.
+    fn noise(d3d_format: u32, width: u32, height: u32) -> Vec<u8> {
+        let hash = |x: u32, y: u32, salt: u32| {
+            let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ salt.wrapping_mul(0xC2B2_AE3D);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^ (h >> 12)
+        };
+        let mut blocks = Vec::new();
+        for y in 0..height / 4 {
+            for x in 0..width / 4 {
+                match d3d_format {
+                    DXT3 => blocks.extend(hash(x, y, 1).to_le_bytes().into_iter().chain(hash(x, y, 2).to_le_bytes())),
+                    DXT5 => {
+                        let alpha = hash(x, y, 3).to_le_bytes();
+                        blocks.extend([alpha[0] | 0x80, alpha[1] & 0x7F]);
+                        blocks.extend(&hash(x, y, 4).to_le_bytes()[..3]);
+                        blocks.extend(&hash(x, y, 5).to_le_bytes()[..3]);
+                    }
+                    _ => {}
+                }
+                let colours = hash(x, y, 6);
+                let (a, b) = ((colours & 0xFFFF) as u16, (colours >> 16) as u16);
+                let (first, second) = (a.max(b) | 1, a.min(b) & !1);
+                blocks.extend(first.to_le_bytes());
+                blocks.extend(second.to_le_bytes());
+                blocks.extend(hash(x, y, 7).to_le_bytes());
+            }
+        }
+        blocks
+    }
+
+    /// The ways to make the levels in the test of the two paths.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Path {
+        PerLevel,
+        /// The per-level path as before W762: no rounding in the shader, the store rounds.
+        PerLevelStoreRounds,
+        Tails,
+        /// The null of the rounding: the tail batch with no rounding between its levels.
+        TailsUnrounded,
+    }
+
+    /// The raw blocks of each level of a texture made from `blocks` on the path `path`.
+    fn levels_by_path(d3d_format: u32, width: u32, height: u32, flags: u32, blocks: &[u8], path: Path) -> Vec<Vec<u8>> {
+        let mut renderer = renderer();
+        let tails = matches!(path, Path::Tails | Path::TailsUnrounded);
+        renderer.made_levels.per_level_only = !tails;
+        renderer.made_levels.level_without_rounding = path == Path::PerLevelStoreRounds;
+        renderer.made_levels.tail_without_rounding = path == Path::TailsUnrounded;
+        let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        renderer.texture(&record(5, flags, width, height, d3d_format, blocks));
+        run_all(&mut renderer);
+        assert!(!renderer.made_levels.waits(5));
+        assert_eq!(renderer.made_levels.counts.frame_most.batches, u32::from(tails));
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+        levels_of(&renderer, 5, d3d_format).into_iter().map(|level| level.3).collect()
+    }
+
+    /// T2 of the W762 design: the tail batch makes the same bytes in each level as the per-level
+    /// path, for each block format, role and the sizes of T1. The null: with no rounding to
+    /// `Rgba16Float` between the levels of a tail, some level differs. Also printed, not asserted
+    /// (it depends on the GPU): the textures whose levels differ from the per-level path as before
+    /// W762, where the store rounded.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_the_tail_batch_makes_the_bytes_of_the_per_level_path() {
+        let roles = [0, made_levels::TEXTURE_NORMAL_MAP, made_levels::TEXTURE_SPEC_MAP];
+        let (mut differs_without_rounding, mut differs_from_before, mut cases) = (0, 0, 0);
+        for d3d_format in [DXT1, DXT3, DXT5] {
+            for (width, height) in [(8, 8), (8, 512), (256, 64), (4096, 4096)] {
+                let blocks = noise(d3d_format, width, height);
+                for flags in roles {
+                    let case = format!("format {d3d_format:#x}, {width} x {height}, flags {flags}");
+                    let made = |path| levels_by_path(d3d_format, width, height, flags, &blocks, path);
+                    let per_level = made(Path::PerLevel);
+                    let batched = made(Path::Tails);
+                    assert_eq!(per_level.len(), batched.len(), "{case}");
+                    for (level, (want, got)) in per_level.iter().zip(&batched).enumerate() {
+                        assert!(want == got, "{case}: level {level} differs");
+                    }
+                    cases += 1;
+                    differs_from_before += usize::from(made(Path::PerLevelStoreRounds) != per_level);
+                    if width == 4096 {
+                        differs_without_rounding += usize::from(made(Path::TailsUnrounded) != per_level);
+                    }
+                }
+            }
+        }
+        println!("without the rounding: {differs_without_rounding} of 9 textures of 4096 differ");
+        println!("against the per-level path before W762: {differs_from_before} of {cases} textures differ");
+        assert!(differs_without_rounding > 0, "the null: the rounding changes no byte");
+    }
+
+    /// T3 of the W762 design: one frame with textures at their tails makes them in one compute
+    /// pass, with at most 3 encoder dispatches, and copies each source and each level.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_one_batch_makes_the_tails_of_a_frame() {
+        let mut renderer = renderer();
+        renderer.made_levels.drain = true;
+        // 64 x 64 textures: level 1 on the per-level path, levels 2 to 6 in the tail.
+        let formats = [DXT1, DXT3, DXT5, DXT1, DXT5];
+        for (handle, d3d_format) in (1..).zip(formats) {
+            renderer.texture(&record(handle, 0, 64, 64, d3d_format, &noise(d3d_format, 64, 64)));
+        }
+        let frames = run_all(&mut renderer);
+        assert_eq!(frames.len(), 1);
+        let n = formats.len() as u32;
+        let work = renderer.made_levels.counts.frame_most;
+        assert_eq!((work.batches, work.tail_textures), (1, n));
+        assert_eq!(work.levels, n * 6);
+        // n passes of level 1, one of the batch.
+        assert_eq!(work.passes, n + 1);
+        // Level 1: the filter, the encoder, and the opaque pass for the 2 DXT1 textures; the
+        // batch: the kernel, 3 regions, the opaque pass.
+        assert_eq!(work.dispatches, 2 * n + 2 + 1 + 3 + 1);
+        // Level 1: one copy each; the batch: one source and 5 levels each.
+        assert_eq!(work.copies, n + n * (1 + 5));
+    }
+
+    /// C1 of verdict 1014: with the drain, tails that pass the height of the atlas are made in one
+    /// frame, in more than one batch.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_drained_frame_makes_tails_past_the_atlas_height() {
+        let mut drained = renderer();
+        drained.made_levels.drain = true;
+        // A 64 x 64 BC1 tail has 36 rows.
+        let rows = drained.device.limits().max_texture_dimension_2d;
+        let count = rows / 36 + 3;
+        let blocks = checker(DXT1, 64, 64);
+        for handle in 1..=count {
+            drained.texture(&record(handle, 0, 64, 64, DXT1, &blocks));
+        }
+        let scope = drained.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let frames = run_all(&mut drained);
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(frames.len(), 1);
+        assert!((1..=count).all(|handle| !drained.made_levels.waits(handle)));
+        let work = drained.made_levels.counts.frame_most;
+        assert_eq!(
+            (work.batches, work.tail_textures, drained.made_levels.counts.done),
+            (2, count, count)
+        );
+        // The null: with the budget, the first frame leaves tails waiting.
+        let mut budget = renderer();
+        for handle in 1..=count {
+            budget.texture(&record(handle, 0, 64, 64, DXT1, &blocks));
+        }
+        let frames = run_all(&mut budget);
+        assert!(frames.len() > 1);
     }
 }

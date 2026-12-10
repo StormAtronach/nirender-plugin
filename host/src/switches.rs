@@ -49,6 +49,10 @@ pub(crate) struct Switches {
     /// `MGE_XE_NO_MADE_LEVELS=1`: a texture with one level keeps it (`made_levels`, W755), for
     /// the replay test of the levels that the helper makes. A test switch only.
     pub(crate) no_made_levels: bool,
+    /// `MGE_XE_NO_TAIL_BATCH=1`: the made levels go on the per-level path only, with no tail
+    /// batch (`made_levels::MadeLevels::per_level_only`, W762), for the arm before W762 in one
+    /// build. A test switch only.
+    pub(crate) no_tail_batch: bool,
     /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
     /// test 8). A test switch only.
@@ -160,6 +164,7 @@ impl Switches {
             pbr: read.on("MGE_XE_PBR") == Some(true),
             pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
             no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
+            no_tail_batch: read.on("MGE_XE_NO_TAIL_BATCH") == Some(true),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {

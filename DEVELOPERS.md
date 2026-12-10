@@ -393,6 +393,11 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   renormalized, a spec map as stored) into an `Rgba16Float` level, then the block encoder of
   block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
   transparent texel keeps its one level. The counts file has the line `made mip levels: ...`.
+  The levels of 64 texels or less (the tail of a texture) are made in one batch for many textures
+  (W762; `host/src/made_levels/tail.rs`): one compute pass with one workgroup for each texture,
+  one encoder dispatch for each block format, and one copy for each level.
+- `MGE_XE_NO_TAIL_BATCH=1`: the made levels go on the per-level path only, with no tail batch
+  (W762). It is for the arm before W762 in one build.
   A test switch only.
 - `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
   takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
