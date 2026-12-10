@@ -817,7 +817,7 @@ impl MadeLevels {
     /// An empty queue whose jobs wait for their first use; `drain` from `MGE_XE_MADE_LEVELS=all`
     /// (a replay sets it again, `cli.rs`), and the GPU time of a frame where the fill stops.
     /// The tests keep the block budget: the time of a frame differs from run to run
-    /// ([`MadeLevels::time_the_work`] turns the time budget on).
+    /// (the test method `time_the_work` turns the time budget on).
     pub(crate) fn new(drain: bool, target_ms: f64) -> MadeLevels {
         MadeLevels {
             drain,
