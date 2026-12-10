@@ -701,6 +701,39 @@ pub fn exit_now(code: u32) -> ! {
     std::process::exit(code as i32)
 }
 
+/// The budget and the use of this process of the largest device-local memory heap of the GPU,
+/// from `VK_EXT_memory_budget`, which wgpu turns on when the driver has it. [`None`] on another
+/// backend than Vulkan, or without the extension. The same function as `memory_budget` of the
+/// helper's `statics.rs` (render-link); one function for both crates is a follow-up of W762.
+pub(crate) fn memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
+    use ash::vk;
+    // SAFETY: the guard keeps the device alive, and the calls only read the properties of its
+    // physical device.
+    let hal = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }?;
+    if !hal.enabled_device_extensions().contains(&ash::ext::memory_budget::NAME) {
+        return None;
+    }
+    let instance = hal.shared_instance();
+    // `vkGetPhysicalDeviceMemoryProperties2` is core in Vulkan 1.1.
+    if instance.instance_api_version() < vk::API_VERSION_1_1 {
+        return None;
+    }
+    let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+    let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+    // SAFETY: the physical device is the device's own, alive while `hal` is held.
+    unsafe {
+        instance
+            .raw_instance()
+            .get_physical_device_memory_properties2(hal.raw_physical_device(), &mut properties)
+    };
+    let memory = properties.memory_properties;
+    let heaps = &memory.memory_heaps[..(memory.memory_heap_count as usize).min(vk::MAX_MEMORY_HEAPS)];
+    let largest = (0..heaps.len())
+        .filter(|&heap| heaps[heap].flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+        .max_by_key(|&heap| heaps[heap].size)?;
+    (budget.heap_budget[largest] > 0).then_some((budget.heap_budget[largest], budget.heap_usage[largest]))
+}
+
 /// The lines of the memory report: the GPU memory of wgpu's allocator (`generate_allocator_report`:
 /// gpu-allocator on Vulkan and on Direct3D 12; [`None`] on a backend without it), by the kind
 /// of object, and the counts of wgpu's objects and of the memory they hold (wgpu's `counters`).

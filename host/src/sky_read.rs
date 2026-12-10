@@ -127,6 +127,13 @@ pub(crate) fn level_filter(sampler: &mut [u32; 5], levels: u32, made: bool, sky:
     };
 }
 
+/// Whether a stage with `sampler` (after [`level_filter`]) can read a level below level 0: it has a
+/// filter between levels. A stage without one reads level 0 only, so it is no use of the made
+/// levels (the W762 design 4.8).
+pub(crate) fn reads_levels(sampler: &[u32; 5]) -> bool {
+    sampler[4] != MIP_FILTER_NONE
+}
+
 /// D3DTEXF_POINT, the minify filter in `sampler[3]` (D3DTSS_MINFILTER).
 const MIN_FILTER_POINT: u32 = 1;
 

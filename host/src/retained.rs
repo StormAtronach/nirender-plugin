@@ -3308,6 +3308,8 @@ impl Player {
                 effects.as_ref(),
                 sky,
             );
+            // The table draws the world: its slot is a use of the made levels that it reads.
+            self.renderer.note_uses(&p);
             let key = PipelineKey {
                 fvf,
                 stride,
