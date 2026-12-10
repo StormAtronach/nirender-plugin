@@ -26,6 +26,9 @@ exclude = ["vendor/mach-dxcompiler-rs"]
 mach-dxcompiler-rs = { path = "vendor/mach-dxcompiler-rs" }
 
 [dependencies]
+# The memory budget of the GPU for the cap of the made levels' temporaries, through the Vulkan
+# device (`gpu::memory_budget`); the version of wgpu-hal's own.
+ash = "0.38"
 bytemuck = { version = "1", features = ["derive"] }
 # The tangents of the vertices for the frame of the normal maps (`tangents.rs`, W767): the
 # Mikkelsen tangent space, the method of Blender and glTF.

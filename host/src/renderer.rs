@@ -200,6 +200,9 @@ pub(crate) fn instance_buffer(device: &wgpu::Device, instances: usize) -> wgpu::
     })
 }
 
+/// The part of the GPU time of a frame's made levels ([`Renderer::run_made_levels`]).
+pub(crate) const MADE_LEVELS_PART: &str = "made mip levels";
+
 /// The render passes of a frame that get a pair of time stamps, and the pair of the frame
 /// after them.
 pub(crate) const TIMING_PASSES: u32 = 126;
@@ -904,7 +907,7 @@ impl Renderer {
             variant_shader: None,
             textures: FxHashMap::default(),
             texture_objects: FxHashMap::default(),
-            made_levels: Default::default(),
+            made_levels: made_levels::MadeLevels::new(crate::switches::switches().made_levels_all == Some(true)),
             made_level_kinds: FxHashMap::default(),
             rgba8_levels: FxHashMap::default(),
             bump_textures: FxHashSet::default(),
@@ -1588,6 +1591,14 @@ impl Renderer {
         bytes: &[u8],
     ) -> bool {
         let (flags, width, height, d3d_format) = (word(data, 4), word(data, 8), word(data, 12), word(data, 20));
+        if levels == 1 && flags & made_levels::TEXTURE_DYNAMIC == 0 {
+            let kind = if decode {
+                made_levels::CENSUS_DECODED
+            } else {
+                made_levels::Block::of_format(format).map_or(made_levels::CENSUS_OTHER, made_levels::Block::index)
+            };
+            self.made_levels.counts.census[made_levels::census_bin(width, height)][kind] += 1;
+        }
         if crate::switches::switches().no_made_levels
             || !made_levels::wanted(levels as u32, width, height, format, flags, decode)
         {
@@ -1648,8 +1659,16 @@ impl Renderer {
         };
         self.set_texture(handle, Rc::new(level_zero_view(&texture)));
         self.made_level_kinds.insert(handle, (block, role));
+        let source = made_levels::Source {
+            held: texture.clone(),
+            block,
+            role,
+        };
+        // A slot of the table that pins the handle already draws the texture in the world: the
+        // job starts now. Else it waits for the first use (`note_uses`).
+        let loaded_unused = !self.is_pinned(handle);
         self.made_levels
-            .queue(&self.device, handle, texture.clone(), block, role, self.counts.frames);
+            .queue(&self.device, handle, source, self.counts.frames, loaded_unused);
         self.texture_objects.insert(handle, (texture, d3d_format));
         self.counts.textures += 1;
         true
@@ -1658,7 +1677,11 @@ impl Renderer {
     /// The textures whose levels are all made take the view of all their levels: a texture
     /// that its handle still holds (it was not made again since the job started).
     pub(crate) fn run_made_levels(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        // A part of its own in the GPU time, so that the cost of a frame's made levels is read
+        // directly (W762 M1, criterion 1).
+        let at = self.stamps.begin(encoder, MADE_LEVELS_PART, crate::stamps::StampKind::Part);
         let done = self.made_levels.run(&self.device, encoder, self.counts.frames);
+        self.stamps.end(encoder, at);
         for made_levels::Done { handle, held, levels } in done {
             if !self.texture_objects.get(&handle).is_some_and(|(now, _)| *now == held) {
                 continue;
@@ -1688,8 +1711,37 @@ impl Renderer {
         self.set_texture(handle, Rc::new(level_zero_view(&texture)));
         // After the swap: the check of a pinned slot knows the old view by this entry.
         self.rgba8_levels.remove(&handle);
+        let source = made_levels::Source {
+            held: texture,
+            block,
+            role,
+        };
         self.made_levels
-            .queue(&self.device, handle, texture, block, role, self.counts.frames);
+            .queue(&self.device, handle, source, self.counts.frames, false);
+    }
+
+    /// The textures of `pass` that a stage reads with a filter between levels: a first use for
+    /// a texture whose made levels wait for it (`made_levels::MadeLevels::used`). The caller
+    /// gives only the passes of a draw outside the UI scene.
+    pub(crate) fn note_uses(&mut self, pass: &crate::Pass) {
+        if !self.made_levels.waits_for_uses() {
+            return;
+        }
+        for (index, stage) in pass.stages.iter().enumerate() {
+            if stage.texture == 0 || !crate::sky_read::reads_levels(&stage.sampler) {
+                continue;
+            }
+            self.made_levels.used(&self.device, stage.texture, self.counts.frames);
+            // The PBR maps of stage 0's texture (W755) are read with stage 0's sampler
+            // (`pbr_map` of shader.wgsl), so its use is theirs too.
+            if index == 0 {
+                if let Some(&[normal, spec, _]) = self.companions.get(&stage.texture) {
+                    for map in [normal, spec].into_iter().filter(|&map| map != 0) {
+                        self.made_levels.used(&self.device, map, self.counts.frames);
+                    }
+                }
+            }
+        }
     }
 
     /// The game wrote level 0 of a texture with made levels again: the levels below are old, so
@@ -3933,8 +3985,10 @@ mod made_levels_gpu_tests {
         data
     }
 
+    /// A renderer whose jobs start at the load (`MadeLevels::at_use` off): the tests of the jobs
+    /// need no draws. The tests of the use rule turn it on.
     fn renderer() -> Renderer {
-        let (renderer, _) = Renderer::new(
+        let (mut renderer, _) = Renderer::new(
             wgpu::Backends::all(),
             None,
             wgpu::TextureFormat::Rgba8Unorm,
@@ -3943,6 +3997,7 @@ mod made_levels_gpu_tests {
             1,
         )
         .expect("a device");
+        renderer.made_levels.at_use = false;
         renderer
     }
 
@@ -4114,7 +4169,10 @@ mod made_levels_gpu_tests {
     #[ignore = "needs a GPU"]
     fn made_levels_gpu_a_dxt5_colour_texture_of_1024() {
         let frames = check_levels(DXT5, 1024, 1024, 0, 1.0 / 255.0);
-        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 21847);
+        // The charge: the encoder's blocks (W762 4.3). 21847 blocks of the levels; the tail (the
+        // levels of 64 and less, 343 blocks of their own) is charged its 33 rows of blocks at the
+        // 16 blocks of the BC3 region: 528.
+        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 21847 - 343 + 528);
         print_times("1024 DXT5", &frames);
     }
 
@@ -4123,7 +4181,7 @@ mod made_levels_gpu_tests {
     #[ignore = "needs a GPU"]
     fn made_levels_gpu_a_dxt5_normal_map_of_2048() {
         let frames = check_levels(DXT5, 2048, 2048, made_levels::TEXTURE_NORMAL_MAP, 1.0 / 255.0);
-        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 87383);
+        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 87383 - 343 + 528);
         assert!(
             frames.len() >= 2,
             "87383 blocks fit one frame of {}",
@@ -4186,6 +4244,31 @@ mod made_levels_gpu_tests {
         assert_eq!(renderer.texture_objects[&5].0.mip_level_count(), 1);
     }
 
+    /// The census of the W762 measurement M3 (verdict 1028, N2): the one-level textures that are
+    /// not dynamic, by larger side and kind, a decoded one too; the jobs that wait for a use, by
+    /// larger side.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_the_census_counts_the_textures_by_size_and_kind() {
+        let mut renderer = renderer();
+        renderer.made_levels.at_use = true;
+        let mut cutout = checker(DXT1, 16, 16);
+        cutout[..8].copy_from_slice(&[0x00, 0x10, 0x00, 0x20, 0x03, 0x00, 0x00, 0x00]);
+        renderer.texture(&record(1, 0, 16, 16, DXT1, &cutout));
+        // 10 x 10: not a multiple of 4, so the CPU decodes it.
+        renderer.texture(&record(2, 0, 10, 10, DXT1, &checker(DXT1, 12, 12)));
+        renderer.texture(&record(3, 0, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+        renderer.texture(&record(4, 0, 128, 64, DXT3, &checker(DXT3, 128, 64)));
+        renderer.texture(&record(5, made_levels::TEXTURE_DYNAMIC, 32, 32, DXT1, &checker(DXT1, 32, 32)));
+        assert_eq!(renderer.counts.textures_decoded, 1);
+        let census = renderer.made_levels.counts.census;
+        assert_eq!(census, [[1, 0, 0, 1, 0], [0; 5], [0, 0, 1, 0, 0], [0, 1, 0, 0, 0]]);
+        assert_eq!(
+            renderer.made_levels.census_line(),
+            "made mip levels by size: the one-level textures by their larger side: 16 or less: BC1 1, BC2 0, BC3 0, decoded 1, other 0; 32 or less: BC1 0, BC2 0, BC3 0, decoded 0, other 0; 64 or less: BC1 0, BC2 0, BC3 1, decoded 0, other 0; larger: BC1 0, BC2 1, BC3 0, decoded 0, other 0; the jobs that still wait for a use: 16 or less: 0, 32 or less: 0, 64 or less: 1, larger: 1"
+        );
+    }
+
     /// Test 3: a write of level 0 starts the job again; a texture made again drops its job; the
     /// swap in a pinned slot is no handle that named two objects (no count, no log line); the
     /// texture made again keeps its new view.
@@ -4240,17 +4323,35 @@ mod made_levels_gpu_tests {
             renderer.queue.submit([encoder.finish()]);
             let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
             let waiting = (1..=4).filter(|&handle| renderer.made_levels.waits(handle)).count();
+            let held = renderer.made_levels.held_bytes();
             let counts = &renderer.made_levels.counts;
-            // The temporaries: all 11 levels of 4 textures (11968408 bytes each, the test
-            // the_temporaries_of_a_level_are_its_target_and_blocks), or level 1 of one texture.
+            // The temporaries: the levels of the per-level path of 4 textures (levels 1 to 4) and
+            // the atlas of the tail batch (W762), or level 1 of one texture.
             if drain {
-                assert_eq!((waiting, counts.done, counts.temporary_most), (0, 4, 4 * 11_968_408));
+                let per_level: u64 = (1..made_levels::tail_start(2048, 2048))
+                    .map(|level| made_levels::temporary_bytes(2048, 2048, level, made_levels::Block::Bc1))
+                    .sum();
+                assert_eq!(per_level, 11_837_440);
+                // All jobs are done, so only the atlas stays after the frame (verdict 1032, C2).
+                assert!(held > 0, "the atlas of the tail batch stays until the next frame");
+                assert_eq!((waiting, counts.done, counts.temporary_most), (0, 4, 4 * per_level + held));
+                assert_eq!((counts.held_most, counts.held_last), (held, held));
             } else {
+                // The job keeps its level 1 as the source of level 2: the Rgba16Float target of
+                // 1024 x 1024.
                 assert_eq!(
-                    (waiting, counts.done, counts.temporary_most),
-                    (4, 0, 8_912_896),
+                    (waiting, counts.done, counts.temporary_most, counts.held_last),
+                    (4, 0, 8_912_896, 1024 * 1024 * 8),
                     "the null: the budget of one frame"
                 );
+            }
+            // A frame with an empty queue drops the atlas.
+            if drain {
+                let mut encoder = renderer.device.create_command_encoder(&Default::default());
+                renderer.run_made_levels(&mut encoder);
+                renderer.queue.submit([encoder.finish()]);
+                assert_eq!(renderer.made_levels.held_bytes(), 0);
+                assert_eq!(renderer.made_levels.counts.held_last, 0);
             }
         }
     }
@@ -4588,6 +4689,470 @@ mod made_levels_gpu_tests {
         renderer.texture(&record(5, made_levels::TEXTURE_DYNAMIC, 64, 64, DXT5, &checker(DXT5, 64, 64)));
         assert!(!renderer.made_levels.waits(5));
         assert_eq!(renderer.texture_objects[&5].0.mip_level_count(), 1);
+    }
+
+    /// Starts a frame of the player on a 64 x 64 back buffer: the make point of the levels.
+    fn start_frame(player: &mut crate::Player) {
+        let device = player.renderer.device.clone();
+        let target = |format| {
+            device.counted_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let color = target(wgpu::TextureFormat::Rgba8Unorm);
+        let depth = target(player.renderer.depth_format);
+        player.begin_frame(&color, Rc::new(depth.counted_view(&Default::default())), false);
+    }
+
+    /// A scene of `kind` into the back buffer, with the world camera for a scene that is not UI.
+    fn begin_scene(player: &mut crate::Player, kind: u32) {
+        let mut data = vec![0u8; 512];
+        data[4..8].copy_from_slice(&kind.to_le_bytes());
+        let camera = if kind == crate::scene::SCENE_UI {
+            0
+        } else {
+            crate::SCENE_WORLD_CAMERA
+        };
+        data[20..24].copy_from_slice(&(crate::SCENE_BACK_BUFFER | camera).to_le_bytes());
+        player.feed(crate::tag::SCENE_BEGIN, &data);
+    }
+
+    /// A shape record of geometry 0x70 with `material`: no lights, no bones, the identity world.
+    fn shape_record(material: u32) -> Vec<u8> {
+        let mut words = [0u32; 36];
+        words[..2].copy_from_slice(&[0x70, material]);
+        for row in 0..4 {
+            words[5 + row * 5] = 1.0f32.to_bits();
+        }
+        // The alpha of the material, the last of its colours.
+        words[21 + 13] = 1.0f32.to_bits();
+        bytes_of_words(&words)
+    }
+
+    /// The W762 design 4.8 (verdict 1016 C2, verdict 1021 C1): a texture's job waits for its first
+    /// use in a draw that reads its levels. Texture 5 loads at frame N and a world draw first
+    /// reads it at N + 2: its job starts at N + 2 and its levels swap in at the next make point.
+    /// Texture 6, drawn only in the UI scene, and texture 7, drawn only by a point stage (filter
+    /// 3: level 0 only, `sky_read::level_filter`), never start a job. The null: with the rule off
+    /// (`MadeLevels::at_use` false) all three start at the load.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_job_waits_for_the_first_use_of_its_texture() {
+        use crate::material::{BASE, WORDS};
+        for at_use in [true, false] {
+            let mut player = crate::Player::new(renderer());
+            player.renderer.made_levels.at_use = at_use;
+            start_frame(&mut player);
+            let mut geometry = bytes_of_words(&[0x70, 1, 0, 0x102, 20, 3, 3, 0]);
+            geometry.extend(std::iter::repeat_n(0u8, 3 * 20));
+            geometry.extend([0u8, 0, 1, 0, 2, 0]);
+            player.feed(crate::tag::GEOMETRY, &geometry);
+            // Materials 0x61, 0x62, 0x63 with textures 5, 6, 7 in the base map: wrap, and the
+            // filters 2 (a linear filter between levels), 2 and 3 (point).
+            for (material, texture, filter) in [(0x61, 5, 2), (0x62, 6, 2), (0x63, 7, 3)] {
+                let mut words = [0u32; 1 + WORDS];
+                words[0] = material;
+                words[1 + 8 + BASE * 5..][..5].copy_from_slice(&[texture, 3, filter, 0, 1]);
+                player.feed(crate::tag::MATERIAL, &bytes_of_words(&words));
+            }
+            let loaded_at = player.renderer.counts.frames;
+            for handle in [5, 6, 7] {
+                player.feed(crate::tag::TEXTURE, &record(handle, 0, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+            }
+            let started = |player: &crate::Player| [5, 6, 7].map(|handle| player.renderer.made_levels.waits(handle));
+            assert_eq!(started(&player), [!at_use; 3], "at the load, at_use {at_use}");
+            if !at_use {
+                continue;
+            }
+            assert!([5, 6, 7]
+                .iter()
+                .all(|&handle| player.renderer.made_levels.waits_for_use(handle)));
+
+            // Frame N + 1: texture 6 in the UI scene.
+            player.feed(crate::tag::FRAME_END, &[]);
+            start_frame(&mut player);
+            begin_scene(&mut player, crate::scene::SCENE_UI);
+            player.feed(crate::tag::SHAPE, &shape_record(0x62));
+            assert_eq!(player.renderer.counts.shape_draws, 1, "the UI draw");
+            assert_eq!(started(&player), [false; 3], "a draw of the UI is no use");
+
+            // Frame N + 2: textures 5 and 7 in the world scene.
+            player.feed(crate::tag::FRAME_END, &[]);
+            start_frame(&mut player);
+            begin_scene(&mut player, crate::scene::SCENE_WORLD);
+            player.feed(crate::tag::SHAPE, &shape_record(0x61));
+            player.feed(crate::tag::SHAPE, &shape_record(0x63));
+            assert_eq!(player.renderer.counts.shape_draws, 3, "the world draws");
+            assert_eq!(player.renderer.counts.frames, loaded_at + 2);
+            assert_eq!(started(&player), [true, false, false], "the first use of texture 5");
+            assert!(player.renderer.made_levels.waits_for_use(6) && player.renderer.made_levels.waits_for_use(7));
+
+            // The next make point makes the levels of texture 5 and swaps its view.
+            player.feed(crate::tag::FRAME_END, &[]);
+            start_frame(&mut player);
+            let counts = &player.renderer.made_levels.counts;
+            assert_eq!((counts.done, counts.first_uses, counts.unused), (1, 1, 3));
+            assert_eq!(counts.last_done, loaded_at + 3);
+            assert!(player
+                .renderer
+                .made_levels
+                .report_line()
+                .contains("(1 started by a use, 2 still wait)"));
+        }
+    }
+
+    /// The use rule of W762 4.8 and the PBR maps of W755: a use of stage 0's texture is a use of
+    /// its normal and spec maps, which the PBR shader reads with stage 0's sampler. Texture 5 (a
+    /// linear filter between levels) has the maps 8 and 9; texture 7 (a point stage) has the maps
+    /// 10 and 11. A world draw of each starts 5, 8 and 9; 7, 10 and 11 wait. The null: without the
+    /// table of the maps, 8 and 9 wait (the fault of the M1 replays of 2026-12-10: with
+    /// `MGE_XE_PBR`, 198 of 248 textures of balmora-day-h2 never started).
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_use_of_a_texture_is_a_use_of_its_pbr_maps() {
+        use crate::material::{BASE, WORDS};
+        for with_maps in [true, false] {
+            let mut player = crate::Player::new(renderer());
+            player.renderer.made_levels.at_use = true;
+            start_frame(&mut player);
+            let mut geometry = bytes_of_words(&[0x70, 1, 0, 0x102, 20, 3, 3, 0]);
+            geometry.extend(std::iter::repeat_n(0u8, 3 * 20));
+            geometry.extend([0u8, 0, 1, 0, 2, 0]);
+            player.feed(crate::tag::GEOMETRY, &geometry);
+            for (material, texture, filter) in [(0x61, 5, 2), (0x63, 7, 3)] {
+                let mut words = [0u32; 1 + WORDS];
+                words[0] = material;
+                words[1 + 8 + BASE * 5..][..5].copy_from_slice(&[texture, 3, filter, 0, 1]);
+                player.feed(crate::tag::MATERIAL, &bytes_of_words(&words));
+            }
+            if with_maps {
+                player.renderer.companions.insert(5, [8, 9, 0]);
+                player.renderer.companions.insert(7, [10, 11, 0]);
+            }
+            let handles = [5, 7, 8, 9, 10, 11];
+            for handle in handles {
+                player.feed(crate::tag::TEXTURE, &record(handle, 0, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+            }
+            player.feed(crate::tag::FRAME_END, &[]);
+            start_frame(&mut player);
+            begin_scene(&mut player, crate::scene::SCENE_WORLD);
+            player.feed(crate::tag::SHAPE, &shape_record(0x61));
+            player.feed(crate::tag::SHAPE, &shape_record(0x63));
+            assert_eq!(player.renderer.counts.shape_draws, 2, "the world draws");
+            let started = handles.map(|handle| player.renderer.made_levels.waits(handle));
+            assert_eq!(
+                started,
+                [true, false, with_maps, with_maps, false, false],
+                "with the maps {with_maps}"
+            );
+        }
+    }
+
+    /// The blocks of level 0: each block with its own two colours and indexes from a hash of its
+    /// place, so that the levels hold many values. A DXT1 block has four colours (the first above
+    /// the second): no cut-out.
+    fn noise(d3d_format: u32, width: u32, height: u32) -> Vec<u8> {
+        let hash = |x: u32, y: u32, salt: u32| {
+            let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ salt.wrapping_mul(0xC2B2_AE3D);
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2C1B_3C6D);
+            h ^ (h >> 12)
+        };
+        let mut blocks = Vec::new();
+        for y in 0..height / 4 {
+            for x in 0..width / 4 {
+                match d3d_format {
+                    DXT3 => blocks.extend(hash(x, y, 1).to_le_bytes().into_iter().chain(hash(x, y, 2).to_le_bytes())),
+                    DXT5 => {
+                        let alpha = hash(x, y, 3).to_le_bytes();
+                        blocks.extend([alpha[0] | 0x80, alpha[1] & 0x7F]);
+                        blocks.extend(&hash(x, y, 4).to_le_bytes()[..3]);
+                        blocks.extend(&hash(x, y, 5).to_le_bytes()[..3]);
+                    }
+                    _ => {}
+                }
+                let colours = hash(x, y, 6);
+                let (a, b) = ((colours & 0xFFFF) as u16, (colours >> 16) as u16);
+                let (first, second) = (a.max(b) | 1, a.min(b) & !1);
+                blocks.extend(first.to_le_bytes());
+                blocks.extend(second.to_le_bytes());
+                blocks.extend(hash(x, y, 7).to_le_bytes());
+            }
+        }
+        blocks
+    }
+
+    /// The ways to make the levels in the test of the two paths.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Path {
+        PerLevel,
+        /// The per-level path as before W762: no rounding in the shader, the store rounds.
+        PerLevelStoreRounds,
+        Tails,
+        /// The null of the rounding: the tail batch with no rounding between its levels.
+        TailsUnrounded,
+    }
+
+    /// The raw blocks of each level of a texture made from `blocks` on the path `path`.
+    fn levels_by_path(d3d_format: u32, width: u32, height: u32, flags: u32, blocks: &[u8], path: Path) -> Vec<Vec<u8>> {
+        let mut renderer = renderer();
+        let tails = matches!(path, Path::Tails | Path::TailsUnrounded);
+        renderer.made_levels.per_level_only = !tails;
+        renderer.made_levels.level_without_rounding = path == Path::PerLevelStoreRounds;
+        renderer.made_levels.tail_without_rounding = path == Path::TailsUnrounded;
+        let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        renderer.texture(&record(5, flags, width, height, d3d_format, blocks));
+        run_all(&mut renderer);
+        assert!(!renderer.made_levels.waits(5));
+        assert_eq!(renderer.made_levels.counts.frame_most.batches, u32::from(tails));
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+        levels_of(&renderer, 5, d3d_format).into_iter().map(|level| level.3).collect()
+    }
+
+    /// T2 of the W762 design: the tail batch makes the same bytes in each level as the per-level
+    /// path, for each block format, role and the sizes of T1. The null: with no rounding to
+    /// `Rgba16Float` between the levels of a tail, some level differs. Also printed, not asserted
+    /// (it depends on the GPU): the textures whose levels differ from the per-level path as before
+    /// W762, where the store rounded.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_the_tail_batch_makes_the_bytes_of_the_per_level_path() {
+        let roles = [0, made_levels::TEXTURE_NORMAL_MAP, made_levels::TEXTURE_SPEC_MAP];
+        let (mut differs_without_rounding, mut differs_from_before, mut cases) = (0, 0, 0);
+        for d3d_format in [DXT1, DXT3, DXT5] {
+            for (width, height) in [(8, 8), (8, 512), (256, 64), (4096, 4096)] {
+                let blocks = noise(d3d_format, width, height);
+                for flags in roles {
+                    let case = format!("format {d3d_format:#x}, {width} x {height}, flags {flags}");
+                    let made = |path| levels_by_path(d3d_format, width, height, flags, &blocks, path);
+                    let per_level = made(Path::PerLevel);
+                    let batched = made(Path::Tails);
+                    assert_eq!(per_level.len(), batched.len(), "{case}");
+                    for (level, (want, got)) in per_level.iter().zip(&batched).enumerate() {
+                        assert!(want == got, "{case}: level {level} differs");
+                    }
+                    cases += 1;
+                    differs_from_before += usize::from(made(Path::PerLevelStoreRounds) != per_level);
+                    if width == 4096 {
+                        differs_without_rounding += usize::from(made(Path::TailsUnrounded) != per_level);
+                    }
+                }
+            }
+        }
+        println!("without the rounding: {differs_without_rounding} of 9 textures of 4096 differ");
+        println!("against the per-level path before W762: {differs_from_before} of {cases} textures differ");
+        assert!(differs_without_rounding > 0, "the null: the rounding changes no byte");
+    }
+
+    /// T3 of the W762 design: one frame with textures at their tails makes them in one compute
+    /// pass, with at most 3 encoder dispatches, and copies each source and each level.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_one_batch_makes_the_tails_of_a_frame() {
+        let mut renderer = renderer();
+        renderer.made_levels.drain = true;
+        // 64 x 64 textures: level 1 on the per-level path, levels 2 to 6 in the tail.
+        let formats = [DXT1, DXT3, DXT5, DXT1, DXT5];
+        for (handle, d3d_format) in (1..).zip(formats) {
+            renderer.texture(&record(handle, 0, 64, 64, d3d_format, &noise(d3d_format, 64, 64)));
+        }
+        let frames = run_all(&mut renderer);
+        assert_eq!(frames.len(), 1);
+        let n = formats.len() as u32;
+        let work = renderer.made_levels.counts.frame_most;
+        assert_eq!((work.batches, work.tail_textures), (1, n));
+        assert_eq!(work.levels, n * 6);
+        // n passes of level 1, one of the batch.
+        assert_eq!(work.passes, n + 1);
+        // Level 1: the filter, the encoder, and the opaque pass for the 2 DXT1 textures; the
+        // batch: the kernel, 3 regions, the opaque pass.
+        assert_eq!(work.dispatches, 2 * n + 2 + 1 + 3 + 1);
+        // Level 1: one copy each; the batch: one source and 5 levels each.
+        assert_eq!(work.copies, n + n * (1 + 5));
+    }
+
+    /// C1 of verdict 1014: with the drain, tails that pass the height of the atlas are made in one
+    /// frame, in more than one batch.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_drained_frame_makes_tails_past_the_atlas_height() {
+        let mut drained = renderer();
+        drained.made_levels.drain = true;
+        // A 64 x 64 BC1 tail has 36 rows.
+        let rows = drained.device.limits().max_texture_dimension_2d;
+        let count = rows / 36 + 3;
+        let blocks = checker(DXT1, 64, 64);
+        for handle in 1..=count {
+            drained.texture(&record(handle, 0, 64, 64, DXT1, &blocks));
+        }
+        let scope = drained.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let frames = run_all(&mut drained);
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(frames.len(), 1);
+        assert!((1..=count).all(|handle| !drained.made_levels.waits(handle)));
+        let work = drained.made_levels.counts.frame_most;
+        assert_eq!(
+            (work.batches, work.tail_textures, drained.made_levels.counts.done),
+            (2, count, count)
+        );
+        // The null: with the budget, the first frame leaves tails waiting.
+        let mut budget = renderer();
+        for handle in 1..=count {
+            budget.texture(&record(handle, 0, 64, 64, DXT1, &blocks));
+        }
+        let frames = run_all(&mut budget);
+        assert!(frames.len() > 1);
+    }
+
+    /// A2 of the W762 design (verdict 1032, addendum 2): with a cap of 16 MB of temporaries, the
+    /// drain makes the levels over more than one frame, and each level has the bytes of the
+    /// drain in one frame (the replay's cap of 1 GB). The levels of one 2048 x 2048 texture take
+    /// about 12 MB, so the second one passes the cap. The null: with 1 GB, one frame.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_capped_drain_makes_the_bytes_of_one_frame() {
+        let textures = [(DXT1, 2048, 2048), (DXT5, 2048, 2048), (DXT1, 1024, 1024), (DXT3, 64, 64)];
+        let made = |cap: u64| {
+            let mut renderer = renderer();
+            renderer.made_levels.drain = true;
+            renderer.made_levels.fixed_cap = Some(cap);
+            let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            for (handle, (d3d_format, width, height)) in (1..).zip(textures) {
+                renderer.texture(&record(
+                    handle,
+                    0,
+                    width,
+                    height,
+                    d3d_format,
+                    &noise(d3d_format, width, height),
+                ));
+            }
+            let frames = run_all(&mut renderer).len();
+            let error = pollster::block_on(scope.pop());
+            assert!(error.is_none(), "{error:?}");
+            let counts = &renderer.made_levels.counts;
+            let facts = (frames, counts.capped_frames, counts.temporary_most, counts.cap_source);
+            let levels: Vec<Vec<Vec<u8>>> = (1..)
+                .zip(textures)
+                .map(|(handle, (d3d_format, ..))| {
+                    levels_of(&renderer, handle, d3d_format)
+                        .into_iter()
+                        .map(|level| level.3)
+                        .collect()
+                })
+                .collect();
+            (facts, levels)
+        };
+        // The live rule (no fixed cap): the lower of 1 GB and the Vulkan budget less its use.
+        let mut live = renderer();
+        live.texture(&record(1, 0, 64, 64, DXT1, &noise(DXT1, 64, 64)));
+        run_all(&mut live);
+        let budget = crate::gpu::memory_budget(&live.device);
+        let counts = &live.made_levels.counts;
+        println!(
+            "the live cap: {} bytes, {:?}; the Vulkan budget and use {budget:?}",
+            counts.cap, counts.cap_source
+        );
+        let want_live = match budget {
+            Some((budget, used)) if budget - used < made_levels::TEMPORARY_CAP => {
+                (budget - used, made_levels::CapSource::VulkanBudget)
+            }
+            _ => (made_levels::TEMPORARY_CAP, made_levels::CapSource::Fallback),
+        };
+        // The use moves between the two reads, so only the source and the 1 GB case are exact.
+        assert_eq!(counts.cap_source, want_live.1);
+        assert!(counts.cap <= made_levels::TEMPORARY_CAP);
+        let (one, want) = made(made_levels::TEMPORARY_CAP);
+        let (split, got) = made(16 << 20);
+        println!("1 GB: frames, capped frames, most temporaries, source {one:?}; 16 MB: {split:?}");
+        assert_eq!(
+            (one.0, one.1, one.3),
+            (1, 0, made_levels::CapSource::Fixed),
+            "the null: one frame"
+        );
+        assert!(split.0 > 1 && split.1 > 0, "the cap splits the drain: {split:?}");
+        assert!(split.2 < one.2, "the cap lowers the most temporaries of a frame");
+        for (index, (want, got)) in want.iter().zip(&got).enumerate() {
+            for (level, (want, got)) in want.iter().zip(got).enumerate() {
+                assert!(want == got, "texture {index} ({:?}): level {level} differs", textures[index]);
+            }
+        }
+    }
+
+    /// A batch of all three block formats: its BC2 and BC3 regions start below row 0 of the atlas,
+    /// and their tails get the bytes of the per-level path in each level (T2 has one texture in a
+    /// batch, so each region starts at row 0). The null: the encoder as the submodule has it,
+    /// with no row offset in its reads of the colour, makes other bytes (the fault found in the
+    /// replays of W762 M1, 2026-12-10).
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_batch_of_all_block_formats_makes_the_bytes_of_the_per_level_path() {
+        let textures = [
+            (DXT1, 64, 64, 0),
+            (DXT5, 64, 64, 0),
+            (DXT3, 128, 64, made_levels::TEXTURE_SPEC_MAP),
+            (DXT5, 256, 256, made_levels::TEXTURE_NORMAL_MAP),
+            (DXT1, 8, 512, 0),
+        ];
+        let made = |per_level_only: bool, encoder_without_offset: bool| -> Vec<Vec<Vec<u8>>> {
+            let mut renderer = renderer();
+            renderer.made_levels.drain = true;
+            renderer.made_levels.per_level_only = per_level_only;
+            renderer.made_levels.encoder_without_offset = encoder_without_offset;
+            let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            for (handle, (d3d_format, width, height, flags)) in (1..).zip(textures) {
+                renderer.texture(&record(
+                    handle,
+                    flags,
+                    width,
+                    height,
+                    d3d_format,
+                    &noise(d3d_format, width, height),
+                ));
+            }
+            assert_eq!(run_all(&mut renderer).len(), 1);
+            let work = renderer.made_levels.counts.frame_most;
+            assert_eq!(
+                (work.batches, work.tail_textures),
+                if per_level_only { (0, 0) } else { (1, 5) }
+            );
+            let error = pollster::block_on(scope.pop());
+            assert!(error.is_none(), "{error:?}");
+            (1..)
+                .zip(textures)
+                .map(|(handle, (d3d_format, ..))| {
+                    levels_of(&renderer, handle, d3d_format)
+                        .into_iter()
+                        .map(|level| level.3)
+                        .collect()
+                })
+                .collect()
+        };
+        let per_level = made(true, false);
+        let batched = made(false, false);
+        for (index, (want, got)) in per_level.iter().zip(&batched).enumerate() {
+            for (level, (want, got)) in want.iter().zip(got).enumerate() {
+                assert!(want == got, "texture {index} ({:?}): level {level} differs", textures[index]);
+            }
+        }
+        let unpatched = made(false, true);
+        let differ = per_level.iter().zip(&unpatched).filter(|(want, got)| want != got).count();
+        println!("the encoder with no row offset: {differ} of 5 textures differ from the per-level path");
+        assert!(differ > 0, "the null: the row offset changes no byte");
     }
 }
 
