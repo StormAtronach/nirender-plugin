@@ -120,7 +120,15 @@ impl Player {
             // The game made its renderer again: the live loop makes the back buffer again at
             // the next frame's start; a replay keeps the size of its first record.
             tag::SIZE => self.size = (word(data, HEADER_WIDTH_AT), word(data, HEADER_HEIGHT_AT)),
-            tag::TEXTURE => self.renderer.texture(data),
+            tag::TEXTURE => {
+                let handle = word(data, 0);
+                let made_before = self.renderer.made_level_kinds.contains_key(&handle);
+                self.renderer.texture(data);
+                let made_now = self.renderer.made_level_kinds.contains_key(&handle);
+                if made_now && !made_before && self.renderer.is_pinned(handle) {
+                    self.texture_made_late(handle);
+                }
+            }
             tag::TEXTURE_UPDATE => self.renderer.texture_update(data),
             tag::SHOT => self.shots.push(String::from_utf8_lossy(data).into_owned()),
             tag::MARK => self.mark(&String::from_utf8_lossy(data)),
@@ -205,6 +213,9 @@ impl Player {
             tag::MATERIAL if data.len() >= 4 => {
                 if let Some(parsed) = material::Material::parse(&data[4..]) {
                     let handle = word(data, 0);
+                    if let Some(bump) = parsed.bump_texture() {
+                        self.renderer.mark_bump(bump);
+                    }
                     if !self.renderer.materials.contains_key(&handle) {
                         self.changed("new material");
                     }
@@ -893,6 +904,34 @@ impl Player {
             .collect()
     }
 
+    /// A texture that got made levels after slots of the table pinned its handle: its record came
+    /// after the instances that draw it (a capture that starts with a purge of the textures). The
+    /// slots took their samplers without the rule of a point stage over made levels
+    /// (`sky_read::level_filter`, verdict 1019), so the instances whose material names the
+    /// texture go into the table again, as for a geometry sent again. A pass of a shape record is
+    /// made at each draw, and needs nothing.
+    fn texture_made_late(&mut self, handle: u32) {
+        let materials = &self.renderer.materials;
+        let names_texture = |material: u32| {
+            materials.get(&material).is_some_and(|m| {
+                m.maps
+                    .iter()
+                    .chain([&m.environment, &m.fog_map])
+                    .any(|map| map.texture == handle)
+            })
+        };
+        let late: Vec<(u32, Retained)> = self
+            .instances
+            .iter()
+            .filter(|(_, r)| r.flags & INSTANCE_BLOCK != 0 && names_texture(r.material))
+            .map(|(id, r)| (*id, *r))
+            .collect();
+        for (id, r) in late {
+            self.retained_insert(id, &r);
+            self.retained.counts.refreshed_for_texture += 1;
+        }
+    }
+
     /// An instance record: into the table, by its id.
     /// `move_check`: the id and the values of an `INSTANCE_MOVE` record just before.
     pub(crate) fn instance(&mut self, data: &[u8], move_check: Option<(u32, Retained)>) {
@@ -1341,7 +1380,15 @@ impl Player {
         self.stream.shape_keeps = material::draw_keeps_picture(flags, &m, colours[13], derived.passes.len());
         let sky = self.renderer.sky_filter(self.stream.object_class);
         for pass in 0..derived.passes.len() {
-            let state = Pass::new(&derived, pass, &m, &self.renderer.textures, effects, sky);
+            let state = Pass::new(
+                &derived,
+                pass,
+                &m,
+                &self.renderer.textures,
+                &self.renderer.made_level_kinds,
+                effects,
+                sky,
+            );
             // The flag 128: the draw goes into the picture of the character with the Code
             // Patch, which draws a pass that blends in a way of its own. The alpha of the
             // material is the last of its colours.
@@ -1428,7 +1475,15 @@ impl Player {
             return false;
         };
         let sky = self.renderer.sky_filter(class);
-        let pass = Pass::new(derived, 0, m, &self.renderer.textures, effects, sky);
+        let pass = Pass::new(
+            derived,
+            0,
+            m,
+            &self.renderer.textures,
+            &self.renderer.made_level_kinds,
+            effects,
+            sky,
+        );
         let facts = DrawFacts {
             class,
             blend_enable: pass.blend[0] != 0,

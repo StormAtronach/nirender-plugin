@@ -242,8 +242,8 @@ impl Player {
         );
         let r = &self.retained.counts;
         println!(
-            "retained: {} instances in {} slots and {} buckets ({} places for buckets); {} drawn ({} sorted blends), {} culled, {} skipped waiting for their bones, {} stale bucket entries skipped, {} calls in {} views; {} moved in place, {} made again for a geometry sent again; {} without a geometry, {} without a material; the origin moved {} times to the camera's place and {} times with a change of the scene's kind",
-            r.instances, r.slots, r.buckets, r.bucket_places, r.drawn, r.sorted, r.culled, r.without_bones, r.stale_bucket_entries, r.calls, r.views, r.moves, r.refreshed, r.no_geometry, r.no_material, r.rebases, r.kind_changes
+            "retained: {} instances in {} slots and {} buckets ({} places for buckets); {} drawn ({} sorted blends), {} culled, {} skipped waiting for their bones, {} stale bucket entries skipped, {} calls in {} views; {} moved in place, {} made again for a geometry sent again, {} instances again for a texture with made levels after them; {} without a geometry, {} without a material; the origin moved {} times to the camera's place and {} times with a change of the scene's kind",
+            r.instances, r.slots, r.buckets, r.bucket_places, r.drawn, r.sorted, r.culled, r.without_bones, r.stale_bucket_entries, r.calls, r.views, r.moves, r.refreshed, r.refreshed_for_texture, r.no_geometry, r.no_material, r.rebases, r.kind_changes
         );
         println!(
             "retained vertex world: {} world runs made, {} world lights moved, came or went, {} tests of them against a slot, {} lights left out by the cap, {} compactions, {} times every slot pointed again",

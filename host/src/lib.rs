@@ -582,6 +582,7 @@ impl Pass {
         pass: usize,
         m: &material::Material,
         textures: &FxHashMap<u32, Rc<wgpu::TextureView>>,
+        made_textures: &FxHashMap<u32, (made_levels::Block, made_levels::Role)>,
         effects: Option<&[[u32; EFFECT_STAGE_WORDS]; 2]>,
         sky: Option<SkyMapFilter>,
     ) -> Pass {
@@ -630,7 +631,8 @@ impl Pass {
             let mut sampler = material::sampler_states(clamp, filter);
             let read = sky_read::of_stage(sky, filter, index);
             if let Some(view) = textures.get(&st.texture) {
-                sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), read);
+                let made = made_textures.contains_key(&st.texture);
+                sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), made, read);
             }
             if index == 0 && st.texture != 0 {
                 first_read = read.filter(|read| read.code() != 0);
@@ -951,6 +953,11 @@ struct Renderer {
     /// The block format and the role of each texture with made levels, for a new job after a
     /// write of level 0.
     made_level_kinds: FxHashMap<u32, (made_levels::Block, made_levels::Role)>,
+    /// The `Rgba8Unorm` texture of made levels of a bump map (`made_levels::Storage::Rgba8`), whose
+    /// view the handle has. `texture_objects` keeps the texture of the game's blocks.
+    rgba8_levels: FxHashMap<u32, wgpu::Texture>,
+    /// The textures in the bump slot of a material (`Renderer::mark_bump`).
+    bump_textures: FxHashSet<u32>,
     white: Rc<wgpu::TextureView>,
     /// The resources of the extension for the frame: bind group 0 of each draw.
     frame_layout: wgpu::BindGroupLayout,

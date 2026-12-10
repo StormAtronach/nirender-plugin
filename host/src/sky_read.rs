@@ -110,15 +110,25 @@ const MIP_FILTER_LINEAR: u32 = 2;
 ///   get to the level that it names.
 /// - Any other texture with one level gets no filter between levels. The engine's filter for a
 ///   texture with one level was not read (an inference).
+/// - A stage with a point minify filter over a texture with levels that this program made
+///   (`made`, `made_levels`) reads level 0 only. The file has one level, so the engine has no
+///   other level to read: `NiDX8TexturePass::setTextureFiltering` 0x6C1FA0 takes the filters 3
+///   and 4 (nearest, with a nearest or a linear mip) as 0 (nearest) for a texture without levels.
+///   The point read of a smaller made level gave square cells (verdict 1019). Filter 0 has no
+///   mip filter already.
 /// - Any other texture with levels keeps the material's filter.
-pub(crate) fn level_filter(sampler: &mut [u32; 5], levels: u32, sky: Option<SkyMapFilter>) {
+pub(crate) fn level_filter(sampler: &mut [u32; 5], levels: u32, made: bool, sky: Option<SkyMapFilter>) {
     sampler[4] = match sky {
         Some(SkyMapFilter::Engine) => MIP_FILTER_NONE,
         _ if levels <= 1 => MIP_FILTER_NONE,
+        _ if made && sampler[3] == MIN_FILTER_POINT => MIP_FILTER_NONE,
         Some(_) => MIP_FILTER_LINEAR,
         None => sampler[4],
     };
 }
+
+/// D3DTEXF_POINT, the minify filter in `sampler[3]` (D3DTSS_MINFILTER).
+const MIN_FILTER_POINT: u32 = 1;
 
 /// The grid of the area read for a footprint of `f` texels of level 0 on a map of `levels` levels:
 /// the level `s` and the reads `n` on each axis, or None for f <= 1 (the stage's own read). `s` is
@@ -229,7 +239,7 @@ mod tests {
         let bilerp = crate::material::sampler_states(3, 1);
         let trilerp = crate::material::sampler_states(3, 2);
         let with = |mut sampler: [u32; 5], levels, sky| {
-            level_filter(&mut sampler, levels, sky);
+            level_filter(&mut sampler, levels, false, sky);
             sampler[4]
         };
         assert_eq!((bilerp[4], trilerp[4]), (0, 2));
@@ -248,6 +258,22 @@ mod tests {
         assert_eq!(with(bilerp, 12, None), 0);
         assert_eq!(with(trilerp, 12, None), 2);
         assert_eq!(with(trilerp, 1, None), 0);
+    }
+
+    /// Verdict 1019, C1: a point minify stage (filters 3 and 4) over a texture with made levels
+    /// reads level 0 only. Filter 2 over the same texture keeps its linear mip filter, and filter
+    /// 5 (bilinear, nearest mip) its nearest one. The null: filters 3 and 4 over a texture with
+    /// the levels of its file keep their mip filters, as the engine reads such a file.
+    #[test]
+    fn a_point_stage_on_made_levels_reads_level_0() {
+        let mip = |filter, made| {
+            let mut sampler = crate::material::sampler_states(3, filter);
+            level_filter(&mut sampler, 9, made, None);
+            sampler[4]
+        };
+        assert_eq!([mip(3, true), mip(4, true), mip(0, true)], [0, 0, 0]);
+        assert_eq!([mip(2, true), mip(5, true)], [2, 1]);
+        assert_eq!([mip(3, false), mip(4, false)], [1, 2]);
     }
 
     /// The pixels of each side of the GPU test, and the texels a pixel.

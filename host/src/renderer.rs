@@ -906,6 +906,8 @@ impl Renderer {
             texture_objects: FxHashMap::default(),
             made_levels: Default::default(),
             made_level_kinds: FxHashMap::default(),
+            rgba8_levels: FxHashMap::default(),
+            bump_textures: FxHashSet::default(),
             decoded: Default::default(),
             targets: FxHashMap::default(),
             surfaces: HashMap::new(),
@@ -998,6 +1000,7 @@ impl Renderer {
             self.stage_groups.forget(handle);
         }
         let mut changed = false;
+        let (texture_objects, rgba8_levels) = (&self.texture_objects, &self.rgba8_levels);
         if let Some(pinned) = self.pinned_textures.iter_mut().find(|p| p.handle == handle) {
             if !Rc::ptr_eq(&pinned.view, &view) {
                 // A slot in use that held a texture takes another one under the same handle.
@@ -1006,9 +1009,15 @@ impl Renderer {
                 // format) mark a handle that named two objects: the instances of the slot
                 // draw the wrong texture (the fault of 2026-10-27, addresses as handles).
                 // A view of the same texture is the swap of made levels (`made_levels`): the
-                // level 0 view of a texture gives way to the view of all its levels. It is no
-                // sign of a handle that named two objects, and it keeps the log lines free.
-                if pinned.view.texture() == view.texture() {
+                // level 0 view of a texture gives way to the view of all its levels. So is a
+                // swap between the texture of the handle and its Rgba8 levels (a bump map): the
+                // format changes, the size and the levels do not. It is no sign of a handle that
+                // named two objects, and it keeps the log lines free.
+                let own = |texture: &wgpu::Texture| {
+                    texture_objects.get(&handle).is_some_and(|(held, _)| held == texture)
+                        || rgba8_levels.get(&handle) == Some(texture)
+                };
+                if pinned.view.texture() == view.texture() || (own(pinned.view.texture()) && own(view.texture())) {
                     self.made_levels.counts.swapped += 1;
                 } else if pinned.uses != 0 && !Rc::ptr_eq(&pinned.view, &self.white) {
                     let (old, new) = (pinned.view.texture(), view.texture());
@@ -1528,8 +1537,7 @@ impl Renderer {
             }
         }
         // A texture made again under its handle: a job of the old one goes.
-        self.made_levels.forget(handle);
-        self.made_level_kinds.remove(&handle);
+        self.forget_made_levels(handle);
         if self.made_levels_texture(handle, data, format, levels, decode, &bytes) {
             return;
         }
@@ -1625,11 +1633,15 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        let role = made_levels::Role::of_flags(flags);
+        let role = if self.bump_textures.contains(&handle) {
+            made_levels::Role::Bump
+        } else {
+            made_levels::Role::of_flags(flags)
+        };
         self.set_texture(handle, Rc::new(level_zero_view(&texture)));
         self.made_level_kinds.insert(handle, (block, role));
         self.made_levels
-            .queue(handle, texture.clone(), block, role, self.counts.frames);
+            .queue(&self.device, handle, texture.clone(), block, role, self.counts.frames);
         self.texture_objects.insert(handle, (texture, d3d_format));
         self.counts.textures += 1;
         true
@@ -1639,25 +1651,62 @@ impl Renderer {
     /// that its handle still holds (it was not made again since the job started).
     pub(crate) fn run_made_levels(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let done = self.made_levels.run(&self.device, encoder, self.counts.frames);
-        for (handle, texture) in done {
-            if self.texture_objects.get(&handle).is_some_and(|(held, _)| *held == texture) {
-                self.set_texture(handle, Rc::new(texture.counted_view(&Default::default())));
+        for made_levels::Done { handle, held, levels } in done {
+            if !self.texture_objects.get(&handle).is_some_and(|(now, _)| *now == held) {
+                continue;
             }
+            if levels != held {
+                self.rgba8_levels.insert(handle, levels.clone());
+            }
+            self.set_texture(handle, Rc::new(levels.counted_view(&Default::default())));
         }
+    }
+
+    /// The made levels of `handle` go: its job, its kind and its Rgba8 levels.
+    fn forget_made_levels(&mut self, handle: u32) {
+        self.made_levels.forget(handle);
+        self.made_level_kinds.remove(&handle);
+        self.rgba8_levels.remove(&handle);
+    }
+
+    /// The levels of `handle` are made again from level 0, with the role `role`: the view goes
+    /// back to level 0 of the texture of the handle until the new job ends.
+    fn remake_levels(&mut self, handle: u32, block: made_levels::Block, role: made_levels::Role) {
+        let Some((texture, _)) = self.texture_objects.get(&handle) else {
+            return;
+        };
+        let texture = texture.clone();
+        self.made_level_kinds.insert(handle, (block, role));
+        self.set_texture(handle, Rc::new(level_zero_view(&texture)));
+        // After the swap: the check of a pinned slot knows the old view by this entry.
+        self.rgba8_levels.remove(&handle);
+        self.made_levels
+            .queue(&self.device, handle, texture, block, role, self.counts.frames);
     }
 
     /// The game wrote level 0 of a texture with made levels again: the levels below are old, so
     /// the view goes back to level 0 and a new job makes them again (verdict 1003, F4).
     fn made_levels_written_again(&mut self, handle: u32) {
+        if let Some(&(block, role)) = self.made_level_kinds.get(&handle) {
+            self.remake_levels(handle, block, role);
+        }
+    }
+
+    /// The texture of `handle` is in the bump slot of a material: its texels are data, and its
+    /// made levels are `Rgba8Unorm` with the plain mean (`made_levels::Role::Bump`, verdict
+    /// 1017). A texture that has a job or made levels of another role (its material came after
+    /// it) is made again as a bump map: the bump slot wins.
+    pub(crate) fn mark_bump(&mut self, handle: u32) {
+        if !self.bump_textures.insert(handle) {
+            return;
+        }
         let Some(&(block, role)) = self.made_level_kinds.get(&handle) else {
             return;
         };
-        let Some((texture, _)) = self.texture_objects.get(&handle) else {
-            return;
-        };
-        let texture = texture.clone();
-        self.set_texture(handle, Rc::new(level_zero_view(&texture)));
-        self.made_levels.queue(handle, texture, block, role, self.counts.frames);
+        if role != made_levels::Role::Bump {
+            self.made_levels.counts.remade_as_bump += 1;
+            self.remake_levels(handle, block, made_levels::Role::Bump);
+        }
     }
 
     /// The pipeline for a draw in screen coordinates: a frame of a film. It does not blend:
@@ -1773,8 +1822,7 @@ impl Renderer {
             self.decoded.remove(&handle);
         }
         // An empty texture under the handle of a texture with made levels: its job goes.
-        self.made_levels.forget(handle);
-        self.made_level_kinds.remove(&handle);
+        self.forget_made_levels(handle);
         let all = 32 - width.max(height).leading_zeros();
         let levels = if levels == 0 { all } else { levels.min(all) };
         let texture = self.device.counted_texture(&wgpu::TextureDescriptor {
@@ -2289,8 +2337,9 @@ impl Renderer {
             self.texture_objects.remove(&handle);
             self.targets.remove(&handle);
             self.decoded.remove(&handle);
-            self.made_levels.forget(handle);
-            self.made_level_kinds.remove(&handle);
+            self.forget_made_levels(handle);
+            // The address can come back for another texture: its material marks it again.
+            self.bump_textures.remove(&handle);
             // The arrays stay from frame to frame: a slot of the frame's own part lets the
             // texture go. A pinned slot goes with its last use (`unpin_texture`).
             if let Some(&slot) = self.frame_texture_slots.get(&handle) {
@@ -4146,6 +4195,331 @@ mod made_levels_gpu_tests {
                     "the null: the budget of one frame"
                 );
             }
+        }
+    }
+
+    /// DXT5 blocks of noise from a fixed generator, with only the end colours: each colour index
+    /// is 0 or 1, and each alpha index is 0 (the first alpha). A decoder interpolates no texel,
+    /// so its result has one right value ([`endpoint_texels`]). The two colours and the alpha of
+    /// each block are noise, so the texels of a level differ.
+    fn endpoint_noise(width: u32, height: u32, seed: u32) -> Vec<u8> {
+        let mut state = seed;
+        let mut byte = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        let mut blocks = Vec::new();
+        for _ in 0..width / 4 * height / 4 {
+            let (alpha_0, alpha_1) = (byte(), byte());
+            blocks.extend([alpha_0, alpha_1, 0, 0, 0, 0, 0, 0]);
+            blocks.extend([byte(), byte(), byte(), byte()]);
+            blocks.extend([byte() & 0x55, byte() & 0x55, byte() & 0x55, byte() & 0x55]);
+        }
+        blocks
+    }
+
+    /// The texels of [`endpoint_noise`] blocks, red first. A decoder expands each channel of an
+    /// end colour to 8 bits in one of two ways: by rounding (5 bits: c * 255 / 31, 6 bits:
+    /// c * 255 / 63) or by bit replication (the high bits repeated in the low bits). The two
+    /// differ by 1 for 14 values of the 96. `decode_dxt` does neither: it rounds down, and it
+    /// truncates its interpolated colours.
+    fn endpoint_texels(blocks: &[u8], width: u32, replication: bool) -> Vec<[u8; 4]> {
+        let expand = |value: u16, bits: u32| {
+            let (value, most) = (u32::from(value), (1u32 << bits) - 1);
+            if replication {
+                ((value << (8 - bits)) | (value >> (2 * bits - 8))) as u8
+            } else {
+                ((value * 255 * 2 + most) / (2 * most)) as u8
+            }
+        };
+        let blocks_wide = (width / 4) as usize;
+        let rows = blocks.len() / 16 / blocks_wide * 4;
+        let mut texels = vec![[0u8; 4]; width as usize * rows];
+        for (index, block) in blocks.chunks_exact(16).enumerate() {
+            let (bx, by) = (index % blocks_wide, index / blocks_wide);
+            let colours = [
+                u16::from_le_bytes([block[8], block[9]]),
+                u16::from_le_bytes([block[10], block[11]]),
+            ];
+            let indexes = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
+            for texel in 0..16 {
+                let colour = colours[(indexes >> (2 * texel) & 3) as usize];
+                let rgb = [expand(colour >> 11, 5), expand(colour >> 5 & 63, 6), expand(colour & 31, 5)];
+                let (x, y) = (bx * 4 + texel % 4, by * 4 + texel / 4);
+                texels[y * width as usize + x] = [rgb[0], rgb[1], rgb[2], block[0]];
+            }
+        }
+        texels
+    }
+
+    /// The texels of each level of the Rgba8 levels of `handle` (`Renderer::rgba8_levels`), as
+    /// bytes (red, green, blue, alpha), with the size of the level.
+    fn rgba8_levels_of(renderer: &Renderer, handle: u32) -> Vec<(u32, u32, Vec<[u8; 4]>)> {
+        let texture = renderer.rgba8_levels.get(&handle).expect("the Rgba8 levels");
+        assert_eq!(texture.format(), wgpu::TextureFormat::Rgba8Unorm);
+        let mut levels = Vec::new();
+        for level in 0..texture.mip_level_count() {
+            let (width, height) = (
+                made_levels::level_side(texture.width(), level),
+                made_levels::level_side(texture.height(), level),
+            );
+            let padded = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let buffer = renderer.device.counted_buffer(&wgpu::BufferDescriptor {
+                label: Some("made levels test, an Rgba8 level"),
+                size: u64::from(padded * height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            renderer.queue.submit([encoder.finish()]);
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |result| result.expect("the read of a level"));
+            let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+            let texels: Vec<[u8; 4]> = {
+                let mapped = buffer.slice(..).get_mapped_range().expect("the bytes of a level");
+                mapped
+                    .chunks(padded as usize)
+                    .flat_map(|line| line[..(width * 4) as usize].chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]))
+                    .collect()
+            };
+            levels.push((width, height, texels));
+        }
+        levels
+    }
+
+    /// The largest difference, in steps of 255, of each level below 0 from the plain mean of
+    /// the level above as the GPU made it.
+    fn largest_step_from_the_mean(levels: &[(u32, u32, Vec<[f32; 4]>)]) -> f32 {
+        let mut largest = 0.0f32;
+        for pair in levels.windows(2) {
+            let ((width, height, above), (_, _, made)) = (&pair[0], &pair[1]);
+            let wanted = shrink(Role::Bump, *width, *height, above);
+            assert_eq!(wanted.len(), made.len());
+            for (want, got) in wanted.iter().zip(made) {
+                for channel in 0..4 {
+                    largest = largest.max((want[channel] - got[channel]).abs() * 255.0);
+                }
+            }
+        }
+        largest
+    }
+
+    fn as_stored(levels: Vec<(u32, u32, Vec<[u8; 4]>)>) -> Vec<(u32, u32, Vec<[f32; 4]>)> {
+        levels
+            .into_iter()
+            .map(|(width, height, texels)| {
+                let stored = texels.iter().map(|t| t.map(|v| f32::from(v) / 255.0)).collect();
+                (width, height, stored)
+            })
+            .collect()
+    }
+
+    /// The largest difference, in steps of 255, of level 0 of the Rgba8 levels from the texels
+    /// of the [`endpoint_noise`] blocks `blocks`: (by the nearer of the two expansions, by
+    /// rounding, by bit replication).
+    fn largest_step_from_the_blocks(level_0: &[[u8; 4]], width: u32, blocks: &[u8]) -> (u8, u8, u8) {
+        let (rounded, replicated) = (endpoint_texels(blocks, width, false), endpoint_texels(blocks, width, true));
+        assert_eq!(rounded.len(), level_0.len());
+        let mut largest = (0, 0, 0);
+        for ((got, a), b) in level_0.iter().zip(&rounded).zip(&replicated) {
+            for c in 0..4 {
+                let (by_a, by_b) = (got[c].abs_diff(a[c]), got[c].abs_diff(b[c]));
+                largest = (largest.0.max(by_a.min(by_b)), largest.1.max(by_a), largest.2.max(by_b));
+            }
+        }
+        largest
+    }
+
+    /// Verdict 1017, C: a DXT5 bump map gets `Rgba8Unorm` levels. Level 0 is the decode of its
+    /// blocks; each level below is the plain mean of the level above, rounded to the byte. The
+    /// texture of the handle keeps the game's blocks. The null: the same texels as a spec map (the
+    /// same mean, in blocks) are far from the mean.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_dxt5_bump_map_gets_rgba8_levels() {
+        let mut renderer = renderer();
+        let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let blocks = endpoint_noise(64, 64, 3251);
+        renderer.mark_bump(5);
+        renderer.texture(&record(5, 0, 64, 64, DXT5, &blocks));
+        assert!(renderer.made_levels.waits(5));
+        let frames = run_all(&mut renderer);
+        // The budget counts the blocks of each level, level 0 too: 256 + 64 + 16 + 4 + 1 + 1 + 1.
+        assert_eq!(frames.iter().map(|f| f.1).sum::<u64>(), 343, "the blocks of levels 0 to 6");
+        let counts = &renderer.made_levels.counts;
+        assert_eq!(
+            (counts.done, counts.rgba8, counts.remade_as_bump, counts.temporary_most),
+            (1, 1, 0, 0)
+        );
+
+        let held = renderer.texture_objects[&5].0.clone();
+        assert_eq!(held.format(), wgpu::TextureFormat::Bc3RgbaUnorm, "the game's blocks stay");
+        let rgba8 = renderer.rgba8_levels[&5].clone();
+        assert_eq!(renderer.textures[&5].texture(), &rgba8, "the handle shows the Rgba8 levels");
+        // N1: the level count that a pass read at its build stays.
+        assert_eq!(rgba8.mip_level_count(), held.mip_level_count());
+
+        let levels = rgba8_levels_of(&renderer, 5);
+        assert_eq!(levels.len(), 7);
+        let from_blocks = largest_step_from_the_blocks(&levels[0].2, 64, &blocks);
+        let from_mean = largest_step_from_the_mean(&as_stored(levels));
+        println!("bump map: level 0 within {} of 255 of the decode of the end colours (by rounding {}, by bit replication {}); the levels within {from_mean:.3} of 255 of the plain mean", from_blocks.0, from_blocks.1, from_blocks.2);
+        assert_eq!(from_blocks.0, 0, "level 0 is {from_blocks:?} of 255 from the decode");
+        assert!(from_mean <= 0.5 + 1e-3, "a level is {from_mean} of 255 from the plain mean");
+
+        // The null: blocks of made levels, with the same mean.
+        let mut blocks_renderer = renderer_with_spec(&blocks);
+        run_all(&mut blocks_renderer);
+        let null = largest_step_from_the_mean(
+            &levels_of(&blocks_renderer, 5, DXT5)
+                .into_iter()
+                .map(|(width, height, texels, _)| (width, height, texels))
+                .collect::<Vec<_>>(),
+        );
+        println!("the null: the same texels in blocks are within {null:.1} of 255 of the plain mean");
+        assert!(null > 8.0, "the null shows no loss of the blocks: {null}");
+
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    /// The same 64 x 64 DXT5 texels as a spec map (made levels in blocks), under handle 5.
+    fn renderer_with_spec(blocks: &[u8]) -> Renderer {
+        let mut renderer = renderer();
+        renderer.texture(&record(5, made_levels::TEXTURE_SPEC_MAP, 64, 64, DXT5, blocks));
+        renderer
+    }
+
+    /// Verdict 1017, C and N1: a texture drawn as a colour first, with its levels made in blocks,
+    /// then marked as a bump map, is made again as `Rgba8Unorm`. Its pinned slot (the array that
+    /// the draws read) takes the view of the new levels, with the level count of its pass, and the
+    /// swaps are no handle that named two objects. A write of level 0 makes them again.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_late_bump_mark_makes_the_levels_again() {
+        let mut renderer = renderer();
+        let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let blocks = endpoint_noise(64, 64, 7);
+        renderer.texture(&record(5, 0, 64, 64, DXT5, &blocks));
+        assert_eq!(renderer.pin_texture(5), 1);
+        run_all(&mut renderer);
+        let held = renderer.texture_objects[&5].0.clone();
+        assert_eq!(renderer.pinned_textures[0].view.texture(), &held, "the levels in blocks");
+
+        renderer.mark_bump(5);
+        renderer.mark_bump(5);
+        assert_eq!(renderer.made_levels.counts.remade_as_bump, 1, "one remake for two marks");
+        assert!(renderer.made_levels.waits(5));
+        assert_eq!(
+            renderer.pinned_textures[0].view.texture(),
+            &held,
+            "level 0 until the new levels"
+        );
+        run_all(&mut renderer);
+        let rgba8 = renderer.rgba8_levels[&5].clone();
+        assert_eq!(
+            renderer.pinned_textures[0].view.texture(),
+            &rgba8,
+            "the draws read the new levels"
+        );
+        assert_eq!(renderer.textures[&5].texture(), &rgba8);
+        assert_eq!(rgba8.mip_level_count(), held.mip_level_count());
+        let levels = rgba8_levels_of(&renderer, 5);
+        assert!(largest_step_from_the_blocks(&levels[0].2, 64, &blocks).0 == 0);
+        assert!(largest_step_from_the_mean(&as_stored(levels)) <= 0.5 + 1e-3);
+
+        // A write of level 0: the view goes back to level 0 of the blocks, and new Rgba8 levels
+        // come from the new blocks.
+        let written = endpoint_noise(64, 64, 8);
+        renderer.texture_update(&update_record(5, 64, 64, DXT5, &written));
+        assert!(renderer.made_levels.waits(5));
+        assert_eq!(renderer.pinned_textures[0].view.texture(), &held);
+        assert!(!renderer.rgba8_levels.contains_key(&5));
+        run_all(&mut renderer);
+        let again = renderer.rgba8_levels[&5].clone();
+        assert_eq!(renderer.pinned_textures[0].view.texture(), &again);
+        let levels = rgba8_levels_of(&renderer, 5);
+        assert!(largest_step_from_the_blocks(&levels[0].2, 64, &written).0 == 0);
+        assert!(largest_step_from_the_mean(&as_stored(levels)) <= 0.5 + 1e-3);
+
+        // Each swap of the slot was one of made levels: blocks, level 0, Rgba8, level 0, Rgba8.
+        assert_eq!(renderer.counts.pinned_replaced, [0, 0]);
+        assert_eq!(renderer.made_levels.counts.swapped, 5);
+        assert_eq!(renderer.made_levels.counts.rgba8, 2);
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    /// Words as the bytes of a record.
+    fn bytes_of_words(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    /// Verdict 1019, C2: the material and the instance come before the texture. The table's slot
+    /// pins its sampler at the insert, when the texture is not known: the material's filter 3, a
+    /// point mip. The texture's record then gets made levels, and the instance goes into the
+    /// table again (`Player::texture_made_late`): its slot pins the sampler with no mip filter,
+    /// level 0 only. The null: a texture without made levels (one the game writes again) puts no
+    /// instance into the table again.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_table_slot_made_before_its_texture_reads_level_0() {
+        use crate::material::{BASE, WORDS};
+        let point_mip = [1, 1, 1, 1, 1];
+        let level_0 = [1, 1, 1, 1, 0];
+        for made in [true, false] {
+            let mut player = crate::Player::new(renderer());
+            // Three vertices of a position and one set of coordinates (D3DFVF_XYZ | D3DFVF_TEX1),
+            // a list of one triangle.
+            let mut geometry = bytes_of_words(&[0x70, 1, 0, 0x102, 20, 3, 3, 0]);
+            geometry.extend(std::iter::repeat_n(0u8, 3 * 20));
+            geometry.extend([0u8, 0, 1, 0, 2, 0]);
+            player.feed(crate::tag::GEOMETRY, &geometry);
+            assert!(player.renderer.geometries.contains_key(&0x70), "the geometry");
+            // A material with texture 5 in the base map: wrap (clamp 3), filter 3.
+            let mut material = [0u32; 1 + WORDS];
+            material[0] = 0x60;
+            material[1 + 8 + BASE * 5..][..5].copy_from_slice(&[5, 3, 3, 0, 1]);
+            player.feed(crate::tag::MATERIAL, &bytes_of_words(&material));
+            // An instance in the table: identity rotation, a bound of radius 1.
+            let mut instance = [0u32; 44];
+            instance[..5].copy_from_slice(&[1, 0, crate::retained::INSTANCE_BLOCK, 0x70, 0x60]);
+            for row in 0..3 {
+                instance[5 + row * 5] = 1.0f32.to_bits();
+            }
+            instance[43] = 1.0f32.to_bits();
+            player.feed(crate::tag::INSTANCE, &bytes_of_words(&instance));
+            let pinned = |player: &crate::Player, values| player.renderer.pinned_samplers.iter().any(|(v, _)| *v == values);
+            assert!(player.renderer.is_pinned(5), "the slot pins the texture before its record");
+            assert!(pinned(&player, point_mip) && !pinned(&player, level_0), "made {made}");
+
+            let flags = if made { 0 } else { made_levels::TEXTURE_DYNAMIC };
+            player.feed(crate::tag::TEXTURE, &record(5, flags, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+            assert_eq!(player.renderer.made_level_kinds.contains_key(&5), made);
+            assert_eq!(player.retained.counts.refreshed_for_texture, made as u64, "made {made}");
+            assert_eq!(pinned(&player, level_0), made, "made {made}");
         }
     }
 
