@@ -3197,7 +3197,8 @@ mod sampler_tests {
         assert_eq!(nearest.min_filter, usual.min_filter);
         assert_eq!(nearest.mag_filter, usual.mag_filter);
         assert_eq!(nearest.lod_max_clamp, usual.lod_max_clamp);
-        // At anisotropy 1 (a replay without --anisotropy) the game's linear filter between levels.
+        // At anisotropy 1 (a replay with --anisotropy 1, or with no mgeXE.toml) the game's linear
+        // filter between levels.
         assert_eq!(
             sampler_descriptor(trilinear, 1, false).mipmap_filter,
             wgpu::MipmapFilterMode::Linear
