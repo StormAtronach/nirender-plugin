@@ -193,6 +193,9 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
         }
     };
     let mut player = Player::new(renderer);
+    // A replay makes all the queued mip levels in each frame (`MadeLevels::drain`), so that its
+    // pictures do not depend on the frames since a texture's load.
+    player.renderer.made_levels.drain = true;
     // The filter of the extension's settings, as in the live mode; the argument is for a test.
     player.renderer.anisotropy = option(&args, "--anisotropy")
         .and_then(|text| text.parse().ok())

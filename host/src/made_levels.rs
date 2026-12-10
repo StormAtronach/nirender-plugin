@@ -15,6 +15,14 @@
 //!   into a buffer, and a copy puts them into the level.
 //! - When a texture has all its levels, `Renderer` swaps its view for a view of all levels.
 //!
+//! A bump map ([`Role::Bump`]: the bump slot of a material, `Renderer::mark_bump`) gets its levels
+//! as `Rgba8Unorm` in a texture of its own, not as blocks ([`Storage`]; verdict 1017). The device
+//! reads its texels as data (two offsets and a luminance), and the blocks of a made level moved
+//! them by up to 123 of 255 (handle 3251 of tour 3, stop 15). A pass unpacks level 0 from the
+//! blocks of the texture (the GPU decodes them), and the filter makes each level below from the
+//! level above, with no encoder and no temporaries. The texture of the handle stays: the game
+//! writes its level 0 again there.
+//!
 //! A job goes when its texture is freed, made again or written again (`forget`): the next job
 //! of the handle starts over. The pictures of a replay are the same each time: the budget is a
 //! number of blocks, not a time (verdict 1003 C2).
@@ -98,7 +106,26 @@ fn shrink(@builtin(global_invocation_id) id: vec3u) {
     }
     textureStore(level, id.xy, vec4f(rgb, alpha) + facts.bias);
 }
+
+// Level 0 of `Storage::Rgba8` from the blocks of the texture: the GPU decodes them.
+@compute @workgroup_size(8, 8)
+fn unpack(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(level);
+    if id.x >= size.x || id.y >= size.y {
+        return;
+    }
+    textureStore(level, id.xy, textureLoad(source, id.xy, 0));
+}
 ";
+
+/// [`SHADERS`] with an `Rgba8Unorm` level, for [`Storage::Rgba8`]: the same filter. A store into
+/// `rgba8unorm` rounds, so these levels have no bias.
+fn rgba8_shaders() -> String {
+    SHADERS.replace(
+        "texture_storage_2d<rgba16float, write>",
+        "texture_storage_2d<rgba8unorm, write>",
+    )
+}
 
 /// The pass that keeps a flat BC1 block opaque.
 const OPAQUE: &str = r"
@@ -130,6 +157,10 @@ pub(crate) enum Role {
     Normal,
     /// A spec map: each channel averaged as stored.
     Spec,
+    /// A bump map, from its use in the bump slot of a material (`Renderer::mark_bump`), not from
+    /// the record: each channel is data, averaged as stored. Its levels are `Rgba8Unorm`
+    /// ([`Storage::Rgba8`]).
+    Bump,
 }
 
 /// The role bits of the flags word of a texture record (the plugin's `link.rs`).
@@ -153,7 +184,28 @@ impl Role {
         match self {
             Role::Colour => 0,
             Role::Normal => 1,
-            Role::Spec => 2,
+            Role::Spec | Role::Bump => 2,
+        }
+    }
+}
+
+/// How a texture holds its made levels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Storage {
+    /// Blocks of the texture's own format, from the encoder, in the texture of the handle.
+    Blocks(Block),
+    /// `Rgba8Unorm` texels in a texture of their own: level 0 unpacked from the blocks, each
+    /// level below by the filter alone.
+    Rgba8,
+}
+
+impl Storage {
+    /// The storage of the levels of a texture of `block` with the role `role`: `Rgba8` for a bump
+    /// map (verdict 1017), blocks for the others.
+    pub(crate) fn of(block: Block, role: Role) -> Storage {
+        match role {
+            Role::Bump => Storage::Rgba8,
+            Role::Colour | Role::Normal | Role::Spec => Storage::Blocks(block),
         }
     }
 }
@@ -300,7 +352,7 @@ pub(crate) fn shrink_texel(role: Role, texels: [[f32; 4]; 4]) -> [f32; 4] {
             };
             [unit[0] * 0.5 + 0.5, unit[1] * 0.5 + 0.5, unit[2] * 0.5 + 0.5, alpha]
         }
-        Role::Spec => [mean(0, &|v| v), mean(1, &|v| v), mean(2, &|v| v), alpha],
+        Role::Spec | Role::Bump => [mean(0, &|v| v), mean(1, &|v| v), mean(2, &|v| v), alpha],
         Role::Colour => {
             let linear = |v: f32| v.max(0.0).powf(2.2);
             let stored = |v: f32| v.max(0.0).powf(1.0 / 2.2);
@@ -319,6 +371,9 @@ struct Pipelines {
     shrink: wgpu::ComputePipeline,
     encoders: [wgpu::ComputePipeline; 3],
     opaque: wgpu::ComputePipeline,
+    /// The filter and the unpack of [`Storage::Rgba8`].
+    shrink_rgba8: wgpu::ComputePipeline,
+    unpack: wgpu::ComputePipeline,
 }
 
 impl Pipelines {
@@ -335,6 +390,10 @@ impl Pipelines {
             label: Some("made levels, the block encoder"),
             source: wgpu::ShaderSource::Wgsl(ENCODER.into()),
         });
+        let rgba8 = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("made levels, Rgba8"),
+            source: wgpu::ShaderSource::Wgsl(rgba8_shaders().into()),
+        });
         let pipeline = |module: &wgpu::ShaderModule, entry: &str| {
             let _long = crate::LongStep::begin();
             device.counted_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -350,6 +409,8 @@ impl Pipelines {
             shrink: pipeline(&ours, "shrink"),
             encoders: [Block::Bc1, Block::Bc2, Block::Bc3].map(|block| pipeline(&encoder, block.entry_point())),
             opaque: pipeline(&opaque, "keep_flat_blocks_opaque"),
+            shrink_rgba8: pipeline(&rgba8, "shrink"),
+            unpack: pipeline(&rgba8, "unpack"),
         }
     }
 }
@@ -357,16 +418,28 @@ impl Pipelines {
 /// A texture whose levels are being made.
 struct Job {
     handle: u32,
+    /// The texture of the handle: its level 0 is the source of the levels.
+    held: wgpu::Texture,
+    /// The texture whose levels are made: `held` for blocks, a texture of its own for `Rgba8`.
     texture: wgpu::Texture,
-    block: Block,
+    storage: Storage,
     role: Role,
-    /// The next level to make (from 1).
+    /// The next level to make: from 1 for blocks, from 0 (the unpack) for `Rgba8`.
     next: u32,
-    /// The level above `next` as `Rgba16Float`, or None for level 1 (it reads level 0 of the
-    /// texture itself: the GPU decodes its blocks).
+    /// Blocks only: the level above `next` as `Rgba16Float`, or None for level 1 (it reads level
+    /// 0 of the texture itself: the GPU decodes its blocks).
     above: Option<wgpu::Texture>,
     /// The frame of the queue, for the count of frames until the swap.
     queued_at: u32,
+}
+
+/// A texture whose levels are all made ([`MadeLevels::run`]).
+pub(crate) struct Done {
+    pub(crate) handle: u32,
+    /// The texture of the handle at the queue: the swap is only for a handle that still holds it.
+    pub(crate) held: wgpu::Texture,
+    /// The texture with all the levels: `held`, or the `Rgba8Unorm` texture of [`Storage::Rgba8`].
+    pub(crate) levels: wgpu::Texture,
 }
 
 /// The counts of the report ([`MadeLevels::report_line`]).
@@ -381,6 +454,14 @@ pub(crate) struct Counts {
     pub(crate) frames_most: u32,
     pub(crate) swapped: u32,
     pub(crate) bytes: u64,
+    /// The most bytes of temporaries ([`temporary_bytes`]) that one frame's encoder holds until
+    /// its submit (verdict 1013, C1: a drained frame makes all the queued levels).
+    pub(crate) temporary_most: u64,
+    /// The jobs of [`Storage::Rgba8`], and the bytes of their textures (all levels).
+    pub(crate) rgba8: u32,
+    pub(crate) rgba8_bytes: u64,
+    /// The textures with made levels that a mark of a bump map made again (`Renderer::mark_bump`).
+    pub(crate) remade_as_bump: u32,
 }
 
 /// The queue of the textures whose levels are made, and its pipelines.
@@ -389,22 +470,52 @@ pub(crate) struct MadeLevels {
     jobs: VecDeque<Job>,
     pipelines: Option<Pipelines>,
     pub(crate) counts: Counts,
+    /// Each frame makes all the queued levels, with no budget: set for a replay (`cli.rs`), so
+    /// that a replay's picture does not depend on the frames since a texture's load. The dual
+    /// tour of the replay gate compares mode gpu at frame 2 of a stop with mode off at frame 4,
+    /// and a texture that loads at the stop swapped between them (W755, the gate of 208ed37). The
+    /// live game keeps the budget of [`BLOCKS_PER_FRAME`].
+    pub(crate) drain: bool,
 }
 
 impl MadeLevels {
-    /// Queues the texture `texture` of `handle` (all levels, level 0 written) for its levels.
-    pub(crate) fn queue(&mut self, handle: u32, texture: wgpu::Texture, block: Block, role: Role, frame: u32) {
+    /// Queues the texture `held` of `handle` (all levels, level 0 written) for its levels, in the
+    /// storage of its role ([`Storage::of`]).
+    pub(crate) fn queue(
+        &mut self,
+        device: &wgpu::Device,
+        handle: u32,
+        held: wgpu::Texture,
+        block: Block,
+        role: Role,
+        frame: u32,
+    ) {
         self.forget(handle);
         self.counts.queued += 1;
-        self.counts.bytes += (1..texture.mip_level_count())
-            .map(|level| u64::from(level_blocks(texture.width(), texture.height(), level) * block.bytes()))
-            .sum::<u64>();
+        let (width, height, levels) = (held.width(), held.height(), held.mip_level_count());
+        let storage = Storage::of(block, role);
+        let (texture, next) = match storage {
+            Storage::Blocks(block) => {
+                self.counts.bytes += (1..levels)
+                    .map(|level| u64::from(level_blocks(width, height, level) * block.bytes()))
+                    .sum::<u64>();
+                (held.clone(), 1)
+            }
+            Storage::Rgba8 => {
+                self.counts.rgba8 += 1;
+                self.counts.rgba8_bytes += (0..levels)
+                    .map(|level| u64::from(level_side(width, level)) * u64::from(level_side(height, level)) * 4)
+                    .sum::<u64>();
+                (rgba8_texture(device, width, height, levels), 0)
+            }
+        };
         self.jobs.push_back(Job {
             handle,
+            held,
             texture,
-            block,
+            storage,
             role,
-            next: 1,
+            next,
             above: None,
             queued_at: frame,
         });
@@ -423,36 +534,43 @@ impl MadeLevels {
         self.jobs.iter().any(|job| job.handle == handle)
     }
 
-    /// Makes levels within the frame's budget into `encoder`, and gives the textures whose levels
-    /// are all made, for the swap of their views.
-    pub(crate) fn run(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        frame: u32,
-    ) -> Vec<(u32, wgpu::Texture)> {
+    /// Makes levels within the frame's budget (all of them with [`MadeLevels::drain`]) into
+    /// `encoder`, and gives the textures whose levels are all made, for the swap of their views.
+    pub(crate) fn run(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: u32) -> Vec<Done> {
         let mut done = Vec::new();
         if self.jobs.is_empty() {
             return done;
         }
         let pipelines = self.pipelines.get_or_insert_with(|| Pipelines::new(device));
         let mut spent = 0u32;
+        let mut temporaries = 0u64;
         while let Some(job) = self.jobs.front_mut() {
             let blocks = level_blocks(job.texture.width(), job.texture.height(), job.next);
-            if spent > 0 && spent.saturating_add(blocks) > BLOCKS_PER_FRAME {
+            if !self.drain && spent > 0 && spent.saturating_add(blocks) > BLOCKS_PER_FRAME {
                 break;
             }
-            make_level(device, encoder, pipelines, job);
+            match job.storage {
+                Storage::Blocks(block) => {
+                    temporaries += temporary_bytes(job.texture.width(), job.texture.height(), job.next, block);
+                    make_level(device, encoder, pipelines, job, block);
+                }
+                Storage::Rgba8 => make_rgba8_level(device, encoder, pipelines, job),
+            }
             spent = spent.saturating_add(blocks);
             if job.next >= job.texture.mip_level_count() {
                 let job = self.jobs.pop_front().expect("the front job");
                 self.counts.done += 1;
                 self.counts.frames_most = self.counts.frames_most.max(frame.saturating_sub(job.queued_at));
-                done.push((job.handle, job.texture));
+                done.push(Done {
+                    handle: job.handle,
+                    held: job.held,
+                    levels: job.texture,
+                });
             }
         }
         self.counts.blocks += u64::from(spent);
         self.counts.blocks_most = self.counts.blocks_most.max(spent);
+        self.counts.temporary_most = self.counts.temporary_most.max(temporaries);
         done
     }
 
@@ -460,7 +578,7 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot;{} blocks, at most {} in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again)",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot;{} blocks, at most {} in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
             c.queued,
             c.done,
             c.dropped,
@@ -471,20 +589,147 @@ impl MadeLevels {
             c.blocks_most,
             c.frames_most,
             // MB of 10^6 bytes, as the renderer's "held:" line.
-            c.bytes as f64 / 1e6
+            c.bytes as f64 / 1e6,
+            c.temporary_most as f64 / 1e6,
+            c.rgba8,
+            c.remade_as_bump,
+            c.rgba8_bytes as f64 / 1e6
         )
     }
 }
 
+/// The bytes of the two large temporaries of level `level` of a `width` x `height` texture of
+/// `block`: the `Rgba16Float` target at the encoder's width (8 bytes a texel) and the buffer of the
+/// blocks. A frame's encoder holds them until its submit. The uniforms (at most 96 bytes a level)
+/// are left out.
+pub(crate) fn temporary_bytes(width: u32, height: u32, level: u32, block: Block) -> u64 {
+    let physical_height = physical(level_side(height, level));
+    let layout = level_layout(physical(level_side(width, level)), physical_height, block.bytes());
+    let target = u64::from(layout.encoded_width) * u64::from(physical_height) * 8;
+    let blocks = u64::from(layout.encoded_width / 4) * u64::from(physical_height / 4) * u64::from(block.bytes());
+    target + blocks
+}
+
+/// The `Rgba8Unorm` texture of [`Storage::Rgba8`]: the size and the level count of the texture of
+/// the handle. A pass reads the level count when it is built (the sampler's level filter, `Pass::new`),
+/// so the swap of the views keeps it (verdict 1017, N1).
+fn rgba8_texture(device: &wgpu::Device, width: u32, height: u32, levels: u32) -> wgpu::Texture {
+    device.counted_texture(&wgpu::TextureDescriptor {
+        label: Some("game texture, Rgba8 levels"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        // The tests read the levels back (`made_levels_gpu_tests`).
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | if cfg!(test) {
+                wgpu::TextureUsages::COPY_SRC
+            } else {
+                wgpu::TextureUsages::empty()
+            },
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// A view of level `level` of `texture` alone.
+fn level_view(texture: &wgpu::Texture, level: u32) -> wgpu::TextureView {
+    texture.counted_view(&wgpu::TextureViewDescriptor {
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
+}
+
+/// Makes level `job.next` of a job of [`Storage::Rgba8`], straight into the level: level 0 by the
+/// unpack of the blocks of the texture of the handle, each level below by the filter from the
+/// level above.
+fn make_rgba8_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, job: &mut Job) {
+    let level = job.next;
+    let (width, height) = (job.texture.width(), job.texture.height());
+    let size = [level_side(width, level), level_side(height, level)];
+    let target = level_view(&job.texture, level);
+    let (pipeline, group) = if level == 0 {
+        let source = level_view(&job.held, 0);
+        let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("made level, the unpack"),
+            layout: &pipelines.unpack.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&target),
+                },
+            ],
+        });
+        (&pipelines.unpack, group)
+    } else {
+        let source = level_view(&job.texture, level - 1);
+        let source_size = [level_side(width, level - 1), level_side(height, level - 1)];
+        // No bias and no bias of the source: a store into `rgba8unorm` rounds.
+        let mut words = vec![source_size[0], source_size[1], size[0], size[1], job.role.code(), 0, 0, 0];
+        words.extend([0.0f32; 8].map(f32::to_bits));
+        let facts = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("made level, the facts"),
+            contents: bytemuck::cast_slice(&words),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("made level, the Rgba8 filter"),
+            layout: &pipelines.shrink_rgba8.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&source),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&target),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: facts.as_entire_binding(),
+                },
+            ],
+        });
+        (&pipelines.shrink_rgba8, group)
+    };
+    // A pass of its own for each level: the next level reads this one.
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some("made levels, Rgba8"),
+        timestamp_writes: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[]);
+    pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+    drop(pass);
+    job.next += 1;
+}
+
 /// Makes level `job.next` of the job's texture: the filter into an `Rgba16Float` of the level's
 /// physical size, the encoder into a buffer, the opaque pass for BC1, and the copies.
-fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, job: &mut Job) {
+fn make_level(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    pipelines: &Pipelines,
+    job: &mut Job,
+    block: Block,
+) {
     let level = job.next;
     let (width, height) = (job.texture.width(), job.texture.height());
     let size = [level_side(width, level), level_side(height, level)];
     let source_size = [level_side(width, level - 1), level_side(height, level - 1)];
     let (physical_width, physical_height) = (physical(size[0]), physical(size[1]));
-    let layout = level_layout(physical_width, physical_height, job.block.bytes());
+    let layout = level_layout(physical_width, physical_height, block.bytes());
 
     // The level at the encoder's width. The filter writes each column: a column past the level's
     // size repeats its last one, so the encoder reads no unwritten texel. The copy leaves the
@@ -513,7 +758,7 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
         }),
     };
     let target_view = target.counted_view(&Default::default());
-    let bias = job.block.bias();
+    let bias = block.bias();
     let source_bias = if job.above.is_some() { bias } else { [0.0; 4] };
     let mut words = vec![source_size[0], source_size[1], size[0], size[1], job.role.code(), 0, 0, 0];
     words.extend(bias.iter().chain(&source_bias).map(|v| v.to_bits()));
@@ -545,7 +790,7 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
     let block_count = blocks_wide * blocks_high;
     let blocks = device.counted_buffer(&wgpu::BufferDescriptor {
         label: Some("made level, the blocks"),
-        size: u64::from(block_count * job.block.bytes()),
+        size: u64::from(block_count * block.bytes()),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
@@ -555,7 +800,7 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
         contents: bytemuck::cast_slice(&[layout.encoded_width, physical_height, 0u32, 0u32]),
         usage: wgpu::BufferUsages::UNIFORM,
     });
-    let encoder_pipeline = &pipelines.encoders[job.block.index()];
+    let encoder_pipeline = &pipelines.encoders[block.index()];
     let encode_group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("made level, the encoder"),
         layout: &encoder_pipeline.get_bind_group_layout(0),
@@ -586,7 +831,7 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
         pass.set_pipeline(encoder_pipeline);
         pass.set_bind_group(0, &encode_group, &[]);
         pass.dispatch_workgroups(blocks_wide.div_ceil(8), blocks_high.div_ceil(8), 1);
-        if job.block == Block::Bc1 {
+        if block == Block::Bc1 {
             let count = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("made level, the block count"),
                 contents: bytemuck::cast_slice(&[block_count, 0, 0, 0]),
@@ -740,6 +985,22 @@ mod tests {
         }
     }
 
+    /// C1 of verdict 1013: the temporaries of a level are its `Rgba16Float` target at the encoded
+    /// width and its block buffer. The sum is the drained frame's figure for a 2048 BC1 texture.
+    #[test]
+    fn the_temporaries_of_a_level_are_its_target_and_blocks() {
+        // Level 1, 1024 x 1024: 1024 x 1024 x 8 + 256 x 256 x 8.
+        assert_eq!(temporary_bytes(2048, 2048, 1, Block::Bc1), 8_388_608 + 524_288);
+        // Level 5, 64 x 64: encoded 128 wide (256 bytes a row of blocks).
+        assert_eq!(temporary_bytes(2048, 2048, 5, Block::Bc1), 128 * 64 * 8 + 32 * 16 * 8);
+        // Level 9 and below: one block, 4 x 4.
+        assert_eq!(temporary_bytes(2048, 2048, 11, Block::Bc1), 4 * 4 * 8 + 8);
+        let all: u64 = (1..full_levels(2048, 2048))
+            .map(|level| temporary_bytes(2048, 2048, level, Block::Bc1))
+            .sum();
+        assert_eq!(all, 11_968_408);
+    }
+
     /// F3: a BC1 block of three colours that uses index 3 is a cut-out; one of four colours, or of
     /// three colours without index 3, is not.
     #[test]
@@ -782,6 +1043,25 @@ mod tests {
         assert_eq!(Role::of_flags(0), Role::Colour);
     }
 
+    /// Verdict 1017: a bump map gets `Rgba8Unorm` levels by the plain mean; the other roles keep
+    /// the blocks of their format.
+    #[test]
+    fn a_bump_map_gets_rgba8_levels_by_the_plain_mean() {
+        assert_eq!(Storage::of(Block::Bc3, Role::Bump), Storage::Rgba8);
+        assert_eq!(Storage::of(Block::Bc1, Role::Bump), Storage::Rgba8);
+        for role in [Role::Colour, Role::Normal, Role::Spec] {
+            assert_eq!(Storage::of(Block::Bc3, role), Storage::Blocks(Block::Bc3), "{role:?}");
+        }
+        let texels = [
+            [0.0, 0.2, 1.0, 0.0],
+            [1.0, 0.4, 0.0, 1.0],
+            [0.0, 0.6, 1.0, 0.0],
+            [1.0, 0.8, 0.0, 1.0],
+        ];
+        assert_eq!(shrink_texel(Role::Bump, texels), [0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(Role::Bump.code(), Role::Spec.code());
+    }
+
     /// The encoder is the pinned file of the submodule, with the entry points and the uniform that
     /// the driver here fills; the pass that keeps a flat block opaque reads the words of BC1.
     #[test]
@@ -800,6 +1080,9 @@ mod tests {
     #[test]
     fn the_shaders_are_valid() {
         crate::assert_wgsl("made levels, the filter", SHADERS);
+        let rgba8 = rgba8_shaders();
+        assert!(rgba8.contains("texture_storage_2d<rgba8unorm, write>") && !rgba8.contains("rgba16float"));
+        crate::assert_wgsl("made levels, Rgba8", &rgba8);
         crate::assert_wgsl("made levels, flat blocks", OPAQUE);
         crate::assert_wgsl("made levels, the encoder", ENCODER);
     }
