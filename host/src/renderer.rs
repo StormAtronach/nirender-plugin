@@ -4404,11 +4404,48 @@ mod made_levels_gpu_tests {
                 assert_eq!((counts.bad_readings, counts.delay_most), (0, 1), "{line}");
                 assert!(counts.timed > 0, "frames that stopped at a time: {line}");
                 assert!(counts.measured_most > 0.0, "{line}");
-                assert!(line.contains("(time 0.50 ms)") && line.contains("the model: "), "{line}");
+                assert!(line.contains("(time 0.50 ms)") && line.contains("the prices: "), "{line}");
             } else {
                 assert_eq!((first_reading, counts.readings, counts.timed), (None, 0, 0), "{line}");
                 assert!(line.contains("(blocks 65536 (a test))"), "{line}");
                 assert!(counts.frame_most.units == 1 || counts.frame_most.charged <= made_levels::BLOCKS_PER_FRAME);
+            }
+        }
+    }
+
+    /// T6 (W770, addendum 2): each part's pair of time stamps gives its own reading. 16 textures
+    /// of 256 x 256: the per-level path makes each level 1 (1024 blocks), and a batch the tails,
+    /// in the first frame, so its reading has both parts. With the per-level path only (no
+    /// batch), the frames give readings of the per-level part alone.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_each_part_gives_its_reading() {
+        let blocks = checker(DXT1, 256, 256);
+        for per_level_only in [false, true] {
+            let mut renderer = renderer();
+            renderer.made_levels.time_the_work();
+            renderer.made_levels.per_level_only = per_level_only;
+            for handle in 1..=16 {
+                renderer.texture(&record(handle, 0, 256, 256, DXT1, &blocks));
+            }
+            for frame in 1..=6 {
+                renderer.counts.frames = frame;
+                let mut encoder = renderer.device.create_command_encoder(&Default::default());
+                renderer.run_made_levels(&mut encoder);
+                renderer.queue.submit([encoder.finish()]);
+                renderer.made_levels.after_submit();
+                let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+            let line = renderer.made_levels.report_line();
+            let counts = &renderer.made_levels.counts;
+            println!("per-level only {per_level_only}: {line}");
+            assert_eq!(counts.bad_readings, 0, "{line}");
+            assert!(counts.part_readings[0] > 0, "readings of the per-level part: {line}");
+            if per_level_only {
+                assert_eq!(counts.part_readings[1], 0, "no batch, no reading of it: {line}");
+            } else {
+                assert!(counts.part_readings[1] > 0, "readings of the batches: {line}");
+                assert!(line.contains("ms a tail"), "the price of a tail: {line}");
             }
         }
     }

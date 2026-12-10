@@ -409,16 +409,20 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   arm.
 - `MGE_XE_MADE_LEVELS_MS=<ms>` (above 0; not set: 0.5): the GPU time of a frame's made levels
   where the budget stops (W770; `host/src/made_levels/clock.rs`). A pair of time stamps goes
-  around each frame's made levels; the readings fit a cost model (a time for the frame, for each
-  level or tail, and for each block, by least squares over the last 16 readings), and the fill
-  stops where the model's time of the frame passes the target. The first level or tail of a
-  frame always runs. Until the first reading, on a device with no time stamps in an encoder
-  (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad readings in a row, the fill stops at
-  `BLOCKS_PER_FRAME` blocks; the line `made mip levels: ...` says which, and gives the readings,
-  the frames above the target and the model's terms.
+  around each of the two parts of a frame's made levels: the per-level path and the tail
+  batches. Each part has a price over its last 16 readings: ms per encoded block of the
+  per-level path, ms per tail of the batches. The fill stops where the prices of the frame's work
+  pass the target less a margin (2 standard deviations of the error of the last 16 timed frames,
+  over the square root of 5), and inside the reach of each part (2 times its most count in a
+  reading; the blocks never under `BLOCKS_PER_FRAME`). The first level or tail of a frame always
+  runs. Before a part's first reading its items stop at `BLOCKS_PER_FRAME` blocks; on a device
+  with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
+  readings in a row, the whole fill does. The line `made mip levels: ...` says which, and gives
+  the readings of each part, the frames above the target, the prices, the margin and the reach.
 - `MGE_XE_MADE_LEVELS_FRAMES=1`: a log line for each reading of the GPU time of the made levels
-  (W770 M4): the frame, the units and the blocks, the predicted and the measured ms, and the
-  frame of the reading. A measuring switch.
+  (W770 M4): the frame, its levels and tails with their blocks, the predicted and the measured
+  ms, the frame of the reading, the time of each part, and the limit of the frame's fill (the
+  aim, the margin, the prices and the reach). A measuring switch.
 - `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
   takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the

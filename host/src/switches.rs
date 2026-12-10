@@ -59,8 +59,8 @@ pub(crate) struct Switches {
     /// fill stops (`made_levels::Limit::Time`). Unset: [`crate::made_levels::TARGET_MS`].
     pub(crate) made_levels_ms: Option<f64>,
     /// `MGE_XE_MADE_LEVELS_FRAMES=1` (W770 M4): a log line for each reading of the GPU time of
-    /// the made levels: the frame, the units and the blocks, the predicted and the measured ms,
-    /// the delay. Off by default.
+    /// the made levels: the frame, its levels and tails, the predicted and the measured ms, the
+    /// delay, the time of each part and the limit of the frame. Off by default.
     pub(crate) made_levels_frames: bool,
     /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755

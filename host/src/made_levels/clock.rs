@@ -1,199 +1,177 @@
-//! The GPU time of a frame's made levels, and a model of it (W770; the design
-//! `designs/w762-addendum-1-time-budget-2026-12-10.md`, verdict 1033).
+//! The GPU time of a frame's made levels, and a price of each part of it (W770; the design
+//! `designs/w762-addendum-1-time-budget-2026-12-10.md`, verdict 1033, and its addendum 2, a price
+//! for each part, verdict 1058).
 //!
-//! A pair of time stamps around the made-level work of a frame gives a reading of its GPU time
-//! ([`GpuClock`]). The readings fit the cost model `c + a * u + b * n` ([`CostModel`]): c for a
-//! frame with any work, a for each unit (a level of the per-level path, or a tail in a batch),
-//! b for each block that the encoder writes. With the model, the fill of a frame stops at a
-//! predicted time ([`super::Limit::Time`]); before the first reading and on a device without
-//! the stamps it stops at a number of blocks ([`super::Limit::Blocks`]).
+//! A frame's made levels have two parts: the per-level path ([`super::MadeLevels::run`], the loop
+//! of the front jobs) and the tail batches. A pair of time stamps goes around each part
+//! ([`GpuClock`]), so each part gives its own reading. Each part has one price over its last
+//! [`WINDOW`] readings ([`CostModel`]): ms per encoded block for the per-level path, ms per tail
+//! for the batches. The three-term fit before it could not tell the cost of a unit from the cost
+//! of a block, as the two counts move together within a load (addendum 2, section 1). With the
+//! prices, the fill of a frame stops at the target less a margin ([`CostModel::margin`]) from
+//! the window's own error ([`super::Limit::Time`]); before a part's first reading and on a device
+//! without the stamps that part stops at a number of blocks ([`super::Limit::Blocks`]).
 //!
 //! The stamps go into a ring of [`RING`] slots: a frame with work takes a free slot, the slot is
 //! resolved and copied in the frame's encoder, mapped after the submit, and read at the start of
 //! a later frame with no wait for the GPU. A frame with no free slot gets no reading. Each slot
-//! keeps the units and the blocks of its own frame, so a late reading still fits the model.
+//! keeps the counts of its own frame, so a late reading still prices its own work.
 
 use std::collections::VecDeque;
 use std::sync::mpsc;
 
 use crate::objects::Create;
 
-/// The readings that the estimator fits: the last ones only, so a change of the mix of work
-/// takes at most this many readings to show fully (verdict 1033 C2).
+/// The readings of each part that its price averages, and the errors that the margin takes: the
+/// last ones only, so a change of the mix of work takes at most this many readings to show fully
+/// (verdict 1033 C2).
 pub(crate) const WINDOW: usize = 16;
-
-/// The ridge of the fit, a share of the diagonal of the normal equations. It keeps the solve
-/// stable when the readings are alike (the units fixed, or the units in a fixed ratio to the
-/// blocks); a share has no unit and no figure of a GPU.
-const RIDGE: f64 = 1e-3;
 
 /// The slots of the ring of readings.
 const RING: usize = 4;
 
-/// How far the model is trusted: up to this many times the most units and the most blocks of the
-/// readings in its window ([`CostModel::reach`], the owner's option A after W770 M4). Past that
-/// the fit extrapolates: in M4 the first fit, from fallback frames of one mix, was 10 to 47 % low
-/// at 3.6 to 5 times their blocks. So the first timed frames grow by this factor for each reading.
-/// A factor of the estimator, not a figure of a GPU.
+/// The stamps of a slot: a pair around the per-level part, then a pair around the batches.
+const STAMPS: u32 = 4;
+
+/// How far a price is trusted: up to this many times the most blocks (the per-level part) or the
+/// most tails (the batches) of a reading in its window ([`CostModel::reach`], the owner's
+/// option A after W770 M4, D1183). Past that the price extrapolates. So the first timed frames
+/// grow by this factor for each reading. A factor of the estimator, not a figure of a GPU.
 const REACH: u32 = 2;
+
+/// The confidence factor of the margin ([`CostModel::margin`]): the margin is this many standard
+/// deviations of the error of a mean of [`SEGMENT`] frames. Not a figure of a GPU.
+const CONFIDENCE: f64 = 2.0;
+
+/// The frames of a segment of the criterion of M4 (a 5-frame mean at most the target): the
+/// margin is for the mean of this many frames.
+const SEGMENT: f64 = 5.0;
 
 /// Bad readings in a row (an end before its begin, or 0) after which the fill of the session
 /// stops at the blocks again ([`super::MadeLevels::run`]).
 pub(crate) const BAD_IN_A_ROW: u32 = 8;
 
-/// One reading: the units and the blocks of a frame's work, and its GPU time in ms.
+/// One reading of a part: the count that its price is for (the encoded blocks of the per-level
+/// part, or the tails of the batches), and its GPU time in ms.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Reading {
-    pub(crate) units: u32,
-    pub(crate) blocks: u32,
-    pub(crate) ms: f64,
+struct PartReading {
+    count: u32,
+    ms: f64,
 }
 
-/// The terms of the cost model, in ms: c for a frame with work, a for a unit, b for a block.
+/// The prices of the two parts in ms: an encoded block of the per-level path, and a tail of a
+/// batch. [`None`] for a part before its first reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Terms {
-    pub(crate) c: f64,
-    pub(crate) a: f64,
-    pub(crate) b: f64,
+pub(crate) struct Prices {
+    pub(crate) block: Option<f64>,
+    pub(crate) tail: Option<f64>,
 }
 
-impl Terms {
-    /// The predicted GPU time in ms of a frame with `units` units and `blocks` blocks.
-    pub(crate) fn predict(self, units: u32, blocks: u32) -> f64 {
-        self.c + self.a * f64::from(units) + self.b * f64::from(blocks)
-    }
-}
-
-/// The most units and blocks of a frame that the model's prediction covers ([`REACH`]), with a
-/// floor of blocks: the time budget never does less in a frame than the fallback of blocks.
+/// The most work of each part that its price covers ([`REACH`]): the per-level part's blocks,
+/// never under a floor (the fallback's blocks), and the batches' tails, with no floor (verdict
+/// 1051 follow-up 2, D1: the floor is for blocks only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Reach {
-    pub(crate) units: u32,
     pub(crate) blocks: u32,
-    /// The blocks of the fallback ([`super::BLOCKS_PER_FRAME`]): the reach in blocks is never
-    /// under them, and up to them the units have no bound (verdict 1051 C1: after a quiet
-    /// stretch the window can hold only small readings, and the reach grows once per reading).
-    pub(crate) floor: u32,
+    pub(crate) tails: u32,
 }
 
 impl Reach {
-    /// No bound: the tests of the prediction alone.
+    /// No bound: the tests of the prices alone.
     #[cfg(test)]
     pub(crate) const ANY: Reach = Reach {
-        units: u32::MAX,
         blocks: u32::MAX,
-        floor: u32::MAX,
+        tails: u32::MAX,
     };
-
-    /// Whether a frame of `units` units and `blocks` blocks is inside the reach.
-    pub(crate) fn covers(self, units: u32, blocks: u32) -> bool {
-        blocks <= self.blocks && (blocks <= self.floor || units <= self.units)
-    }
 }
 
-/// The estimator of the cost model: least squares over the last [`WINDOW`] readings.
+/// The last [`WINDOW`] readings of one part.
 #[derive(Default)]
-pub(crate) struct CostModel {
-    readings: VecDeque<Reading>,
-    terms: Option<Terms>,
+struct PartWindow {
+    readings: VecDeque<PartReading>,
 }
 
-impl CostModel {
-    /// The terms of the readings so far, or [`None`] before the first reading.
-    pub(crate) fn terms(&self) -> Option<Terms> {
-        self.terms
-    }
-
-    /// How far the terms are trusted: [`REACH`] times the most units and the most blocks of the
-    /// readings in the window, and in blocks at least `floor`.
-    pub(crate) fn reach(&self, floor: u32) -> Reach {
-        let most = |of: fn(&Reading) -> u32| self.readings.iter().map(of).max().unwrap_or(0).saturating_mul(REACH);
-        Reach {
-            units: most(|reading| reading.units),
-            blocks: most(|reading| reading.blocks).max(floor),
-            floor,
-        }
-    }
-
-    /// Adds a reading of a frame with work and fits the terms again.
-    pub(crate) fn add(&mut self, reading: Reading) {
+impl PartWindow {
+    fn add(&mut self, reading: PartReading) {
         if self.readings.len() == WINDOW {
             self.readings.pop_front();
         }
         self.readings.push_back(reading);
-        self.terms = Some(fit(&self.readings));
+    }
+
+    /// The part's price: the sum of the times over the sum of the counts. A part's fixed cost
+    /// goes into its price, which errs on the careful side for small work.
+    fn price(&self) -> Option<f64> {
+        let count: u64 = self.readings.iter().map(|reading| u64::from(reading.count)).sum();
+        let ms: f64 = self.readings.iter().map(|reading| reading.ms).sum();
+        (count > 0).then(|| ms / count as f64)
+    }
+
+    /// The most count of a reading in the window, 0 with none.
+    fn most(&self) -> u32 {
+        self.readings.iter().map(|reading| reading.count).max().unwrap_or(0)
     }
 }
 
-/// The terms of `readings` (at least one). With one reading all the cost goes on the blocks.
-/// With more, the normal equations of `ms = c + a * u + b * n` with the ridge; a term that solves
-/// below 0 is set to 0.
-fn fit(readings: &VecDeque<Reading>) -> Terms {
-    if readings.len() == 1 {
-        let only = readings[0];
-        return if only.blocks > 0 {
-            Terms {
-                b: only.ms / f64::from(only.blocks),
-                ..Terms::default()
-            }
-        } else {
-            Terms {
-                c: only.ms,
-                ..Terms::default()
-            }
-        };
-    }
-    let mut normal = [[0.0f64; 3]; 3];
-    let mut right = [0.0f64; 3];
-    for reading in readings {
-        let x = [1.0, f64::from(reading.units), f64::from(reading.blocks)];
-        for i in 0..3 {
-            right[i] += x[i] * reading.ms;
-            for j in 0..3 {
-                normal[i][j] += x[i] * x[j];
-            }
-        }
-    }
-    for (i, row) in normal.iter_mut().enumerate() {
-        row[i] *= 1.0 + RIDGE;
-    }
-    let [c, a, b] = solve(normal, right).unwrap_or_else(|| {
-        // No solve (all readings without blocks and units): the mean time on the frame.
-        let mean = readings.iter().map(|r| r.ms).sum::<f64>() / readings.len() as f64;
-        [mean, 0.0, 0.0]
-    });
-    Terms {
-        c: c.max(0.0),
-        a: a.max(0.0),
-        b: b.max(0.0),
-    }
+/// The estimator: a price for each part, and the errors of the frames whose fill the prices
+/// predicted.
+#[derive(Default)]
+pub(crate) struct CostModel {
+    levels: PartWindow,
+    tails: PartWindow,
+    /// The measured less the predicted time of the frames that stopped at a time, in ms.
+    errors: VecDeque<f64>,
 }
 
-/// The solution of the 3 x 3 system `matrix * x = right`, by elimination with the largest pivot
-/// of each column; [`None`] for a singular matrix.
-fn solve(mut matrix: [[f64; 3]; 3], mut right: [f64; 3]) -> Option<[f64; 3]> {
-    for column in 0..3 {
-        let pivot = (column..3).max_by(|&p, &q| matrix[p][column].abs().total_cmp(&matrix[q][column].abs()))?;
-        if matrix[pivot][column].abs() <= f64::MIN_POSITIVE {
-            return None;
-        }
-        matrix.swap(column, pivot);
-        right.swap(column, pivot);
-        let pivot_row = matrix[column];
-        for row in column + 1..3 {
-            let factor = matrix[row][column] / pivot_row[column];
-            for (value, pivot_value) in matrix[row][column..].iter_mut().zip(&pivot_row[column..]) {
-                *value -= factor * pivot_value;
-            }
-            right[row] -= factor * right[column];
+impl CostModel {
+    /// The price of each part, from its first reading on.
+    pub(crate) fn prices(&self) -> Prices {
+        Prices {
+            block: self.levels.price(),
+            tail: self.tails.price(),
         }
     }
-    let mut x = [0.0f64; 3];
-    for row in (0..3).rev() {
-        let known: f64 = (row + 1..3).map(|k| matrix[row][k] * x[k]).sum();
-        x[row] = (right[row] - known) / matrix[row][row];
+
+    /// The margin under the target, in ms (addendum 2, rule 4): [`CONFIDENCE`] times the standard
+    /// deviation of the errors in the window, over the square root of [`SEGMENT`]. 0 with fewer
+    /// than 2 errors: the reach bounds the first frames.
+    pub(crate) fn margin(&self) -> f64 {
+        let n = self.errors.len();
+        if n < 2 {
+            return 0.0;
+        }
+        let mean = self.errors.iter().sum::<f64>() / n as f64;
+        let variance = self.errors.iter().map(|error| (error - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+        CONFIDENCE * variance.sqrt() / SEGMENT.sqrt()
     }
-    x.iter().all(|v| v.is_finite()).then_some(x)
+
+    /// How far the prices are trusted: [`REACH`] times the most blocks of a reading of the
+    /// per-level part, and at least `floor`; [`REACH`] times the most tails of a reading of the
+    /// batches.
+    pub(crate) fn reach(&self, floor: u32) -> Reach {
+        Reach {
+            blocks: self.levels.most().saturating_mul(REACH).max(floor),
+            tails: self.tails.most().saturating_mul(REACH),
+        }
+    }
+
+    /// A reading of the per-level part: its encoded blocks and its time.
+    pub(crate) fn add_levels(&mut self, blocks: u32, ms: f64) {
+        self.levels.add(PartReading { count: blocks, ms });
+    }
+
+    /// A reading of the batches: their tails and their time.
+    pub(crate) fn add_tails(&mut self, tails: u32, ms: f64) {
+        self.tails.add(PartReading { count: tails, ms });
+    }
+
+    /// The error of a frame that stopped at a time: its measured less its predicted time.
+    pub(crate) fn add_error(&mut self, error: f64) {
+        if self.errors.len() == WINDOW {
+            self.errors.pop_front();
+        }
+        self.errors.push_back(error);
+    }
 }
 
 /// What a slot of the ring holds for its frame until its reading arrives.
@@ -201,11 +179,22 @@ fn solve(mut matrix: [[f64; 3]; 3], mut right: [f64; 3]) -> Option<[f64; 3]> {
 pub(crate) struct Pending {
     /// The frame of the stamps, for the delay of the reading.
     pub(crate) frame: u32,
-    pub(crate) units: u32,
+    /// The per-level part: its levels and their encoded blocks.
+    pub(crate) levels: u32,
     pub(crate) blocks: u32,
-    /// The model's time of the frame's work when the fill stopped at a time, in ms.
+    /// The batches: their tails and their encoded blocks.
+    pub(crate) tails: u32,
+    pub(crate) tail_blocks: u32,
+    /// Where the frame's fill stopped, and the predicted time of its work when every item of it
+    /// had a price, in ms.
+    pub(crate) limit: super::Limit,
     pub(crate) predicted: Option<f64>,
 }
+
+/// The times of a frame's two parts in ms: the per-level part and the batches. [`None`] for a
+/// part whose pair is not a time (an end before its begin, or 0), which a part with no work can
+/// give.
+pub(crate) type PartTimes = [Option<f64>; 2];
 
 /// A slot of the ring: the resolve buffer, the staging buffer, and its frame while it is busy.
 struct Slot {
@@ -214,7 +203,7 @@ struct Slot {
     pending: Option<Pending>,
 }
 
-/// The time stamps of the made levels: a pair for each frame with work, in a ring of [`RING`]
+/// The time stamps of the made levels: two pairs for each frame with work, in a ring of [`RING`]
 /// slots, read with no wait for the GPU.
 pub(crate) struct GpuClock {
     set: wgpu::QuerySet,
@@ -241,12 +230,12 @@ impl GpuClock {
         let set = device.counted_query_set(&wgpu::QuerySetDescriptor {
             label: Some("made levels, the time stamps"),
             ty: wgpu::QueryType::Timestamp,
-            count: 2 * RING as u32,
+            count: STAMPS * RING as u32,
         });
         let buffer = |label, usage| {
             device.counted_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: 16,
+                size: 8 * u64::from(STAMPS),
                 usage,
                 mapped_at_creation: false,
             })
@@ -276,7 +265,7 @@ impl GpuClock {
         })
     }
 
-    /// The first stamp of a frame's work, in a free slot. With no free slot the frame gets no
+    /// The first stamp of the per-level part, in a free slot. With no free slot the frame gets no
     /// reading.
     pub(crate) fn begin(&mut self, encoder: &mut wgpu::CommandEncoder) {
         // A slot that was not mapped since its frame: that frame's encoder had no submit.
@@ -286,21 +275,30 @@ impl GpuClock {
         let Some(slot) = self.slots.iter().position(|slot| slot.pending.is_none()) else {
             return;
         };
-        encoder.write_timestamp(&self.set, 2 * slot as u32);
+        encoder.write_timestamp(&self.set, STAMPS * slot as u32);
         self.open = Some(slot);
     }
 
-    /// The last stamp of the frame's work, and the copy of the pair into the slot's staging
-    /// buffer, in the same encoder. Nothing when [`GpuClock::begin`] found no free slot.
+    /// Between the parts: the last stamp of the per-level part and the first of the batches.
+    pub(crate) fn split(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(index) = self.open {
+            let first = STAMPS * index as u32;
+            encoder.write_timestamp(&self.set, first + 1);
+            encoder.write_timestamp(&self.set, first + 2);
+        }
+    }
+
+    /// The last stamp of the batches, and the copy of the stamps into the slot's staging buffer,
+    /// in the same encoder. Nothing when [`GpuClock::begin`] found no free slot.
     pub(crate) fn end(&mut self, encoder: &mut wgpu::CommandEncoder, pending: Pending) {
         let Some(index) = self.open.take() else {
             return;
         };
-        let first = 2 * index as u32;
+        let first = STAMPS * index as u32;
         let slot = &mut self.slots[index];
-        encoder.write_timestamp(&self.set, first + 1);
-        encoder.resolve_query_set(&self.set, first..first + 2, &slot.resolve, 0);
-        encoder.copy_buffer_to_buffer(&slot.resolve, 0, &slot.staging, 0, 16);
+        encoder.write_timestamp(&self.set, first + 3);
+        encoder.resolve_query_set(&self.set, first..first + STAMPS, &slot.resolve, 0);
+        encoder.copy_buffer_to_buffer(&slot.resolve, 0, &slot.staging, 0, 8 * u64::from(STAMPS));
         slot.pending = Some(pending);
         self.to_map = Some(index);
     }
@@ -324,10 +322,9 @@ impl GpuClock {
         self.slots.iter().any(|slot| slot.pending.is_some())
     }
 
-    /// The readings that have arrived, with no wait: each slot's frame and its time in ms, or
-    /// [`None`] for a bad reading (an end before its begin, or 0). A failed map frees its slot
-    /// with no reading.
-    pub(crate) fn arrived(&mut self, device: &wgpu::Device) -> Vec<(Pending, Option<f64>)> {
+    /// The readings that have arrived, with no wait: each slot's frame and the times of its two
+    /// parts. A failed map frees its slot with no reading.
+    pub(crate) fn arrived(&mut self, device: &wgpu::Device) -> Vec<(Pending, PartTimes)> {
         if !self.waits() {
             return Vec::new();
         }
@@ -341,18 +338,19 @@ impl GpuClock {
             if !mapped {
                 continue;
             }
-            let ms = {
+            let times = {
                 let bytes = slot
                     .staging
                     .slice(..)
                     .get_mapped_range()
                     .expect("the time stamps of the made levels");
                 let stamp = |i: usize| u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().expect("8 bytes"));
-                let (begin, end) = (stamp(0), stamp(1));
-                (begin > 0 && end > begin).then(|| (end - begin) as f64 * self.period / 1e6)
+                let span =
+                    |begin: u64, end: u64| (begin > 0 && end > begin).then(|| (end - begin) as f64 * self.period / 1e6);
+                [span(stamp(0), stamp(1)), span(stamp(2), stamp(3))]
             };
             slot.staging.unmap();
-            readings.push((pending, ms));
+            readings.push((pending, times));
         }
         readings
     }
@@ -362,141 +360,104 @@ impl GpuClock {
 mod tests {
     use super::*;
 
-    /// A reading of known terms with a noise of `noise` (a share of the time, from a fixed
-    /// sequence, so the test is the same each run).
-    fn reading(terms: Terms, units: u32, blocks: u32, noise: f64) -> Reading {
-        Reading {
-            units,
-            blocks,
-            ms: terms.predict(units, blocks) * (1.0 + noise),
-        }
-    }
-
-    /// A fixed sequence of noise shares in -0.05..0.05.
-    fn noise(i: usize) -> f64 {
-        (((i * 7919) % 101) as f64 / 100.0 - 0.5) * 0.1
-    }
-
-    const TRUE: Terms = Terms {
-        c: 0.02,
-        a: 0.004,
-        b: 0.16 / 65536.0,
-    };
-
-    fn within(got: f64, want: f64, share: f64) -> bool {
-        (got - want).abs() <= share * want.abs()
-    }
-
-    /// T5: readings of known terms with noise give the terms within 10 % after 20 readings,
-    /// for a mix whose units and blocks change on their own.
+    /// T5: each part's price is the sum of its times over the sum of its counts, from the first
+    /// reading on, over the last [`WINDOW`] readings; a part with no reading has no price.
     #[test]
-    fn the_fit_finds_the_terms_of_mixed_readings() {
+    fn each_price_is_the_ratio_of_its_readings() {
         let mut model = CostModel::default();
-        for i in 0..20 {
-            let units = 1 + (i as u32 * 13) % 40;
-            let blocks = 2000 + (i as u32 * 26017) % 120_000;
-            model.add(reading(TRUE, units, blocks, noise(i)));
+        assert_eq!(model.prices(), Prices::default());
+        // Powers of 2, so that the sums are exact.
+        model.add_levels(1024, 0.125);
+        assert_eq!(model.prices().block, Some(0.125 / 1024.0));
+        assert_eq!(model.prices().tail, None, "the batches have no reading yet");
+        model.add_levels(3072, 0.375);
+        model.add_tails(8, 0.0625);
+        model.add_tails(24, 0.125);
+        assert_eq!(
+            model.prices(),
+            Prices {
+                block: Some(0.5 / 4096.0),
+                tail: Some(0.1875 / 32.0),
+            }
+        );
+        // After the window only the last readings count: 16 dearer tails replace the two.
+        for _ in 0..WINDOW {
+            model.add_tails(4, 0.125);
         }
-        let terms = model.terms().expect("terms");
-        // The prediction of a new mix, and the terms that carry most of the time.
-        for (units, blocks) in [(1, 65536), (30, 20_000), (10, 100_000)] {
-            let want = TRUE.predict(units, blocks);
-            assert!(
-                within(terms.predict(units, blocks), want, 0.1),
-                "{units} units, {blocks} blocks: {} against {want}",
-                terms.predict(units, blocks)
-            );
-        }
-        assert!(within(terms.a, TRUE.a, 0.1), "a {} against {}", terms.a, TRUE.a);
-        assert!(within(terms.b, TRUE.b, 0.1), "b {} against {}", terms.b, TRUE.b);
+        assert_eq!(model.prices().tail, Some(0.125 / 4.0));
     }
 
-    /// T5: readings with the units fixed keep finite terms of 0 or more, and predict that mix.
+    /// T5: the margin is 2 standard deviations of the errors over the square root of 5; 0 with
+    /// fewer than 2 errors, and 0 for a constant error (no spread).
     #[test]
-    fn readings_with_fixed_units_keep_stable_terms() {
+    fn the_margin_comes_from_the_spread_of_the_errors() {
         let mut model = CostModel::default();
-        for i in 0..40 {
-            model.add(reading(TRUE, 1, 10_000 + (i as u32 * 3001) % 60_000, noise(i)));
-            let terms = model.terms().expect("terms");
-            assert!(terms.c >= 0.0 && terms.a >= 0.0 && terms.b >= 0.0, "{terms:?}");
-            assert!(terms.c.is_finite() && terms.a.is_finite() && terms.b.is_finite());
-        }
-        let terms = model.terms().expect("terms");
-        assert!(within(terms.predict(1, 40_000), TRUE.predict(1, 40_000), 0.1), "{terms:?}");
-    }
-
-    /// T5: a term that solves below 0 is 0. The readings fall with the units, which the model
-    /// cannot give with a >= 0.
-    #[test]
-    fn no_term_goes_below_0() {
-        let mut model = CostModel::default();
-        for i in 0..16u32 {
-            model.add(Reading {
-                units: i + 1,
-                blocks: 50_000,
-                ms: 1.0 - 0.05 * f64::from(i),
-            });
-        }
-        let terms = model.terms().expect("terms");
-        assert!(terms.c >= 0.0 && terms.a >= 0.0 && terms.b >= 0.0, "{terms:?}");
-        assert_eq!(terms.a, 0.0);
-    }
-
-    /// T5 (verdict 1033 C2): 100 readings of one mix, then a change of mix and of cost: the
-    /// prediction of the new mix is within 10 % after [`WINDOW`] readings or fewer.
-    #[test]
-    fn a_change_of_mix_shows_within_the_window() {
-        let mut model = CostModel::default();
-        // Large first levels: one unit, many blocks.
-        for i in 0..100 {
-            model.add(reading(TRUE, 1, 60_000 + (i as u32 * 911) % 5000, noise(i)));
-        }
-        // Many tails: many units, few blocks each, and a dearer unit.
-        let after = Terms { a: 0.01, ..TRUE };
-        let mut settled = None;
+        assert_eq!(model.margin(), 0.0);
+        model.add_error(0.25);
+        assert_eq!(model.margin(), 0.0, "one error");
+        model.add_error(0.25);
+        assert_eq!(model.margin(), 0.0, "a constant error");
+        // A known noise: +s and -s in turn. Over 16 errors the mean is 0 and the sample variance
+        // is 16 s^2 / 15.
+        let s = 0.05;
         for i in 0..WINDOW {
-            let units = 30 + (i as u32 * 7) % 20;
-            let blocks = units * 300;
-            model.add(reading(after, units, blocks, noise(100 + i)));
-            let terms = model.terms().expect("terms");
-            if settled.is_none() && within(terms.predict(40, 12_000), after.predict(40, 12_000), 0.1) {
-                settled = Some(i + 1);
+            model.add_error(if i % 2 == 0 { s } else { -s });
+        }
+        let want = 2.0 * (16.0 * s * s / 15.0f64).sqrt() / 5.0f64.sqrt();
+        assert!((model.margin() - want).abs() < 1e-12, "{} against {want}", model.margin());
+        // [I] About 0.046 ms: the Architect's figure for night r1 (about 0.05 ms).
+        assert!((0.04..0.05).contains(&model.margin()));
+    }
+
+    /// T5: the reach of each part: 2 times its most count in the window; the blocks never under
+    /// the floor, the tails with no floor (D1).
+    #[test]
+    fn the_reach_of_each_part_is_twice_its_most() {
+        let mut model = CostModel::default();
+        assert_eq!(model.reach(65536), Reach { blocks: 65536, tails: 0 });
+        model.add_levels(64512, 0.125);
+        model.add_tails(3, 0.0625);
+        assert_eq!(
+            model.reach(65536),
+            Reach {
+                blocks: 129_024,
+                tails: 6
+            }
+        );
+        model.add_levels(1000, 0.125);
+        model.add_tails(40, 0.25);
+        assert_eq!(
+            model.reach(65536),
+            Reach {
+                blocks: 129_024,
+                tails: 80
+            }
+        );
+        // Only small readings: the blocks keep the floor, the tails do not.
+        for _ in 0..WINDOW {
+            model.add_levels(1000, 0.0625);
+            model.add_tails(2, 0.0625);
+        }
+        assert_eq!(model.reach(65536), Reach { blocks: 65536, tails: 4 });
+    }
+
+    /// T5 (verdict 1033 C2): a change of a part's cost shows fully within [`WINDOW`] readings,
+    /// and the other part's price does not move with it (no shared intercept).
+    #[test]
+    fn a_change_of_cost_shows_within_the_window() {
+        let mut model = CostModel::default();
+        for _ in 0..100 {
+            model.add_levels(65536, 0.125);
+            model.add_tails(40, 0.25);
+        }
+        let block = model.prices().block;
+        for i in 0..WINDOW {
+            model.add_tails(40, 0.5);
+            if i + 1 < WINDOW {
+                assert!(model.prices().tail < Some(0.5 / 40.0), "{i}");
             }
         }
-        let settled = settled.expect("the prediction of the new mix within 10 %");
-        println!("the prediction of the new mix is within 10 % after {settled} readings");
-        assert!(settled <= WINDOW);
-    }
-
-    /// One reading puts all the time on the blocks; a reading with no blocks on the frame.
-    #[test]
-    fn one_reading_puts_the_time_on_the_blocks() {
-        let mut model = CostModel::default();
-        model.add(Reading {
-            units: 3,
-            blocks: 65536,
-            ms: 0.5,
-        });
-        assert_eq!(
-            model.terms(),
-            Some(Terms {
-                c: 0.0,
-                a: 0.0,
-                b: 0.5 / 65536.0
-            })
-        );
-    }
-
-    #[test]
-    fn the_solve_gives_a_known_solution() {
-        let matrix = [[2.0, 1.0, -1.0], [-3.0, -1.0, 2.0], [-2.0, 1.0, 2.0]];
-        let x = solve(matrix, [8.0, -11.0, -3.0]).expect("a solution");
-        for (got, want) in x.iter().zip([2.0, 3.0, -1.0]) {
-            assert!((got - want).abs() < 1e-9, "{x:?}");
-        }
-        assert_eq!(
-            solve([[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 0.0]], [1.0, 2.0, 0.0]),
-            None
-        );
+        assert_eq!(model.prices().tail, Some(0.5 / 40.0));
+        assert_eq!(model.prices().block, block);
     }
 }
