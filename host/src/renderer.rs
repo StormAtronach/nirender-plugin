@@ -1723,9 +1723,19 @@ impl Renderer {
         if !self.made_levels.waits_for_uses() {
             return;
         }
-        for stage in &pass.stages {
-            if stage.texture != 0 && crate::sky_read::reads_levels(&stage.sampler) {
-                self.made_levels.used(&self.device, stage.texture, self.counts.frames);
+        for (index, stage) in pass.stages.iter().enumerate() {
+            if stage.texture == 0 || !crate::sky_read::reads_levels(&stage.sampler) {
+                continue;
+            }
+            self.made_levels.used(&self.device, stage.texture, self.counts.frames);
+            // The PBR maps of stage 0's texture (W755) are read with stage 0's sampler
+            // (`pbr_map` of shader.wgsl), so its use is theirs too.
+            if index == 0 {
+                if let Some(&[normal, spec, _]) = self.companions.get(&stage.texture) {
+                    for map in [normal, spec].into_iter().filter(|&map| map != 0) {
+                        self.made_levels.used(&self.device, map, self.counts.frames);
+                    }
+                }
             }
         }
     }
@@ -4733,6 +4743,53 @@ mod made_levels_gpu_tests {
                 .made_levels
                 .report_line()
                 .contains("(1 started by a use, 2 still wait)"));
+        }
+    }
+
+    /// The use rule of W762 4.8 and the PBR maps of W755: a use of stage 0's texture is a use of
+    /// its normal and spec maps, which the PBR shader reads with stage 0's sampler. Texture 5 (a
+    /// linear filter between levels) has the maps 8 and 9; texture 7 (a point stage) has the maps
+    /// 10 and 11. A world draw of each starts 5, 8 and 9; 7, 10 and 11 wait. The null: without the
+    /// table of the maps, 8 and 9 wait (the fault of the M1 replays of 2026-12-10: with
+    /// `MGE_XE_PBR`, 198 of 248 textures of balmora-day-h2 never started).
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_use_of_a_texture_is_a_use_of_its_pbr_maps() {
+        use crate::material::{BASE, WORDS};
+        for with_maps in [true, false] {
+            let mut player = crate::Player::new(renderer());
+            player.renderer.made_levels.at_use = true;
+            start_frame(&mut player);
+            let mut geometry = bytes_of_words(&[0x70, 1, 0, 0x102, 20, 3, 3, 0]);
+            geometry.extend(std::iter::repeat_n(0u8, 3 * 20));
+            geometry.extend([0u8, 0, 1, 0, 2, 0]);
+            player.feed(crate::tag::GEOMETRY, &geometry);
+            for (material, texture, filter) in [(0x61, 5, 2), (0x63, 7, 3)] {
+                let mut words = [0u32; 1 + WORDS];
+                words[0] = material;
+                words[1 + 8 + BASE * 5..][..5].copy_from_slice(&[texture, 3, filter, 0, 1]);
+                player.feed(crate::tag::MATERIAL, &bytes_of_words(&words));
+            }
+            if with_maps {
+                player.renderer.companions.insert(5, [8, 9, 0]);
+                player.renderer.companions.insert(7, [10, 11, 0]);
+            }
+            let handles = [5, 7, 8, 9, 10, 11];
+            for handle in handles {
+                player.feed(crate::tag::TEXTURE, &record(handle, 0, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+            }
+            player.feed(crate::tag::FRAME_END, &[]);
+            start_frame(&mut player);
+            begin_scene(&mut player, crate::scene::SCENE_WORLD);
+            player.feed(crate::tag::SHAPE, &shape_record(0x61));
+            player.feed(crate::tag::SHAPE, &shape_record(0x63));
+            assert_eq!(player.renderer.counts.shape_draws, 2, "the world draws");
+            let started = handles.map(|handle| player.renderer.made_levels.waits(handle));
+            assert_eq!(
+                started,
+                [true, false, with_maps, with_maps, false, false],
+                "with the maps {with_maps}"
+            );
         }
     }
 
