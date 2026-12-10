@@ -83,7 +83,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import clean_common as common  # noqa: E402
 import common as shared  # noqa: E402  (tools/common.py: git_env, checkout_of)
-from clean_common import DUMP_DAYS, KEEP_ROOT, SETS, Evidence, GameNotFree, current_set, files_in, game_kept_free, games_in, gigabytes, is_heavy, is_link, is_link_entry, kept_set_names, log_line, long_path, processes, project_trees, remove_file, remove_tree, run_age_days, run_treatment, set_made, set_number, set_treatment, users_of, walk  # noqa: E402
+from clean_common import DUMP_DAYS, KEEP_ROOT, SETS, Evidence, GameNotFree, NotAnswered, current_set, files_in, game_kept_free, games_in, gigabytes, is_heavy, is_link, is_link_entry, kept_set_names, log_line, long_path, not_answered_line, processes, project_trees, remove_file, remove_tree, run_age_days, run_treatment, set_made, set_number, set_treatment, users_of, walk  # noqa: E402
 
 RUN_PLACES = ["E:\\nirender-results"]
 DUMP_PLACES = ["C:\\tmp\\mwdumps", common.KEPT_DUMPS]
@@ -93,6 +93,8 @@ COMPRESS_DAYS = 1
 SMALL_DUMP = 1 << 20
 FILE_ATTRIBUTE_COMPRESSED = 0x800
 TREATMENTS = ("kept", "running", "young", "trim", "expired")
+# The treatment of a set that the read of the evidence did not answer for (common.NotAnswered).
+NOT_ANSWERED_SET = "stay: not answered by the read of the evidence"
 
 
 def run_roots():
@@ -125,13 +127,20 @@ def plan_root(root, evidence, now):
         except OSError as error:
             print("not read, and it stays: %s (%s)" % (entry.path, error))
             continue
-        cited = evidence.cites_run_with(entry.name, files)
-        treatment = run_treatment(age, cited, evidence.keeps(entry.path))
+        try:
+            cited = evidence.cites_run_with(entry.name, files)
+        except NotAnswered:
+            # A run with a dump that the read did not answer for: it stays whole, as a run that writes now.
+            print(not_answered_line(entry.path))
+            cited, treatment, answered = False, "running", False
+        else:
+            treatment, answered = run_treatment(age, cited, evidence.keeps(entry.path)), True
         rows.append({
             "name": entry.name,
             "path": entry.path,
             "treatment": treatment,
             "cited": cited,
+            "answered": answered,
             "size": sum(file[1] for file in files),
             "files": files,
             "heavy": [file for file in files if is_heavy(file[0])] if treatment == "trim" else [],
@@ -261,7 +270,14 @@ def plan_dumps(places, evidence, now, owners=None):
                 continue
             parts = os.path.relpath(path, place).split(os.sep)[:-1] + [os.path.basename(place)]
             # A folder named after a run counts by the citations of the run, as the run itself does.
-            cited = evidence.cites_dump(path) or any(part not in PLAIN_DUMP_ROOTS and (evidence.cites_word(part) or (run_age_days(part, now) is not None and evidence.cites_run(part))) for part in parts)
+            try:
+                cited = evidence.cites_dump(path) or any(part not in PLAIN_DUMP_ROOTS and (evidence.cites_word(part) or (run_age_days(part, now) is not None and evidence.cites_run(part))) for part in parts)
+            except NotAnswered:
+                # A dump that the read did not answer for: it stays as it is.
+                print(not_answered_line(path))
+                cited, answered = False, False
+            else:
+                answered = True
             run, run_treatment_now = owners.get(os.path.normcase(path), (None, None))
             # A dump on E has its size on the disk and its attributes in the export (D587).
             export = common.export_of(path)
@@ -271,7 +287,7 @@ def plan_dumps(places, evidence, now, owners=None):
             else:
                 disk_size = on_disk(path)
                 attribute = bool(os.stat(long_path(path)).st_file_attributes & FILE_ATTRIBUTE_COMPRESSED)
-            treatment = dump_treatment((now - written) / 86400, cited, needs_compressing(size, disk_size, attribute), run_treatment_now)
+            treatment = dump_treatment((now - written) / 86400, cited, needs_compressing(size, disk_size, attribute), run_treatment_now) if answered else "stay"
             rows.append({"path": path, "size": size, "disk": disk_size, "attribute": attribute, "cited": cited, "run": run, "treatment": treatment})
     return rows
 
@@ -389,8 +405,15 @@ def plan_sets(sets, evidence, current, running, now, sizes=None, pairs=frozenset
             when = max(stamp for stamp in (entry.stat(follow_symlinks=False).st_mtime, modified) if stamp is not None)
         # A pair's set is of plain commits: a set with a patch mark is not one.
         pair = sealed and not (named.group(2) or named.group(4)) and (named.group(1), named.group(3)) in pairs
-        first = set_treatment((now - when) / 86400 if when else None, evidence.cites_word(entry.name), entry.name in kept, users_of(entry.path, running),
-                              current_known, sealed, pair)
+        try:
+            cited = evidence.cites_word(entry.name)
+        except NotAnswered:
+            # A set that the read did not answer for (a build made it after the read): it stays, and it is not one of
+            # the newest sealed sets, so that an older set may be one in its place.
+            print(not_answered_line(entry.path))
+            facts.append((entry, size, sealed, made, pair, NOT_ANSWERED_SET))
+            continue
+        first = set_treatment((now - when) / 86400 if when else None, cited, entry.name in kept, users_of(entry.path, running), current_known, sealed, pair)
         if first == "go" and evidence.keeps(entry.path):
             first = "stay: on the keep list"
         facts.append((entry, size, sealed, made, pair, first))
@@ -460,7 +483,20 @@ def print_runs(plans, links, names):
 def label_names(plans, evidence):
     """The names of the uncited runs whose label the text holds, sorted. A run of the keep list is not one of them: the
     list keeps it whole, so a citation adds nothing (W359)."""
-    return sorted({row["name"] for _, rows in plans for row in rows if row["treatment"] != "kept" and evidence.label_only(row["name"])})
+    names = set()
+    for _, rows in plans:
+        for row in rows:
+            if row["treatment"] == "kept" or not row.get("answered", True):
+                continue
+            try:
+                holds_label = evidence.label_only(row["name"])
+            except NotAnswered:
+                # A run with no dump that the read did not answer for: plan_root asked only its time.
+                print(not_answered_line(row["path"]))
+                continue
+            if holds_label:
+                names.add(row["name"])
+    return sorted(names)
 
 
 def print_labels(names):
@@ -693,6 +729,115 @@ def write_export(path, root, rows, *, banner=True, age_hours=0.0, files=None):
             file.write('"%s",%d,%d,%s,%d,0,0\r\n' % (os.path.join(root, name), size, disk, stamp, attributes))
     moment = time.time() - age_hours * 3600
     os.utime(path, (moment, moment))
+
+
+def loaded_evidence(text):
+    """An Evidence of the form of `Evidence.load`: its text is read by `read()`, and a question that the read did not
+    answer raises common.NotAnswered."""
+    return Evidence(None, [], (), [("text", text)], least=0)
+
+
+def planned_twice(first, second, evidence, change):
+    """The order of `clean`: `first` asks its questions inside recording(), read() answers them, `change` makes what
+    appears during the cleaning, and `second` makes the plan. Returns (the plan, its output lines)."""
+    with evidence.recording(), contextlib.redirect_stdout(io.StringIO()):
+        first()
+    evidence.read()
+    change()
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        plan = second()
+    return plan, output.getvalue().splitlines()
+
+
+def self_test_not_answered_sets(temp, now):
+    """A set that a build makes during the cleaning stays, with a line; the other sets keep their treatments."""
+    sets = os.path.join(temp, "not-answered", "mgebuilds")
+    for name in ("f100", "f101", "f194", "f195"):
+        os.makedirs(os.path.join(sets, name))
+        os.utime(os.path.join(sets, name), (now - 40 * 86400, now - 40 * 86400))
+    late = "s-4a3cf9c2-11111111-22222222"
+    text = "a record names f100"
+
+    def plan():
+        return {row["name"]: row["treatment"] for row in plan_sets(sets, evidence, "f195", [], now)}
+
+    evidence = loaded_evidence(text)
+    treatments, lines = planned_twice(plan, plan, evidence, lambda: os.makedirs(os.path.join(sets, late)))
+    assert treatments[late] == NOT_ANSWERED_SET, treatments
+    assert lines == [common.not_answered_line(os.path.join(sets, late))], lines
+    # The rules do not change for the sets that the read answered for.
+    answered = {row["name"]: row["treatment"] for row in plan_sets(sets, Evidence(text), "f195", [], now)}
+    old = ("f100", "f101", "f194", "f195")
+    assert {name: treatments[name] for name in old} == {name: answered[name] for name in old}, (treatments, answered)
+    assert treatments["f101"] == "go", treatments
+    rows = plan_sets(sets, evidence, "f195", [], now)
+    assert act_on_sets(rows) == 0, open(common.LOG).read()
+    assert os.path.isdir(os.path.join(sets, late)) and not os.path.exists(os.path.join(sets, "f101"))
+
+
+def self_test_not_answered_runs(temp, now):
+    """A run that appears during the cleaning, and an old run that gets a new dump then, stay whole, with a line each;
+    neither is in the list of labels. The other runs keep their treatments."""
+    def stamp(days):
+        return time.strftime("%Y%m%d-%H%M%S", time.localtime(now - days * 86400))
+
+    root = os.path.join(temp, "not-answered", "results")
+    names = {"old": stamp(10) + "-old-run", "dumped": stamp(12) + "-gets-a-dump", "late": stamp(0.001) + "-late-label"}
+    for name in (names["old"], names["dumped"]):
+        os.makedirs(os.path.join(root, name))
+        with open(os.path.join(root, name, "a.png"), "w") as out:
+            out.write("x" * 100)
+    text = "nothing that names a run"
+
+    def change():
+        os.makedirs(os.path.join(root, names["late"]))
+        with open(os.path.join(root, names["dumped"], "Morrowind.exe.4242.dmp"), "w") as out:
+            out.write("x")
+
+    def plan():
+        plans = [(root, plan_root(root, evidence, now))]
+        return plans, label_names(plans, evidence)
+
+    evidence = loaded_evidence(text)
+    (plans, labels), lines = planned_twice(plan, plan, evidence, change)
+    treatments = {row["name"]: row["treatment"] for row in plans[0][1]}
+    assert treatments[names["dumped"]] == "running" and treatments[names["late"]] == "running", treatments
+    assert treatments[names["old"]] == "trim", treatments
+    assert labels == [], labels
+    assert sorted(lines) == sorted(common.not_answered_line(os.path.join(root, names[kind])) for kind in ("dumped", "late")), lines
+    # The rules do not change for the run that the read answered for.
+    answered = {row["name"]: row["treatment"] for row in plan_root(root, Evidence(text), now)}
+    assert answered[names["old"]] == treatments[names["old"]] and answered[names["dumped"]] == "trim", answered
+
+
+def self_test_not_answered_dumps(temp, now):
+    """A dump that appears during the cleaning, in a new folder, stays, with a line; the other dumps keep their
+    treatments."""
+    place = os.path.join(temp, "not-answered", "mwdumps")
+    os.makedirs(place)
+    old = os.path.join(place, "Morrowind.exe.111.dmp")
+    with open(old, "w") as out:
+        out.write("x" * 100)
+    os.utime(old, (now - 40 * 86400, now - 40 * 86400))
+    late = os.path.join(place, "late-crash", "Morrowind.exe.4242.dmp")
+    text = "nothing that names a dump"
+
+    def change():
+        os.makedirs(os.path.dirname(late))
+        with open(late, "w") as out:
+            out.write("x" * 100)
+
+    def plan():
+        return {row["path"]: row["treatment"] for row in plan_dumps([place], evidence, now)}
+
+    evidence = loaded_evidence(text)
+    treatments, lines = planned_twice(plan, plan, evidence, change)
+    assert treatments[late] == "stay", treatments
+    assert lines == [common.not_answered_line(late)], lines
+    # The rules do not change for the dump that the read answered for.
+    answered = {row["path"]: row["treatment"] for row in plan_dumps([place], Evidence(text), now)}
+    assert treatments[old] == answered[old] and treatments[old] != "stay", (treatments, answered)
 
 
 def self_test_exports(temp, now):
@@ -986,6 +1131,9 @@ def self_test():
         assert os.path.getsize(os.path.join(outside, "precious.txt")) == 1000
         self_test_sealed_sets(temp, now)
         self_test_exports(temp, now)
+        self_test_not_answered_sets(temp, now)
+        self_test_not_answered_runs(temp, now)
+        self_test_not_answered_dumps(temp, now)
 
         # A file that cannot go is said, and what could go is gone.
         tree = os.path.join(temp, "held")
