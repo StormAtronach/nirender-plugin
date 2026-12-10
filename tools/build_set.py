@@ -709,8 +709,9 @@ class Trees:
             done = self.run(command, cwd=tree, env=build_environment(), stdout=subprocess.DEVNULL, stderr=log,
                             stdin=subprocess.DEVNULL)
         if done.returncode != 0:
-            raise SetFault("the Cargo.lock of %s %s does not fit its tree (cargo metadata --locked: exit code %d; see %s), "
-                           "and nothing is built: make a %s commit with the lock (or --patch %s=<lock>)" % (
+            raise SetFault("cargo metadata --locked failed in the %s tree %s with exit code %d, and nothing is built: a "
+                           "Cargo.lock that does not fit the tree, or another fault (no index, no toolchain; see %s). For "
+                           "a lock: make a %s commit with the lock (or --patch %s=<lock>)" % (
                                repo, tree.replace("\\", "/"), done.returncode, self.log, repo, repo))
 
     def build_cargo(self):
