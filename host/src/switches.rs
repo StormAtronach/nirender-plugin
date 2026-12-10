@@ -46,10 +46,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_PBR_GREEN_FLIP=1`: the green of each normal map points the other way
     /// ([`crate::PBR_GREEN_FLIP`]), for the test of the sign (W755 T5).
     pub(crate) pbr_green_flip: bool,
-    /// `MGE_XE_TANGENT_SUM=1`: the tangents of the vertices come from the sum over the
-    /// triangles of each vertex ([`crate::tangents::Method::Sum`]), not from the Mikkelsen
-    /// method, for the A/B of the two methods (W767).
-    pub(crate) tangent_sum: bool,
     /// `MGE_XE_NO_MADE_LEVELS=1`: a texture with one level keeps it (`made_levels`, W755), for
     /// the replay test of the levels that the helper makes. A test switch only.
     pub(crate) no_made_levels: bool,
@@ -163,7 +159,6 @@ impl Switches {
             zero_light_key: read.on("NIRENDER_ZERO_LIGHT_KEY") != Some(false),
             pbr: read.on("MGE_XE_PBR") == Some(true),
             pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
-            tangent_sum: read.on("MGE_XE_TANGENT_SUM") == Some(true),
             no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             draw_dump: read
