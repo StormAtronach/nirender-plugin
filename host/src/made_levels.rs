@@ -255,48 +255,32 @@ pub(crate) fn has_cutout(bc1: &[u8]) -> bool {
     })
 }
 
-/// One copy of a level's blocks from the buffer into the texture: the buffer's offset, the
-/// first row of texels, the rows of texels, and the bytes of a row of blocks when the copy has
-/// more than one.
+/// How the encoder writes a level's blocks into its buffer, for one copy of the whole level: the
+/// width in texels that the encoder encodes, and the bytes of a row of blocks in the buffer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct LevelCopy {
-    pub(crate) offset: u64,
-    pub(crate) y: u32,
-    pub(crate) height: u32,
+pub(crate) struct LevelLayout {
+    pub(crate) encoded_width: u32,
     pub(crate) bytes_per_row: Option<u32>,
 }
 
-/// The copies of a level of `width` x `height` texels (its physical size, multiples of 4) with
+/// The layout of a level of `width` x `height` texels (its physical size, multiples of 4) with
 /// blocks of `block_bytes`. A copy of 2 or more rows of blocks needs a row of a multiple of 256
-/// bytes (wgpu's COPY_BYTES_PER_ROW_ALIGNMENT): one copy then, else one copy for each row of
-/// blocks, which needs no row length (verdict 1003, F1).
-pub(crate) fn level_copies(width: u32, height: u32, block_bytes: u32) -> Vec<LevelCopy> {
-    let row = width / 4 * block_bytes;
-    let rows = height / 4;
-    if rows == 1 {
-        return vec![LevelCopy {
-            offset: 0,
-            y: 0,
-            height,
+/// bytes (wgpu's COPY_BYTES_PER_ROW_ALIGNMENT; verdict 1003, F1). So the encoder encodes a width
+/// whose row of blocks has that size, and the copy takes only the level's own width of each row.
+/// One copy for each row of blocks was a fixed cost of each row that the budget did not see
+/// (W755, item 4). A level of one row of blocks needs no row length.
+pub(crate) fn level_layout(width: u32, height: u32, block_bytes: u32) -> LevelLayout {
+    if height / 4 == 1 {
+        return LevelLayout {
+            encoded_width: width,
             bytes_per_row: None,
-        }];
+        };
     }
-    if row.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) {
-        return vec![LevelCopy {
-            offset: 0,
-            y: 0,
-            height,
-            bytes_per_row: Some(row),
-        }];
+    let row = (width / 4 * block_bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    LevelLayout {
+        encoded_width: row / block_bytes * 4,
+        bytes_per_row: Some(row),
     }
-    (0..rows)
-        .map(|r| LevelCopy {
-            offset: u64::from(r * row),
-            y: r * 4,
-            height: 4,
-            bytes_per_row: None,
-        })
-        .collect()
 }
 
 /// The filter of [`SHADERS`]'s `shrink` on the CPU, for the tests: the texel of a level from its
@@ -499,11 +483,15 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
     let size = [level_side(width, level), level_side(height, level)];
     let source_size = [level_side(width, level - 1), level_side(height, level - 1)];
     let (physical_width, physical_height) = (physical(size[0]), physical(size[1]));
+    let layout = level_layout(physical_width, physical_height, job.block.bytes());
 
+    // The level at the encoder's width. The filter writes each column: a column past the level's
+    // size repeats its last one, so the encoder reads no unwritten texel. The copy leaves the
+    // blocks of those columns out.
     let target = device.counted_texture(&wgpu::TextureDescriptor {
         label: Some("made level"),
         size: wgpu::Extent3d {
-            width: physical_width,
+            width: layout.encoded_width,
             height: physical_height,
             depth_or_array_layers: 1,
         },
@@ -552,7 +540,7 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
         ],
     });
 
-    let (blocks_wide, blocks_high) = (physical_width / 4, physical_height / 4);
+    let (blocks_wide, blocks_high) = (layout.encoded_width / 4, physical_height / 4);
     let block_count = blocks_wide * blocks_high;
     let blocks = device.counted_buffer(&wgpu::BufferDescriptor {
         label: Some("made level, the blocks"),
@@ -563,7 +551,7 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
     // The encoder's uniform: width, height, texture_y_offset, blocks_offset (bc1_to_5.wgsl:18).
     let sizes = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("made level, the sizes"),
-        contents: bytemuck::cast_slice(&[physical_width, physical_height, 0u32, 0u32]),
+        contents: bytemuck::cast_slice(&[layout.encoded_width, physical_height, 0u32, 0u32]),
         usage: wgpu::BufferUsages::UNIFORM,
     });
     let encoder_pipeline = &pipelines.encoders[job.block.index()];
@@ -593,7 +581,7 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
         });
         pass.set_pipeline(&pipelines.shrink);
         pass.set_bind_group(0, &shrink_group, &[]);
-        pass.dispatch_workgroups(physical_width.div_ceil(8), physical_height.div_ceil(8), 1);
+        pass.dispatch_workgroups(layout.encoded_width.div_ceil(8), physical_height.div_ceil(8), 1);
         pass.set_pipeline(encoder_pipeline);
         pass.set_bind_group(0, &encode_group, &[]);
         pass.dispatch_workgroups(blocks_wide.div_ceil(8), blocks_high.div_ceil(8), 1);
@@ -623,29 +611,27 @@ fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelin
         }
     }
 
-    for copy in level_copies(physical_width, physical_height, job.block.bytes()) {
-        encoder.copy_buffer_to_texture(
-            wgpu::TexelCopyBufferInfo {
-                buffer: &blocks,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: copy.offset,
-                    bytes_per_row: copy.bytes_per_row,
-                    rows_per_image: None,
-                },
+    encoder.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: &blocks,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: layout.bytes_per_row,
+                rows_per_image: None,
             },
-            wgpu::TexelCopyTextureInfo {
-                texture: &job.texture,
-                mip_level: level,
-                origin: wgpu::Origin3d { x: 0, y: copy.y, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::Extent3d {
-                width: physical_width,
-                height: copy.height,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture: &job.texture,
+            mip_level: level,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::Extent3d {
+            width: physical_width,
+            height: physical_height,
+            depth_or_array_layers: 1,
+        },
+    );
     job.above = Some(target);
     job.next += 1;
 }
@@ -717,40 +703,40 @@ mod tests {
         assert_eq!(below(2048, 2048), 87383);
     }
 
-    /// F1: a level whose row of blocks is not a multiple of 256 bytes goes in one copy for each
-    /// row of blocks; one row, or a row of 256 bytes or more in steps of 256, in one copy.
+    /// F1: the encoder writes each row of blocks at a multiple of 256 bytes, so one copy takes a
+    /// level; a level of one row of blocks keeps its own width and needs no row length.
     #[test]
-    fn the_copies_keep_the_row_rule_of_wgpu() {
-        // BC3, 64 wide: 16 blocks of 16 bytes = 256 bytes a row.
-        assert_eq!(level_copies(64, 64, 16).len(), 1);
-        assert_eq!(level_copies(64, 64, 16)[0].bytes_per_row, Some(256));
-        // BC3, 32 wide: 128 bytes a row, 8 rows: 8 copies, no row length.
-        let copies = level_copies(32, 32, 16);
-        assert_eq!(copies.len(), 8);
-        assert!(copies.iter().all(|c| c.bytes_per_row.is_none() && c.height == 4));
-        assert_eq!(
-            copies[3],
-            LevelCopy {
-                offset: 3 * 128,
-                y: 12,
-                height: 4,
-                bytes_per_row: None
+    fn the_layout_keeps_the_row_rule_of_wgpu() {
+        let layout = |encoded_width, bytes_per_row| LevelLayout {
+            encoded_width,
+            bytes_per_row,
+        };
+        // BC3, 64 wide: 16 blocks of 16 bytes = 256 bytes a row, as it is.
+        assert_eq!(level_layout(64, 64, 16), layout(64, Some(256)));
+        // BC3, 32 wide: 128 bytes a row, encoded at 64 texels (256 bytes).
+        assert_eq!(level_layout(32, 32, 16), layout(64, Some(256)));
+        // BC1, 128 wide: 32 blocks of 8 bytes = 256 bytes, as it is.
+        assert_eq!(level_layout(128, 8, 8), layout(128, Some(256)));
+        // BC1, 8 wide: 16 bytes a row, encoded at 128 texels.
+        assert_eq!(level_layout(8, 8, 8), layout(128, Some(256)));
+        // A level of one row of blocks: its own width.
+        assert_eq!(level_layout(4, 4, 8), layout(4, None));
+        assert_eq!(level_layout(500, 4, 16), layout(500, None));
+        // 500 wide BC3: 125 x 16 = 2000 bytes, encoded at 2048 bytes (128 blocks).
+        assert_eq!(level_layout(500, 500, 16), layout(512, Some(2048)));
+        // Each encoded row is a multiple of 256 bytes and holds the level's own row.
+        for width in (4..=2048).step_by(4) {
+            for block_bytes in [8, 16] {
+                let LevelLayout {
+                    encoded_width,
+                    bytes_per_row,
+                } = level_layout(width, 8, block_bytes);
+                let row = bytes_per_row.expect("two rows of blocks");
+                assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+                assert_eq!(encoded_width / 4 * block_bytes, row);
+                assert!(encoded_width >= width && encoded_width - width < 256 / block_bytes * 4);
             }
-        );
-        // BC1, 128 wide: 32 blocks of 8 bytes = 256 bytes.
-        assert_eq!(level_copies(128, 8, 8).len(), 1);
-        // A level of one row of blocks: one copy.
-        assert_eq!(
-            level_copies(4, 4, 8),
-            vec![LevelCopy {
-                offset: 0,
-                y: 0,
-                height: 4,
-                bytes_per_row: None
-            }]
-        );
-        // 500 wide BC3: 125 x 16 = 2000 bytes, not a multiple of 256.
-        assert_eq!(level_copies(500, 500, 16).len(), 125);
+        }
     }
 
     /// F3: a BC1 block of three colours that uses index 3 is a cut-out; one of four colours, or of
