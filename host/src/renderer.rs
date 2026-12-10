@@ -1499,7 +1499,8 @@ impl Renderer {
             return;
         };
         // The GPU takes a block format only for a size that is a multiple of 4.
-        let decode = block != 0 && (width % 4 != 0 || height % 4 != 0);
+        let (block_width, block_height) = format.block_dimensions();
+        let decode = block != 0 && (width % block_width != 0 || height % block_height != 0);
         if decode && !crate::d3d::cpu_decodes(d3d_format) {
             *self.counts.texture_formats.entry(d3d_format).or_default() += 1;
             return;
@@ -1517,7 +1518,7 @@ impl Renderer {
                 word(data, heights + level * 4) as usize,
             );
             let size = if block != 0 {
-                w.div_ceil(4).max(1) * h.div_ceil(4).max(1) * block
+                w.div_ceil(block_width as usize).max(1) * h.div_ceil(block_height as usize).max(1) * block
             } else {
                 w * h * source_bytes
             };
@@ -1817,7 +1818,8 @@ impl Renderer {
         let (width, height) = (width.max(1), height.max(1));
         // The GPU takes a block format only for a size that is a multiple of 4. For each other
         // size this program makes the pixels of each level itself.
-        let decode = block != 0 && (width % 4 != 0 || height % 4 != 0);
+        let (block_width, block_height) = format.block_dimensions();
+        let decode = block != 0 && (width % block_width != 0 || height % block_height != 0);
         if decode && !crate::d3d::cpu_decodes(d3d_format) {
             *self.counts.texture_formats.entry(d3d_format).or_default() += 1;
             return;

@@ -228,11 +228,17 @@ impl Block {
         }
     }
 
-    pub(crate) fn bytes(self) -> u32 {
+    fn format(self) -> wgpu::TextureFormat {
         match self {
-            Block::Bc1 => 8,
-            Block::Bc2 | Block::Bc3 => 16,
+            Block::Bc1 => wgpu::TextureFormat::Bc1RgbaUnorm,
+            Block::Bc2 => wgpu::TextureFormat::Bc2RgbaUnorm,
+            Block::Bc3 => wgpu::TextureFormat::Bc3RgbaUnorm,
         }
+    }
+
+    /// The bytes of one block, from wgpu.
+    pub(crate) fn bytes(self) -> u32 {
+        self.format().block_copy_size(None).expect("a block format has a block size")
     }
 
     fn entry_point(self) -> &'static str {
@@ -947,6 +953,14 @@ mod tests {
         let below = |w, h| (1..full_levels(w, h)).map(|level| level_blocks(w, h, level)).sum::<u32>();
         assert_eq!(below(1024, 1024), 21847);
         assert_eq!(below(2048, 2048), 87383);
+    }
+
+    /// The block sizes from wgpu are the hand-written sizes that they replaced (W771).
+    #[test]
+    fn the_block_sizes_from_wgpu_are_the_old_sizes() {
+        assert_eq!(Block::Bc1.bytes(), 8);
+        assert_eq!(Block::Bc2.bytes(), 16);
+        assert_eq!(Block::Bc3.bytes(), 16);
     }
 
     /// F1: the encoder writes each row of blocks at a multiple of 256 bytes, so one copy takes a

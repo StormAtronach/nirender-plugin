@@ -2931,7 +2931,7 @@ mod tests {
         });
         let read = device.counted_buffer(&wgpu::BufferDescriptor {
             label: Some("the pixel"),
-            size: 256,
+            size: wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -2998,7 +2998,7 @@ mod tests {
                     buffer: &read,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(256),
+                        bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
                         rows_per_image: None,
                     },
                 },
