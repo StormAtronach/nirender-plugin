@@ -10,8 +10,10 @@
 //!   view of level 0 only in place: the first frame draws it as before. It queues a job here.
 //!   The job waits for the texture's first use ([`MadeLevels::used`], W762): a draw outside the
 //!   UI scene with a stage that reads its levels. A texture that only the UI draws gets none.
-//! - At the start of a frame, [`MadeLevels::run`] makes levels within a budget of blocks
-//!   ([`BLOCKS_PER_FRAME`]): each level from the one above by our filter (the role of the texture
+//! - At the start of a frame, [`MadeLevels::run`] makes levels within a budget of GPU time
+//!   ([`Limit`], W770; the module `clock` measures and predicts it), or of blocks
+//!   ([`BLOCKS_PER_FRAME`]) before the first reading and on a device with no time stamps in an
+//!   encoder: each level from the one above by our filter (the role of the texture
 //!   decides it, [`Role`]) into an `Rgba16Float` texture, then the block encoder of
 //!   `block_compression` (MIT, a submodule: third_party/block_compression) writes its blocks
 //!   into a buffer, and a copy puts them into the level.
@@ -26,8 +28,10 @@
 //! writes its level 0 again there.
 //!
 //! A job goes when its texture is freed, made again or written again (`forget`): the next job
-//! of the handle starts over. The pictures of a replay are the same each time: the budget is a
-//! number of blocks, not a time (verdict 1003 C2).
+//! of the handle starts over. The pictures of a replay are the same each time: a replay makes all
+//! the queued levels in each frame, with no budget (`cli.rs`). A replay with
+//! `MGE_XE_MADE_LEVELS=budget` has the time budget, so its frames to the last swap can change
+//! from run to run (the W770 design, section 5).
 
 use std::collections::VecDeque;
 
@@ -35,17 +39,64 @@ use rustc_hash::FxHashMap;
 
 use crate::objects::{Create, CreateView};
 
+mod clock;
 mod tail;
 
 #[cfg(test)]
 pub(crate) use tail::tail_start;
 
 /// The most blocks of made levels in one frame: the blocks that the encoder writes
-/// ([`encoded_blocks`]). A level larger than this runs alone in its frame. A start value. A block count does not limit the GPU time of a frame: each level also has a
-/// fixed cost, and the cost of 65536 blocks rose from 0.31 to 3.8 ms in the replays of a town
-/// load (E:/nirender-keep/w755-mips-2026-12-10/NUMBERS.txt). W762 replaces this budget. The GPU
-/// tests (`made_levels_gpu_tests`) print only the time of a submit and its wait.
+/// ([`encoded_blocks`]). A level larger than this runs alone in its frame. The fallback of the
+/// time budget ([`Limit::Blocks`]): before the first reading, and on a device with no time stamps
+/// in an encoder. A start value from one PC (the W770 design, section 4): a block count does not
+/// limit the GPU time of a frame, as each level also has a fixed cost, and the cost of 65536
+/// blocks rose from 0.31 to 3.8 ms in the replays of a town load
+/// (E:/nirender-keep/w755-mips-2026-12-10/NUMBERS.txt).
 pub(crate) const BLOCKS_PER_FRAME: u32 = 65536;
+
+/// The GPU time of a frame's made levels where the fill stops, in ms, unless
+/// `MGE_XE_MADE_LEVELS_MS` sets another (the W770 design, 2.3): a share of a frame, the same on
+/// each GPU. The owner sets the default after the measurements M4 and A1.
+pub(crate) const TARGET_MS: f64 = 0.5;
+
+/// Where the fill of a frame stops ([`MadeLevels::run`] and the batches).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Limit {
+    /// No stop: [`MadeLevels::drain`]. Only the cap of the temporaries acts.
+    None,
+    /// The blocks that the encoder writes ([`BLOCKS_PER_FRAME`]).
+    Blocks(u32),
+    /// The GPU time that the cost model predicts, in ms.
+    Time { target: f64, terms: clock::Terms },
+}
+
+impl Limit {
+    /// Whether an item of `units` units and `blocks` blocks goes past the limit, after the
+    /// frame's `spent_units` and `spent_blocks`. The first item of a frame always runs: a level
+    /// or a tail above the limit runs alone in its frame.
+    pub(crate) fn over(self, spent_units: u32, spent_blocks: u32, units: u32, blocks: u32) -> bool {
+        if spent_units == 0 {
+            return false;
+        }
+        let blocks = spent_blocks.saturating_add(blocks);
+        match self {
+            Limit::None => false,
+            Limit::Blocks(most) => blocks > most,
+            Limit::Time { target, terms } => terms.predict(spent_units + units, blocks) > target,
+        }
+    }
+}
+
+/// The time stamps of the made levels ([`clock::GpuClock`]), and why there are none.
+#[derive(Default)]
+enum Clock {
+    /// Not made yet: [`MadeLevels::run`] makes it at the first frame with work.
+    #[default]
+    Untried,
+    On(clock::GpuClock),
+    /// The fill stops at the blocks for the session, for the reason given.
+    Off(&'static str),
+}
 
 /// The cap of a frame's temporaries ([`temporary_bytes`] and the atlases) in a replay, and the
 /// most in the live game (the W762 design's A2; verdict 1032, addendum 2). A frame that reaches it
@@ -572,6 +623,7 @@ struct Batches<'a> {
     encoder: &'a mut wgpu::CommandEncoder,
     pipelines: &'a Pipelines,
     frame: u32,
+    limit: Limit,
     work: FrameCounts,
     done: Vec<Done>,
     /// The bytes of the frame's per-level temporaries, the frame's cap ([`TEMPORARY_CAP`]), and
@@ -596,6 +648,9 @@ pub(crate) struct Done {
 pub(crate) struct FrameCounts {
     /// The levels made.
     pub(crate) levels: u32,
+    /// The units of the cost model ([`clock::Terms`]): the levels of the per-level path and the
+    /// tails of the batches.
+    pub(crate) units: u32,
     /// The compute passes, their dispatches, and the copies into the textures.
     pub(crate) passes: u32,
     pub(crate) dispatches: u32,
@@ -614,6 +669,7 @@ impl FrameCounts {
     fn most(self, other: FrameCounts) -> FrameCounts {
         FrameCounts {
             levels: self.levels.max(other.levels),
+            units: self.units.max(other.units),
             passes: self.passes.max(other.passes),
             dispatches: self.dispatches.max(other.dispatches),
             copies: self.copies.max(other.copies),
@@ -666,6 +722,18 @@ pub(crate) struct Counts {
     pub(crate) first_uses: u32,
     /// The frame of the last swap: the end of the made levels of a load (the W762 condition C3).
     pub(crate) last_done: u32,
+    /// The readings of the GPU time ([`clock::GpuClock`]), the bad ones (an end before its begin,
+    /// or 0), and the most frames from a frame to its reading.
+    pub(crate) readings: u32,
+    pub(crate) bad_readings: u32,
+    pub(crate) delay_most: u32,
+    /// The readings of the frames that stopped at a time ([`Limit::Time`]): all of them, those
+    /// above the target, and those above 1.5 times the target (the W770 design, M4).
+    pub(crate) timed: u32,
+    pub(crate) above_target: u32,
+    pub(crate) above_half_again: u32,
+    /// The most GPU time of a frame's made levels that a reading gave, in ms.
+    pub(crate) measured_most: f64,
     /// The one-level textures that are not dynamic, by [`census_bin`] and by kind ([`Block::index`],
     /// [`CENSUS_DECODED`], [`CENSUS_OTHER`]): the census of the W762 measurement M3.
     pub(crate) census: [[u32; 5]; 4],
@@ -730,17 +798,34 @@ pub(crate) struct MadeLevels {
     /// one in a test. [`None`] in the live game: the cap comes from the device
     /// ([`MadeLevels::frame_cap`]).
     pub(crate) fixed_cap: Option<u64>,
+    /// The time stamps of the frames with work, the cost model that their readings fit, and the
+    /// GPU time of a frame where the fill stops, in ms (W770).
+    clock: Clock,
+    model: clock::CostModel,
+    pub(crate) target_ms: f64,
+    /// The bad readings since the last good one ([`clock::BAD_IN_A_ROW`]).
+    bad_in_a_row: u32,
 }
 
 impl MadeLevels {
     /// An empty queue whose jobs wait for their first use; `drain` from `MGE_XE_MADE_LEVELS=all`
-    /// (a replay sets it again, `cli.rs`).
-    pub(crate) fn new(drain: bool) -> MadeLevels {
+    /// (a replay sets it again, `cli.rs`), and the GPU time of a frame where the fill stops.
+    /// The tests keep the block budget: the time of a frame differs from run to run
+    /// ([`MadeLevels::time_the_work`] turns the time budget on).
+    pub(crate) fn new(drain: bool, target_ms: f64) -> MadeLevels {
         MadeLevels {
             drain,
             at_use: true,
+            target_ms,
+            clock: if cfg!(test) { Clock::Off("a test") } else { Clock::Untried },
             ..Default::default()
         }
+    }
+
+    /// The time budget in a test: the clock is made at the next frame with work, as in the game.
+    #[cfg(test)]
+    pub(crate) fn time_the_work(&mut self) {
+        self.clock = Clock::Untried;
     }
 
     /// The cap of this frame's temporaries and its source: the fixed cap, else the lower of
@@ -757,12 +842,93 @@ impl MadeLevels {
         }
     }
 
-    /// The stop of [`MadeLevels::run`], for the report lines: the budget, or "all at once".
+    /// The stop of [`MadeLevels::run`], for the report lines: the time, the blocks and why, or
+    /// "all at once".
     fn arm(&self) -> String {
+        match &self.clock {
+            _ if self.drain => "all at once".to_owned(),
+            Clock::Off(reason) => format!("blocks {BLOCKS_PER_FRAME} ({reason})"),
+            Clock::Untried | Clock::On(_) => format!("time {:.2} ms", self.target_ms),
+        }
+    }
+
+    /// Where this frame's fill stops: the time when the model has terms, else the blocks.
+    fn limit(&self) -> Limit {
         if self.drain {
-            "all at once".to_owned()
-        } else {
-            format!("budget {BLOCKS_PER_FRAME}")
+            return Limit::None;
+        }
+        match (&self.clock, self.model.terms()) {
+            (Clock::On(_), Some(terms)) => Limit::Time {
+                target: self.target_ms,
+                terms,
+            },
+            _ => Limit::Blocks(BLOCKS_PER_FRAME),
+        }
+    }
+
+    /// The time stamps at the first frame with work: on, or off with the reason.
+    fn make_clock(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if matches!(self.clock, Clock::Untried) {
+            self.clock = match clock::GpuClock::new(device, queue) {
+                Some(clock) => Clock::On(clock),
+                None => Clock::Off("no time stamps in an encoder"),
+            };
+        }
+    }
+
+    /// The readings that have arrived, into the model and the counts. A bad reading is skipped;
+    /// after [`clock::BAD_IN_A_ROW`] in a row the session stops at the blocks.
+    fn take_readings(&mut self, device: &wgpu::Device, frame: u32) {
+        let readings = match &mut self.clock {
+            Clock::On(clock) => clock.arrived(device),
+            Clock::Untried | Clock::Off(_) => return,
+        };
+        for (pending, ms) in readings {
+            self.take_reading(frame, pending, ms);
+        }
+    }
+
+    /// One reading of the frame of `pending`, at `frame`: its GPU time in ms, or [`None`] for a
+    /// bad reading.
+    fn take_reading(&mut self, frame: u32, pending: clock::Pending, ms: Option<f64>) {
+        let c = &mut self.counts;
+        c.delay_most = c.delay_most.max(frame.saturating_sub(pending.frame));
+        let Some(ms) = ms else {
+            c.bad_readings += 1;
+            self.bad_in_a_row += 1;
+            if self.bad_in_a_row == clock::BAD_IN_A_ROW {
+                self.clock = Clock::Off("8 bad readings in a row");
+            }
+            return;
+        };
+        self.bad_in_a_row = 0;
+        c.readings += 1;
+        c.measured_most = c.measured_most.max(ms);
+        if pending.predicted.is_some() {
+            c.timed += 1;
+            c.above_target += u32::from(ms > self.target_ms);
+            c.above_half_again += u32::from(ms > 1.5 * self.target_ms);
+        }
+        if pending.units > 0 {
+            self.model.add(clock::Reading {
+                units: pending.units,
+                blocks: pending.blocks,
+                ms,
+            });
+        }
+        if crate::switches::switches().made_levels_frames {
+            let predicted = pending.predicted.map_or("none".to_owned(), |p| format!("{p:.3} ms"));
+            println!(
+                "made levels time: frame {}, {} units, {} blocks, predicted {predicted}, measured {ms:.3} ms, read at frame {frame}",
+                pending.frame, pending.units, pending.blocks
+            );
+        }
+    }
+
+    /// After the submit of the frame's encoder: the map of its time stamps.
+    pub(crate) fn after_submit(&mut self) {
+        if let Clock::On(clock) = &mut self.clock {
+            clock.after_submit();
         }
     }
 
@@ -895,18 +1061,31 @@ impl MadeLevels {
             && job.next == tail::tail_start(job.texture.width(), job.texture.height())
     }
 
-    /// Makes levels within the frame's budget (all of them with [`MadeLevels::drain`]) into
-    /// `encoder`, and gives the textures whose levels are all made, for the swap of their views.
-    /// First the large levels of the front jobs, one at a time; a job whose next level is the
-    /// first of its tail waits for a batch. Then the batches of the waiting tails, in the order of
-    /// the queue, with what the budget leaves: one batch, or with the drain as many as it takes
-    /// until no tail waits (verdict 1014, C1).
-    pub(crate) fn run(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: u32) -> Vec<Done> {
+    /// Makes levels within the frame's budget ([`MadeLevels::limit`]; all of them with
+    /// [`MadeLevels::drain`]) into `encoder`, and gives the textures whose levels are all made, for
+    /// the swap of their views. First the large levels of the front jobs, one at a time; a job
+    /// whose next level is the first of its tail waits for a batch. Then the batches of the waiting
+    /// tails, in the order of the queue, with what the budget leaves: one batch, or with the drain
+    /// as many as it takes until no tail waits (verdict 1014, C1). A pair of time stamps goes
+    /// around the work, and the readings of earlier frames go into the cost model first.
+    pub(crate) fn run(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: u32,
+    ) -> Vec<Done> {
+        self.take_readings(device, frame);
         let mut done = Vec::new();
         if self.jobs.is_empty() && self.tails.is_empty() {
             self.tail_atlas = None;
             self.counts.held_last = 0;
             return done;
+        }
+        self.make_clock(device, queue);
+        let limit = self.limit();
+        if let Clock::On(clock) = &mut self.clock {
+            clock.begin(encoder);
         }
         let pipelines = self
             .pipelines
@@ -932,7 +1111,7 @@ impl MadeLevels {
                 Storage::Blocks(block) => encoded_blocks(width, height, job.next, block),
                 Storage::Rgba8 => own_blocks,
             };
-            if !self.drain && work.charged > 0 && work.charged.saturating_add(charge) > BLOCKS_PER_FRAME {
+            if limit.over(work.units, work.charged, 1, charge) {
                 break;
             }
             let bytes = match job.storage {
@@ -951,6 +1130,7 @@ impl MadeLevels {
                 Storage::Rgba8 => make_rgba8_level(device, encoder, &pipelines, job, &mut work),
             }
             work.levels += 1;
+            work.units += 1;
             work.charged = work.charged.saturating_add(charge);
             work.level_blocks = work.level_blocks.saturating_add(own_blocks);
             if job.next >= job.texture.mip_level_count() {
@@ -964,6 +1144,7 @@ impl MadeLevels {
             encoder,
             pipelines: &pipelines,
             frame,
+            limit,
             work,
             done,
             temporaries,
@@ -971,7 +1152,26 @@ impl MadeLevels {
             capped,
         };
         self.run_batches(&mut now);
-        let Batches { work, done, capped, .. } = now;
+        let Batches {
+            encoder,
+            work,
+            done,
+            capped,
+            ..
+        } = now;
+        if let Clock::On(clock) = &mut self.clock {
+            let predicted = match limit {
+                Limit::Time { terms, .. } => Some(terms.predict(work.units, work.charged)),
+                Limit::None | Limit::Blocks(_) => None,
+            };
+            let pending = clock::Pending {
+                frame,
+                units: work.units,
+                blocks: work.charged,
+                predicted,
+            };
+            clock.end(encoder, pending);
+        }
         self.counts.capped_frames += u32::from(capped);
         self.pipelines = Some(pipelines);
         self.counts.blocks += u64::from(work.charged);
@@ -1032,8 +1232,9 @@ impl MadeLevels {
             let layout = tail::batch_layout(
                 waiting.iter().copied(),
                 tail::BatchLimits {
-                    spent: now.work.charged,
-                    budget: (!self.drain).then_some(BLOCKS_PER_FRAME),
+                    spent_units: now.work.units,
+                    spent_blocks: now.work.charged,
+                    limit: now.limit,
                     rows: limits.max_texture_dimension_2d,
                     scratch_elements: (limits.max_storage_buffer_binding_size / 16).min(u64::from(u32::MAX)) as u32,
                 },
@@ -1057,6 +1258,7 @@ impl MadeLevels {
                 &batch,
                 &mut now.work,
             );
+            now.work.units += taken as u32;
             now.work.charged = now.work.charged.saturating_add(batch.layout.charge);
             now.work.level_blocks += batch
                 .tails
@@ -1081,7 +1283,7 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {:.1} MB held after a frame at most, {:.1} MB after the last; a cap of {:.1} MB of temporaries in a frame ({}), {} frames stopped at it; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {:.1} MB held after a frame at most, {:.1} MB after the last; a cap of {:.1} MB of temporaries in a frame ({}), {} frames stopped at it; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB; the GPU time: {} readings ({} bad), at most {} frames to a reading, at most {:.3} ms in a frame; {} frames stopped at a time, {} of them above it, {} above 1.5 times it; {}",
             c.queued,
             c.done,
             c.dropped,
@@ -1107,8 +1309,29 @@ impl MadeLevels {
             c.capped_frames,
             c.rgba8,
             c.remade_as_bump,
-            c.rgba8_bytes as f64 / 1e6
+            c.rgba8_bytes as f64 / 1e6,
+            c.readings,
+            c.bad_readings,
+            c.delay_most,
+            c.measured_most,
+            c.timed,
+            c.above_target,
+            c.above_half_again,
+            self.model_text()
         )
+    }
+
+    /// The terms of the cost model for the report line, or that it has none yet.
+    fn model_text(&self) -> String {
+        match self.model.terms() {
+            Some(terms) => format!(
+                "the model: {:.4} ms a frame, {:.5} ms a unit, {:.4} ms for {BLOCKS_PER_FRAME} blocks",
+                terms.c,
+                terms.a,
+                terms.b * f64::from(BLOCKS_PER_FRAME)
+            ),
+            None => "no model (no reading)".to_owned(),
+        }
     }
 
     /// The line of the census of the W762 measurement M3: the one-level textures by their larger
@@ -1139,6 +1362,7 @@ impl MadeLevels {
     pub(crate) fn frame_line(&self) -> String {
         let FrameCounts {
             levels,
+            units,
             passes,
             dispatches,
             copies,
@@ -1148,7 +1372,7 @@ impl MadeLevels {
             batches,
         } = self.counts.frame_most;
         format!(
-            "made mip levels, the most in a frame: {levels} levels, {passes} compute passes, {dispatches} dispatches, {copies} copies, {charged} blocks charged, {level_blocks} blocks of the levels, {tail_textures} textures in tail batches, {batches} tail batches"
+            "made mip levels, the most in a frame: {levels} levels, {units} units of the cost model, {passes} compute passes, {dispatches} dispatches, {copies} copies, {charged} blocks charged, {level_blocks} blocks of the levels, {tail_textures} textures in tail batches, {batches} tail batches"
         )
     }
 }
@@ -1571,10 +1795,79 @@ mod tests {
     /// it measured.
     #[test]
     fn the_counts_line_names_the_arm() {
-        let budget = MadeLevels::new(false).report_line();
-        let all = MadeLevels::new(true).report_line();
-        assert!(budget.contains(&format!("(budget {BLOCKS_PER_FRAME})")), "{budget}");
+        let blocks = MadeLevels::new(false, TARGET_MS).report_line();
+        let all = MadeLevels::new(true, TARGET_MS).report_line();
+        let mut time = MadeLevels::new(false, 0.25);
+        time.time_the_work();
+        let time = time.report_line();
+        assert!(blocks.contains(&format!("(blocks {BLOCKS_PER_FRAME} (a test))")), "{blocks}");
         assert!(all.contains("(all at once)"), "{all}");
+        assert!(time.contains("(time 0.25 ms)"), "{time}");
+        assert!(time.contains("no model (no reading)"), "{time}");
+    }
+
+    /// T4: the stop of the fill. The first item of a frame always runs; the blocks stop at their
+    /// count; the time stops at the predicted ms of the frame with the item; with no limit
+    /// nothing stops.
+    #[test]
+    fn the_fill_stops_at_the_predicted_time() {
+        // Terms of powers of 2, so that the sums are exact.
+        let terms = clock::Terms {
+            c: 0.125,
+            a: 0.0625,
+            b: 1.0 / 8192.0,
+        };
+        let time = Limit::Time { target: 0.5, terms };
+        for limit in [Limit::None, Limit::Blocks(10), time] {
+            assert!(!limit.over(0, 0, 1, 1_000_000), "{limit:?}: the first item of a frame");
+        }
+        assert!(!Limit::Blocks(10).over(1, 4, 1, 6));
+        assert!(Limit::Blocks(10).over(1, 4, 1, 7));
+        // 2 units and 1024 blocks: 0.125 + 0.125 + 0.125 = 0.375 ms; 2048 blocks: 0.5; 2049 above.
+        assert!(!time.over(1, 512, 1, 512));
+        assert!(!time.over(1, 1024, 1, 1024));
+        assert!(time.over(1, 1024, 1, 1025));
+        // The units count too: 4 units and 1024 blocks are 0.125 + 0.25 + 0.125 = 0.5 ms; 5 above.
+        assert!(!time.over(3, 512, 1, 512));
+        assert!(time.over(4, 512, 1, 512));
+        assert!(!Limit::None.over(u32::MAX - 1, u32::MAX, 1, u32::MAX));
+    }
+
+    /// T5: a bad reading goes to no fit, and 8 bad readings in a row stop the time budget for
+    /// the session; a good reading between them starts the row again. A good reading of a frame
+    /// that stopped at a time counts against the target.
+    #[test]
+    fn bad_readings_are_skipped_and_stop_the_time_budget_after_8_in_a_row() {
+        let pending = |frame| clock::Pending {
+            frame,
+            units: 2,
+            blocks: 20_000,
+            predicted: Some(0.4),
+        };
+        let mut levels = MadeLevels::new(false, 0.5);
+        levels.time_the_work();
+        assert_eq!(
+            levels.limit(),
+            Limit::Blocks(BLOCKS_PER_FRAME),
+            "the fallback with no reading"
+        );
+        for frame in 0..7 {
+            levels.take_reading(frame + 2, pending(frame), None);
+        }
+        levels.take_reading(9, pending(7), Some(0.8));
+        assert!(matches!(levels.clock, Clock::Untried));
+        assert_eq!(levels.model.terms().map(|terms| terms.b), Some(0.8 / 20_000.0));
+        for frame in 8..15 {
+            levels.take_reading(frame + 1, pending(frame), None);
+            assert!(matches!(levels.clock, Clock::Untried), "{frame}");
+        }
+        levels.take_reading(16, pending(15), None);
+        assert!(matches!(levels.clock, Clock::Off("8 bad readings in a row")));
+        assert_eq!(levels.limit(), Limit::Blocks(BLOCKS_PER_FRAME));
+        let c = &levels.counts;
+        assert_eq!((c.readings, c.bad_readings, c.delay_most), (1, 15, 2));
+        assert_eq!((c.timed, c.above_target, c.above_half_again), (1, 1, 1));
+        assert!(levels.report_line().contains("(blocks 65536 (8 bad readings in a row))"));
     }
 
     /// W762 design 4.3: the charge of a level is the blocks that the encoder writes. The table of

@@ -907,7 +907,10 @@ impl Renderer {
             variant_shader: None,
             textures: FxHashMap::default(),
             texture_objects: FxHashMap::default(),
-            made_levels: made_levels::MadeLevels::new(crate::switches::switches().made_levels_all == Some(true)),
+            made_levels: made_levels::MadeLevels::new(
+                crate::switches::switches().made_levels_all == Some(true),
+                crate::switches::switches().made_levels_ms.unwrap_or(made_levels::TARGET_MS),
+            ),
             made_level_kinds: FxHashMap::default(),
             rgba8_levels: FxHashMap::default(),
             bump_textures: FxHashSet::default(),
@@ -1680,7 +1683,7 @@ impl Renderer {
         // A part of its own in the GPU time, so that the cost of a frame's made levels is read
         // directly (W762 M1, criterion 1).
         let at = self.stamps.begin(encoder, MADE_LEVELS_PART, crate::stamps::StampKind::Part);
-        let done = self.made_levels.run(&self.device, encoder, self.counts.frames);
+        let done = self.made_levels.run(&self.device, &self.queue, encoder, self.counts.frames);
         self.stamps.end(encoder, at);
         for made_levels::Done { handle, held, levels } in done {
             if !self.texture_objects.get(&handle).is_some_and(|(now, _)| *now == held) {
@@ -4352,6 +4355,58 @@ mod made_levels_gpu_tests {
                 renderer.queue.submit([encoder.finish()]);
                 assert_eq!(renderer.made_levels.held_bytes(), 0);
                 assert_eq!(renderer.made_levels.counts.held_last, 0);
+            }
+        }
+    }
+
+    /// T6 (W770): with time stamps in an encoder, the reading of the first frame with work arrives
+    /// within 4 frames, the fill then stops at a time, and the counts line says "time". The null:
+    /// with the clock off (the tests' default), no reading arrives and the fill stops at the
+    /// blocks, as the block budget did. 8 textures of 2048 x 2048: each level 1 has 65536 blocks.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_reading_arrives_and_the_fill_stops_at_a_time() {
+        let blocks = checker(DXT1, 2048, 2048);
+        for timed in [true, false] {
+            let mut renderer = renderer();
+            let needed = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+            assert!(
+                renderer.device.features().contains(needed),
+                "T6 needs time stamps in an encoder"
+            );
+            if timed {
+                renderer.made_levels.time_the_work();
+            }
+            for handle in 1..=8 {
+                renderer.texture(&record(handle, 0, 2048, 2048, DXT1, &blocks));
+            }
+            let mut first_reading = None;
+            for frame in 1..=8 {
+                renderer.counts.frames = frame;
+                let mut encoder = renderer.device.create_command_encoder(&Default::default());
+                renderer.run_made_levels(&mut encoder);
+                renderer.queue.submit([encoder.finish()]);
+                renderer.made_levels.after_submit();
+                // The GPU ends the frame before the next: the map's callback runs in this wait.
+                let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+                if first_reading.is_none() && renderer.made_levels.counts.readings > 0 {
+                    first_reading = Some(frame);
+                }
+            }
+            let line = renderer.made_levels.report_line();
+            let counts = &renderer.made_levels.counts;
+            println!("timed {timed}: the first reading at frame {first_reading:?}; {line}");
+            if timed {
+                // The reading of frame 1 is taken at the start of frame 2.
+                assert_eq!(first_reading, Some(2), "{line}");
+                assert_eq!((counts.bad_readings, counts.delay_most), (0, 1), "{line}");
+                assert!(counts.timed > 0, "frames that stopped at a time: {line}");
+                assert!(counts.measured_most > 0.0, "{line}");
+                assert!(line.contains("(time 0.50 ms)") && line.contains("the model: "), "{line}");
+            } else {
+                assert_eq!((first_reading, counts.readings, counts.timed), (None, 0, 0), "{line}");
+                assert!(line.contains("(blocks 65536 (a test))"), "{line}");
+                assert!(counts.frame_most.units == 1 || counts.frame_most.charged <= made_levels::BLOCKS_PER_FRAME);
             }
         }
     }

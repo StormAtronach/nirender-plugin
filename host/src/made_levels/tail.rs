@@ -220,9 +220,10 @@ impl BatchLayout {
 /// The limits of a batch.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BatchLimits {
-    /// The blocks charged in the frame before the batch, and the budget (None with the drain).
-    pub(crate) spent: u32,
-    pub(crate) budget: Option<u32>,
+    /// The units and the blocks of the frame before the batch, and where the frame stops.
+    pub(crate) spent_units: u32,
+    pub(crate) spent_blocks: u32,
+    pub(crate) limit: super::Limit,
     /// The most rows of an atlas: the device's `max_texture_dimension_2d`.
     pub(crate) rows: u32,
     /// The most elements of the scratch: the device's `max_storage_buffer_binding_size` / 16.
@@ -230,20 +231,22 @@ pub(crate) struct BatchLimits {
 }
 
 /// The layout of the next batch of the tails `waiting`, in their order: it takes tails until the
-/// budget or a limit of the atlases ends. A frame that has spent nothing takes its first tail
-/// whatever its charge, as the per-level path does with a large level.
+/// frame's limit or a limit of the atlases ends. Each tail is one unit of the cost model. A frame
+/// that has done nothing takes its first tail whatever its charge, as the per-level path does
+/// with a large level.
 pub(crate) fn batch_layout(waiting: impl IntoIterator<Item = TailJob>, limits: BatchLimits) -> BatchLayout {
     let mut taken = Vec::new();
     let (mut charge, mut rows, mut source_rows, mut scratch) = (0u32, 0u32, 0u32, 0u32);
     for tail in waiting {
         let next_charge = charge + tail.charge();
-        let over_budget = limits
-            .budget
-            .is_some_and(|budget| limits.spent + charge > 0 && limits.spent + next_charge > budget);
+        let spent_units = limits.spent_units + taken.len() as u32;
+        let over_limit = limits
+            .limit
+            .over(spent_units, limits.spent_blocks.saturating_add(charge), 1, tail.charge());
         let next_rows = rows + tail.rows();
         let next_source_rows = source_rows + tail.source().1[1];
         let next_scratch = scratch + 2 * tail.half();
-        if over_budget || next_rows > limits.rows || next_source_rows > limits.rows || next_scratch > limits.scratch_elements
+        if over_limit || next_rows > limits.rows || next_source_rows > limits.rows || next_scratch > limits.scratch_elements
         {
             break;
         }
@@ -574,6 +577,7 @@ pub(super) fn make_tails(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{clock::Terms, Limit};
     use super::*;
 
     fn job(width: u32, height: u32, block: Block) -> TailJob {
@@ -586,8 +590,9 @@ mod tests {
     }
 
     const OPEN: BatchLimits = BatchLimits {
-        spent: 0,
-        budget: None,
+        spent_units: 0,
+        spent_blocks: 0,
+        limit: Limit::None,
         rows: 8192,
         scratch_elements: u32::MAX,
     };
@@ -657,9 +662,11 @@ mod tests {
     fn a_batch_stops_at_the_budget_and_at_the_device_limits() {
         let tail = job(1024, 1024, Block::Bc1);
         let many = [tail; 100];
+        // A frame that charged blocks has done a unit.
         let budget = |spent, budget| BatchLimits {
-            spent,
-            budget: Some(budget),
+            spent_units: u32::from(spent > 0),
+            spent_blocks: spent,
+            limit: Limit::Blocks(budget),
             ..OPEN
         };
         assert_eq!(batch_layout(many, budget(0, 3 * 1056)).places.len(), 3);
@@ -676,6 +683,41 @@ mod tests {
             ..OPEN
         };
         assert_eq!(batch_layout(many, scratch).places.len(), 5);
+    }
+
+    /// T4: with the cost terms, a batch takes tails until the predicted time of the frame passes
+    /// its target; each tail is one unit. A frame that has done nothing takes its first tail.
+    #[test]
+    fn a_batch_stops_at_the_predicted_time() {
+        let tail = job(1024, 1024, Block::Bc1);
+        let many = [tail; 100];
+        // 0.01 ms a frame, 0.02 ms a tail, 0.001 ms a block: a tail of 1056 blocks costs 1.076 ms.
+        let terms = Terms {
+            c: 0.01,
+            a: 0.02,
+            b: 0.001,
+        };
+        let time = |spent_units, spent_blocks, target| BatchLimits {
+            spent_units,
+            spent_blocks,
+            limit: Limit::Time { target, terms },
+            ..OPEN
+        };
+        // 3 tails: 0.01 + 0.06 + 3.168 = 3.238 ms.
+        assert_eq!(batch_layout(many, time(0, 0, 3.238 + 1e-9)).places.len(), 3);
+        assert_eq!(batch_layout(many, time(0, 0, 3.237)).places.len(), 2);
+        assert_eq!(
+            batch_layout(many, time(0, 0, 0.001)).places.len(),
+            1,
+            "the first tail of a frame"
+        );
+        // A frame with a level before the batch: 2 units and 2112 blocks of 1056 each.
+        assert_eq!(batch_layout(many, time(1, 1056, 2.2)).places.len(), 1);
+        assert_eq!(
+            batch_layout(many, time(1, 1056, 2.1)).places.len(),
+            0,
+            "a frame that did a unit"
+        );
     }
 
     /// The facts of a tail: the words of the struct `Tail` of the kernel.
