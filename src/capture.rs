@@ -3036,7 +3036,7 @@ unsafe fn name_companions(texture: usize, address: u32) {
         if have {
             continue;
         }
-        let read = crate::pbr_maps::read_named(&name, |description| {
+        let read = crate::pbr_maps::read_named(&name, map, |description| {
             let TextureParts {
                 head,
                 offsets,

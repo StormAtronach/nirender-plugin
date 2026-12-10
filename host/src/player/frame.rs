@@ -440,6 +440,11 @@ impl Player {
         self.orphans_of_gone_geometry();
         // The textures freed in the frame before: its items, which ran at its end, are done.
         self.renderer.drop_gone_textures();
+        // The levels of one-level block textures, within the budget of a frame (W755). The
+        // copies go before the frame's draws in this encoder.
+        if let Some(encoder) = self.encoder.as_mut() {
+            self.renderer.run_made_levels(encoder);
+        }
         self.drop_gone_materials();
         for range in std::mem::take(&mut self.renderer.retired) {
             self.renderer.vertex_pool.give(&range);

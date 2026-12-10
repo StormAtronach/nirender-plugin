@@ -46,6 +46,9 @@ pub(crate) struct Switches {
     /// `MGE_XE_PBR_GREEN_FLIP=1`: the green of each normal map points the other way
     /// ([`crate::PBR_GREEN_FLIP`]), for the test of the sign (W755 T5).
     pub(crate) pbr_green_flip: bool,
+    /// `MGE_XE_NO_MADE_LEVELS=1`: a texture with one level keeps it (`made_levels`, W755), for
+    /// the replay test of the levels that the helper makes. A test switch only.
+    pub(crate) no_made_levels: bool,
     /// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
     pub(crate) draw_dump: u32,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
@@ -152,6 +155,7 @@ impl Switches {
             zero_light_key: read.on("NIRENDER_ZERO_LIGHT_KEY") != Some(false),
             pbr: read.on("MGE_XE_PBR") == Some(true),
             pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
+            no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {
                     u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()

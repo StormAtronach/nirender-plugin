@@ -34,6 +34,16 @@ pub const FLAG_SPEC_PBR: u32 = 2;
 pub const NORMAL: usize = 0;
 pub const SPEC: usize = 1;
 
+/// The flag of the texture record of the map `map` ([`NORMAL`] or [`SPEC`]): its role, for the
+/// filter of the mip levels that the helper makes (W755).
+pub const fn role_flag(map: usize) -> u32 {
+    if map == NORMAL {
+        crate::link::TEXTURE_NORMAL_MAP
+    } else {
+        crate::link::TEXTURE_SPEC_MAP
+    }
+}
+
 /// The order of the search of the maps: the spec map first, and the normal map only for a texture
 /// with a spec map. So a texture without one opens one file and gets no maps. It also keeps the
 /// `_n` search away from the colour textures of the game: a texture `X` whose search finds
@@ -121,14 +131,15 @@ pub unsafe fn file_of(texture: usize, map: usize) -> Option<(CString, u32)> {
     first_that_opens(&base_name(texture)?, map)
 }
 
-/// Reads the map file `name` and gives `write` its record ([`crate::ports::texture_link::read_companion`]).
+/// Reads the file `name` of the map `map` and gives `write` its record, with the map's role flag
+/// ([`crate::ports::texture_link::read_companion`], [`role_flag`]).
 ///
 /// # Safety
 ///
 /// As [`crate::ports::texture_link::read_companion`].
 #[cfg(not(test))]
-pub unsafe fn read_named(name: &CStr, write: impl FnOnce(&crate::link::TextureV1)) -> bool {
-    crate::ports::texture_link::read_companion(name, write)
+pub unsafe fn read_named(name: &CStr, map: usize, write: impl FnOnce(&crate::link::TextureV1)) -> bool {
+    crate::ports::texture_link::read_companion(name, role_flag(map), write)
 }
 
 /// The counts of the report line ([`report_line`]).
@@ -227,7 +238,7 @@ unsafe fn attach(handle: usize, base: &str) {
             }
             continue;
         };
-        let read = read_named(&name, |description| {
+        let read = read_named(&name, map, |description| {
             *made = crate::link_client::texture_create(description) as u32;
         });
         if !read || *made == 0 {
@@ -330,6 +341,17 @@ mod tests {
         assert_eq!(other.iter().position(|(name, _)| name == base), Some(1));
         assert_eq!(other[0].0, "textures\\tx_b_n_argonian_f_nh.dds");
         assert_eq!(SEARCH_ORDER, [SPEC, NORMAL]);
+    }
+
+    /// W755 mips: each map's record names its role, so the helper takes the filter of the role
+    /// for the levels it makes; the base textures keep the flags of the game (no role bit).
+    #[test]
+    fn each_map_names_its_role_in_its_record() {
+        assert_eq!(role_flag(NORMAL), crate::link::TEXTURE_NORMAL_MAP);
+        assert_eq!(role_flag(SPEC), crate::link::TEXTURE_SPEC_MAP);
+        let roles = crate::link::TEXTURE_NORMAL_MAP | crate::link::TEXTURE_SPEC_MAP;
+        assert_eq!(roles & crate::link::TEXTURE_DYNAMIC, 0);
+        assert_eq!(crate::link::TEXTURE_NORMAL_MAP & crate::link::TEXTURE_SPEC_MAP, 0);
     }
 
     #[test]

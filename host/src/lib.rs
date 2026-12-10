@@ -81,6 +81,7 @@ mod replay;
 pub use replay::*;
 mod data;
 pub use data::*;
+mod made_levels;
 mod renderer;
 use renderer::*;
 mod stream;
@@ -945,6 +946,11 @@ struct Renderer {
     decoded: std::collections::HashSet<u32>,
     /// The textures themselves, for a write of a level later.
     texture_objects: FxHashMap<u32, (wgpu::Texture, u32)>,
+    /// The jobs that make the levels of one-level block textures, and their counts.
+    made_levels: made_levels::MadeLevels,
+    /// The block format and the role of each texture with made levels, for a new job after a
+    /// write of level 0.
+    made_level_kinds: FxHashMap<u32, (made_levels::Block, made_levels::Role)>,
     white: Rc<wgpu::TextureView>,
     /// The resources of the extension for the frame: bind group 0 of each draw.
     frame_layout: wgpu::BindGroupLayout,

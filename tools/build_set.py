@@ -540,7 +540,10 @@ def write_manifest(folder, name, kind, commits, patches, parts_from, keys, now, 
 def update_submodules(tree, source):
     """Checks out the submodules of the worktree `tree` from the modules of the checkout `source` on this machine, not
     from the network. Their URL goes to the one command by `git -c`: a worktree's `git config` would write the config of
-    the owner's repository (2026-11-16: an earlier form of this tool changed the URL of deps/rubic0n there)."""
+    the owner's repository (2026-11-16: an earlier form of this tool changed the URL of deps/rubic0n there). A tree
+    without `.gitmodules` (a nirender commit before W755) has none."""
+    if not os.path.isfile(os.path.join(tree, ".gitmodules")):
+        return
     overrides = ["-c", "protocol.file.allow=always"]
     for line in git(tree, "config", "--file", ".gitmodules", "--get-regexp", r"submodule\..*\.path").splitlines():
         key = line.split(None, 1)[0]
@@ -608,8 +611,9 @@ class Trees:
             if changed:
                 raise SetFault("the tree %s has changes, and no set is made:\n%s" % (tree, changed))
             git(tree, "checkout", "--quiet", "--detach", commit)
-        if repo == "mwse":
-            update_submodules(tree, SOURCE_REPOS["mwse"])
+        # MWSE: deps/rubic0n. nirender: third_party/block_compression, the WGSL of the made mip levels (W755).
+        if repo in ("mwse", "nirender"):
+            update_submodules(tree, SOURCE_REPOS[repo])
         self.trees[repo] = tree
         return tree
 
@@ -1833,6 +1837,10 @@ def self_test():
         assert git(main, "config", "--get-regexp", r"^submodule\.") == before, "the main checkout's config changed"
         git(linked, "config", "submodule.deps/sub.url", "elsewhere")
         assert git(main, "config", "--get-regexp", r"^submodule\.") != before, "the null cannot fail"
+        # A tree without .gitmodules (a nirender commit before W755) has no submodules, and no fault. The null: git's own
+        # answer for the missing file is a fault.
+        update_submodules(sub, main)
+        assert git_code(sub, "config", "--file", ".gitmodules", "--get-regexp", r"submodule\..*\.path") != 0
         # The floor of free space, and the E: gate for trees on the disk of the sets.
         usage = lambda free: (lambda path: shutil._ntuple_diskusage(0, 0, free))  # noqa: E731
         low = Trees(os.path.join(scratch, "low"), gate=yes, disk_usage=usage(LEAST_FREE_BYTES - 1))

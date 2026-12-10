@@ -371,15 +371,16 @@ pub unsafe fn file_opens_named(name: &core::ffi::CStr) -> bool {
 
 /// Reads the image file `name` with the engine's image converter (`ReadImageFile` 0x6F6570,
 /// only after [`file_opens`], so that its error menu cannot come), converts it as [`create`]
-/// does, and gives `write` its record (W755: a PBR map, which has no `NiSourceTexture`). The
-/// engine's pixel data goes at the return. False when the file does not open, its size is not a
-/// power of two, or the device has no fitting format.
+/// does, and gives `write` its record (W755: a PBR map, which has no `NiSourceTexture`), with
+/// `flags` in it (the map's role: [`crate::link::TEXTURE_NORMAL_MAP`] or
+/// [`crate::link::TEXTURE_SPEC_MAP`]). The engine's pixel data goes at the return. False when the
+/// file does not open, its size is not a power of two, or the device has no fitting format.
 ///
 /// # Safety
 ///
 /// On a thread of the game, without the device lock (the readers take their critical section),
 /// with the renderer made.
-pub unsafe fn read_companion(name: &core::ffi::CStr, write: impl FnOnce(&TextureV1)) -> bool {
+pub unsafe fn read_companion(name: &core::ffi::CStr, flags: u32, write: impl FnOnce(&TextureV1)) -> bool {
     let renderer = crate::engine::renderer();
     if renderer == 0 || !file_opens(name.as_ptr() as usize) {
         return false;
@@ -412,7 +413,7 @@ pub unsafe fn read_companion(name: &core::ffi::CStr, write: impl FnOnce(&Texture
             let heights: *const u32 = rd(converted, PD::mipmapHeights);
             write(&TextureV1 {
                 struct_size: core::mem::size_of::<TextureV1>() as u32,
-                flags: 0,
+                flags,
                 width: *widths,
                 height: *heights,
                 levels,

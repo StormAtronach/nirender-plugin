@@ -384,6 +384,16 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   acts only on draws without PBR maps.
 - `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
   way. It is for the test of the sign (W755 T5).
+- `MGE_XE_NO_MADE_LEVELS=1`: the helper makes no mip levels. Without it, a block texture (DXT1,
+  DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
+  its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
+  draws its level 0 until its levels are made at the start of later frames, within
+  `BLOCKS_PER_FRAME` blocks a frame; a replay makes them at the same frames. The levels stay in
+  the block format: a filter of the texture's role (a colour in linear light, a normal map
+  renormalized, a spec map as stored) into an `Rgba16Float` level, then the block encoder of
+  block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
+  transparent texel keeps its one level. The counts file has the line `made mip levels: ...`.
+  A test switch only.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit

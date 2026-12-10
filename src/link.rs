@@ -77,6 +77,12 @@ pub const SCENE_WORLD_CAMERA: u32 = 0x40;
 pub const SCENE_END_QUEUE_OPEN: u32 = 0x1;
 
 pub const TEXTURE_DYNAMIC: u32 = 0x1;
+/// The texture is a normal map of a PBR pack (`_nh` or `_n`): the helper makes its missing mip
+/// levels with the normals normalized again (W755).
+pub const TEXTURE_NORMAL_MAP: u32 = 0x2;
+/// The texture is a spec map of a PBR pack (`_spec`): the helper makes its missing mip levels
+/// from the stored values of each channel (W755).
+pub const TEXTURE_SPEC_MAP: u32 = 0x4;
 
 pub const SCENE_OTHER: u32 = 0;
 pub const SCENE_WORLD: u32 = 1;
