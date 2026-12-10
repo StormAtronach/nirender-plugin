@@ -24,10 +24,10 @@ use std::collections::VecDeque;
 use crate::objects::{Create, CreateView};
 
 /// The most blocks of made levels in one frame. A level larger than this runs alone in its frame.
-/// A start value, not measured yet: the GPU timer of a replay (`MGE_XE_GPU_TIME`) gives the time
-/// of a frame of jobs, and the value becomes the count that takes 0.5 ms on the owner's GPU,
-/// divided by 4 for a slower GPU (design section 4; NUMBERS.txt). The GPU tests
-/// (`made_levels_gpu_tests`) print only the time of a submit and its wait.
+/// A start value. A block count does not limit the GPU time of a frame: each level also has a
+/// fixed cost, and the cost of 65536 blocks rose from 0.31 to 3.8 ms in the replays of a town
+/// load (E:/nirender-keep/w755-mips-2026-12-10/NUMBERS.txt). W762 replaces this budget. The GPU
+/// tests (`made_levels_gpu_tests`) print only the time of a submit and its wait.
 pub(crate) const BLOCKS_PER_FRAME: u32 = 65536;
 
 /// The encoder of the blocks: the WGSL of block_compression v0.11.0 (MIT; Nils Hasenbanck and
@@ -470,7 +470,8 @@ impl MadeLevels {
             c.blocks,
             c.blocks_most,
             c.frames_most,
-            c.bytes as f64 / 1048576.0
+            // MB of 10^6 bytes, as the renderer's "held:" line.
+            c.bytes as f64 / 1e6
         )
     }
 }
