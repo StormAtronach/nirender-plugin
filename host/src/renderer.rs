@@ -907,6 +907,7 @@ impl Renderer {
             made_levels: made_levels::MadeLevels::new(
                 crate::switches::switches().no_tail_batch,
                 crate::switches::switches().made_levels_all == Some(true),
+                !crate::switches::switches().made_levels_at_load,
             ),
             made_level_kinds: FxHashMap::default(),
             rgba8_levels: FxHashMap::default(),
@@ -1643,8 +1644,16 @@ impl Renderer {
         };
         self.set_texture(handle, Rc::new(level_zero_view(&texture)));
         self.made_level_kinds.insert(handle, (block, role));
+        let source = made_levels::Source {
+            held: texture.clone(),
+            block,
+            role,
+        };
+        // A slot of the table that pins the handle already draws the texture in the world: the
+        // job starts now. Else it waits for the first use (`note_uses`).
+        let loaded_unused = !self.is_pinned(handle);
         self.made_levels
-            .queue(&self.device, handle, texture.clone(), block, role, self.counts.frames);
+            .queue(&self.device, handle, source, self.counts.frames, loaded_unused);
         self.texture_objects.insert(handle, (texture, d3d_format));
         self.counts.textures += 1;
         true
@@ -1683,8 +1692,27 @@ impl Renderer {
         self.set_texture(handle, Rc::new(level_zero_view(&texture)));
         // After the swap: the check of a pinned slot knows the old view by this entry.
         self.rgba8_levels.remove(&handle);
+        let source = made_levels::Source {
+            held: texture,
+            block,
+            role,
+        };
         self.made_levels
-            .queue(&self.device, handle, texture, block, role, self.counts.frames);
+            .queue(&self.device, handle, source, self.counts.frames, false);
+    }
+
+    /// The textures of `pass` that a stage reads with a filter between levels: a first use for
+    /// a texture whose made levels wait for it (`made_levels::MadeLevels::used`). The caller
+    /// gives only the passes of a draw outside the UI scene.
+    pub(crate) fn note_uses(&mut self, pass: &crate::Pass) {
+        if !self.made_levels.waits_for_uses() {
+            return;
+        }
+        for stage in &pass.stages {
+            if stage.texture != 0 && crate::sky_read::reads_levels(&stage.sampler) {
+                self.made_levels.used(&self.device, stage.texture, self.counts.frames);
+            }
+        }
     }
 
     /// The game wrote level 0 of a texture with made levels again: the levels below are old, so
@@ -3879,8 +3907,10 @@ mod made_levels_gpu_tests {
         data
     }
 
+    /// A renderer whose jobs start at the load (`MadeLevels::at_use` off): the tests of the jobs
+    /// need no draws. The tests of the use rule turn it on.
     fn renderer() -> Renderer {
-        let (renderer, _) = Renderer::new(
+        let (mut renderer, _) = Renderer::new(
             wgpu::Backends::all(),
             None,
             wgpu::TextureFormat::Rgba8Unorm,
@@ -3889,6 +3919,7 @@ mod made_levels_gpu_tests {
             1,
         )
         .expect("a device");
+        renderer.made_levels.at_use = false;
         renderer
     }
 
@@ -4541,6 +4572,128 @@ mod made_levels_gpu_tests {
         renderer.texture(&record(5, made_levels::TEXTURE_DYNAMIC, 64, 64, DXT5, &checker(DXT5, 64, 64)));
         assert!(!renderer.made_levels.waits(5));
         assert_eq!(renderer.texture_objects[&5].0.mip_level_count(), 1);
+    }
+
+    /// Starts a frame of the player on a 64 x 64 back buffer: the make point of the levels.
+    fn start_frame(player: &mut crate::Player) {
+        let device = player.renderer.device.clone();
+        let target = |format| {
+            device.counted_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let color = target(wgpu::TextureFormat::Rgba8Unorm);
+        let depth = target(player.renderer.depth_format);
+        player.begin_frame(&color, Rc::new(depth.counted_view(&Default::default())), false);
+    }
+
+    /// A scene of `kind` into the back buffer, with the world camera for a scene that is not UI.
+    fn begin_scene(player: &mut crate::Player, kind: u32) {
+        let mut data = vec![0u8; 512];
+        data[4..8].copy_from_slice(&kind.to_le_bytes());
+        let camera = if kind == crate::scene::SCENE_UI {
+            0
+        } else {
+            crate::SCENE_WORLD_CAMERA
+        };
+        data[20..24].copy_from_slice(&(crate::SCENE_BACK_BUFFER | camera).to_le_bytes());
+        player.feed(crate::tag::SCENE_BEGIN, &data);
+    }
+
+    /// A shape record of geometry 0x70 with `material`: no lights, no bones, the identity world.
+    fn shape_record(material: u32) -> Vec<u8> {
+        let mut words = [0u32; 36];
+        words[..2].copy_from_slice(&[0x70, material]);
+        for row in 0..4 {
+            words[5 + row * 5] = 1.0f32.to_bits();
+        }
+        // The alpha of the material, the last of its colours.
+        words[21 + 13] = 1.0f32.to_bits();
+        bytes_of_words(&words)
+    }
+
+    /// The W762 design 4.8 (verdict 1016 C2, verdict 1021 C1): a texture's job waits for its first
+    /// use in a draw that reads its levels. Texture 5 loads at frame N and a world draw first
+    /// reads it at N + 2: its job starts at N + 2 and its levels swap in at the next make point.
+    /// Texture 6, drawn only in the UI scene, and texture 7, drawn only by a point stage (filter
+    /// 3: level 0 only, `sky_read::level_filter`), never start a job. The null: with the rule off
+    /// (`MGE_XE_MADE_LEVELS_AT_LOAD=1`) all three start at the load.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_job_waits_for_the_first_use_of_its_texture() {
+        use crate::material::{BASE, WORDS};
+        for at_use in [true, false] {
+            let mut player = crate::Player::new(renderer());
+            player.renderer.made_levels.at_use = at_use;
+            start_frame(&mut player);
+            let mut geometry = bytes_of_words(&[0x70, 1, 0, 0x102, 20, 3, 3, 0]);
+            geometry.extend(std::iter::repeat_n(0u8, 3 * 20));
+            geometry.extend([0u8, 0, 1, 0, 2, 0]);
+            player.feed(crate::tag::GEOMETRY, &geometry);
+            // Materials 0x61, 0x62, 0x63 with textures 5, 6, 7 in the base map: wrap, and the
+            // filters 2 (a linear filter between levels), 2 and 3 (point).
+            for (material, texture, filter) in [(0x61, 5, 2), (0x62, 6, 2), (0x63, 7, 3)] {
+                let mut words = [0u32; 1 + WORDS];
+                words[0] = material;
+                words[1 + 8 + BASE * 5..][..5].copy_from_slice(&[texture, 3, filter, 0, 1]);
+                player.feed(crate::tag::MATERIAL, &bytes_of_words(&words));
+            }
+            let loaded_at = player.renderer.counts.frames;
+            for handle in [5, 6, 7] {
+                player.feed(crate::tag::TEXTURE, &record(handle, 0, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+            }
+            let started = |player: &crate::Player| [5, 6, 7].map(|handle| player.renderer.made_levels.waits(handle));
+            assert_eq!(started(&player), [!at_use; 3], "at the load, at_use {at_use}");
+            if !at_use {
+                continue;
+            }
+            assert!([5, 6, 7]
+                .iter()
+                .all(|&handle| player.renderer.made_levels.waits_for_use(handle)));
+
+            // Frame N + 1: texture 6 in the UI scene.
+            player.feed(crate::tag::FRAME_END, &[]);
+            start_frame(&mut player);
+            begin_scene(&mut player, crate::scene::SCENE_UI);
+            player.feed(crate::tag::SHAPE, &shape_record(0x62));
+            assert_eq!(player.renderer.counts.shape_draws, 1, "the UI draw");
+            assert_eq!(started(&player), [false; 3], "a draw of the UI is no use");
+
+            // Frame N + 2: textures 5 and 7 in the world scene.
+            player.feed(crate::tag::FRAME_END, &[]);
+            start_frame(&mut player);
+            begin_scene(&mut player, crate::scene::SCENE_WORLD);
+            player.feed(crate::tag::SHAPE, &shape_record(0x61));
+            player.feed(crate::tag::SHAPE, &shape_record(0x63));
+            assert_eq!(player.renderer.counts.shape_draws, 3, "the world draws");
+            assert_eq!(player.renderer.counts.frames, loaded_at + 2);
+            assert_eq!(started(&player), [true, false, false], "the first use of texture 5");
+            assert!(player.renderer.made_levels.waits_for_use(6) && player.renderer.made_levels.waits_for_use(7));
+
+            // The next make point makes the levels of texture 5 and swaps its view.
+            player.feed(crate::tag::FRAME_END, &[]);
+            start_frame(&mut player);
+            let counts = &player.renderer.made_levels.counts;
+            assert_eq!((counts.done, counts.first_uses, counts.unused), (1, 1, 3));
+            assert_eq!(counts.last_done, loaded_at + 3);
+            assert!(player
+                .renderer
+                .made_levels
+                .report_line()
+                .contains("(1 started by a use, 2 still wait)"));
+        }
     }
 
     /// The blocks of level 0: each block with its own two colours and indexes from a hash of its

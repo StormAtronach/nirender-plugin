@@ -1379,6 +1379,14 @@ impl Player {
         // the frame's plan, the extension's classes and its sky have seen it.
         self.stream.shape_keeps = material::draw_keeps_picture(flags, &m, colours[13], derived.passes.len());
         let sky = self.renderer.sky_filter(self.stream.object_class);
+        // A draw into the back buffer outside the UI scene is a use of the made levels that it
+        // reads (the W762 design 4.8); `draw` drops a draw into another target.
+        let scene_kind = if self.target.is_some() {
+            self.target_plan.scene_kind
+        } else {
+            self.plan.scene_kind
+        };
+        let uses_levels = self.stream.back_buffer && scene_kind != scene::SCENE_UI;
         for pass in 0..derived.passes.len() {
             let state = Pass::new(
                 &derived,
@@ -1389,6 +1397,9 @@ impl Player {
                 effects,
                 sky,
             );
+            if uses_levels {
+                self.renderer.note_uses(&state);
+            }
             // The flag 128: the draw goes into the picture of the character with the Code
             // Patch, which draws a pass that blends in a way of its own. The alpha of the
             // material is the last of its colours.
@@ -1484,6 +1495,8 @@ impl Player {
             effects,
             sky,
         );
+        // A held shape is a draw of the world: a use of the made levels that it reads.
+        self.renderer.note_uses(&pass);
         let facts = DrawFacts {
             class,
             blend_enable: pass.blend[0] != 0,

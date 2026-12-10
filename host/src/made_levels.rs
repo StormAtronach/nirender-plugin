@@ -8,6 +8,8 @@
 //!
 //! - `Renderer::texture` makes such a texture with all its levels, writes level 0, and puts a
 //!   view of level 0 only in place: the first frame draws it as before. It queues a job here.
+//!   The job waits for the texture's first use ([`MadeLevels::used`], W762): a draw outside the
+//!   UI scene with a stage that reads its levels. A texture that only the UI draws gets none.
 //! - At the start of a frame, [`MadeLevels::run`] makes levels within a budget of blocks
 //!   ([`BLOCKS_PER_FRAME`]): each level from the one above by our filter (the role of the texture
 //!   decides it, [`Role`]) into an `Rgba16Float` texture, then the block encoder of
@@ -28,6 +30,8 @@
 //! number of blocks, not a time (verdict 1003 C2).
 
 use std::collections::VecDeque;
+
+use rustc_hash::FxHashMap;
 
 use crate::objects::{Create, CreateView};
 
@@ -497,6 +501,15 @@ struct Job {
     queued_at: u32,
 }
 
+/// The texture of a job and what decides its levels: the texture has all its levels, with level 0
+/// written. Kept as it is while the job waits for its first use ([`MadeLevels::used`], the W762
+/// design 4.8).
+pub(crate) struct Source {
+    pub(crate) held: wgpu::Texture,
+    pub(crate) block: Block,
+    pub(crate) role: Role,
+}
+
 /// A texture whose levels are all made ([`MadeLevels::run`]).
 pub(crate) struct Done {
     pub(crate) handle: u32,
@@ -566,6 +579,12 @@ pub(crate) struct Counts {
     /// The sum of [`FrameCounts::level_blocks`] over the frames ([`Counts::blocks`] is the sum of
     /// the charges).
     pub(crate) level_blocks: u64,
+    /// The textures that waited for their first use ([`MadeLevels::at_use`]), and the jobs that
+    /// a first use started.
+    pub(crate) unused: u32,
+    pub(crate) first_uses: u32,
+    /// The frame of the last swap: the end of the made levels of a load (the W762 condition C3).
+    pub(crate) last_done: u32,
 }
 
 /// The queue of the textures whose levels are made, and its pipelines.
@@ -577,6 +596,13 @@ pub(crate) struct MadeLevels {
     tails: VecDeque<Job>,
     /// The atlases of the batches, while jobs wait.
     tail_atlas: Option<tail::TailAtlas>,
+    /// The textures whose job waits for their first use, by handle.
+    unused: FxHashMap<u32, Source>,
+    /// A loaded texture's job waits for its first use in a draw that reads its levels
+    /// ([`MadeLevels::used`]; the W762 design 4.8): a texture that only the UI draws, or only a
+    /// stage that reads level 0, gets no levels made. Off with the test switch
+    /// `MGE_XE_MADE_LEVELS_AT_LOAD=1`: the job starts at the load, as before W762.
+    pub(crate) at_use: bool,
     /// Each level on the per-level path, no tail batch: the test switch
     /// `MGE_XE_NO_TAIL_BATCH=1` (the arm before W762 in one build), and the tests that compare
     /// the two paths.
@@ -602,11 +628,13 @@ pub(crate) struct MadeLevels {
 
 impl MadeLevels {
     /// An empty queue; `per_level_only` from the switch `MGE_XE_NO_TAIL_BATCH`, `drain` from
-    /// `MGE_XE_MADE_LEVELS=all` (a replay sets it again, `cli.rs`).
-    pub(crate) fn new(per_level_only: bool, drain: bool) -> MadeLevels {
+    /// `MGE_XE_MADE_LEVELS=all` (a replay sets it again, `cli.rs`), `at_use` off with
+    /// `MGE_XE_MADE_LEVELS_AT_LOAD=1`.
+    pub(crate) fn new(per_level_only: bool, drain: bool, at_use: bool) -> MadeLevels {
         MadeLevels {
             per_level_only,
             drain,
+            at_use,
             ..Default::default()
         }
     }
@@ -620,18 +648,38 @@ impl MadeLevels {
         }
     }
 
-    /// Queues the texture `held` of `handle` (all levels, level 0 written) for its levels, in the
-    /// storage of its role ([`Storage::of`]).
-    pub(crate) fn queue(
-        &mut self,
-        device: &wgpu::Device,
-        handle: u32,
-        held: wgpu::Texture,
-        block: Block,
-        role: Role,
-        frame: u32,
-    ) {
+    /// Queues the texture of `handle` for its levels, in the storage of its role
+    /// ([`Storage::of`]). With [`MadeLevels::at_use`], the job of a texture with no use yet
+    /// (`new_unused`: a new load), or whose job still waited for its first use, waits for that use
+    /// ([`MadeLevels::used`]); the job of a texture that a draw used starts at once.
+    pub(crate) fn queue(&mut self, device: &wgpu::Device, handle: u32, source: Source, frame: u32, new_unused: bool) {
+        let waits_for_use = self.at_use && (new_unused || self.unused.contains_key(&handle));
         self.forget(handle);
+        if waits_for_use {
+            self.counts.unused += 1;
+            self.unused.insert(handle, source);
+            return;
+        }
+        self.start(device, handle, source, frame);
+    }
+
+    /// The first use of the texture of `handle` in a draw that reads its levels: its job, if it
+    /// waits for the use, starts in the queue.
+    pub(crate) fn used(&mut self, device: &wgpu::Device, handle: u32, frame: u32) {
+        if let Some(source) = self.unused.remove(&handle) {
+            self.counts.first_uses += 1;
+            self.start(device, handle, source, frame);
+        }
+    }
+
+    /// Whether a job waits for its first use: [`MadeLevels::used`] has work only then.
+    pub(crate) fn waits_for_uses(&self) -> bool {
+        !self.unused.is_empty()
+    }
+
+    /// Puts the job of `held` into the queue.
+    fn start(&mut self, device: &wgpu::Device, handle: u32, source: Source, frame: u32) {
+        let Source { held, block, role } = source;
         self.counts.queued += 1;
         let (width, height, levels) = (held.width(), held.height(), held.mip_level_count());
         let storage = Storage::of(block, role);
@@ -662,18 +710,26 @@ impl MadeLevels {
         });
     }
 
-    /// The job of `handle` goes: its texture was freed, made again or written again.
+    /// The job of `handle` goes: its texture was freed, made again or written again. A job that
+    /// waited for its first use goes with no count: no work was done for it.
     pub(crate) fn forget(&mut self, handle: u32) {
+        self.unused.remove(&handle);
         let before = self.jobs.len() + self.tails.len();
         self.jobs.retain(|job| job.handle != handle);
         self.tails.retain(|job| job.handle != handle);
         self.counts.dropped += (before - self.jobs.len() - self.tails.len()) as u32;
     }
 
-    /// Whether a job of `handle` waits.
+    /// Whether a job of `handle` is in the queue.
     #[cfg(test)]
     pub(crate) fn waits(&self, handle: u32) -> bool {
         self.jobs.iter().chain(&self.tails).any(|job| job.handle == handle)
+    }
+
+    /// Whether the job of `handle` waits for its first use.
+    #[cfg(test)]
+    pub(crate) fn waits_for_use(&self, handle: u32) -> bool {
+        self.unused.contains_key(&handle)
     }
 
     /// The shaders of the per-level path.
@@ -697,6 +753,7 @@ impl MadeLevels {
     /// A job whose levels are all made goes to `done`.
     fn finish(&mut self, job: Job, frame: u32, done: &mut Vec<Done>) {
         self.counts.done += 1;
+        self.counts.last_done = frame;
         self.counts.frames_most = self.counts.frames_most.max(frame.saturating_sub(job.queued_at));
         done.push(Done {
             handle: job.handle,
@@ -831,18 +888,22 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
             c.queued,
             c.done,
             c.dropped,
-            self.jobs.len(),
+            self.jobs.len() + self.tails.len(),
             c.skipped_cutout,
+            c.unused,
+            c.first_uses,
+            self.unused.len(),
             c.swapped,
             c.blocks,
             c.level_blocks,
             c.blocks_most,
             self.arm(),
             c.frames_most,
+            c.last_done,
             // MB of 10^6 bytes, as the renderer's "held:" line.
             c.bytes as f64 / 1e6,
             c.temporary_most as f64 / 1e6,
@@ -1275,8 +1336,8 @@ mod tests {
     /// it measured.
     #[test]
     fn the_counts_line_names_the_arm() {
-        let budget = MadeLevels::new(false, false).report_line();
-        let all = MadeLevels::new(false, true).report_line();
+        let budget = MadeLevels::new(false, false, true).report_line();
+        let all = MadeLevels::new(false, true, true).report_line();
         assert!(budget.contains(&format!("(budget {BLOCKS_PER_FRAME})")), "{budget}");
         assert!(all.contains("(all at once)"), "{all}");
     }

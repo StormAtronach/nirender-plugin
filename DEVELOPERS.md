@@ -404,6 +404,12 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   each frame, also in the live game (the arm "all at once"). Without it, the live game keeps the
   budget and a replay makes all. The line `made mip levels: ...` names the arm. It is a
   measuring switch until the owner sets the default.
+- `MGE_XE_MADE_LEVELS_AT_LOAD=1`: the made levels of a texture start at its load, as before
+  W762. Without it, they start at the texture's first use: a draw outside the UI scene with a
+  stage that reads its levels (a filter between levels). A texture that only the UI draws, or
+  only a stage with a point filter, gets no levels made; a texture that a slot of the table
+  pins at its load starts at once. The line `made mip levels: ...` counts the textures that
+  waited for a use. It is for the A/B of the rule (W762 M3). A test switch only.
 - `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
   takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
