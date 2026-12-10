@@ -608,8 +608,10 @@ class Trees:
             git(SOURCE_REPOS[repo], "worktree", "add", "--detach", tree, commit)
         else:
             # A folder that an earlier checkout left is no change of the tree (before the check), and the checkout
-            # leaves none for the next set (after it).
-            self.park_left_submodules(tree, commit)
+            # leaves none for the next set (after it). Before the check, a folder is left when the tree's own commit
+            # has no submodule there, whatever the set's commit has: a build_set.py without this step left the
+            # folder of block_compression at a master commit (2026-12-10), and the set of a W755 commit stopped on it.
+            self.park_left_submodules(tree, git(tree, "rev-parse", "HEAD"))
             # An untracked file is a change too: a build can read it (a stray Lua file of the mod folder goes into the
             # dist). The build outputs are ignored files.
             changed = git(tree, "status", "--porcelain", "--ignore-submodules=untracked")
@@ -1901,6 +1903,19 @@ def self_test():
             assert git(tree, "status", "--porcelain", "--ignore-submodules=untracked") == ""
             for name in os.listdir(parking.parked):
                 assert name.startswith("sub-") and os.path.isfile(os.path.join(parking.parked, name, "s.txt")), name
+            # A tree that a checkout without the park left, at a commit without the submodule, and a set of a commit
+            # with it (the case of 2026-12-10 08:34: master's af24d98, then W755's 62b87fd). The null: a park against
+            # the set's commit keeps the folder, and the check refuses it.
+            parking.ready("nirender", with_sub)
+            git(tree, "checkout", "-q", "--detach", without_sub)
+            assert os.path.isdir(left), "the null: no left folder"
+            parking.park_left_submodules(tree, with_sub)
+            assert os.path.isdir(left) and len(os.listdir(parking.parked)) == 2, "the null: a park against the set's commit moved it"
+            assert parking.ready("nirender", with_sub) == tree, "the left tree was not taken for a commit with the submodule"
+            assert len(os.listdir(parking.parked)) == 3, os.listdir(parking.parked)
+            assert os.path.isfile(os.path.join(left, "s.txt")), "the submodule of the set was not checked out"
+            assert git(tree, "status", "--porcelain", "--ignore-submodules=untracked") == ""
+            parking.ready("nirender", without_sub)
             # An untracked folder without a .git file stays a change.
             os.makedirs(os.path.join(tree, "deps", "plain"))
             with open(os.path.join(tree, "deps", "plain", "p.txt"), "w", encoding="ascii") as file:
