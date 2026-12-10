@@ -1138,6 +1138,7 @@ dependencies = [
  "log",
  "png",
  "pollster",
+ "range-alloc",
  "rustc-hash 2.1.3",
  "wgpu",
  "winit",

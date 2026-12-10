@@ -696,6 +696,7 @@ pub mod objects;
 mod overlay;
 pub mod pass_report;
 mod pool;
+pub mod ranges;
 mod tangents;
 mod ticks;
 
