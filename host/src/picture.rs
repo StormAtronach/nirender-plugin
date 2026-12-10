@@ -105,7 +105,7 @@ pub(crate) fn copy_picture(
 ) -> (wgpu::Buffer, usize) {
     // A read of the picture is a request of its frame, with a buffer of its own.
     crate::objects::changed("a picture");
-    let row = (width as usize * 4).next_multiple_of(256);
+    let row = (width as usize * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
     let buffer = device.counted_buffer(&wgpu::BufferDescriptor {
         label: Some("picture read"),
         size: (row * height as usize) as u64,

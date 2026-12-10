@@ -1061,7 +1061,9 @@ pub(crate) const FRAME_RESERVE: usize = 256;
 
 pub(crate) const SAMPLER_CAP: u32 = 64;
 
-/// The arguments of one indexed indirect draw, as `multi_draw_indexed_indirect` reads them.
+/// The arguments of one indexed indirect draw, as `multi_draw_indexed_indirect` reads them: the
+/// fields of [`wgpu::util::DrawIndexedIndirectArgs`], in its order. This type is `Pod`, so the
+/// frame's list goes to the GPU in one cast; wgpu's type gives the bytes of one value only.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct IndirectArgs {
@@ -1072,9 +1074,9 @@ pub(crate) struct IndirectArgs {
     pub(crate) first_instance: u32,
 }
 
-pub(crate) const ARGS_SIZE: usize = core::mem::size_of::<IndirectArgs>();
+pub(crate) const ARGS_SIZE: usize = core::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>();
 
-const _: () = assert!(ARGS_SIZE == 20);
+const _: () = assert!(core::mem::size_of::<IndirectArgs>() == ARGS_SIZE);
 
 /// The size of a buffer of the pools of the game's geometry.
 pub(crate) const VERTEX_CHUNK: u64 = 64 << 20;
@@ -1088,6 +1090,27 @@ mod tests {
     #[test]
     fn the_screen_shader_is_valid_wgsl() {
         crate::assert_wgsl("screen draw", &SCREEN_SHADER);
+    }
+
+    /// [`IndirectArgs`] has the fields of wgpu's indexed indirect arguments in their order: five
+    /// different values give the same bytes (W771, verdict 1039 C1).
+    #[test]
+    fn the_indirect_args_have_the_bytes_of_wgpus_args() {
+        let ours = IndirectArgs {
+            index_count: 1,
+            instance_count: 2,
+            first_index: 3,
+            base_vertex: -4,
+            first_instance: 5,
+        };
+        let wgpus = wgpu::util::DrawIndexedIndirectArgs {
+            index_count: 1,
+            instance_count: 2,
+            first_index: 3,
+            base_vertex: -4,
+            first_instance: 5,
+        };
+        assert_eq!(bytemuck::bytes_of(&ours), wgpus.as_bytes());
     }
 
     /// The world shader's `Draw` is the record that [`DrawData`] writes: the same size, and

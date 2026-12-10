@@ -70,13 +70,20 @@ pub(crate) fn cpu_decodes(d3d_format: u32) -> bool {
 /// How a texture update of a level lies in the stream, from [`texture_format`]: the bytes of a
 /// block (0 for no blocks), the bytes of a row for the GPU, the rows, and the bytes in the stream.
 pub(crate) fn level_layout(d3d_format: u32, width: u32, height: u32) -> (u32, u32, u32, usize) {
-    let (block, source_bytes) = texture_format(d3d_format).map_or((0, 4), |f| (f.1 as u32, f.2 as u32));
-    if block != 0 {
-        let (across, down) = (width.div_ceil(4), height.div_ceil(4));
-        (block, across * block, down, (across * down * block) as usize)
-    } else {
-        // Each format without blocks has 4 bytes a pixel on the GPU.
-        (0, width * 4, height, (width * height * source_bytes) as usize)
+    match texture_format(d3d_format) {
+        Some((format, block, _)) if block != 0 => {
+            let block = block as u32;
+            let (block_width, block_height) = format.block_dimensions();
+            let (across, down) = (width.div_ceil(block_width), height.div_ceil(block_height));
+            (block, across * block, down, (across * down * block) as usize)
+        }
+        texture => {
+            // A format without blocks: the bytes of its pixel on the GPU. A format that this
+            // program does not make counts as 4 bytes a pixel in the stream and on the GPU.
+            let gpu_bytes = texture.map_or(4, |(format, ..)| format.block_copy_size(None).unwrap_or(4));
+            let source_bytes = texture.map_or(4, |(.., source_bytes)| source_bytes as u32);
+            (0, width * gpu_bytes, height, (width * height * source_bytes) as usize)
+        }
     }
 }
 
@@ -84,22 +91,32 @@ pub(crate) fn level_layout(d3d_format: u32, width: u32, height: u32) -> (u32, u3
 /// without blocks), and the bytes of a pixel in the stream. [`None`] for a format that this
 /// program does not make.
 pub(crate) fn texture_format(d3d_format: u32) -> Option<(wgpu::TextureFormat, usize, usize)> {
-    Some(match d3d_format {
-        0x3154_5844 => (wgpu::TextureFormat::Bc1RgbaUnorm, 8, 0),
-        0x3354_5844 => (wgpu::TextureFormat::Bc2RgbaUnorm, 16, 0),
-        0x3554_5844 => (wgpu::TextureFormat::Bc3RgbaUnorm, 16, 0),
+    let (format, source_bytes) = match d3d_format {
+        0x3154_5844 => (wgpu::TextureFormat::Bc1RgbaUnorm, 0),
+        0x3354_5844 => (wgpu::TextureFormat::Bc2RgbaUnorm, 0),
+        0x3554_5844 => (wgpu::TextureFormat::Bc3RgbaUnorm, 0),
         // MGE XE's BC7 ('BC7 '): DXGI_FORMAT_BC7_UNORM and its sRGB form both, as MGE XE's
         // Direct3D 9 path shows them (the engine treats the texels as stored).
-        D3DFMT_BC7 => (wgpu::TextureFormat::Bc7RgbaUnorm, 16, 0),
-        21 | 22 => (wgpu::TextureFormat::Bgra8Unorm, 0, 4),
+        D3DFMT_BC7 => (wgpu::TextureFormat::Bc7RgbaUnorm, 0),
+        21 | 22 => (wgpu::TextureFormat::Bgra8Unorm, 4),
         // D3DFMT_R5G6B5, X1R5G5B5, A1R5G5B5 and A4R4G4B4: this program makes 4 bytes of them.
-        23..=26 => (wgpu::TextureFormat::Bgra8Unorm, 0, 2),
+        23..=26 => (wgpu::TextureFormat::Bgra8Unorm, 2),
         // D3DFMT_V8U8, L6V5U5 and X8L8V8U8, bump maps: this program makes 4 bytes of them
         // (`bump_pixels`).
-        60 | 61 => (wgpu::TextureFormat::Rgba8Snorm, 0, 2),
-        62 => (wgpu::TextureFormat::Rgba8Snorm, 0, 4),
+        60 | 61 => (wgpu::TextureFormat::Rgba8Snorm, 2),
+        62 => (wgpu::TextureFormat::Rgba8Snorm, 4),
         _ => return None,
-    })
+    };
+    Some((format, block_bytes(format), source_bytes))
+}
+
+/// The bytes of one block of a block format, from wgpu; 0 for a format without blocks.
+fn block_bytes(format: wgpu::TextureFormat) -> usize {
+    if format.is_compressed() {
+        format.block_copy_size(None).map_or(0, |bytes| bytes as usize)
+    } else {
+        0
+    }
 }
 
 /// True for a format whose pixels this program makes again ([`gpu_pixels`]).
@@ -486,5 +503,40 @@ mod tests {
         }
         // A value between the DXT FourCCs is no DXT format.
         assert!(!cpu_decodes(0x3200_0000));
+    }
+
+    /// The sizes from wgpu's block size and block side are the sizes of the hand-written
+    /// numbers that they replaced (W771): 8 bytes for a DXT1 block, 16 for DXT3, DXT5 and BC7,
+    /// blocks of 4 x 4, and 4 bytes a pixel on the GPU for a format without blocks.
+    #[test]
+    fn the_sizes_from_wgpu_are_the_old_sizes() {
+        let old_block = |d3d_format: u32| match d3d_format {
+            0x3154_5844 => 8,
+            0x3354_5844 | 0x3554_5844 | D3DFMT_BC7 => 16,
+            _ => 0,
+        };
+        let blocks = [0x3154_5844, 0x3354_5844, 0x3554_5844, D3DFMT_BC7];
+        // The formats without blocks, and 99, a format that this program does not make.
+        let pixels = [21, 22, 23, 24, 25, 26, 60, 61, 62, 99];
+        for d3d_format in blocks.into_iter().chain(pixels) {
+            let block = old_block(d3d_format);
+            assert_eq!(texture_format(d3d_format).map_or(0, |f| f.1 as u32), block, "{d3d_format}");
+            let source_bytes = texture_format(d3d_format).map_or(4, |f| f.2 as u32);
+            for width in 1..=64u32 {
+                for height in 1..=64u32 {
+                    let old = if block != 0 {
+                        let (across, down) = (width.div_ceil(4), height.div_ceil(4));
+                        (block, across * block, down, (across * down * block) as usize)
+                    } else {
+                        (0, width * 4, height, (width * height * source_bytes) as usize)
+                    };
+                    assert_eq!(
+                        level_layout(d3d_format, width, height),
+                        old,
+                        "{d3d_format} {width} x {height}"
+                    );
+                }
+            }
+        }
     }
 }
