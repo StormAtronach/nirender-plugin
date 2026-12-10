@@ -258,18 +258,22 @@ line of each stage and the closing "P passed, W withheld of N stages" line are i
 E:\\nirender-keep\\merge-step\\merge-step-<commit>.log, where the data rule on build output does not reach. A rerun for the same
 commit writes merge-step-<commit>-2.log, then -3, and so on: it never overwrites the log of an earlier round. It pushes nothing.
 
-A pass of the merge (every stage passed, against the accepted folder) closes the items that the merge subjects name (D180):
-a subject that ends with "(W<n>)" or "(W<n> <part>)", e.g. "(W96)" or "(W341 step A)". The item of a part keeps its part
-("W341 step A"): it closes that part, not the row, which can hold other parts that are still open (W357). Only a subject
-without a part closes the whole row. A tail of decisions ", D<n>" or ", D<n>/D<m>/..." before the closing parenthesis is
-no part: "(W363, D325)" closes W363 and "(W341 step B, D300)" closes "W341 step B" (W365). The subjects are those of each merge
-commit on the first-parent path from <tip> to <commit> and of <commit> itself, so one check of a batch of merges closes
-each of them (D183). A path with no merge commit with such a subject, to a <commit> that is no merge, gets a WARNING line
-before the round: a fast-forward closes only the item of <commit>. Each item appends one line to
-E:\\nirender-keep\\merge-step\\closes.tsv, which the Archivist reads in its batch. The columns are time (ISO, with the offset),
-item, repo, commit, stages ("6 of 6"), log and subject; the file starts with a header line. A failed stage writes nothing, nor
-does any other subject. A rerun of the same commit adds no line for an item that the file has for it. A reader that holds the
-file makes the append try again, then give up with a line: a missing close never fails the check.
+A pass of the merge (every stage passed, against the accepted folder) closes the items that the merges name in a
+"Closes:" trailer of their message (D180; W781, the owner's D1208): a line "Closes: W96" or "Closes: W341 step A" in the last
+paragraph of the message, beside Co-Authored-By. The worker writes it only when the merge finishes the item; several lines
+close several items. The "(W<n>)" at the end of a merge subject closes nothing: every merge subject has one, also when its
+item stays open (W336 and W711 were closed that way on 2026-12-10). A trailer's value takes the item forms of a subject: the
+item of a part keeps its part ("W341 step A"): it closes that part, not the row, which can hold other parts that are still
+open (W357). Only a value without a part closes the whole row. A tail of decisions ", D<n>" or ", D<n>/D<m>/..." is no part:
+"W363, D325" closes W363 and "W341 step B, D300" closes "W341 step B" (W365). A value in no such form gives a WARNING line
+before the round and closes nothing. The merges are each merge commit on the first-parent path from <tip> to <commit> and
+<commit> itself, so one check of a batch of merges closes the items of each of them (D183). Before the round a line names
+what a pass closes, or says that no merge has the trailer. A path with no merge commit with the trailer, to a <commit> that
+is no merge, gets a WARNING line before the round: a fast-forward closes only the items of <commit>. Each item appends one
+line to E:\\nirender-keep\\merge-step\\closes.tsv. The columns are time (ISO, with the offset), item, repo, commit, stages
+("6 of 6"), log and subject; the file starts with a header line. A failed stage writes nothing. A rerun of the same commit
+adds no line for an item that the file has for it. A reader that holds the file makes the append try again, then give up
+with a line: a missing close never fails the check.
 
 The gate needs what a diff cannot give:
 
@@ -319,9 +323,11 @@ GAME_SLOT_MINUTES = 240
 # How often a round notes the work of the game slot while its stages run (the slot's idle limit is 15 minutes).
 GAME_NOTE_SECONDS = 60
 LOG_FOLDER = "E:\\nirender-keep\\merge-step"
-# The closing lines of the items (D180): the Archivist reads this file in its batch. A pass of the merge appends one line for
-# each item that its merge subject names.
+# The closing lines of the items (D180). A pass of the merge appends one line for each item that a merge's Closes trailer
+# names (W781).
 CLOSES_FILE = os.path.join(LOG_FOLDER, "closes.tsv")
+# The trailer of a merge message that closes an item: "Closes: W781" (W781, D1208). git reads it, any case of the key.
+CLOSES_TRAILER = "Closes"
 # The cite check of the Frame Map (check_cites.py of the docs, D362), report only, after the round: a merge that changes a
 # cited range names the claims in the log. It never fails the round. The repo name of the page for each kind of tree.
 CITE_REPOS = {"plugin": "nirender", "mge": "render-link"}
@@ -329,17 +335,17 @@ CITE_TOOL_PARTS = ("docs", "Numidium Project", "scripts", "frame-map", "check_ci
 CITE_TIMEOUT_SECONDS = 300
 CLOSES_HEADER = "time\titem\trepo\tcommit\tstages\tlog\tsubject"
 # The item of a merge subject: the subject ends with "(W<n>)" or "(W<n> <part>)", the form of the Coordinator's merge
-# subjects ("(W96)", "(W341 step A)"). The item is the text in the parentheses, the part with it: a row with parts
+# subjects ("(W96)", "(W341 step A)"). The pair check reads it; a Closes trailer's value is read in the same form, in
+# parentheses (closed_items). The item is the text in the parentheses, the part with it: a row with parts
 # closes one part at a time (W357). References can follow as a tail, each after ", ", which the item drops and which
 # close nothing: decisions ("(W363, D325)" is W363, "(W340, D288/D289/D310)" is W340, W365; "(W520, D488, D489)" is
 # W520), a row of another item ("(W527, W524 row 2)" is W527, W528), a risk or an E item. The part is lazy, so that the
-# tail is not taken into it; any other comma stays in the part ("(W341 step B, commit 1)"). Any other subject names no
+# tail is not taken into it; any other comma stays in the part ("(W341 step B, commit 1)"). Any other text names no
 # item and closes nothing: a bare second item ("(W222, W226)": which one closes is not known) and a part after a comma
-# ("(W229, crate half)": W229 whole would close). unread_item_lines names each such subject with a W number. A part that
+# ("(W229, crate half)": W229 whole would close). unread_item_lines names each such Closes value. A part that
 # starts with "dropped" is no part: master has "Merge: log pipe follow-ups W219 and W221 (W220 dropped)".
 TAIL_REFERENCE = r"(?:D\d+(?:/D\d+)*|W\d+ (?!dropped\b)[^(),]+?|risk \d+|E\d+)"
 ITEM = re.compile(r"\((W\d+(?: (?!dropped\b)[^()]+?)?)(?:, " + TAIL_REFERENCE + r")*\)$")
-LAST_PARENTHESES = re.compile(r"\(([^()]*)\)\s*$")
 # The tries of an append to the closes file while a reader holds it, and the wait between them.
 CLOSE_TRIES = 5
 CLOSE_WAIT_SECONDS = 0.5
@@ -1223,29 +1229,66 @@ def moves_the_ref(baseline):
 def items_of(subject):
     """The item that a merge subject names at its end, as a list of one, or no item. The item of a part keeps the part
     ("W341 step A"); a row closes whole only from a subject without a part ("W341"). A tail of decisions is dropped
-    ("(W363, D325)" is W363)."""
+    ("(W363, D325)" is W363). The pair check reads a subject with it; closed_items reads a Closes value with it."""
     match = ITEM.search(subject.strip())
     return [" ".join(match.group(1).split())] if match else []
 
 
+def closes_values(repo, commit):
+    """The values of the Closes trailers of `commit`'s message, in their order. git finds the trailers (the last
+    paragraph of the message) and joins a folded value."""
+    trailer = "%(trailers:key=" + CLOSES_TRAILER + ",valueonly,unfold,separator=%x1e)"
+    out = git(repo, "log", "-1", "--format=" + trailer, commit)
+    return [value.strip() for value in out.split("\x1e") if value.strip()]
+
+
+def closed_items(values):
+    """(items, unread): the items that Closes `values` name, in the item forms of a merge subject ("W96", "W341 step A",
+    with a tail of references), and the values that name no item."""
+    items, unread = [], []
+    for value in values:
+        found = items_of("(%s)" % value)
+        if found:
+            items.extend(found)
+        else:
+            unread.append(value)
+    return items, unread
+
+
 def unread_item_lines(merges):
-    """One WARNING line for each (commit, subject) of `merges` whose last parentheses name a W number but no item that
-    items_of reads: such a merge closes nothing, and the round must say so (W528: bdc4145 "(W527, W524 row 2)" closed
-    nothing, and the round said only "nothing to write")."""
+    """One WARNING line for each Closes value of `merges` ((commit, subject, values)) that names no item: such a value
+    closes nothing, and the round must say so (W528: bdc4145 "(W527, W524 row 2)" closed nothing, and the round said
+    only "nothing to write")."""
     lines = []
-    for commit, subject in merges:
-        last = LAST_PARENTHESES.search(subject)
-        if last and re.search(r"\bW\d+", last.group(1)) and not items_of(subject):
-            lines.append("WARNING: %s closes nothing: its subject ends in \"(%s)\", which names no item. The forms: (W<n>) or "
-                         "(W<n> <part>), then any tail of D<n>, D<n>/D<m>, W<n> <part>, risk <n> or E<n>, each after \", \". "
-                         "The subject: %s" % (commit[:10], last.group(1), subject))
+    for commit, subject, values in merges:
+        for value in closed_items(values)[1]:
+            lines.append("WARNING: %s closes nothing for \"%s: %s\", which names no item. The forms: W<n> or W<n> <part>, "
+                         "then any tail of D<n>, D<n>/D<m>, W<n> <part>, risk <n> or E<n>, each after \", \". The subject: %s"
+                         % (commit[:10], CLOSES_TRAILER, value, subject))
     return lines
+
+
+def close_plan_lines(merges):
+    """The lines before a round about its closes: the warnings of unread_item_lines, then what a pass closes, or that no
+    merge of the check has a Closes trailer (W781: a merge subject closes nothing)."""
+    planned = ["%s (%s)" % (item, commit[:10]) for commit, _, values in merges for item in closed_items(values)[0]]
+    if planned:
+        plan = "a pass closes: %s" % ", ".join(planned)
+    else:
+        plan = "a pass closes nothing: no %s: trailer names an item in the %d merge(s) of the check" % (CLOSES_TRAILER, len(merges))
+    return unread_item_lines(merges) + [plan]
+
+
+def nothing_closed_line(merges):
+    """The line of a pass that wrote no close."""
+    return "closes: nothing to write (no new item in the %s: trailers of %d merge(s): %s)" % (
+        CLOSES_TRAILER, len(merges), "; ".join(subject for _, subject, _ in merges))
 
 
 def closing_commits(entries, tip):
     """The commits of a check that can close an item, oldest first: each merge on the first-parent path, and the checked
     commit itself. `entries` are (commit, parents, subject) of that path, oldest first, as `first_parent_path` gives them.
-    A batch of merges with one check (the owner's D183) closes each merge's item, not only the tip's. A commit that is no
+    A batch of merges with one check (the owner's D183) closes each merge's items, not only the tip's. A commit that is no
     merge closes nothing unless it is the checked commit, and a commit of a merged branch is not on the path."""
     return [(commit, subject) for commit, parents, subject in entries if len(parents.split()) > 1 or commit == tip]
 
@@ -1256,26 +1299,28 @@ def first_parent_path(repo, base, commit):
     return [tuple(line.split("\t", 2)) for line in out.splitlines() if line.count("\t") >= 2]
 
 
-def fast_forward_warning(entries, tip):
-    """A warning line when the first-parent path holds no merge commit with an item and the checked commit is no merge, or
-    None. A fast-forward of a batch leaves no merge commit, and then only the tip's item closes (the Coordinator merges
-    with --no-ff, D183)."""
+def fast_forward_warning(entries, tip, trailed=()):
+    """A warning line when the first-parent path holds no merge commit with a Closes trailer (its commit in `trailed`) and
+    the checked commit is no merge, or None. A fast-forward of a batch leaves no merge commit, and then only the tip's
+    trailers close (the Coordinator merges with --no-ff, D183)."""
     def is_merge(parents):
         return len(parents.split()) > 1
 
-    if any(is_merge(parents) and items_of(subject) for _, parents, subject in entries):
+    if any(is_merge(parents) and commit in trailed for commit, parents, _ in entries):
         return None
     if any(commit == tip and is_merge(parents) for commit, parents, _ in entries):
         return None
-    return ("WARNING: base..%s holds no merge commit with a (W<n>) subject, and %s is no merge: a fast-forward closes only "
-            "the item of the checked commit (merge with --no-ff)" % (tip[:10], tip[:10]))
+    return ("WARNING: base..%s holds no merge commit with a %s: trailer, and %s is no merge: a fast-forward closes only "
+            "the items of the checked commit (merge with --no-ff)" % (tip[:10], CLOSES_TRAILER, tip[:10]))
 
 
 def closing_merges(repo, base, commit):
-    """The (commit, subject) of a check of base..commit that can close an item, oldest first, and the fast-forward warning
-    of that path (or None)."""
+    """The (commit, subject, Closes values) of a check of base..commit that can close an item, oldest first, and the
+    fast-forward warning of that path (or None)."""
     entries = first_parent_path(repo, base, commit)
-    return closing_commits(entries, commit), fast_forward_warning(entries, commit)
+    merges = [(sha, subject, closes_values(repo, sha)) for sha, subject in closing_commits(entries, commit)]
+    trailed = {sha for sha, _, values in merges if values}
+    return merges, fast_forward_warning(entries, commit, trailed)
 
 
 # A paired change (W531): a round of one half needs the other half merged in its sibling tree first. W530 step 2's first
@@ -1351,18 +1396,18 @@ def pair_check(repo, sibling, entries, passed=False):
 
 
 def close_lines(existing, when, repo_name, merges, stages, log_path):
-    """The closing lines of a pass: one for each (commit, subject) of `merges` whose subject names an item that the lines
-    `existing` of the closes file do not have for that commit. A rerun of a commit adds nothing; a later commit of the same
-    item (its part b) adds a line."""
+    """The closing lines of a pass: one for each item that a Closes value of `merges` ((commit, subject, values)) names
+    and that the lines `existing` of the closes file do not have for that commit. A rerun of a commit adds nothing; a
+    later commit of the same item (its part b) adds a line."""
     have = set()
     for line in existing:
         columns = line.rstrip("\r\n").split("\t")
         if len(columns) >= 4:
             have.add((columns[1], columns[3]))
     lines = []
-    for commit, subject in merges:
+    for commit, subject, values in merges:
         commit, subject = commit[:10], subject.replace("\t", " ")
-        for item in items_of(subject):
+        for item in closed_items(values)[0]:
             if (item, commit) not in have:
                 have.add((item, commit))
                 lines.append("\t".join((when, item, repo_name, commit, stages, log_path, subject)))
@@ -2140,7 +2185,7 @@ def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, 
              "the round's log: %s (its first stage that did not pass: %s)" % (round_log, failed.string[failed.start():].splitlines()[0]),
              "no stage ran; %s" % ("an MWSE tree has no sibling" if mwse else "the sibling's own refs/merge-step/%s stays" % branch)]
     merges, warning = closing_merges(repo, base, commit)
-    for line in lines + ([warning] if warning else []) + unread_item_lines(merges):
+    for line in lines + ([warning] if warning else []) + close_plan_lines(merges):
         say(line)
     if dry_run:
         return 0
@@ -2157,7 +2202,7 @@ def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, 
     if written:
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), closes))
     elif written == []:
-        say("closes: nothing to write (no new item in the subjects of %d merge(s))" % len(merges))
+        say(nothing_closed_line(merges))
     return 0
 
 
@@ -2283,7 +2328,7 @@ def text_round(kind, repo, branch, base, commit, paths, sibling_commit, no_wait=
              "stages: %s; no slot, no set, no gate and no deploy" % ", ".join(stage for stage, _, _ in stages)]
     if shipped:
         lines.append("not deployed, the next set has it: %s" % ", ".join(shipped))
-    lines += ([warning] if warning else []) + unread_item_lines(merges)
+    lines += ([warning] if warning else []) + close_plan_lines(merges)
     for line in lines:
         say(line)
     if dry_run:
@@ -2326,7 +2371,7 @@ def text_round(kind, repo, branch, base, commit, paths, sibling_commit, no_wait=
     if written:
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), closes))
     elif written == []:
-        say("closes: nothing to write (no new item in the subjects of %d merge(s))" % len(merges))
+        say(nothing_closed_line(merges))
     return 0
 
 
@@ -2536,7 +2581,7 @@ def run_mwse_round(args, repo):
     merges, warning = closing_merges(repo, base, commit)
     if warning:
         say(warning)
-    unread = unread_item_lines(merges)
+    unread = close_plan_lines(merges)
     for line in unread:
         say(line)
     if args.dry_run:
@@ -2565,7 +2610,7 @@ def run_mwse_round(args, repo):
     if written:
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), CLOSES_FILE))
     elif written == []:
-        say("closes: nothing to write (no new item in the subjects of %d merge(s): %s)" % (len(merges), "; ".join(subject for _, subject in merges)))
+        say(nothing_closed_line(merges))
     if not all(results):
         ref_say(log_path, "%s: %s stays at %s: a stage did not pass" % (os.path.basename(repo), passed_ref, last_passed[:10] if last_passed else "nothing"))
         return 1
@@ -3019,7 +3064,7 @@ def self_test_mwse(root):
 
     # A pass moves the MWSE ref and keeps no pair; the close line has the repo name.
     m_first = commit(mwse, "first")
-    m_merge = commit(mwse, "Merge bob/w731 (W731)")
+    m_merge = commit(mwse, "Merge bob/w731 (W731)\n\nCloses: W731")
     with contextlib.redirect_stdout(io.StringIO()):
         keep_pass(MWSE_KIND, mwse, "refs/merge-step/master", m_merge, "", None)
     assert resolve(mwse, "refs/merge-step/master") == m_merge
@@ -3034,7 +3079,7 @@ def self_test_mwse(root):
     with open(round_log, "w", encoding="utf-8") as log, contextlib.redirect_stdout(io.StringIO()):
         verdict(log, "FAIL mwse start (90 s): exit code 1")
     closes, logs = os.path.join(folder, "closes.tsv"), os.path.join(folder, "logs")
-    m_next = commit(mwse, "Merge bob/w732 (W732)")
+    m_next = commit(mwse, "Merge bob/w732 (W732)\n\nCloses: W732")
     with contextlib.redirect_stdout(io.StringIO()) as said:
         code = hand_pass(mwse, m_next, m_merge, r1, "Coordinator: test", round_log, closes=closes, log_folder=logs)
     assert code == 1 and "no --sibling-head" in said.getvalue(), said.getvalue()
@@ -3084,7 +3129,7 @@ def self_test_base_pair(root):
         pass
     os.makedirs(os.path.join(mge, "mgeHost64"))
     t1 = commit(plugin, "one")
-    t2 = commit(plugin, "two (W9)")
+    t2 = commit(plugin, "two (W9)\n\nCloses: W9")
     r1 = commit(mge, "r1")
     run(mge, "checkout", "-q", "-b", "side")
     side = commit(mge, "side")
@@ -3237,7 +3282,7 @@ def self_test_text_lane(root):
     r1 = commit(mge, "later, with no check")
     assert repo_kind(plugin) == "plugin" and repo_kind(mge) == "mge"
     keep_pair("plugin", mge, t0, r0)
-    t1 = commit(plugin, "Merge: a text (W77)", {"README.md": "a\n", "mod/README.txt": "b\n"})
+    t1 = commit(plugin, "Merge: a text (W77)\n\nCloses: W77", {"README.md": "a\n", "mod/README.txt": "b\n"})
 
     def stop(base, at, last_passed=None, helper_paths=()):
         return text_lane_stop("plugin", plugin, base, at, changed_paths(plugin, base, at), last_passed or base, helper_paths)
@@ -5099,15 +5144,23 @@ def self_test():
         assert items_of("Merge: free a texture level's CPU copy at its first unlock (W18, risk 42)") == ["W18"]
         assert items_of("Merge: a fragment shader for each stage state of the draws (W293, E2)") == ["W293"]
         assert items_of("Merge: a part with a row tail (W341 step B, W524 row 2, D300)") == ["W341 step B"]
-        assert unread_item_lines([("b" * 40, w527)]) == [], "an item that is read gives no warning"
-        # The null: a subject that names no item closes nothing, and one with a W number says so.
-        for no_item in ("Merge: two items (W222, W226)", "Merge: the exit paths do not wait for stdout (W229, crate half)",
-                        "Merge: a letter on the number (W234a)", "Merge: D first (D208, W294)", "Merge: a bare row tail (W389, W289)",
-                        "Merge: a dropped row in the tail (W1, W2 dropped)"):
-            assert items_of(no_item) == [], no_item
-            warned = unread_item_lines([("a" * 40, no_item)])
+        # W781: a Closes value is read in the item forms of a subject, with its tail.
+        assert closed_items(["W781", "W341 step A", "W363, D325", "W527, W524 row 2", "W341  step  B"]) == (
+            ["W781", "W341 step A", "W363", "W527", "W341 step B"], [])
+        assert unread_item_lines([("b" * 40, w527, ["W527, W524 row 2"])]) == [], "a value that is read gives no warning"
+        # A value in no item form closes nothing, and the round says so.
+        for no_item in ("W222, W226", "W229, crate half", "W234a", "D208, W294", "W389, W289", "W1, W2 dropped", "w96",
+                        "the W96 fix", "W96 (a)", "W96 dropped"):
+            assert closed_items([no_item]) == ([], [no_item]), no_item
+            warned = unread_item_lines([("a" * 40, "Merge: x (W96)", [no_item])])
             assert len(warned) == 1 and warned[0].startswith("WARNING: %s closes nothing" % ("a" * 10)) and no_item in warned[0], warned
-        assert unread_item_lines([("a" * 40, "Merge: the plan (D161)"), ("a" * 40, "Merge: say which views draw the table")]) == []
+        # The null of W781: a subject with an item and no trailer warns of nothing, and the plan says that nothing closes.
+        assert unread_item_lines([("a" * 40, w527, [])]) == []
+        plan = close_plan_lines([("a" * 40, w527, [])])
+        assert plan == ["a pass closes nothing: no Closes: trailer names an item in the 1 merge(s) of the check"], plan
+        plan = close_plan_lines([("a" * 40, "Merge: x (W1)", ["W781", "bad"]), ("b" * 40, "Merge: y (W2)", ["W2 b"])])
+        assert len(plan) == 2 and plan[0].startswith("WARNING") and plan[1] == "a pass closes: W781 (aaaaaaaaaa), W2 b (bbbbbbbbbb)", plan
+        assert nothing_closed_line([("a" * 40, w527, [])]) == "closes: nothing to write (no new item in the Closes: trailers of 1 merge(s): %s)" % w527
 
         closes = os.path.join(root, "closes", "closes.tsv")
         os.makedirs(os.path.dirname(closes))
@@ -5119,35 +5172,38 @@ def self_test():
             return close_after(results, baseline, merges, lambda merges, stages: write_closes(closes, when, PLUGIN_NAME, merges, stages, round_log, wait=0),
                                words)
 
-        def close(results, subject, commit="862873b0123456789", baseline=BASELINE):
-            return close_batch(results, [(commit, subject)], baseline)
+        def close(results, subject, values, commit="862873b0123456789", baseline=BASELINE):
+            return close_batch(results, [(commit, subject, values)], baseline)
 
         def closes_bytes():
             with open(closes, "rb") as written:
                 return written.read()
 
-        # W528, the plant: the subject of bdc4145 writes its close.
+        # W528, the plant: the trailer of the form of bdc4145's subject writes its close.
         w527_line = "\t".join((when, "W527", PLUGIN_NAME, "bdc4145a35", "PASS 6 of 6: s0, s1, s2, s3, s4, s5", round_log, w527))
-        assert close([True] * 6, w527, commit="bdc4145a35d") == [w527_line]
+        assert close([True] * 6, w527, ["W527, W524 row 2"], commit="bdc4145a35d") == [w527_line]
         os.remove(closes)
         subject = "Merge: a check that MWSE's vtable fills name their own slot (W93)"
-        # A failed stage writes nothing and makes no file; so do a pass against another folder and a subject with no item.
-        assert close([True, False, True, True, True, True], subject) is None and not os.path.exists(closes), "a fail wrote a close"
-        assert close([], subject) is None and not os.path.exists(closes), "a round with no stage wrote a close"
-        assert close([True] * 6, subject, baseline=os.path.join(root, "other")) is None and not os.path.exists(closes)
-        assert close([True] * 6, "Merge: say which views draw the table") == [] and not os.path.exists(closes), "a subject with no item wrote"
-        # A pass writes the header and one line, CRLF.
+        # The null of W781: a pass of a merge whose subject names an item and that has no trailer writes nothing.
+        assert close([True] * 6, subject, []) == [] and not os.path.exists(closes), "a subject with no trailer wrote a close"
+        # A failed stage writes nothing and makes no file; so do a pass against another folder and a value with no item.
+        assert close([True, False, True, True, True, True], subject, ["W93"]) is None and not os.path.exists(closes), "a fail wrote a close"
+        assert close([], subject, ["W93"]) is None and not os.path.exists(closes), "a round with no stage wrote a close"
+        assert close([True] * 6, subject, ["W93"], baseline=os.path.join(root, "other")) is None and not os.path.exists(closes)
+        assert close([True] * 6, subject, ["W93 (a)"]) == [] and not os.path.exists(closes), "a value with no item wrote"
+        # A pass writes the header and one line, CRLF; the item is the trailer's, the subject column the subject.
         line = "\t".join((when, "W93", PLUGIN_NAME, "862873b012", "PASS 6 of 6: s0, s1, s2, s3, s4, s5", round_log, subject))
-        assert close([True] * 6, subject) == [line]
+        assert close([True] * 6, subject, ["W93"]) == [line]
         assert closes_bytes() == (CLOSES_HEADER + "\r\n" + line + "\r\n").encode("ascii"), closes_bytes()
-        # A rerun of the commit writes nothing; a later commit of the item writes its line, also in the part form; an item
-        # in the middle of a subject writes nothing.
-        assert close([True] * 6, subject) == [], "a rerun wrote a second line"
-        assert len(close([True] * 5, "Merge: part b (W93)", commit="abcdef0123456")) == 1
-        assert [written.split("\t")[1] for written in close([True] * 4, "Merge: the second part (W234 b)", commit="1111111111aa")] == ["W234 b"]
-        assert close([True] * 6, "Merge: W96 in the middle of the subject", commit="3333333333") == []
+        # A rerun of the commit writes nothing; a later commit of the item writes its line, also in the part form; two
+        # trailers of one merge write two lines; the item of a trailer need not be the subject's.
+        assert close([True] * 6, subject, ["W93"]) == [], "a rerun wrote a second line"
+        assert len(close([True] * 5, "Merge: part b (W93)", ["W93"], commit="abcdef0123456")) == 1
+        assert [written.split("\t")[1] for written in close([True] * 4, "Merge: the second part (W234)", ["W234 b"], commit="1111111111aa")] == ["W234 b"]
+        two = close([True] * 3, "Merge: two items (W95)", ["W95", "W96 step A"], commit="2222222222bb")
+        assert [written.split("\t")[1] for written in two] == ["W95", "W96 step A"], two
         data = closes_bytes()
-        assert data.count(b"\r\n") == 4 and data.count(CLOSES_HEADER.encode("ascii")) == 1 and b"\n" not in data.replace(b"\r\n", b""), data
+        assert data.count(b"\r\n") == 6 and data.count(CLOSES_HEADER.encode("ascii")) == 1 and b"\n" not in data.replace(b"\r\n", b""), data
 
         # A reader that holds the file: the append is tried again, then given up with None, and nothing else happens.
         tries = []
@@ -5158,27 +5214,29 @@ def self_test():
 
         globals()["open"] = held
         try:
-            given_up = write_closes(closes, when, PLUGIN_NAME, [("2222222222", "Merge: x (W300)")], "6 of 6", round_log, tries=3, wait=0)
+            given_up = write_closes(closes, when, PLUGIN_NAME, [("2222222222", "Merge: x (W300)", ["W300"])], "6 of 6", round_log, tries=3, wait=0)
         finally:
             del globals()["open"]
         assert given_up is None and len(tries) == 3, tries
         assert closes_bytes() == data, "a given-up append changed the file"
 
-        # D183: a batch of merges with one check closes the item of each merge on the first-parent path, and the checked
+        # D183: a batch of merges with one check closes the items of each merge on the first-parent path, and the checked
         # commit's own; a commit of a merged branch closes nothing.
         entries = [("a1a1a1a1a1aa", "0000", "Fix a thing on the branch (W90)"), ("m1m1m1m1m1mm", "a0a0 b1b1", "Merge: one (W96)"),
                    ("m2m2m2m2m2mm", "m1m1 c1c1", "Merge: two (W97 a)"), ("m3m3m3m3m3mm", "m2m2 d1d1", "Merge: no item")]
         assert closing_commits(entries, "m3m3m3m3m3mm") == [(sha, subject) for sha, _, subject in entries[1:]], "the merges of the path"
         assert closing_commits([("t1t1t1t1t1tt", "0000", "Merge: a fast-forward (W98)")], "t1t1t1t1t1tt") == [("t1t1t1t1t1tt", "Merge: a fast-forward (W98)")]
-        batch = closing_commits(entries, "m3m3m3m3m3mm")
+        trailers = {"m1m1m1m1m1mm": ["W96"], "m2m2m2m2m2mm": ["W97 a"], "m3m3m3m3m3mm": []}
+        batch = [(sha, subject, trailers[sha]) for sha, subject in closing_commits(entries, "m3m3m3m3m3mm")]
         assert close_batch([True, False], batch) is None, "a failed batch wrote a close"
         assert [line.split("\t")[1:4] for line in close_batch([True] * 6, batch)] == [["W96", PLUGIN_NAME, "m1m1m1m1m1"], ["W97 a", PLUGIN_NAME, "m2m2m2m2m2"]], "a batch"
         assert close_batch([True] * 6, batch) == [], "a rerun of the batch wrote again"
-        assert close_batch([True] * 6, [("m4m4m4m4m4mm", "Merge: three (W99)"), ("m4m4m4m4m4mm", "Merge: three (W99)")]) != [], "one line, not two"
+        assert close_batch([True] * 6, [("m4m4m4m4m4mm", "Merge: three (W99)", ["W99"]), ("m4m4m4m4m4mm", "Merge: three (W99)", ["W99"])]) != [], "one line, not two"
         assert closes_bytes().count(b"\tW99\t") == 1, "one commit and item twice in a batch wrote two lines"
 
-        # The first-parent path of a real history: two merges of two branches, each branch with an item in its own subject,
-        # a commit on main between them, and a merge of main into the second branch (that merge is not on the path).
+        # The first-parent path of a real history: two merges of two branches, each branch with a Closes trailer of its
+        # own, a commit on main between them, and a merge of main into the second branch (that merge is not on the path).
+        # git reads the trailer in the last paragraph, beside Co-Authored-By; a later merge without one closes nothing.
         history = os.path.join(root, "history")
         os.makedirs(history)
 
@@ -5190,41 +5248,49 @@ def self_test():
         in_history("commit", "-q", "--allow-empty", "-m", "the base")
         history_base = in_history("rev-parse", "HEAD")
         in_history("switch", "-q", "-c", "one")
-        in_history("commit", "-q", "--allow-empty", "-m", "Fix on the branch (W12)")
+        in_history("commit", "-q", "--allow-empty", "-m", "Fix on the branch (W12)\n\nCloses: W12")
         in_history("switch", "-q", "main")
-        in_history("merge", "-q", "--no-ff", "-m", "Merge: one (W96)", "one")
+        in_history("merge", "-q", "--no-ff", "-m", "Merge: one (W96)\n\nCloses: W96", "one")
         in_history("switch", "-q", "-c", "two")
-        in_history("commit", "-q", "--allow-empty", "-m", "Fix on the branch (W13)")
+        in_history("commit", "-q", "--allow-empty", "-m", "Fix on the branch (W13)\n\nCloses: W13")
         in_history("switch", "-q", "main")
-        in_history("commit", "-q", "--allow-empty", "-m", "A fix on main (W14)")
+        in_history("commit", "-q", "--allow-empty", "-m", "A fix on main (W14)\n\nCloses: W14")
         in_history("switch", "-q", "two")
-        in_history("merge", "-q", "--no-ff", "-m", "Merge: main into two (W15)", "main")
+        in_history("merge", "-q", "--no-ff", "-m", "Merge: main into two (W15)\n\nCloses: W15", "main")
         in_history("switch", "-q", "main")
-        in_history("merge", "-q", "--no-ff", "-m", "Merge: two (W97 a)", "two")
+        in_history("merge", "-q", "--no-ff", "-m", "Merge: two (W97 a)\n\nThe body.\n\nCloses: W97 a\ncloses: W98\nCo-Authored-By: t <t@t>", "two")
+        in_history("switch", "-q", "-c", "four")
+        in_history("commit", "-q", "--allow-empty", "-m", "Fix on the branch (W19)")
+        in_history("switch", "-q", "main")
+        in_history("merge", "-q", "--no-ff", "-m", "Merge: four, its item stays open (W19)\n\nCo-Authored-By: t <t@t>", "four")
         history_tip = in_history("rev-parse", "HEAD")
         path, warning = closing_merges(history, history_base, history_tip)
-        assert [subject for _, subject in path] == ["Merge: one (W96)", "Merge: two (W97 a)"], path
-        assert path[-1][0] == history_tip and [items_of(subject) for _, subject in path] == [["W96"], ["W97 a"]]
+        assert [subject for _, subject, _ in path] == ["Merge: one (W96)", "Merge: two (W97 a)", "Merge: four, its item stays open (W19)"], path
+        assert path[-1][0] == history_tip and [values for _, _, values in path] == [["W96"], ["W97 a", "W98"], []], path
         assert warning is None, warning
+        lines = close_lines([], "now", "history", path, "PASS 1 of 1", "log")
+        assert [line.split("\t")[1] for line in lines] == ["W96", "W97 a", "W98"], lines
         # A fast-forward of a branch with two commits: only the tip closes, and the check warns.
         in_history("switch", "-q", "-c", "three")
-        in_history("commit", "-q", "--allow-empty", "-m", "First fix (W16)")
-        in_history("commit", "-q", "--allow-empty", "-m", "Second fix (W17)")
+        in_history("commit", "-q", "--allow-empty", "-m", "First fix (W16)\n\nCloses: W16")
+        in_history("commit", "-q", "--allow-empty", "-m", "Second fix (W17)\n\nCloses: W17")
         in_history("switch", "-q", "main")
         in_history("merge", "-q", "--ff-only", "three")
         fast_tip = in_history("rev-parse", "HEAD")
         path, warning = closing_merges(history, history_tip, fast_tip)
-        assert path == [(fast_tip, "Second fix (W17)")], path
+        assert path == [(fast_tip, "Second fix (W17)", ["W17"])], path
         assert warning and "--no-ff" in warning and fast_tip[:10] in warning, warning
 
-        # The warning on fixed paths: none when a merge with an item is on the path, or when the checked commit is a merge.
+        # The warning on fixed paths: none when a merge with a trailer is on the path, or when the checked commit is a merge.
         plain = ("p1p1p1p1p1pp", "0000", "A fix (W20)")
         merge_with_item = ("m5m5m5m5m5mm", "p1p1 e1e1", "Merge: five (W21)")
-        merge_no_item = ("m6m6m6m6m6mm", "m5m5 f1f1", "Merge: no item")
-        assert fast_forward_warning([plain, merge_with_item], "m5m5m5m5m5mm") is None
-        assert fast_forward_warning([merge_with_item, plain], "p1p1p1p1p1pp") is None, "a merge with an item before a plain tip"
-        assert fast_forward_warning([plain, merge_no_item], "m6m6m6m6m6mm") is None, "the tip is a merge"
-        assert fast_forward_warning([merge_no_item, plain], "p1p1p1p1p1pp"), "no merge with an item, and a plain tip"
+        merge_no_item = ("m6m6m6m6m6mm", "m5m5 f1f1", "Merge: no trailer (W22)")
+        trailed = {"m5m5m5m5m5mm"}
+        assert fast_forward_warning([plain, merge_with_item], "m5m5m5m5m5mm", trailed) is None
+        assert fast_forward_warning([merge_with_item, plain], "p1p1p1p1p1pp", trailed) is None, "a merge with a trailer before a plain tip"
+        assert fast_forward_warning([plain, merge_no_item], "m6m6m6m6m6mm", trailed) is None, "the tip is a merge"
+        assert fast_forward_warning([merge_no_item, plain], "p1p1p1p1p1pp", trailed), "no merge with a trailer, and a plain tip"
+        assert fast_forward_warning([merge_with_item, plain], "p1p1p1p1p1pp"), "a merge with an item in its subject only"
         assert fast_forward_warning([plain], "p1p1p1p1p1pp"), "a fast-forward of one commit"
 
         # D183: no stage writes to E: in a round with no game stage. The stage lists of the tool pass the rule.
@@ -5467,7 +5533,7 @@ def main():
     merges, warning = closing_merges(repo, base, commit)
     if warning:
         say(warning)
-    unread = unread_item_lines(merges)
+    unread = close_plan_lines(merges)
     for line in unread:
         say(line)
     if args.dry_run:
@@ -5504,7 +5570,7 @@ def main():
     if written:
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), CLOSES_FILE))
     elif written == []:
-        say("closes: nothing to write (no new item in the subjects of %d merge(s): %s)" % (len(merges), "; ".join(subject for _, subject in merges)))
+        say(nothing_closed_line(merges))
     return settle_refs(kind, repo, passed_ref, commit, sibling, sibling_head, stages, results, baseline, commits,
                        sibling_changed, log_path, mwse_commit)
 
