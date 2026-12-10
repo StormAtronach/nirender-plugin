@@ -709,9 +709,14 @@ pub(crate) struct Counts {
     pub(crate) frames_most: u32,
     pub(crate) swapped: u32,
     pub(crate) bytes: u64,
-    /// The most bytes of temporaries ([`temporary_bytes`]) that one frame's encoder holds until
-    /// its submit (verdict 1013, C1: a drained frame makes all the queued levels).
+    /// The most bytes of temporaries ([`temporary_bytes`], and the atlases of the tail batches)
+    /// that one frame's encoder holds until its submit (verdict 1013, C1: a drained frame makes
+    /// all the queued levels).
     pub(crate) temporary_most: u64,
+    /// The bytes that the queue holds after a frame's work ([`MadeLevels::held_bytes`]): the most,
+    /// and the value after the last frame (verdict 1032, C2).
+    pub(crate) held_most: u64,
+    pub(crate) held_last: u64,
     /// The jobs of [`Storage::Rgba8`], and the bytes of their textures (all levels).
     pub(crate) rgba8: u32,
     pub(crate) rgba8_bytes: u64,
@@ -981,6 +986,7 @@ impl MadeLevels {
         if self.jobs.is_empty() && self.tails.is_empty() && self.small_tails.is_empty() {
             self.tail_atlas = None;
             self.small_atlas = None;
+            self.counts.held_last = 0;
             return done;
         }
         let pipelines = self
@@ -1041,8 +1047,38 @@ impl MadeLevels {
         self.counts.blocks_most = self.counts.blocks_most.max(work.charged);
         self.counts.level_blocks += u64::from(work.level_blocks);
         self.counts.frame_most = self.counts.frame_most.most(work);
-        self.counts.temporary_most = self.counts.temporary_most.max(temporaries);
+        // The atlases that this frame's batches used stay until the queue is empty, so they are
+        // temporaries of this frame and held bytes after it.
+        let atlases = self.atlas_bytes();
+        self.counts.temporary_most = self.counts.temporary_most.max(temporaries + atlases);
+        let held = self.held_bytes();
+        self.counts.held_most = self.counts.held_most.max(held);
+        self.counts.held_last = held;
         done
+    }
+
+    /// The bytes of the atlases of the tail batches, kept while tails wait.
+    fn atlas_bytes(&self) -> u64 {
+        [&self.tail_atlas, &self.small_atlas]
+            .into_iter()
+            .flatten()
+            .map(tail::TailAtlas::bytes)
+            .sum()
+    }
+
+    /// The bytes of the temporaries that the queue holds from one frame to the next: the level
+    /// above of each job of the per-level path, and the atlases. The textures of the jobs are not
+    /// counted: each one becomes the texture of its handle.
+    pub(crate) fn held_bytes(&self) -> u64 {
+        let above: u64 = self
+            .jobs
+            .iter()
+            .chain(&self.tails)
+            .chain(&self.small_tails)
+            .filter_map(|job| job.above.as_ref())
+            .map(texture_bytes)
+            .sum();
+        above + self.atlas_bytes()
     }
 
     /// The batches of the waiting tails of one family, the block tails or the tails of `small`
@@ -1105,7 +1141,7 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB; {} small textures with Rgba8 levels ({} DXT1 cut-outs taken)",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {:.1} MB held after a frame at most, {:.1} MB after the last; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB; {} small textures with Rgba8 levels ({} DXT1 cut-outs taken)",
             c.queued,
             c.done,
             c.dropped,
@@ -1124,6 +1160,8 @@ impl MadeLevels {
             // MB of 10^6 bytes, as the renderer's "held:" line.
             c.bytes as f64 / 1e6,
             c.temporary_most as f64 / 1e6,
+            c.held_most as f64 / 1e6,
+            c.held_last as f64 / 1e6,
             c.rgba8,
             c.remade_as_bump,
             c.rgba8_bytes as f64 / 1e6,
@@ -1184,6 +1222,19 @@ pub(crate) fn temporary_bytes(width: u32, height: u32, level: u32, block: Block)
     let target = u64::from(layout.encoded_width) * u64::from(physical_height) * 8;
     let blocks = u64::from(layout.encoded_width / 4) * u64::from(physical_height / 4) * u64::from(block.bytes());
     target + blocks
+}
+
+/// The bytes of a texture of a format without blocks (a target or an atlas), all its levels and
+/// layers.
+fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(0));
+    let layers = u64::from(texture.depth_or_array_layers());
+    (0..texture.mip_level_count())
+        .map(|level| {
+            let texels = u64::from(level_side(texture.width(), level)) * u64::from(level_side(texture.height(), level));
+            texels * layers * texel
+        })
+        .sum()
 }
 
 /// The `Rgba8Unorm` texture of [`Storage::Rgba8`]: the size and the level count of the texture of

@@ -418,6 +418,12 @@ pub(super) struct TailAtlas {
 }
 
 impl TailAtlas {
+    /// The bytes of the atlas: its two textures and its two buffers.
+    pub(super) fn bytes(&self) -> u64 {
+        let textures = super::texture_bytes(&self.source) + super::texture_bytes(&self.atlas);
+        textures + self.scratch.size() + self.blocks.as_ref().map_or(0, wgpu::Buffer::size)
+    }
+
     /// The atlas for `layout`: the kept one, or a new one with twice the room where it is too small.
     /// `small`: the atlas of the `Rgba8` tails of small textures, a family of its own (the atlas
     /// of a family is kept in its own `kept`).

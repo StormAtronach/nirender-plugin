@@ -4270,21 +4270,35 @@ mod made_levels_gpu_tests {
             renderer.queue.submit([encoder.finish()]);
             let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
             let waiting = (1..=4).filter(|&handle| renderer.made_levels.waits(handle)).count();
+            let held = renderer.made_levels.held_bytes();
             let counts = &renderer.made_levels.counts;
-            // The temporaries: the levels of the per-level path of 4 textures (levels 1 to 4; the
-            // tail batch has its kept atlas, W762), or level 1 of one texture.
+            // The temporaries: the levels of the per-level path of 4 textures (levels 1 to 4) and
+            // the atlas of the tail batch (W762), or level 1 of one texture.
             if drain {
                 let per_level: u64 = (1..made_levels::tail_start(2048, 2048))
                     .map(|level| made_levels::temporary_bytes(2048, 2048, level, made_levels::Block::Bc1))
                     .sum();
                 assert_eq!(per_level, 11_837_440);
-                assert_eq!((waiting, counts.done, counts.temporary_most), (0, 4, 4 * per_level));
+                // All jobs are done, so only the atlas stays after the frame (verdict 1032, C2).
+                assert!(held > 0, "the atlas of the tail batch stays until the next frame");
+                assert_eq!((waiting, counts.done, counts.temporary_most), (0, 4, 4 * per_level + held));
+                assert_eq!((counts.held_most, counts.held_last), (held, held));
             } else {
+                // The job keeps its level 1 as the source of level 2: the Rgba16Float target of
+                // 1024 x 1024.
                 assert_eq!(
-                    (waiting, counts.done, counts.temporary_most),
-                    (4, 0, 8_912_896),
+                    (waiting, counts.done, counts.temporary_most, counts.held_last),
+                    (4, 0, 8_912_896, 1024 * 1024 * 8),
                     "the null: the budget of one frame"
                 );
+            }
+            // A frame with an empty queue drops the atlas.
+            if drain {
+                let mut encoder = renderer.device.create_command_encoder(&Default::default());
+                renderer.run_made_levels(&mut encoder);
+                renderer.queue.submit([encoder.finish()]);
+                assert_eq!(renderer.made_levels.held_bytes(), 0);
+                assert_eq!(renderer.made_levels.counts.held_last, 0);
             }
         }
     }
