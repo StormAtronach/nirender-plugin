@@ -49,24 +49,12 @@ pub(crate) struct Switches {
     /// `MGE_XE_NO_MADE_LEVELS=1`: a texture with one level keeps it (`made_levels`, W755), for
     /// the replay test of the levels that the helper makes. A test switch only.
     pub(crate) no_made_levels: bool,
-    /// `MGE_XE_NO_TAIL_BATCH=1`: the made levels go on the per-level path only, with no tail
-    /// batch (`made_levels::MadeLevels::per_level_only`, W762), for the arm before W762 in one
-    /// build. A test switch only.
-    pub(crate) no_tail_batch: bool,
-    /// `MGE_XE_MADE_LEVELS=budget|all` (W762 M1, M2): `budget` keeps the block budget of each
-    /// frame also in a replay, `all` makes all the queued levels in each frame also in the live
-    /// game (`made_levels::MadeLevels::drain`, the arm "all at once" of the design's 4.6).
-    /// Unset, [`None`]: the live game keeps the budget and a replay makes all. A measuring switch
-    /// until the owner sets the default; then a setting.
+    /// `MGE_XE_MADE_LEVELS=budget|all` (W762): `budget` keeps the block budget of each frame
+    /// also in a replay, `all` makes all the queued levels in each frame also in the live game
+    /// (`made_levels::MadeLevels::drain`, the arm "all at once" of the design's 4.6). Unset,
+    /// [`None`]: the live game keeps the budget and a replay makes all, the owner's default after
+    /// W762 M2 and M3.
     pub(crate) made_levels_all: Option<bool>,
-    /// `MGE_XE_MADE_LEVELS_AT_LOAD=1`: the job of a texture's made levels starts at its load, as
-    /// before W762, not at its first use in a draw that reads its levels
-    /// (`made_levels::MadeLevels::at_use`), for the A/B of the rule (W762 M3). A test switch only.
-    pub(crate) made_levels_at_load: bool,
-    /// `MGE_XE_SMALL_RGBA8=1`: the made levels of a small texture (side 64 or less) are
-    /// `Rgba8Unorm`, a small DXT1 cut-out gets made levels too (`made_levels::MadeLevels::small_rgba8`,
-    /// the W762 design's 4.7). An option for the owner's decision after W762 M3.
-    pub(crate) small_rgba8: bool,
     /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
     /// test 8). A test switch only.
@@ -178,10 +166,7 @@ impl Switches {
             pbr: read.on("MGE_XE_PBR") == Some(true),
             pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
             no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
-            no_tail_batch: read.on("MGE_XE_NO_TAIL_BATCH") == Some(true),
             made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
-            made_levels_at_load: read.on("MGE_XE_MADE_LEVELS_AT_LOAD") == Some(true),
-            small_rgba8: read.on("MGE_XE_SMALL_RGBA8") == Some(true),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {

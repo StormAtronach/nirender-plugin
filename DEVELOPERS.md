@@ -396,26 +396,16 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   The levels of 64 texels or less (the tail of a texture) are made in one batch for many textures
   (W762; `host/src/made_levels/tail.rs`): one compute pass with one workgroup for each texture,
   one encoder dispatch for each block format, and one copy for each level.
-- `MGE_XE_NO_TAIL_BATCH=1`: the made levels go on the per-level path only, with no tail batch
-  (W762). It is for the arm before W762 in one build.
-  A test switch only.
-- `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). `budget`:
-  at most `BLOCKS_PER_FRAME` blocks a frame, also in a replay. `all`: all the queued levels in
-  each frame, also in the live game (the arm "all at once"). Without it, the live game keeps the
-  budget and a replay makes all. The line `made mip levels: ...` names the arm. It is a
-  measuring switch until the owner sets the default.
-- `MGE_XE_MADE_LEVELS_AT_LOAD=1`: the made levels of a texture start at its load, as before
-  W762. Without it, they start at the texture's first use: a draw outside the UI scene with a
+  The made levels of a texture start at its first use (W762): a draw outside the UI scene with a
   stage that reads its levels (a filter between levels). A texture that only the UI draws, or
   only a stage with a point filter, gets no levels made; a texture that a slot of the table
   pins at its load starts at once. The line `made mip levels: ...` counts the textures that
-  waited for a use. It is for the A/B of the rule (W762 M3). A test switch only.
-- `MGE_XE_SMALL_RGBA8=1`: the made levels of a small texture (side 64 or less) are
-  `Rgba8Unorm`, with no block encoder; each byte is rounded to the nearest. A small DXT1
-  cut-out gets made levels too, with the alpha-weighted mean of its colour. The bump maps keep
-  their own `Rgba8` levels as before. The line `made mip levels: ...` counts the small textures
-  and the small cut-outs. Without it, small textures get block levels and DXT1 cut-outs get
-  none. An option for the owner's decision after W762 M3.
+  waited for a use.
+- `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). `budget`:
+  at most `BLOCKS_PER_FRAME` blocks a frame, also in a replay. `all`: all the queued levels in
+  each frame, also in the live game (the arm "all at once"). Without it, the live game keeps the
+  budget and a replay makes all: the owner's default after W762 M2 and M3. The line
+  `made mip levels: ...` names the arm.
 - `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
   takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
