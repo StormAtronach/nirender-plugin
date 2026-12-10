@@ -834,6 +834,17 @@ impl MadeLevels {
         }
     }
 
+    /// The time of a frame's made levels from the extension's setting
+    /// (`Extension::made_levels_ms`): above 0 the target of the time budget; 0 (or less) the
+    /// fixed budget of blocks for the session.
+    pub(crate) fn take_setting(&mut self, ms: f64) {
+        if ms > 0.0 {
+            self.target_ms = ms;
+        } else {
+            self.clock = Clock::Off("the setting");
+        }
+    }
+
     /// The time budget in a test: the clock is made at the next frame with work, as in the game.
     #[cfg(test)]
     pub(crate) fn time_the_work(&mut self) {
@@ -1862,6 +1873,20 @@ mod tests {
         assert!(!time.over(3, 512, 1, 512));
         assert!(time.over(4, 512, 1, 512));
         assert!(!Limit::None.over(u32::MAX - 1, u32::MAX, 1, u32::MAX));
+    }
+
+    /// The extension's setting: a time above 0 is the target; 0 is the fixed budget of blocks.
+    #[test]
+    fn the_setting_sets_the_time_or_the_blocks() {
+        let mut time = MadeLevels::new(false, TARGET_MS);
+        time.time_the_work();
+        time.take_setting(1.5);
+        assert!(time.report_line().contains("(time 1.50 ms)"));
+        let mut blocks = MadeLevels::new(false, TARGET_MS);
+        blocks.time_the_work();
+        blocks.take_setting(0.0);
+        assert!(blocks.report_line().contains("(blocks 65536 (the setting))"));
+        assert_eq!(blocks.limit(), Limit::Blocks(BLOCKS_PER_FRAME));
     }
 
     /// T4, the start guard (the owner's option A after M4): the model is trusted up to 2 times
