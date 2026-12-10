@@ -15,17 +15,18 @@ The install is in [the main page](../README.md#install-and-first-start) and in [
 - Alt+F4 closes the game. The game does not ask, and it does not save.
 - After a crash, copy `MWSE_MiniDump.dmp` before you start the game again. Without Root Builder, the next start
   deletes it.
-- With Root Builder, `MWSE_MiniDump.dmp` is in the `Root` folder of Overwrite after the game closes. From the code
-  of MWSE and Root Builder, it stays there until a new crash replaces it. We have not tested this.
-- Then report the problem: see [Report a problem](#report-a-problem).
+- With Root Builder, `MWSE_MiniDump.dmp` is in the `Root` folder of Overwrite after the game closes. According to
+  the code of MWSE and Root Builder, it stays there until a new crash replaces it. We have not tested this.
+- Then report the problem. See [Report a problem](#report-a-problem).
 
 ## Message boxes at the start
 
-When the renderer cannot be used, a message box at the start says why and what to do. The fixes:
+When the renderer cannot be used, a message box at the start says why and what to do. These are the messages and
+their fixes:
 
 - **The renderer is not in use for this game.** The game then runs as it does without MGE XE. It uses its own
   Direct3D 8, with MWSE and its mods. You get no distant land and no MGE XE graphics. In `mgeXE.log`, a line starts
-  with `!! wgpu renderer: not in use`. The causes:
+  with `!! wgpu renderer: not in use`. The causes are:
   - `numidium.exe` or `MWSE.dll` is not in the Morrowind folder. A virus scanner can take a program away, and an
     archive can be extracted only in part. Install the archive again.
   - The `MWSE.dll` is not the archive's own. `mgeXE.log` says "MWSE has no native ABI of version 1". Put the
@@ -35,14 +36,15 @@ When the renderer cannot be used, a message box at the start says why and what t
     [Check the install](INSTALL.md#check-the-install).
 - **The renderer found a change in the game's code that it does not know.** The renderer knows the changes of the
   Morrowind Code Patch 2.4 and 2.5 beta 19, with each of their options on or off. Another version of the Code
-  Patch can make a change that the renderer does not know. So can another mod that changes the game's renderer
-  code (not its Lua). The game closes when you close the box. `mgeXE.log` has the reasons. When the change is in a
-  part that a Code Patch option changes, `mgeXE.log` names that option. Report the problem. Until we know the
-  cause, play without MGE XE: see [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
-- **The graphics card or its driver lacks a feature.** The box names, for each graphics API, the card and what it
-  lacks. When a graphics API did not load or names no card, the box tells you to update the graphics driver. The
-  game closes when you close the box. `nirender-host.log` has the details.
-- **The graphics driver gave no answer for 30 s at the start.** The box names the graphics API and the step. The
+  Patch can make a change that the renderer does not know. So can another mod that writes into the game's renderer
+  code, such as a DLL or a Lua script that writes into the game's memory. Mods that only use MWSE's Lua events and
+  objects do not cause this. The game closes when you close the box. `mgeXE.log` has the reasons. When the change is
+  in a part that a Code Patch option changes, `mgeXE.log` names that option. Report the problem. Until we know the
+  cause, play without MGE XE. See [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
+- **The graphics card or its driver lacks a feature.** For each graphics API, the box names the card and what the
+  card lacks. When a graphics API did not load or names no card, the box tells you to update the graphics driver.
+  The game closes when you close the box. `nirender-host.log` has the details.
+- **The graphics driver gave no answer for 30 seconds at the start.** The box names the graphics API and the step. The
   game closes when you close the box. Update the graphics driver.
 
 ## Turn MGE XE off and on again
@@ -53,7 +55,7 @@ that message, put `"offNotice": false` into `Data Files\MWSE\config\nirender.jso
 it with the text `{ "offNotice": false }`.
 
 1. Close the game.
-2. Start `MGEXEgui.exe`. On the In-Game tab, tick "Disable MGE in-game". Then close `MGEXEgui.exe` to save it.
+2. Start `MGEXEgui.exe`. On the In-Game tab, tick "Disable MGE in-game". Then close `MGEXEgui.exe` to save the change.
    Or, in `mgeXE.toml`, below `[runtime]`, change `disabled = false` to `disabled = true`.
 
 To turn MGE XE on again, untick the box, or change the value back to `disabled = false`.
@@ -61,10 +63,10 @@ To turn MGE XE on again, untick the box, or change the value back to `disabled =
 ## Some textures draw white
 
 The renderer keeps the textures of a frame in one list on the graphics card. The size of the list is
-`renderer_texture_slots` below `[runtime]` in `mgeXE.toml`. The default, `0`, lets the renderer choose: what the
-card allows, and at most 16384.
+`renderer_texture_slots` below `[runtime]` in `mgeXE.toml`. The default, `0`, lets the renderer choose what the
+card allows, but at most 16384.
 
-Some textures of a place can draw white. Then look in `nirender-host.log` for a line that starts with
+If some textures of a place draw white, look in `nirender-host.log` for a line that starts with
 `texture slots: the room of`. If it is there, close the game and set a larger number:
 
 ```toml
@@ -85,13 +87,13 @@ To see the memory, press F10 in the game. A panel shows:
 - the memory of the renderer and of the graphics card;
 - the memory of the game, with its address space and the largest free block of it.
 
-The game is a 32-bit program. Its address space can be near 4096 MB, or its largest free block can be small. Then
-the game is near a crash for lack of memory. The panel is not in screenshots.
+The game is a 32-bit program. When its address space is near 4096 MB, or its largest free block is small, the
+game is near a crash for lack of memory. The panel is not in screenshots.
 
-The line `picture` of the panel tells how old the picture is, in ms, when the renderer gives it to the window. If
-the mouse pointer of the menus follows your hand late, send us this line.
+The line `picture` of the panel tells how old the picture is, in milliseconds, when the renderer gives it to the
+window. If the mouse pointer of the menus follows your hand late, send us this line.
 
-The key is `overlayKey` in `Data Files\MWSE\config\nirender.json`. The value `"none"` turns it off.
+The F10 key is `overlayKey` in `Data Files\MWSE\config\nirender.json`. The value `"none"` turns it off.
 
 ## Old shaders do not run
 
@@ -119,9 +121,9 @@ Attach these files (see [Where your files are](INSTALL.md#where-your-files-are))
 4. A screenshot.
 5. For a wrong picture, a missing object, or an object that comes late, press F11 at the place. Tell us the place.
    The renderer writes the next 3 frames into a capture file in the `nirender-captures` folder. We can draw
-   that file without your game and your mods. The file can be some hundred MB. Zip it and attach it. If it is too
+   that file without your game and your mods. The file can be a few hundred MB. Zip it and attach it. If it is too
    large, put it on a file host and paste the link. Some menu pictures are not in the file, so a menu can have
    blank parts in it. The F11 key is `captureKey` in `Data Files\MWSE\config\nirender.json`.
 
-If the game does not start or shows nothing, send the same logs. Meanwhile, you can play without MGE XE: see
+If the game does not start or shows nothing, send the same logs. Meanwhile, you can play without MGE XE. See
 [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
