@@ -410,6 +410,12 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   only a stage with a point filter, gets no levels made; a texture that a slot of the table
   pins at its load starts at once. The line `made mip levels: ...` counts the textures that
   waited for a use. It is for the A/B of the rule (W762 M3). A test switch only.
+- `MGE_XE_SMALL_RGBA8=1`: the made levels of a small texture (side 64 or less) are
+  `Rgba8Unorm`, with no block encoder; each byte is rounded to the nearest. A small DXT1
+  cut-out gets made levels too, with the alpha-weighted mean of its colour. The bump maps keep
+  their own `Rgba8` levels as before. The line `made mip levels: ...` counts the small textures
+  and the small cut-outs. Without it, small textures get block levels and DXT1 cut-outs get
+  none. An option for the owner's decision after W762 M3.
 - `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
   takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the

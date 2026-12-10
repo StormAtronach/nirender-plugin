@@ -13,9 +13,14 @@
 //! 4. the opaque pass over the BC1 region;
 //! 5. one copy of each level from the blocks into its texture.
 //!
+//! The `Rgba8` levels of small textures (design 4.7, [`TailFormat::Rgba8`]) are a second family,
+//! in batches and atlases of their own: the tail starts at level 1, the source is level 0 of the
+//! texture, the atlases are `Rgba8Unorm`, there is no encoder (steps 3 and 4), and step 5 copies
+//! each level from the output atlas.
+//!
 //! The atlases and the buffers stay while jobs wait ([`TailAtlas`]), so wgpu clears them once.
 
-use super::{level_side, physical, Block, FrameCounts, Job, Pipelines, FILTER};
+use super::{level_blocks, level_side, physical, Block, FrameCounts, Job, Pipelines, Storage, FILTER};
 use crate::objects::{Create, CreateView};
 
 /// The larger side of the levels of a tail (design 4.1). From the layout of the encoder's rows: a
@@ -83,10 +88,10 @@ fn make_tails(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
             let b = above_texel(job, level, above, p + vec2u(1u, 0u));
             let c = above_texel(job, level, above, p + vec2u(0u, 1u));
             let d = above_texel(job, level, above, p + vec2u(1u, 1u));
-            let value = as_half(filtered(job.head.z, a, b, c, d) + job.bias);
-            textureStore(atlas, vec2u(id.x, facts.w + id.y), value);
+            let value = filtered(job.head.z, a, b, c, d) + job.bias;
+            textureStore(atlas, vec2u(id.x, facts.w + id.y), stored(value));
             if id.x < size.x && id.y < size.y {
-                scratch[job.source.z + (level % 2u) * job.source.w + id.y * size.x + id.x] = value;
+                scratch[job.source.z + (level % 2u) * job.source.w + id.y * size.x + id.x] = kept(value);
             }
         }
         // The next level reads this one from the scratch.
@@ -95,25 +100,61 @@ fn make_tails(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
         above = size;
     }
 }
+
+// The value that the atlas stores, and the value that the next level reads: one exact
+// Rgba16Float value, as the per-level path stores it (`as_half`).
+fn stored(value: vec4f) -> vec4f {
+    return as_half(value);
+}
+fn kept(value: vec4f) -> vec4f {
+    return as_half(value);
+}
 ";
+
+/// The texts of [`TAIL`] that [`small_tail_shaders`] replaces.
+const TAIL_FORMAT: &str = "texture_storage_2d<rgba16float, write>";
+const TAIL_SOURCE: &str = "return textureLoad(source, vec2u(q.x, job.head.x + q.y), 0) - job.bias;";
+const TAIL_STORED: &str = "fn stored(value: vec4f) -> vec4f {\n    return as_half(value);\n}";
+const TAIL_KEPT: &str = "fn kept(value: vec4f) -> vec4f {\n    return as_half(value);\n}";
 
 /// The shaders of the tail batch: [`super::FILTER`] and [`TAIL`].
 pub(super) fn tail_shaders() -> String {
     format!("{FILTER}{TAIL}")
 }
 
-/// The rounding of each value to an `Rgba16Float` texel in [`TAIL`] (`as_half` of
-/// [`super::FILTER`]), as the per-level path stores it.
-#[cfg(test)]
-const AS_HALF: &str = "let value = as_half(filtered(job.head.z, a, b, c, d) + job.bias);";
+/// The tail kernel of the `Rgba8Unorm` levels of small textures: an `Rgba8Unorm` atlas, each
+/// byte by the rule of [`super::FILTER`] (`to_byte`, `byte_stored`), and each byte read as
+/// `read_byte` and kept as `byte_value`, as the per-level path of small textures does
+/// (`super::small_shaders`).
+pub(super) fn small_tail_shaders() -> String {
+    let shaders = tail_shaders();
+    for text in [TAIL_FORMAT, TAIL_SOURCE, TAIL_STORED, TAIL_KEPT] {
+        assert_eq!(shaders.matches(text).count(), 1, "{text}");
+    }
+    shaders
+        .replace(TAIL_FORMAT, "texture_storage_2d<rgba8unorm, write>")
+        .replace(
+            TAIL_SOURCE,
+            "return read_byte(textureLoad(source, vec2u(q.x, job.head.x + q.y), 0)) - job.bias;",
+        )
+        .replace(
+            TAIL_STORED,
+            "fn stored(value: vec4f) -> vec4f {\n    return byte_stored(to_byte(value));\n}",
+        )
+        .replace(
+            TAIL_KEPT,
+            "fn kept(value: vec4f) -> vec4f {\n    return byte_value(to_byte(value));\n}",
+        )
+}
 
 /// [`tail_shaders`] with no rounding to `Rgba16Float` between the levels: the null of the test of
 /// the rounding (design T2).
 #[cfg(test)]
 pub(super) fn tail_shaders_without_rounding() -> String {
     let shaders = tail_shaders();
-    assert_eq!(shaders.matches(AS_HALF).count(), 1);
-    shaders.replace(AS_HALF, "let value = filtered(job.head.z, a, b, c, d) + job.bias;")
+    let rounding = "    return as_half(value);\n}";
+    assert_eq!(shaders.matches(rounding).count(), 2);
+    shaders.replace(rounding, "    return value;\n}")
 }
 
 /// The first level of the tail of a `width` x `height` texture: the first level whose larger side
@@ -132,33 +173,82 @@ pub(crate) fn region_width(block: Block) -> u32 {
     wgpu::COPY_BYTES_PER_ROW_ALIGNMENT / block.bytes() * 4
 }
 
+/// The format of a tail: the blocks of a block format, from the encoder, or the `Rgba8Unorm`
+/// texels of a small texture (the design's 4.7), with no encoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TailFormat {
+    Blocks(Block),
+    Rgba8,
+}
+
+impl TailFormat {
+    /// The index of the format's region in a batch: BC1, BC2, BC3, then `Rgba8`.
+    fn index(self) -> usize {
+        match self {
+            TailFormat::Blocks(block) => block.index(),
+            TailFormat::Rgba8 => 3,
+        }
+    }
+
+    /// The width of the format's region in the output atlas: [`region_width`] for blocks, and
+    /// [`TAIL_SIDE`] for `Rgba8` (each level is copied as it is).
+    pub(crate) fn region_width(self) -> u32 {
+        match self {
+            TailFormat::Blocks(block) => region_width(block),
+            TailFormat::Rgba8 => TAIL_SIDE,
+        }
+    }
+
+    /// The rows that a level `side` texels high takes in an atlas: whole blocks for blocks.
+    fn rows_of(self, side: u32) -> u32 {
+        match self {
+            TailFormat::Blocks(_) => physical(side),
+            TailFormat::Rgba8 => side,
+        }
+    }
+
+    /// The bias of the encoder (`Block::bias`): none for `Rgba8`.
+    fn bias(self) -> [f32; 4] {
+        match self {
+            TailFormat::Blocks(block) => block.bias(),
+            TailFormat::Rgba8 => [0.0; 4],
+        }
+    }
+}
+
 /// A texture whose tail waits for a batch: its size, its level count and its format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TailJob {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) levels: u32,
-    pub(crate) block: Block,
+    pub(crate) format: TailFormat,
 }
 
 impl TailJob {
-    pub(super) fn of(job: &Job, block: Block) -> TailJob {
+    pub(super) fn of(job: &Job) -> TailJob {
         TailJob {
             width: job.texture.width(),
             height: job.texture.height(),
             levels: job.texture.mip_level_count(),
-            block,
+            format: match job.storage {
+                Storage::Blocks(block) => TailFormat::Blocks(block),
+                Storage::Rgba8 => TailFormat::Rgba8,
+            },
         }
     }
 
-    /// The first level of the tail.
+    /// The first level of the tail: level 1 of a small texture, whose level 0 is unpacked.
     pub(crate) fn start(self) -> u32 {
-        tail_start(self.width, self.height)
+        match self.format {
+            TailFormat::Blocks(_) => tail_start(self.width, self.height),
+            TailFormat::Rgba8 => 1,
+        }
     }
 
-    /// The rows of each level of the tail in the output atlas: their physical heights.
+    /// The rows of each level of the tail in the output atlas.
     fn level_rows(self) -> impl Iterator<Item = u32> {
-        (self.start()..self.levels).map(move |level| physical(level_side(self.height, level)))
+        (self.start()..self.levels).map(move |level| self.format.rows_of(level_side(self.height, level)))
     }
 
     /// The rows of the tail in the output atlas.
@@ -166,11 +256,11 @@ impl TailJob {
         self.level_rows().sum()
     }
 
-    /// The source of the tail, the level above it: its size and its physical size.
+    /// The source of the tail, the level above it: its size and the size that its copy takes.
     fn source(self) -> ([u32; 2], [u32; 2]) {
         let level = self.start() - 1;
         let size = [level_side(self.width, level), level_side(self.height, level)];
-        (size, size.map(physical))
+        (size, size.map(|side| self.format.rows_of(side)))
     }
 
     /// The texels of one half of the scratch: the first level of the tail.
@@ -178,10 +268,20 @@ impl TailJob {
         level_side(self.width, self.start()) * level_side(self.height, self.start())
     }
 
+    /// The blocks of the levels of the tail ([`level_blocks`]).
+    pub(crate) fn level_blocks(self) -> u32 {
+        (self.start()..self.levels)
+            .map(|level| level_blocks(self.width, self.height, level))
+            .sum()
+    }
+
     /// The charge of the tail (design 4.3): the blocks that the encoder writes, its rows of blocks
-    /// at the width of its region.
+    /// at the width of its region; for `Rgba8` the blocks of its levels, as on the per-level path.
     pub(crate) fn charge(self) -> u32 {
-        self.rows() / 4 * (region_width(self.block) / 4)
+        match self.format {
+            TailFormat::Blocks(_) => self.rows() / 4 * (self.format.region_width() / 4),
+            TailFormat::Rgba8 => self.level_blocks(),
+        }
     }
 }
 
@@ -202,9 +302,9 @@ pub(crate) struct TailPlace {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BatchLayout {
     pub(crate) places: Vec<TailPlace>,
-    /// The first row and the rows of the BC1, BC2 and BC3 regions.
-    pub(crate) region_y: [u32; 3],
-    pub(crate) region_rows: [u32; 3],
+    /// The first row and the rows of the BC1, BC2, BC3 and `Rgba8` regions ([`TailFormat::index`]).
+    pub(crate) region_y: [u32; 4],
+    pub(crate) region_rows: [u32; 4],
     pub(crate) source_rows: u32,
     pub(crate) scratch_elements: u32,
     pub(crate) charge: u32,
@@ -253,12 +353,16 @@ pub(crate) fn batch_layout(waiting: impl IntoIterator<Item = TailJob>, limits: B
 
     let mut layout = BatchLayout::default();
     for tail in &taken {
-        layout.region_rows[tail.block.index()] += tail.rows();
+        layout.region_rows[tail.format.index()] += tail.rows();
     }
-    layout.region_y = [0, layout.region_rows[0], layout.region_rows[0] + layout.region_rows[1]];
+    let mut first_row = 0;
+    for (y, rows) in layout.region_y.iter_mut().zip(layout.region_rows) {
+        *y = first_row;
+        first_row += rows;
+    }
     let mut cursor = layout.region_y;
     for tail in &taken {
-        let row = &mut cursor[tail.block.index()];
+        let row = &mut cursor[tail.format.index()];
         let level_y = tail
             .level_rows()
             .map(|level_rows| {
@@ -285,13 +389,14 @@ fn tail_facts(tails: &[(TailJob, u32)], layout: &BatchLayout) -> Vec<u32> {
     let mut words = Vec::with_capacity(tails.len() * FACT_WORDS);
     for ((tail, role), place) in tails.iter().zip(&layout.places) {
         let (source_size, _) = tail.source();
-        words.extend([place.source_y, tail.levels - tail.start(), *role, region_width(tail.block)]);
+        let format = tail.format;
+        words.extend([place.source_y, tail.levels - tail.start(), *role, format.region_width()]);
         words.extend([source_size[0], source_size[1], place.scratch, place.half]);
-        words.extend(tail.block.bias().map(f32::to_bits));
+        words.extend(format.bias().map(f32::to_bits));
         let mut levels = [0u32; 4 * TAIL_LEVELS];
         for ((index, level), y) in (tail.start()..tail.levels).enumerate().zip(&place.level_y) {
             let size = [level_side(tail.width, level), level_side(tail.height, level)];
-            levels[4 * index..4 * index + 4].copy_from_slice(&[size[0], size[1], physical(size[1]), *y]);
+            levels[4 * index..4 * index + 4].copy_from_slice(&[size[0], size[1], format.rows_of(size[1]), *y]);
         }
         words.extend(levels);
     }
@@ -301,19 +406,28 @@ fn tail_facts(tails: &[(TailJob, u32)], layout: &BatchLayout) -> Vec<u32> {
 /// The atlases and the buffers of the batches, kept while jobs wait (design 4.4): a kept resource
 /// is cleared by wgpu once, at its first use.
 pub(super) struct TailAtlas {
-    /// The levels above the tails, `Rgba16Float`.
+    /// The levels above the tails: `Rgba16Float`, or `Rgba8Unorm` for small textures.
     source: wgpu::Texture,
-    /// The levels of the tails, `Rgba16Float`, the regions of the formats one under the other.
+    /// The levels of the tails, in the format of `source`, the regions of the formats one under
+    /// the other.
     atlas: wgpu::Texture,
     /// The levels of each texture's tail as `vec4f`, two halves: the level above for the next one.
     scratch: wgpu::Buffer,
-    /// The blocks of the regions, rows of 256 bytes.
-    blocks: wgpu::Buffer,
+    /// The blocks of the regions, rows of 256 bytes; None for small textures.
+    blocks: Option<wgpu::Buffer>,
 }
 
 impl TailAtlas {
     /// The atlas for `layout`: the kept one, or a new one with twice the room where it is too small.
-    fn fit<'a>(kept: &'a mut Option<TailAtlas>, device: &wgpu::Device, layout: &BatchLayout) -> &'a TailAtlas {
+    /// `small`: the atlas of the `Rgba8` tails of small textures, a family of its own (the atlas
+    /// of a family is kept in its own `kept`).
+    fn fit<'a>(kept: &'a mut Option<TailAtlas>, device: &wgpu::Device, layout: &BatchLayout, small: bool) -> &'a TailAtlas {
+        let (format, copied) = if small {
+            (wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::COPY_SRC)
+        } else {
+            // The encoder reads the atlas.
+            (wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING)
+        };
         let most_rows = device.limits().max_texture_dimension_2d;
         let room = |need: u32| need.max(4).next_power_of_two();
         let fits = kept.as_ref().is_some_and(|kept| {
@@ -333,7 +447,7 @@ impl TailAtlas {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba16Float,
+                    format,
                     usage,
                     view_formats: &[],
                     texture_binding_view_dimension: None,
@@ -355,7 +469,7 @@ impl TailAtlas {
                 atlas: texture(
                     "made levels, the tail atlas",
                     rows,
-                    wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                    wgpu::TextureUsages::STORAGE_BINDING | copied,
                 ),
                 scratch: device.counted_buffer(&wgpu::BufferDescriptor {
                     label: Some("made levels, the scratch of the tails"),
@@ -363,12 +477,14 @@ impl TailAtlas {
                     usage: wgpu::BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 }),
-                blocks: device.counted_buffer(&wgpu::BufferDescriptor {
-                    label: Some("made levels, the blocks of the tails"),
-                    // A row of blocks (4 rows of texels) is 256 bytes.
-                    size: u64::from(atlas_rows) * 64,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-                    mapped_at_creation: false,
+                blocks: (!small).then(|| {
+                    device.counted_buffer(&wgpu::BufferDescriptor {
+                        label: Some("made levels, the blocks of the tails"),
+                        // A row of blocks (4 rows of texels) is 256 bytes.
+                        size: u64::from(atlas_rows) * 64,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                        mapped_at_creation: false,
+                    })
                 }),
             });
         }
@@ -393,11 +509,23 @@ pub(super) fn make_tails(
     work: &mut FrameCounts,
 ) {
     let Batch { tails, layout } = batch;
-    let atlas = TailAtlas::fit(kept, device, layout);
+    // A batch holds one family: the block formats, or the `Rgba8` tails of small textures.
+    let small = tails.first().is_some_and(|(tail, _)| tail.format == TailFormat::Rgba8);
+    assert!(tails.iter().all(|(tail, _)| (tail.format == TailFormat::Rgba8) == small));
+    let atlas = TailAtlas::fit(kept, device, layout, small);
+    let tail_pipeline = if small {
+        &pipelines.small.as_ref().expect("the pipelines of small textures").tail
+    } else {
+        &pipelines.tail
+    };
 
-    // 1. The level above each tail into the source atlas.
+    // 1. The level above each tail into the source atlas: a made `Rgba16Float` level for
+    // blocks, level 0 of the texture itself for `Rgba8`.
     for ((job, (tail, _)), place) in jobs.iter().zip(tails).zip(&layout.places) {
-        let above = job.above.as_ref().expect("the level above a tail is a made level");
+        let above = match tail.format {
+            TailFormat::Blocks(_) => job.above.as_ref().expect("the level above a tail is a made level"),
+            TailFormat::Rgba8 => &job.texture,
+        };
         let (_, physical_size) = tail.source();
         encoder.copy_texture_to_texture(
             above.as_image_copy(),
@@ -430,7 +558,7 @@ pub(super) fn make_tails(
     let atlas_view = atlas.atlas.counted_view(&Default::default());
     let tail_group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("made levels, the tails"),
-        layout: &pipelines.tail.get_bind_group_layout(0),
+        layout: &tail_pipeline.get_bind_group_layout(0),
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -451,7 +579,9 @@ pub(super) fn make_tails(
         ],
     });
 
-    // 3. The encoder over each region; 4. the opaque pass over the BC1 region.
+    // 3. The encoder over each region; 4. the opaque pass over the BC1 region. A batch of small
+    // textures has no block region.
+    let blocks = || atlas.blocks.as_ref().expect("the blocks of a block region");
     let regions: Vec<(Block, wgpu::BindGroup, u32)> = [Block::Bc1, Block::Bc2, Block::Bc3]
         .into_iter()
         .filter(|block| layout.region_rows[block.index()] > 0)
@@ -474,7 +604,7 @@ pub(super) fn make_tails(
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: atlas.blocks.as_entire_binding(),
+                        resource: blocks().as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -499,7 +629,7 @@ pub(super) fn make_tails(
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: atlas.blocks.as_entire_binding(),
+                    resource: blocks().as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -514,7 +644,7 @@ pub(super) fn make_tails(
             label: Some("made levels, the tails"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&pipelines.tail);
+        pass.set_pipeline(tail_pipeline);
         pass.set_bind_group(0, &tail_group, &[]);
         pass.dispatch_workgroups(tails.len() as u32, 1, 1);
         for (block, group, rows) in &regions {
@@ -531,31 +661,48 @@ pub(super) fn make_tails(
     work.passes += 1;
     work.dispatches += 1 + regions.len() as u32 + u32::from(opaque_group.is_some());
 
-    // 5. Each level from the blocks into its texture.
+    // 5. Each level into its texture: from the blocks, or for `Rgba8` from the atlas itself.
     for ((job, (tail, _)), place) in jobs.iter_mut().zip(tails).zip(&layout.places) {
         for (level, y) in (tail.start()..tail.levels).zip(&place.level_y) {
             let size = [level_side(tail.width, level), level_side(tail.height, level)];
-            encoder.copy_buffer_to_texture(
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &atlas.blocks,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: u64::from(y / 4) * u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
-                        bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
-                        rows_per_image: None,
+            let destination = wgpu::TexelCopyTextureInfo {
+                texture: &job.texture,
+                mip_level: level,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            };
+            match tail.format {
+                TailFormat::Blocks(_) => encoder.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: blocks(),
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: u64::from(y / 4) * u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+                            bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+                            rows_per_image: None,
+                        },
                     },
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &job.texture,
-                    mip_level: level,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: physical(size[0]),
-                    height: physical(size[1]),
-                    depth_or_array_layers: 1,
-                },
-            );
+                    destination,
+                    wgpu::Extent3d {
+                        width: physical(size[0]),
+                        height: physical(size[1]),
+                        depth_or_array_layers: 1,
+                    },
+                ),
+                TailFormat::Rgba8 => encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &atlas.atlas,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: *y, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    destination,
+                    wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                ),
+            }
             work.copies += 1;
             work.levels += 1;
         }
@@ -575,7 +722,7 @@ mod tests {
             width,
             height,
             levels: super::super::full_levels(width, height),
-            block,
+            format: TailFormat::Blocks(block),
         }
     }
 
@@ -624,8 +771,8 @@ mod tests {
         // BC1: the 64 texture (16 + 8 + 4 + 4 + 4 = 36 rows) and the 8 x 512 texture (levels 3 to
         // 9: 64 + 32 + 16 + 8 + 4 + 4 + 4 = 132 rows). BC2: the 256 x 64 texture, levels 2 to 8
         // of 16, 8, 4, 2, 1, 1, 1 rows of texels: 16 + 8 + 4 + 4 + 4 + 4 + 4 = 44 rows.
-        assert_eq!(layout.region_rows, [36 + 132, 44, 132]);
-        assert_eq!(layout.region_y, [0, 168, 212]);
+        assert_eq!(layout.region_rows, [36 + 132, 44, 132, 0]);
+        assert_eq!(layout.region_y, [0, 168, 212, 344]);
         assert_eq!(layout.places[1].level_y, [0, 16, 24, 28, 32]);
         assert_eq!(layout.places[2].level_y, [36, 100, 132, 148, 156, 160, 164]);
         assert_eq!(layout.places[3].level_y, [168, 184, 192, 196, 200, 204, 208]);
@@ -691,5 +838,39 @@ mod tests {
     #[test]
     fn the_kernel_is_valid() {
         crate::assert_wgsl("made levels, the tails", &tail_shaders());
+        crate::assert_wgsl("made levels, the tails of small textures", &small_tail_shaders());
+    }
+
+    /// 4.7: the tail of a small texture starts at level 1, its levels take their own rows (no
+    /// blocks), its source is level 0, and it is charged the blocks of its levels.
+    #[test]
+    fn a_small_tail_starts_at_level_1_in_rows_of_texels() {
+        let small = |width, height| TailJob {
+            width,
+            height,
+            levels: super::super::full_levels(width, height),
+            format: TailFormat::Rgba8,
+        };
+        let tail = small(64, 64);
+        assert_eq!(tail.start(), 1);
+        assert_eq!(tail.rows(), 32 + 16 + 8 + 4 + 2 + 1);
+        assert_eq!(tail.source(), ([64, 64], [64, 64]));
+        // Levels 32 to 1: 64 + 16 + 4 + 1 + 1 + 1 blocks.
+        assert_eq!(tail.charge(), 87);
+        assert_eq!(tail.charge(), tail.level_blocks());
+
+        let layout = batch_layout([tail, small(8, 2)], OPEN);
+        assert_eq!(layout.region_rows, [0, 0, 0, 63 + 1 + 1 + 1]);
+        assert_eq!(layout.region_y, [0, 0, 0, 0]);
+        assert_eq!(layout.places[1].level_y, [63, 64, 65]);
+        assert_eq!(layout.places[1].source_y, 64);
+        assert_eq!(layout.source_rows, 66);
+
+        let tails = [(tail, 3)];
+        let words = tail_facts(&tails, &batch_layout([tail], OPEN));
+        assert_eq!(words[..8], [0, 6, 3, TAIL_SIDE, 64, 64, 0, 32 * 32]);
+        assert_eq!(words[8..12], [0.0f32; 4].map(f32::to_bits));
+        assert_eq!(words[12..16], [32, 32, 32, 0]);
+        assert_eq!(words[32..36], [1, 1, 1, 62]);
     }
 }

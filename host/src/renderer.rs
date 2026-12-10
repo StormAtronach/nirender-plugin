@@ -908,6 +908,7 @@ impl Renderer {
                 crate::switches::switches().no_tail_batch,
                 crate::switches::switches().made_levels_all == Some(true),
                 !crate::switches::switches().made_levels_at_load,
+                crate::switches::switches().small_rgba8,
             ),
             made_level_kinds: FxHashMap::default(),
             rgba8_levels: FxHashMap::default(),
@@ -1014,9 +1015,10 @@ impl Renderer {
                 // draw the wrong texture (the fault of 2026-10-27, addresses as handles).
                 // A view of the same texture is the swap of made levels (`made_levels`): the
                 // level 0 view of a texture gives way to the view of all its levels. So is a
-                // swap between the texture of the handle and its Rgba8 levels (a bump map): the
-                // format changes, the size and the levels do not. It is no sign of a handle that
-                // named two objects, and it keeps the log lines free.
+                // swap between the texture of the handle and its Rgba8 levels (a bump map, or a
+                // small texture with the switch `MGE_XE_SMALL_RGBA8`): the format changes, the
+                // size and the levels do not. It is no sign of a handle that named two objects,
+                // and it keeps the log lines free.
                 let own = |texture: &wgpu::Texture| {
                     texture_objects.get(&handle).is_some_and(|(held, _)| held == texture)
                         || rgba8_levels.get(&handle) == Some(texture)
@@ -1593,8 +1595,13 @@ impl Renderer {
             return false;
         };
         if block == made_levels::Block::Bc1 && made_levels::has_cutout(bytes) {
-            self.made_levels.counts.skipped_cutout += 1;
-            return false;
+            // BC1 has no room for a mean alpha; `Rgba8Unorm` levels of a small texture have
+            // (the design's 4.7).
+            if !(self.made_levels.small_rgba8 && made_levels::is_small(width, height)) {
+                self.made_levels.counts.skipped_cutout += 1;
+                return false;
+            }
+            self.made_levels.counts.small_cutouts += 1;
         }
         let texture = self.device.counted_texture(&wgpu::TextureDescriptor {
             label: Some("game texture, made levels"),
@@ -4852,5 +4859,240 @@ mod made_levels_gpu_tests {
         }
         let frames = run_all(&mut budget);
         assert!(frames.len() > 1);
+    }
+
+    /// The kernel of [`gpu_texels`].
+    const TEXELS: &str = r"
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> texels: array<vec4f>;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(source);
+    if id.x < size.x && id.y < size.y {
+        texels[id.y * size.x + id.x] = textureLoad(source, id.xy, 0);
+    }
+}
+";
+
+    /// The texels of level 0 of `texture` as the GPU reads them (`textureLoad`), red first: for
+    /// a block texture, the GPU's decode of its blocks.
+    fn gpu_texels(renderer: &Renderer, texture: &wgpu::Texture) -> Vec<[f32; 4]> {
+        let device = &renderer.device;
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("made levels test, the texels"),
+            source: wgpu::ShaderSource::Wgsl(TEXELS.into()),
+        });
+        let pipeline = device.counted_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("made levels test, the texels"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let (width, height) = (texture.width(), texture.height());
+        let size = u64::from(width * height) * 16;
+        let buffer = |label, usage| {
+            device.counted_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let texels = buffer(
+            "made levels test, the texels",
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        );
+        let read = buffer(
+            "made levels test, the read of the texels",
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        );
+        let view = made_levels::level_view(texture, 0);
+        let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("made levels test, the texels"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: texels.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+        encoder.copy_buffer_to_buffer(&texels, 0, &read, 0, size);
+        renderer.queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.expect("the read of the texels"));
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let mapped = read.slice(..).get_mapped_range().expect("the texels");
+        bytemuck::cast_slice::<u8, [f32; 4]>(&mapped).to_vec()
+    }
+
+    /// The largest difference, in steps of 255, of the bytes `made` from the values `wanted`.
+    fn largest_step(wanted: &[[f32; 4]], made: &[[u8; 4]]) -> f32 {
+        assert_eq!(wanted.len(), made.len());
+        wanted
+            .iter()
+            .zip(made)
+            .flat_map(|(want, got)| (0..4).map(move |c| (want[c] * 255.0 - f32::from(got[c])).abs()))
+            .fold(0.0, f32::max)
+    }
+
+    /// The levels of [`rgba8_levels_of`]: each with its size and its texels as bytes.
+    type Rgba8Levels = Vec<(u32, u32, Vec<[u8; 4]>)>;
+
+    /// The `Rgba8` levels of a small texture made from `blocks` with the option of the design's
+    /// 4.7 on, on the per-level path or with the tail batch; also level 0 as the GPU decodes the
+    /// blocks. `bump`: the texture is a bump map.
+    fn small_levels(
+        d3d_format: u32,
+        (width, height): (u32, u32),
+        flags: u32,
+        blocks: &[u8],
+        per_level_only: bool,
+        bump: bool,
+    ) -> (Rgba8Levels, Vec<[f32; 4]>) {
+        let mut renderer = renderer();
+        renderer.made_levels.small_rgba8 = true;
+        renderer.made_levels.per_level_only = per_level_only;
+        let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        if bump {
+            renderer.mark_bump(5);
+        }
+        renderer.texture(&record(5, flags, width, height, d3d_format, blocks));
+        assert!(renderer.made_levels.waits(5), "no job for the texture");
+        run_all(&mut renderer);
+        assert!(!renderer.made_levels.waits(5));
+        let counts = &renderer.made_levels.counts;
+        assert_eq!((counts.done, counts.small_rgba8), (1, u32::from(!bump)));
+        // A bump map keeps the per-level path; a small texture's tail is one batch.
+        assert_eq!(counts.frame_most.batches, u32::from(!per_level_only && !bump));
+        let error = pollster::block_on(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+        let decoded = gpu_texels(&renderer, &renderer.texture_objects[&5].0);
+        (rgba8_levels_of(&renderer, 5), decoded)
+    }
+
+    /// C2 and C3 of the W762 design's 4.7 (verdict 1016): with the option, a small texture of
+    /// each block format and role, a DXT1 cut-out too, gets `Rgba8` levels with the same bytes on
+    /// the per-level path and with the tail batch. Level 0 is within half a step of the GPU's
+    /// decode of the blocks, and each level within half a step of the filter of the level above.
+    /// A bump map keeps its levels as without the option. Printed, not asserted (it depends on
+    /// the GPU): the steps of the bump maps' path, whose store has no rounding rule of ours.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_small_textures_get_the_same_rgba8_bytes_on_both_paths() {
+        let roles = [0, made_levels::TEXTURE_NORMAL_MAP, made_levels::TEXTURE_SPEC_MAP];
+        let (mut from_decode, mut from_filter, mut cases) = (0.0f32, 0.0f32, 0);
+        let mut cutout = noise(DXT1, 64, 64);
+        // The first block: three colours (the first not above the second), index 3 at texel 0.
+        cutout[..8].copy_from_slice(&[0x00, 0x10, 0x00, 0x20, 0x03, 0x00, 0x00, 0x00]);
+        assert!(made_levels::has_cutout(&cutout));
+        let mut textures: Vec<(u32, (u32, u32), Vec<u8>)> = Vec::new();
+        for d3d_format in [DXT1, DXT3, DXT5] {
+            for size in [(64, 64), (8, 8), (64, 8), (8, 32)] {
+                textures.push((d3d_format, size, noise(d3d_format, size.0, size.1)));
+            }
+        }
+        textures.push((DXT1, (64, 64), cutout));
+        for (d3d_format, size, blocks) in &textures {
+            for flags in roles {
+                let case = format!("format {d3d_format:#x}, {size:?}, flags {flags}");
+                let (per_level, decoded) = small_levels(*d3d_format, *size, flags, blocks, true, false);
+                let (batched, _) = small_levels(*d3d_format, *size, flags, blocks, false, false);
+                assert_eq!(per_level.len() as u32, made_levels::full_levels(size.0, size.1), "{case}");
+                for (level, (want, got)) in per_level.iter().zip(&batched).enumerate() {
+                    assert!(want == got, "{case}: level {level} differs");
+                }
+                from_decode = from_decode.max(largest_step(&decoded, &per_level[0].2));
+                let role = Role::of_flags(flags);
+                for pair in per_level.windows(2) {
+                    let ((width, height, above), (_, _, made)) = (&pair[0], &pair[1]);
+                    let above: Vec<[f32; 4]> = above.iter().map(|t| t.map(|v| f32::from(v) / 255.0)).collect();
+                    let at = |x: u32, y: u32| above[(y.min(height - 1) * width + x.min(width - 1)) as usize];
+                    let (next_width, next_height) = ((width >> 1).max(1), (height >> 1).max(1));
+                    let wanted: Vec<[f32; 4]> = (0..next_height)
+                        .flat_map(|y| (0..next_width).map(move |x| (2 * x, 2 * y)))
+                        .map(|(x, y)| {
+                            made_levels::small_shrink_texel(role, [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)])
+                        })
+                        .collect();
+                    from_filter = from_filter.max(largest_step(&wanted, made));
+                }
+                cases += 1;
+            }
+        }
+        println!("{cases} small textures: level 0 within {from_decode:.4} of 255 of the GPU's decode; the levels within {from_filter:.4} of 255 of the filter");
+        assert!(from_decode <= 0.5 + 1e-3, "level 0 is {from_decode} of 255 from the decode");
+        assert!(from_filter <= 0.5 + 1e-2, "a level is {from_filter} of 255 from the filter");
+
+        // A bump map: the same bytes with the option and without it.
+        let blocks = endpoint_noise(64, 64, 3251);
+        let (with_option, decoded) = small_levels(DXT5, (64, 64), 0, &blocks, false, true);
+        let mut without = renderer();
+        without.mark_bump(5);
+        without.texture(&record(5, 0, 64, 64, DXT5, &blocks));
+        run_all(&mut without);
+        assert!(with_option == rgba8_levels_of(&without, 5), "the option changes a bump map");
+        println!(
+            "the bump maps' path: level 0 within {:.4} of 255 of the GPU's decode",
+            largest_step(&decoded, &with_option[0].2)
+        );
+    }
+
+    /// The alpha weight of the design's 4.7 (verdict 1016, C1): in the `Rgba8` levels of a small
+    /// DXT1 cut-out, a transparent black texel does not darken the colour of the level below. The
+    /// null: the plain mean in linear light of the same texels is dark; without the option the
+    /// cut-out gets no levels.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_small_cutout_keeps_its_colour_at_the_edges() {
+        // Each block: three colours, red and red; the texels of each row red, transparent, red,
+        // transparent (indexes 0, 3, 0, 3).
+        let block = [0x00, 0xF8, 0x00, 0xF8, 0xCC, 0xCC, 0xCC, 0xCC];
+        let blocks: Vec<u8> = (0..4).flat_map(|_| block).collect();
+        assert!(made_levels::has_cutout(&blocks));
+
+        let mut small = renderer();
+        small.made_levels.small_rgba8 = true;
+        small.texture(&record(5, 0, 8, 8, DXT1, &blocks));
+        assert_eq!(small.made_levels.counts.small_cutouts, 1);
+        run_all(&mut small);
+        let levels = rgba8_levels_of(&small, 5);
+        assert_eq!(levels.len(), 4);
+        assert_eq!(levels[0].2[..2], [[255, 0, 0, 255], [0, 0, 0, 0]]);
+        for (width, height, texels) in &levels[1..] {
+            // 128: the mean alpha of 127.5 rounded to the even byte.
+            assert!(
+                texels.iter().all(|t| *t == [255, 0, 0, 128]),
+                "level {width} x {height}: {:?}",
+                texels[0]
+            );
+        }
+        let quad = [[1.0, 0.0, 0.0, 1.0], [0.0; 4], [1.0, 0.0, 0.0, 1.0], [0.0; 4]];
+        assert!(
+            made_levels::shrink_texel(Role::Colour, quad)[0] < 0.75,
+            "the null: the plain mean is dark"
+        );
+        assert!(small
+            .made_levels
+            .report_line()
+            .contains("1 small textures with Rgba8 levels (1 DXT1 cut-outs taken)"));
+
+        let mut without = renderer();
+        without.texture(&record(5, 0, 8, 8, DXT1, &blocks));
+        assert_eq!(without.made_levels.counts.skipped_cutout, 1);
+        assert!(!without.made_levels.waits(5));
     }
 }

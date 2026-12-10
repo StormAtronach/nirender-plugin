@@ -79,6 +79,26 @@ fn as_half(v: vec4f) -> vec4f {
     return vec4f(to_half(v.x), to_half(v.y), to_half(v.z), to_half(v.w));
 }
 
+// A value as an Rgba8Unorm byte, 0 to 255, to the nearest. The levels of a small texture
+// (`Storage::Rgba8`, per level and in the tail batch) take the byte here, store a value that any
+// rounding of a store makes that byte (`byte_stored`), and read a byte as `byte_value`: so both
+// paths make the same levels on any GPU. A store into rgba8unorm on the RTX 5070 on Vulkan
+// rounds by a rule of its own (the probe of W762: down at a fraction of 0.5, and at 0.51 for
+// most bytes), and no WGSL function gives its result or the value that a read of a byte gives.
+fn to_byte(v: vec4f) -> vec4f {
+    return round(clamp(v, vec4f(0.0), vec4f(1.0)) * 255.0);
+}
+fn byte_value(k: vec4f) -> vec4f {
+    return k * (1.0 / 255.0);
+}
+fn byte_stored(k: vec4f) -> vec4f {
+    return (k + vec4f(0.25)) * (1.0 / 255.0);
+}
+// A texel read from an Rgba8Unorm texture, as `byte_value` of its byte.
+fn read_byte(t: vec4f) -> vec4f {
+    return byte_value(round(t * 255.0));
+}
+
 // One texel of a level from the 2 x 2 texels above it, with the role code of the texture
 // (`Role::code`). The values are the stored values, with no bias.
 fn filtered(role: u32, a: vec4f, b: vec4f, c: vec4f, d: vec4f) -> vec4f {
@@ -97,6 +117,16 @@ fn filtered(role: u32, a: vec4f, b: vec4f, c: vec4f, d: vec4f) -> vec4f {
     } else if role == 2u {
         // A spec map: each channel is data, the mean of the stored values.
         rgb = (a.rgb + b.rgb + c.rgb + d.rgb) * 0.25;
+    } else if role == 3u {
+        // A colour of a small texture with Rgba8 levels: the mean in linear light weighted by the
+        // alpha, so that the colour of a transparent texel (black in a DXT1 cut-out) stays out of
+        // the edges; the plain mean where all four are transparent (verdict 1016, C1).
+        let weight = a.a + b.a + c.a + d.a;
+        if weight > 0.0 {
+            rgb = to_stored((to_linear(a.rgb) * a.a + to_linear(b.rgb) * b.a + to_linear(c.rgb) * c.a + to_linear(d.rgb) * d.a) / weight);
+        } else {
+            rgb = to_stored((to_linear(a.rgb) + to_linear(b.rgb) + to_linear(c.rgb) + to_linear(d.rgb)) * 0.25);
+        }
     } else {
         // A colour: the mean in linear light.
         rgb = to_stored((to_linear(a.rgb) + to_linear(b.rgb) + to_linear(c.rgb) + to_linear(d.rgb)) * 0.25);
@@ -167,16 +197,43 @@ fn level_shaders() -> String {
     format!("{FILTER}{LEVEL}")
 }
 
-/// [`level_shaders`] with an `Rgba8Unorm` level, for [`Storage::Rgba8`]: the same filter. A store
-/// into `rgba8unorm` rounds, so these levels have no bias.
+/// [`level_shaders`] with an `Rgba8Unorm` level, for the bump maps ([`Storage::Rgba8`], verdict
+/// 1017): the same filter, with no bias; each value stored as it is (the store rounds), and each
+/// texel read as it is, as before W762.
 fn rgba8_shaders() -> String {
     level_shaders()
-        .replace(
-            "texture_storage_2d<rgba16float, write>",
-            "texture_storage_2d<rgba8unorm, write>",
-        )
-        .replace("    return as_half(value);", "    return value;")
+        .replace(LEVEL_FORMAT, "texture_storage_2d<rgba8unorm, write>")
+        .replace(LEVEL_STORED, "return value;")
 }
+
+/// [`rgba8_shaders`] for the levels of a small texture (the design's 4.7): each byte by the rule
+/// of [`FILTER`] (`to_byte`, `byte_stored`), level 0 too, and each texel above read as
+/// `read_byte`, as the Rgba8 tail batch does (`tail::small_tail_shaders`). So both paths make the
+/// same bytes, and level 0 is within half a step of the texels of the blocks (verdict 1016, C3).
+fn small_shaders() -> String {
+    let shaders = level_shaders();
+    for text in [LEVEL_FORMAT, LEVEL_TEXEL, LEVEL_STORED, LEVEL_UNPACKED] {
+        assert_eq!(shaders.matches(text).count(), 1, "{text}");
+    }
+    shaders
+        .replace(LEVEL_FORMAT, "texture_storage_2d<rgba8unorm, write>")
+        .replace(
+            LEVEL_TEXEL,
+            "return read_byte(textureLoad(source, min(p, facts.source_size - vec2u(1u)), 0));",
+        )
+        .replace(LEVEL_STORED, "return byte_stored(to_byte(value));")
+        .replace(
+            LEVEL_UNPACKED,
+            "textureStore(level, id.xy, byte_stored(to_byte(textureLoad(source, id.xy, 0))));",
+        )
+}
+
+/// The texts of [`LEVEL`] that the Rgba8 shaders replace: the format of the level, the read of a
+/// texel above, the value that a level stores, and the store of the unpack.
+const LEVEL_FORMAT: &str = "texture_storage_2d<rgba16float, write>";
+const LEVEL_TEXEL: &str = "return textureLoad(source, min(p, facts.source_size - vec2u(1u)), 0) - facts.source_bias;";
+const LEVEL_STORED: &str = "return as_half(value);";
+const LEVEL_UNPACKED: &str = "textureStore(level, id.xy, textureLoad(source, id.xy, 0));";
 
 /// The pass that keeps a flat BC1 block opaque.
 const OPAQUE: &str = r"
@@ -230,14 +287,23 @@ impl Role {
         }
     }
 
-    /// The number of the role in the filter's uniform (`facts.role`).
-    fn code(self) -> u32 {
-        match self {
-            Role::Colour => 0,
-            Role::Normal => 1,
-            Role::Spec | Role::Bump => 2,
+    /// The number of the filter of a texture of this role with `storage` in the filter's uniform
+    /// (`facts.role`, `filtered` of [`FILTER`]): a colour with `Rgba8` levels takes the mean
+    /// weighted by the alpha (3), as its levels keep the exact alpha of a cut-out.
+    fn code(self, storage: Storage) -> u32 {
+        match (self, storage) {
+            (Role::Colour, Storage::Rgba8) => 3,
+            (Role::Colour, Storage::Blocks(_)) => 0,
+            (Role::Normal, _) => 1,
+            (Role::Spec | Role::Bump, _) => 2,
         }
     }
+}
+
+/// The larger side of a small texture: one whose levels are all in its tail ([`tail::TAIL_SIDE`]).
+/// With the option [`MadeLevels::small_rgba8`] its levels are `Rgba8Unorm` (the design's 4.7).
+pub(crate) fn is_small(width: u32, height: u32) -> bool {
+    width.max(height) <= tail::TAIL_SIDE
 }
 
 /// How a texture holds its made levels.
@@ -252,10 +318,12 @@ pub(crate) enum Storage {
 
 impl Storage {
     /// The storage of the levels of a texture of `block` with the role `role`: `Rgba8` for a bump
-    /// map (verdict 1017), blocks for the others.
-    pub(crate) fn of(block: Block, role: Role) -> Storage {
+    /// map (verdict 1017) and, with `small_rgba8`, for a small texture ([`is_small`]); blocks for
+    /// the others.
+    pub(crate) fn of(block: Block, role: Role, small_rgba8: bool) -> Storage {
         match role {
             Role::Bump => Storage::Rgba8,
+            _ if small_rgba8 => Storage::Rgba8,
             Role::Colour | Role::Normal | Role::Spec => Storage::Blocks(block),
         }
     }
@@ -427,23 +495,54 @@ pub(crate) fn shrink_texel(role: Role, texels: [[f32; 4]; 4]) -> [f32; 4] {
     }
 }
 
+/// [`shrink_texel`] for the `Rgba8` levels of a small texture ([`Role::code`] with
+/// [`Storage::Rgba8`]): a colour takes the mean in linear light weighted by the alpha, and the
+/// plain mean where all four texels are transparent.
+#[cfg(test)]
+pub(crate) fn small_shrink_texel(role: Role, texels: [[f32; 4]; 4]) -> [f32; 4] {
+    let weight: f32 = texels.iter().map(|t| t[3]).sum();
+    if role != Role::Colour || weight == 0.0 {
+        return shrink_texel(role, texels);
+    }
+    let linear = |v: f32| v.max(0.0).powf(2.2);
+    let channel = |c: usize| (texels.iter().map(|t| linear(t[c]) * t[3]).sum::<f32>() / weight).powf(1.0 / 2.2);
+    [channel(0), channel(1), channel(2), weight * 0.25]
+}
+
 /// The pipelines, made at the first job.
 struct Pipelines {
     shrink: wgpu::ComputePipeline,
     encoders: [wgpu::ComputePipeline; 3],
     opaque: wgpu::ComputePipeline,
-    /// The filter and the unpack of [`Storage::Rgba8`].
+    /// The filter and the unpack of [`Storage::Rgba8`] for a bump map.
     shrink_rgba8: wgpu::ComputePipeline,
     unpack: wgpu::ComputePipeline,
-    /// The kernel of the tail batch (`tail`).
+    /// The kernel of the tail batch of the block tails (`tail`).
+    tail: wgpu::ComputePipeline,
+    /// The pipelines of the small textures, with [`MadeLevels::small_rgba8`].
+    small: Option<SmallPipelines>,
+}
+
+/// The filter, the unpack and the tail kernel of the `Rgba8` levels of a small texture.
+struct SmallPipelines {
+    shrink: wgpu::ComputePipeline,
+    unpack: wgpu::ComputePipeline,
     tail: wgpu::ComputePipeline,
 }
 
+/// The WGSL texts of [`Pipelines`] (a test changes some); `small` with the small textures.
+struct Shaders {
+    level: String,
+    rgba8: String,
+    tail: String,
+    small: Option<(String, String)>,
+}
+
 impl Pipelines {
-    fn new(device: &wgpu::Device, level_shaders: String, tail_shaders: String) -> Pipelines {
+    fn new(device: &wgpu::Device, shaders: Shaders) -> Pipelines {
         let ours = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("made levels"),
-            source: wgpu::ShaderSource::Wgsl(level_shaders.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders.level.into()),
         });
         let opaque = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("made levels, flat blocks"),
@@ -455,11 +554,11 @@ impl Pipelines {
         });
         let rgba8 = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("made levels, Rgba8"),
-            source: wgpu::ShaderSource::Wgsl(rgba8_shaders().into()),
+            source: wgpu::ShaderSource::Wgsl(shaders.rgba8.into()),
         });
         let tails = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("made levels, the tails"),
-            source: wgpu::ShaderSource::Wgsl(tail_shaders.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders.tail.into()),
         });
         let pipeline = |module: &wgpu::ShaderModule, entry: &str| {
             let _long = crate::LongStep::begin();
@@ -479,6 +578,21 @@ impl Pipelines {
             shrink_rgba8: pipeline(&rgba8, "shrink"),
             unpack: pipeline(&rgba8, "unpack"),
             tail: pipeline(&tails, "make_tails"),
+            small: shaders.small.map(|(level, tail)| {
+                let level = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("made levels, small textures"),
+                    source: wgpu::ShaderSource::Wgsl(level.into()),
+                });
+                let tail = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("made levels, the tails of small textures"),
+                    source: wgpu::ShaderSource::Wgsl(tail.into()),
+                });
+                SmallPipelines {
+                    shrink: pipeline(&level, "shrink"),
+                    unpack: pipeline(&level, "unpack"),
+                    tail: pipeline(&tail, "make_tails"),
+                }
+            }),
         }
     }
 }
@@ -491,7 +605,10 @@ struct Job {
     /// The texture whose levels are made: `held` for blocks, a texture of its own for `Rgba8`.
     texture: wgpu::Texture,
     storage: Storage,
-    role: Role,
+    /// The filter's number of the role with the storage ([`Role::code`]).
+    code: u32,
+    /// An `Rgba8` job of a small texture (not a bump map): its levels below level 0 are its tail.
+    small: bool,
     /// The next level to make: from 1 for blocks, from 0 (the unpack) for `Rgba8`.
     next: u32,
     /// Blocks only: the level above `next` as `Rgba16Float`, or None for level 1 (it reads level
@@ -508,6 +625,16 @@ pub(crate) struct Source {
     pub(crate) held: wgpu::Texture,
     pub(crate) block: Block,
     pub(crate) role: Role,
+}
+
+/// What the batches of the tails of one frame use and give ([`MadeLevels::run_batches`]).
+struct Batches<'a> {
+    device: &'a wgpu::Device,
+    encoder: &'a mut wgpu::CommandEncoder,
+    pipelines: &'a Pipelines,
+    frame: u32,
+    work: FrameCounts,
+    done: Vec<Done>,
 }
 
 /// A texture whose levels are all made ([`MadeLevels::run`]).
@@ -585,6 +712,10 @@ pub(crate) struct Counts {
     pub(crate) first_uses: u32,
     /// The frame of the last swap: the end of the made levels of a load (the W762 condition C3).
     pub(crate) last_done: u32,
+    /// The jobs of small textures with `Rgba8` levels ([`MadeLevels::small_rgba8`]), and the
+    /// DXT1 cut-outs among them.
+    pub(crate) small_rgba8: u32,
+    pub(crate) small_cutouts: u32,
 }
 
 /// The queue of the textures whose levels are made, and its pipelines.
@@ -596,6 +727,15 @@ pub(crate) struct MadeLevels {
     tails: VecDeque<Job>,
     /// The atlases of the batches, while jobs wait.
     tail_atlas: Option<tail::TailAtlas>,
+    /// The `Rgba8` jobs of small textures after their unpack: they wait for a batch of their own
+    /// (an `Rgba8Unorm` atlas), with their atlases.
+    small_tails: VecDeque<Job>,
+    small_atlas: Option<tail::TailAtlas>,
+    /// A texture whose larger side is [`tail::TAIL_SIDE`] or less gets `Rgba8Unorm` levels, its
+    /// level 0 unpacked, and no block encoder (the design's 4.7): the option
+    /// `MGE_XE_SMALL_RGBA8=1`, off by default until the owner decides from M3. A small DXT1
+    /// cut-out then gets levels too.
+    pub(crate) small_rgba8: bool,
     /// The textures whose job waits for their first use, by handle.
     unused: FxHashMap<u32, Source>,
     /// A loaded texture's job waits for its first use in a draw that reads its levels
@@ -629,12 +769,13 @@ pub(crate) struct MadeLevels {
 impl MadeLevels {
     /// An empty queue; `per_level_only` from the switch `MGE_XE_NO_TAIL_BATCH`, `drain` from
     /// `MGE_XE_MADE_LEVELS=all` (a replay sets it again, `cli.rs`), `at_use` off with
-    /// `MGE_XE_MADE_LEVELS_AT_LOAD=1`.
-    pub(crate) fn new(per_level_only: bool, drain: bool, at_use: bool) -> MadeLevels {
+    /// `MGE_XE_MADE_LEVELS_AT_LOAD=1`, `small_rgba8` from `MGE_XE_SMALL_RGBA8=1`.
+    pub(crate) fn new(per_level_only: bool, drain: bool, at_use: bool, small_rgba8: bool) -> MadeLevels {
         MadeLevels {
             per_level_only,
             drain,
             at_use,
+            small_rgba8,
             ..Default::default()
         }
     }
@@ -682,7 +823,9 @@ impl MadeLevels {
         let Source { held, block, role } = source;
         self.counts.queued += 1;
         let (width, height, levels) = (held.width(), held.height(), held.mip_level_count());
-        let storage = Storage::of(block, role);
+        let small = self.small_rgba8 && is_small(width, height);
+        let storage = Storage::of(block, role, small);
+        self.counts.small_rgba8 += u32::from(small && role != Role::Bump);
         let (texture, next) = match storage {
             Storage::Blocks(block) => {
                 self.counts.bytes += (1..levels)
@@ -703,7 +846,8 @@ impl MadeLevels {
             held,
             texture,
             storage,
-            role,
+            code: role.code(storage),
+            small: small && role != Role::Bump,
             next,
             above: None,
             queued_at: frame,
@@ -714,16 +858,21 @@ impl MadeLevels {
     /// waited for its first use goes with no count: no work was done for it.
     pub(crate) fn forget(&mut self, handle: u32) {
         self.unused.remove(&handle);
-        let before = self.jobs.len() + self.tails.len();
+        let before = self.jobs.len() + self.tails.len() + self.small_tails.len();
         self.jobs.retain(|job| job.handle != handle);
         self.tails.retain(|job| job.handle != handle);
-        self.counts.dropped += (before - self.jobs.len() - self.tails.len()) as u32;
+        self.small_tails.retain(|job| job.handle != handle);
+        self.counts.dropped += (before - self.jobs.len() - self.tails.len() - self.small_tails.len()) as u32;
     }
 
     /// Whether a job of `handle` is in the queue.
     #[cfg(test)]
     pub(crate) fn waits(&self, handle: u32) -> bool {
-        self.jobs.iter().chain(&self.tails).any(|job| job.handle == handle)
+        self.jobs
+            .iter()
+            .chain(&self.tails)
+            .chain(&self.small_tails)
+            .any(|job| job.handle == handle)
     }
 
     /// Whether the job of `handle` waits for its first use.
@@ -732,22 +881,26 @@ impl MadeLevels {
         self.unused.contains_key(&handle)
     }
 
-    /// The shaders of the per-level path.
-    fn level_shaders(&self) -> String {
+    /// The shaders of the pipelines; the small textures' only with [`MadeLevels::small_rgba8`].
+    fn shaders(&self) -> Shaders {
+        // The tests change some texts.
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut shaders = Shaders {
+            level: level_shaders(),
+            rgba8: rgba8_shaders(),
+            tail: tail::tail_shaders(),
+            small: self.small_rgba8.then(|| (small_shaders(), tail::small_tail_shaders())),
+        };
         #[cfg(test)]
-        if self.level_without_rounding {
-            return level_shaders().replace("    return as_half(value);", "    return value;");
+        {
+            if self.level_without_rounding {
+                shaders.level = shaders.level.replace(LEVEL_STORED, "return value;");
+            }
+            if self.tail_without_rounding {
+                shaders.tail = tail::tail_shaders_without_rounding();
+            }
         }
-        level_shaders()
-    }
-
-    /// The shaders of the tail batch.
-    fn tail_shaders(&self) -> String {
-        #[cfg(test)]
-        if self.tail_without_rounding {
-            return tail::tail_shaders_without_rounding();
-        }
-        tail::tail_shaders()
+        shaders
     }
 
     /// A job whose levels are all made goes to `done`.
@@ -762,12 +915,15 @@ impl MadeLevels {
         });
     }
 
-    /// Whether `job`'s next level is the first of its tail, for a batch: a block job, with the
-    /// tail batch on.
+    /// Whether `job`'s next level is the first of its tail, for a batch, with the tail batch on: a
+    /// block job at [`tail::tail_start`], or the job of a small texture after its unpack.
     fn at_tail(&self, job: &Job) -> bool {
-        matches!(job.storage, Storage::Blocks(_))
-            && !self.per_level_only
-            && job.next == tail::tail_start(job.texture.width(), job.texture.height())
+        let first = match job.storage {
+            Storage::Blocks(_) => tail::tail_start(job.texture.width(), job.texture.height()),
+            Storage::Rgba8 if job.small => 1,
+            Storage::Rgba8 => return false,
+        };
+        !self.per_level_only && job.next == first
     }
 
     /// Makes levels within the frame's budget (all of them with [`MadeLevels::drain`]) into
@@ -775,23 +931,29 @@ impl MadeLevels {
     /// First the large levels of the front jobs, one at a time; a job whose next level is the
     /// first of its tail waits for a batch. Then the batches of the waiting tails, in the order of
     /// the queue, with what the budget leaves: one batch, or with the drain as many as it takes
-    /// until no tail waits (verdict 1014, C1).
+    /// until no tail waits (verdict 1014, C1). The tails of small textures (`Rgba8`) have batches of
+    /// their own, after those of the block tails.
     pub(crate) fn run(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, frame: u32) -> Vec<Done> {
         let mut done = Vec::new();
-        if self.jobs.is_empty() && self.tails.is_empty() {
+        if self.jobs.is_empty() && self.tails.is_empty() && self.small_tails.is_empty() {
             self.tail_atlas = None;
+            self.small_atlas = None;
             return done;
         }
         let pipelines = self
             .pipelines
             .take()
-            .unwrap_or_else(|| Pipelines::new(device, self.level_shaders(), self.tail_shaders()));
+            .unwrap_or_else(|| Pipelines::new(device, self.shaders()));
         let mut work = FrameCounts::default();
         let mut temporaries = 0u64;
         while let Some(job) = self.jobs.front() {
             if self.at_tail(job) {
                 let job = self.jobs.pop_front().expect("the front job");
-                self.tails.push_back(job);
+                if job.small {
+                    self.small_tails.push_back(job);
+                } else {
+                    self.tails.push_back(job);
+                }
                 continue;
             }
             let job = self.jobs.front_mut().expect("the front job");
@@ -820,20 +982,42 @@ impl MadeLevels {
             }
         }
 
-        let limits = device.limits();
-        while !self.tails.is_empty() {
-            let waiting: Vec<tail::TailJob> = self
-                .tails
-                .iter()
-                .map(|job| match job.storage {
-                    Storage::Blocks(block) => tail::TailJob::of(job, block),
-                    Storage::Rgba8 => unreachable!("only block jobs wait for a tail"),
-                })
-                .collect();
+        let mut now = Batches {
+            device,
+            encoder,
+            pipelines: &pipelines,
+            frame,
+            work,
+            done,
+        };
+        self.run_batches(&mut now, false);
+        self.run_batches(&mut now, true);
+        let Batches { work, done, .. } = now;
+        self.pipelines = Some(pipelines);
+        self.counts.blocks += u64::from(work.charged);
+        self.counts.blocks_most = self.counts.blocks_most.max(work.charged);
+        self.counts.level_blocks += u64::from(work.level_blocks);
+        self.counts.frame_most = self.counts.frame_most.most(work);
+        self.counts.temporary_most = self.counts.temporary_most.max(temporaries);
+        done
+    }
+
+    /// The batches of the waiting tails of one family, the block tails or the tails of `small`
+    /// textures, in the order of their queue: one batch with what the budget leaves, or with the
+    /// drain as many as it takes until none waits.
+    fn run_batches(&mut self, now: &mut Batches, small: bool) {
+        let (mut queue, mut atlas) = if small {
+            (std::mem::take(&mut self.small_tails), self.small_atlas.take())
+        } else {
+            (std::mem::take(&mut self.tails), self.tail_atlas.take())
+        };
+        let limits = now.device.limits();
+        while !queue.is_empty() {
+            let waiting: Vec<tail::TailJob> = queue.iter().map(tail::TailJob::of).collect();
             let layout = tail::batch_layout(
                 waiting.iter().copied(),
                 tail::BatchLimits {
-                    spent: work.charged,
+                    spent: now.work.charged,
                     budget: (!self.drain).then_some(BLOCKS_PER_FRAME),
                     rows: limits.max_texture_dimension_2d,
                     scratch_elements: (limits.max_storage_buffer_binding_size / 16).min(u64::from(u32::MAX)) as u32,
@@ -845,54 +1029,44 @@ impl MadeLevels {
             }
             let tails: Vec<(tail::TailJob, u32)> = waiting[..taken]
                 .iter()
-                .zip(&self.tails)
-                .map(|(tail, job)| (*tail, job.role.code()))
+                .zip(&queue)
+                .map(|(tail, job)| (*tail, job.code))
                 .collect();
             let batch = tail::Batch { tails, layout };
             tail::make_tails(
-                device,
-                encoder,
-                &pipelines,
-                &mut self.tail_atlas,
-                &mut self.tails.make_contiguous()[..taken],
+                now.device,
+                now.encoder,
+                now.pipelines,
+                &mut atlas,
+                &mut queue.make_contiguous()[..taken],
                 &batch,
-                &mut work,
+                &mut now.work,
             );
-            work.charged = work.charged.saturating_add(batch.layout.charge);
-            work.level_blocks += batch
-                .tails
-                .iter()
-                .map(|(tail, _)| {
-                    (tail.start()..tail.levels)
-                        .map(|level| level_blocks(tail.width, tail.height, level))
-                        .sum::<u32>()
-                })
-                .sum::<u32>();
-            for job in self.tails.drain(..taken).collect::<Vec<_>>() {
-                self.finish(job, frame, &mut done);
+            now.work.charged = now.work.charged.saturating_add(batch.layout.charge);
+            now.work.level_blocks += batch.tails.iter().map(|(tail, _)| tail.level_blocks()).sum::<u32>();
+            for job in queue.drain(..taken).collect::<Vec<_>>() {
+                self.finish(job, now.frame, &mut now.done);
             }
             if !self.drain {
                 break;
             }
         }
-        self.pipelines = Some(pipelines);
-        self.counts.blocks += u64::from(work.charged);
-        self.counts.blocks_most = self.counts.blocks_most.max(work.charged);
-        self.counts.level_blocks += u64::from(work.level_blocks);
-        self.counts.frame_most = self.counts.frame_most.most(work);
-        self.counts.temporary_most = self.counts.temporary_most.max(temporaries);
-        done
+        if small {
+            (self.small_tails, self.small_atlas) = (queue, atlas);
+        } else {
+            (self.tails, self.tail_atlas) = (queue, atlas);
+        }
     }
 
     /// The line of the counts file.
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} waited for a first use ({} started by a use, {} still wait), {} swaps of a view in a pinned slot; {} blocks charged (the blocks that the encoder writes; {} blocks of the levels), at most {} charged in a frame ({}); at most {} frames from the queue to the swap, the last swap at frame {}; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame; {} textures with Rgba8 levels ({} made again after a mark of a bump map), {:.1} MB; {} small textures with Rgba8 levels ({} DXT1 cut-outs taken)",
             c.queued,
             c.done,
             c.dropped,
-            self.jobs.len() + self.tails.len(),
+            self.jobs.len() + self.tails.len() + self.small_tails.len(),
             c.skipped_cutout,
             c.unused,
             c.first_uses,
@@ -909,7 +1083,9 @@ impl MadeLevels {
             c.temporary_most as f64 / 1e6,
             c.rgba8,
             c.remade_as_bump,
-            c.rgba8_bytes as f64 / 1e6
+            c.rgba8_bytes as f64 / 1e6,
+            c.small_rgba8,
+            c.small_cutouts
         )
     }
 
@@ -958,21 +1134,19 @@ fn rgba8_texture(device: &wgpu::Device, width: u32, height: u32, levels: u32) ->
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        // The tests read the levels back (`made_levels_gpu_tests`).
+        // The tail batch of small textures copies level 0 out and the other levels in
+        // ([`tail::make_tails`]); the tests read the levels back (`made_levels_gpu_tests`).
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::STORAGE_BINDING
-            | if cfg!(test) {
-                wgpu::TextureUsages::COPY_SRC
-            } else {
-                wgpu::TextureUsages::empty()
-            },
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
 }
 
 /// A view of level `level` of `texture` alone.
-fn level_view(texture: &wgpu::Texture, level: u32) -> wgpu::TextureView {
+pub(crate) fn level_view(texture: &wgpu::Texture, level: u32) -> wgpu::TextureView {
     texture.counted_view(&wgpu::TextureViewDescriptor {
         base_mip_level: level,
         mip_level_count: Some(1),
@@ -994,11 +1168,15 @@ fn make_rgba8_level(
     let (width, height) = (job.texture.width(), job.texture.height());
     let size = [level_side(width, level), level_side(height, level)];
     let target = level_view(&job.texture, level);
+    let (shrink, unpack) = match (&pipelines.small, job.small) {
+        (Some(small), true) => (&small.shrink, &small.unpack),
+        _ => (&pipelines.shrink_rgba8, &pipelines.unpack),
+    };
     let (pipeline, group) = if level == 0 {
         let source = level_view(&job.held, 0);
         let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("made level, the unpack"),
-            layout: &pipelines.unpack.get_bind_group_layout(0),
+            layout: &unpack.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -1010,12 +1188,12 @@ fn make_rgba8_level(
                 },
             ],
         });
-        (&pipelines.unpack, group)
+        (unpack, group)
     } else {
         let source = level_view(&job.texture, level - 1);
         let source_size = [level_side(width, level - 1), level_side(height, level - 1)];
-        // No bias and no bias of the source: a store into `rgba8unorm` rounds.
-        let mut words = vec![source_size[0], source_size[1], size[0], size[1], job.role.code(), 0, 0, 0];
+        // No bias and no bias of the source: the levels hold whole bytes.
+        let mut words = vec![source_size[0], source_size[1], size[0], size[1], job.code, 0, 0, 0];
         words.extend([0.0f32; 8].map(f32::to_bits));
         let facts = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("made level, the facts"),
@@ -1024,7 +1202,7 @@ fn make_rgba8_level(
         });
         let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("made level, the Rgba8 filter"),
-            layout: &pipelines.shrink_rgba8.get_bind_group_layout(0),
+            layout: &shrink.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -1040,7 +1218,7 @@ fn make_rgba8_level(
                 },
             ],
         });
-        (&pipelines.shrink_rgba8, group)
+        (shrink, group)
     };
     // A pass of its own for each level: the next level reads this one.
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1103,7 +1281,7 @@ fn make_level(
     let target_view = target.counted_view(&Default::default());
     let bias = block.bias();
     let source_bias = if job.above.is_some() { bias } else { [0.0; 4] };
-    let mut words = vec![source_size[0], source_size[1], size[0], size[1], job.role.code(), 0, 0, 0];
+    let mut words = vec![source_size[0], source_size[1], size[0], size[1], job.code, 0, 0, 0];
     words.extend(bias.iter().chain(&source_bias).map(|v| v.to_bits()));
     let facts = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("made level, the facts"),
@@ -1336,8 +1514,8 @@ mod tests {
     /// it measured.
     #[test]
     fn the_counts_line_names_the_arm() {
-        let budget = MadeLevels::new(false, false, true).report_line();
-        let all = MadeLevels::new(false, true, true).report_line();
+        let budget = MadeLevels::new(false, false, true, false).report_line();
+        let all = MadeLevels::new(false, true, true, false).report_line();
         assert!(budget.contains(&format!("(budget {BLOCKS_PER_FRAME})")), "{budget}");
         assert!(all.contains("(all at once)"), "{all}");
     }
@@ -1430,11 +1608,15 @@ mod tests {
     /// the blocks of their format.
     #[test]
     fn a_bump_map_gets_rgba8_levels_by_the_plain_mean() {
-        assert_eq!(Storage::of(Block::Bc3, Role::Bump), Storage::Rgba8);
-        assert_eq!(Storage::of(Block::Bc1, Role::Bump), Storage::Rgba8);
+        assert_eq!(Storage::of(Block::Bc3, Role::Bump, false), Storage::Rgba8);
+        assert_eq!(Storage::of(Block::Bc1, Role::Bump, false), Storage::Rgba8);
         for role in [Role::Colour, Role::Normal, Role::Spec] {
-            assert_eq!(Storage::of(Block::Bc3, role), Storage::Blocks(Block::Bc3), "{role:?}");
+            assert_eq!(Storage::of(Block::Bc3, role, false), Storage::Blocks(Block::Bc3), "{role:?}");
+            // The design's 4.7: with the option, a small texture of each role is `Rgba8`.
+            assert_eq!(Storage::of(Block::Bc3, role, true), Storage::Rgba8, "{role:?}");
         }
+        assert_eq!(Role::Colour.code(Storage::Rgba8), 3);
+        assert_eq!(Role::Colour.code(Storage::Blocks(Block::Bc1)), 0);
         let texels = [
             [0.0, 0.2, 1.0, 0.0],
             [1.0, 0.4, 0.0, 1.0],
@@ -1442,7 +1624,7 @@ mod tests {
             [1.0, 0.8, 0.0, 1.0],
         ];
         assert_eq!(shrink_texel(Role::Bump, texels), [0.5, 0.5, 0.5, 0.5]);
-        assert_eq!(Role::Bump.code(), Role::Spec.code());
+        assert_eq!(Role::Bump.code(Storage::Rgba8), Role::Spec.code(Storage::Rgba8));
     }
 
     /// The encoder is the pinned file of the submodule, with the entry points and the uniform that
@@ -1466,6 +1648,9 @@ mod tests {
         let rgba8 = rgba8_shaders();
         assert!(rgba8.contains("texture_storage_2d<rgba8unorm, write>") && !rgba8.contains("rgba16float"));
         crate::assert_wgsl("made levels, Rgba8", &rgba8);
+        let small = small_shaders();
+        assert!(small.contains("byte_stored(to_byte(value))") && small.contains("read_byte(textureLoad("));
+        crate::assert_wgsl("made levels, Rgba8 of small textures", &small);
         crate::assert_wgsl("made levels, flat blocks", OPAQUE);
         crate::assert_wgsl("made levels, the encoder", ENCODER);
     }

@@ -63,6 +63,10 @@ pub(crate) struct Switches {
     /// before W762, not at its first use in a draw that reads its levels
     /// (`made_levels::MadeLevels::at_use`), for the A/B of the rule (W762 M3). A test switch only.
     pub(crate) made_levels_at_load: bool,
+    /// `MGE_XE_SMALL_RGBA8=1`: the made levels of a small texture (side 64 or less) are
+    /// `Rgba8Unorm`, a small DXT1 cut-out gets made levels too (`made_levels::MadeLevels::small_rgba8`,
+    /// the W762 design's 4.7). An option for the owner's decision after W762 M3.
+    pub(crate) small_rgba8: bool,
     /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
     /// test 8). A test switch only.
@@ -177,6 +181,7 @@ impl Switches {
             no_tail_batch: read.on("MGE_XE_NO_TAIL_BATCH") == Some(true),
             made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
             made_levels_at_load: read.on("MGE_XE_MADE_LEVELS_AT_LOAD") == Some(true),
+            small_rgba8: read.on("MGE_XE_SMALL_RGBA8") == Some(true),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {
