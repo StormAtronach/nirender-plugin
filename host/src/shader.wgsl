@@ -562,6 +562,9 @@ struct VertexOut {
 //   a float holds each whole number below 2^24 exactly, and the records of one binding are
 //   fewer (`RECORD_SIZE` in data.rs). A record cast bit for bit would be a subnormal float,
 //   which a driver can make 0.
+// The vertex colour is read at the centroid of the pixel's covered samples. At the pixel centre,
+// an edge pixel of a multisampled target can lie outside its triangle, and the colour there is
+// extrapolated past the vertices' range (above 1 for a vertex colour of 1; W755 C2, W761).
 struct StageOut {
     @builtin(position) clip: vec4f,
     @location(0) color: vec4f,
@@ -573,7 +576,7 @@ struct StageOut {
     @location(6) coordinate5: vec4f,
     @location(7) world_position_fog: vec4f,
     @location(8) world_normal: vec3f,
-    @location(9) vertex_color: vec4f,
+    @location(9) @interpolate(perspective, centroid) vertex_color: vec4f,
     @location(10) @interpolate(flat, first) color_flat: vec4f,
     @location(11) @interpolate(flat, first) world_normal_flat_record: vec4f,
     @location(12) coordinate6: vec4f,
