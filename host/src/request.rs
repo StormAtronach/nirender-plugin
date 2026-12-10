@@ -1044,12 +1044,12 @@ mod tests {
     use super::*;
     use crate::objects::Create;
 
-    /// W761: the vertex colour between the stages is read at the centroid of the covered samples,
-    /// so an edge pixel of a multisampled target reads no colour past the vertices' range. The
-    /// other values between the stages keep their interpolation: the null, so the change is the
-    /// vertex colour's alone.
+    /// W761: the two colours between the stages (the lit colour and the vertex colour) are read
+    /// at the centroid of the covered samples, so an edge pixel of a multisampled target reads no
+    /// colour past the vertices' range. The other values between the stages keep their
+    /// interpolation: the null, so the change is the colours' alone.
     #[test]
-    fn the_vertex_colour_is_read_at_the_centroid() {
+    fn the_colours_are_read_at_the_centroid() {
         use wgpu::naga::{Binding, Sampling, TypeInner};
         let source = world_shader_source(&crate::extension::extension_shaders(None));
         let module = crate::parse_wgsl("the world shader", &source);
@@ -1070,7 +1070,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(centroids, ["vertex_color"]);
+        assert_eq!(centroids, ["color", "vertex_color"]);
     }
 
     #[test]
