@@ -522,8 +522,8 @@ mod tests {
             let block = old_block(d3d_format);
             assert_eq!(texture_format(d3d_format).map_or(0, |f| f.1 as u32), block, "{d3d_format}");
             let source_bytes = texture_format(d3d_format).map_or(4, |f| f.2 as u32);
-            for width in 1..=64 {
-                for height in 1..=64 {
+            for width in 1..=64u32 {
+                for height in 1..=64u32 {
                     let old = if block != 0 {
                         let (across, down) = (width.div_ceil(4), height.div_ceil(4));
                         (block, across * block, down, (across * down * block) as usize)
