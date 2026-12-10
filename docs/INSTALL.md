@@ -179,8 +179,8 @@ says which file to edit.
   first. [The graphics API in use](#the-graphics-api-in-use) says how to see the API in use.
 - An old `mgeXE.toml` can have `renderer_wgpu = false`. This build ignores it, so it does not turn the renderer
   off. `mgeXE.log` has a warning about the unknown key. MGE XE removes the key when it saves the file.
-- `disabled` turns all of MGE XE off. See
-  [Turn MGE XE off and on again](TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).
+- `disabled` turns all of MGE XE off. Change it only with the checkbox "Disable MGE in-game" of `MGEXEgui.exe`,
+  not by hand. See [Turn MGE XE off and on again](TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).
 
 ### In the game
 

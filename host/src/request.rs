@@ -1013,10 +1013,10 @@ fn hang_refusal_text(place: &str) -> String {
     )
 }
 
-/// How a player plays without MGE XE, the same in each box of a refusal at the start. The key is
-/// in the file already: a second line with it makes the file invalid, and MGE XE then starts with
-/// its defaults.
-const WITHOUT_MGE_XE: &str = "You can play without MGE XE, with no distant land and no MGE XE graphics. In mgeXE.toml, below [runtime], change disabled = false to disabled = true.";
+/// How a player plays without MGE XE, the same in each box of a refusal at the start: the
+/// checkbox of MGEXEgui, not a hand edit of `[runtime] disabled` (the owner's D1200, D1201).
+/// MGEXEgui saves nothing while the game runs, so the text waits for the game to close.
+const WITHOUT_MGE_XE: &str = "You can play without MGE XE, with no distant land and no MGE XE graphics. After the game closes, start MGEXEgui.exe. On the In-Game tab, tick \"Disable MGE in-game\", then close MGEXEgui.exe.";
 
 /// The last lines of the boxes of a refusal at the start: what the player does.
 fn box_end() -> String {
@@ -1228,9 +1228,12 @@ mod tests {
         ] {
             // The words are here in full, not by the constant: the test fails when they change.
             assert!(
-                text.contains("In mgeXE.toml, below [runtime], change disabled = false to disabled = true."),
+                text.contains(
+                    "After the game closes, start MGEXEgui.exe. On the In-Game tab, tick \"Disable MGE in-game\", then close MGEXEgui.exe."
+                ),
                 "{text}"
             );
+            assert!(!text.contains("disabled = "), "{text}");
             assert!(text.contains("with no distant land and no MGE XE graphics"), "{text}");
             assert!(!text.contains("renderer_wgpu"), "{text}");
             assert!(!text.contains("Direct3D 9"), "{text}");
