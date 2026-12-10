@@ -12,7 +12,7 @@
 //! needs no encoder (`queue.write_buffer` lands before the commands of the frame).
 
 use crate::objects::Create;
-use crate::pool;
+use crate::ranges::Ranges;
 
 /// The bytes of an entry of the list: the bone (u32) and its weight (f32).
 pub(crate) const ENTRY_BYTES: u64 = 8;
@@ -51,10 +51,15 @@ pub(crate) fn moved_vertices(vertices: &[u8], stride: usize, first: u32) -> Vec<
     out
 }
 
-/// The room of the list and a copy of its bytes.
+/// The entries of `bytes` bytes, as the units of the [`Ranges`] of the list.
+fn entry_units(bytes: u64) -> u32 {
+    u32::try_from(bytes / ENTRY_BYTES).expect("the list has fewer than 2^32 entries")
+}
+
+/// The room of the list and a copy of its bytes. The ranges are in entries.
 struct ListSpace {
     bytes: Vec<u8>,
-    free: Vec<(u64, u64)>,
+    ranges: Ranges,
     used: u64,
     grown: u32,
 }
@@ -63,7 +68,7 @@ impl ListSpace {
     fn new(size: u64) -> ListSpace {
         ListSpace {
             bytes: vec![0; size as usize],
-            free: vec![(0, size)],
+            ranges: Ranges::new(entry_units(size)),
             used: 0,
             grown: 0,
         }
@@ -72,27 +77,31 @@ impl ListSpace {
     /// Takes a range for the entries and copies them there: the range, its first entry as the
     /// vertices name it, and true when the room grew. The old bytes keep their offsets.
     fn put(&mut self, entries: &[u8]) -> (ListRange, u32, bool) {
-        let size = (entries.len() as u64).max(ENTRY_BYTES);
+        let size = (entries.len() as u64).next_multiple_of(ENTRY_BYTES).max(ENTRY_BYTES);
+        let units = entry_units(size);
         let mut grew = false;
-        let at = match pool::carve(&mut self.free, size, ENTRY_BYTES) {
-            Some(at) => at,
+        let range = match self.ranges.take(units) {
+            Some(range) => range,
             None => {
+                // The rule is in bytes: the next power of two of the old room and the list.
                 let old = self.bytes.len() as u64;
                 let new = (old + size).next_power_of_two();
                 self.bytes.resize(new as usize, 0);
-                pool::merge(&mut self.free, old, new - old);
+                self.ranges.grow_to(entry_units(new));
                 self.grown += 1;
                 grew = true;
-                pool::carve(&mut self.free, size, ENTRY_BYTES).expect("the new room has the range")
+                self.ranges.take(units).expect("the new room has the range")
             }
         };
+        let at = range.start as u64 * ENTRY_BYTES;
         self.bytes[at as usize..at as usize + entries.len()].copy_from_slice(entries);
         self.used += size;
-        ((at, size), (at / ENTRY_BYTES) as u32, grew)
+        ((at, size), range.start, grew)
     }
 
     fn give(&mut self, range: ListRange) {
-        pool::merge(&mut self.free, range.0, range.1);
+        let start = entry_units(range.0);
+        self.ranges.give(start..start + entry_units(range.1));
         self.used -= range.1;
     }
 }
@@ -193,6 +202,36 @@ mod tests {
             .iter()
             .all(|&byte| byte == 0xBB));
         assert_eq!(space.used, 832);
+    }
+
+    /// C1 of verdict 1052: the growth rule stays in bytes, (old + size).next_power_of_two(). Two
+    /// growths give the sizes of the rule before W773 (64 to 1024 to 4096 bytes), and each new
+    /// list starts right after the lists before it.
+    #[test]
+    fn two_growths_keep_the_sizes_of_the_rule_in_bytes() {
+        let mut space = ListSpace::new(64);
+        assert_eq!(space.put(&entries(4, 1)), ((0, 32), 0, false));
+        assert_eq!(space.put(&entries(100, 2)), ((32, 800), 4, true));
+        assert_eq!((space.bytes.len(), space.ranges.size()), (1024, 128));
+        assert_eq!(space.put(&entries(200, 3)), ((832, 1600), 104, true));
+        assert_eq!((space.bytes.len(), space.ranges.size()), (4096, 512));
+        assert_eq!((space.grown, space.used), (2, 2432));
+    }
+
+    /// Every list given back leaves the room empty, with its ranges joined.
+    #[test]
+    fn every_list_given_back_leaves_the_room_empty() {
+        let mut space = ListSpace::new(64);
+        let lists: Vec<ListRange> = [4, 100, 1, 200, 7]
+            .iter()
+            .map(|&count| space.put(&entries(count, 9)).0)
+            .collect();
+        for list in lists {
+            space.give(list);
+        }
+        assert_eq!(space.used, 0);
+        assert!(space.ranges.is_empty());
+        assert_eq!(space.ranges.free_units() as usize, space.bytes.len() / ENTRY_BYTES as usize);
     }
 
     /// A range given back serves the next list, with no growth.

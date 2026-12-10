@@ -6,10 +6,16 @@
 //!
 //! - A range of length 0 is an empty range at 0: range-alloc panics on a length of 0, so the
 //!   wrapper makes no call for it ([`Ranges::take`], [`Ranges::give`]).
-//! - The growth rule is in one place ([`Ranges::grow_for`]).
+//! - The growth rule of the light runs is [`Ranges::grow_for`]. A user with its own growth rule
+//!   grows the list to an exact size with [`Ranges::grow_to`].
 //! - The live units and the end of the last range in use are counted for the user's report.
 //!
-//! W-C (W773) moves the allocators of pool.rs and render-link's cull.rs to this type.
+//! range-alloc panics on a give of a range that is already free (an exact second give). It does
+//! not find every wrong give: a range whose start touches the end of a free range joins it with
+//! no check.
+//!
+//! The users: the light runs of the retained table (W711), the geometry pools (pool.rs), the
+//! bone influences (influences.rs), and render-link's pools of the distant statics (W773).
 
 use std::ops::Range;
 
@@ -65,6 +71,21 @@ impl Ranges {
         Some(range)
     }
 
+    /// Takes a range of `len` units that starts at a multiple of `align`: the best fit that holds
+    /// the range after its padding. The units of the padding stay free. An `align` of 0 or 1 is
+    /// a plain [`Ranges::take`]. A `len` of 0 gives the empty range 0..0.
+    pub fn take_aligned(&mut self, len: u32, align: u32) -> Option<Range<u32>> {
+        if len == 0 {
+            return Some(0..0);
+        }
+        if align <= 1 {
+            return self.take(len);
+        }
+        let range = self.allocator.allocate_range_aligned(len, align).ok()?;
+        self.live += len;
+        Some(range)
+    }
+
     /// Gives a range back. Its units are free at once. An empty range does nothing.
     pub fn give(&mut self, range: Range<u32>) {
         if range.is_empty() {
@@ -82,6 +103,21 @@ impl Ranges {
         let new_size = (size.saturating_mul(2)).max(size.saturating_add(len)).next_power_of_two();
         self.allocator.grow_to(new_size);
         new_size
+    }
+
+    /// Grows the list to `size` units, for a user with its own growth rule. The new units at the
+    /// end are free. No range moves. Panics when `size` is smaller than the size: range-alloc
+    /// does not check it.
+    pub fn grow_to(&mut self, size: u32) {
+        assert!(size >= self.size(), "a list of {} units cannot grow to {size}", self.size());
+        if size > self.size() {
+            self.allocator.grow_to(size);
+        }
+    }
+
+    /// The units of all free ranges. This walks the free ranges.
+    pub fn free_units(&self) -> u32 {
+        self.allocator.total_available()
     }
 }
 
@@ -134,6 +170,25 @@ mod tests {
         assert_eq!(ranges.live(), 30);
     }
 
+    /// From render-link's cull.rs (W773): a full list gives no range; a range given back next to
+    /// a free one makes room for a larger range; all given back leaves the list empty.
+    #[test]
+    fn a_range_given_back_next_to_a_free_one_makes_room() {
+        let mut ranges = Ranges::new(100);
+        assert_eq!(ranges.take(30), Some(0..30));
+        assert_eq!(ranges.take(30), Some(30..60));
+        assert_eq!(ranges.take(30), Some(60..90));
+        assert_eq!(ranges.take(30), None);
+        ranges.give(30..60);
+        assert_eq!(ranges.take(40), None);
+        ranges.give(0..30);
+        assert_eq!(ranges.take(40), Some(0..40));
+        ranges.give(0..40);
+        ranges.give(60..90);
+        assert!(ranges.is_empty());
+        assert_eq!(ranges.free_units(), 100);
+    }
+
     /// A full list grows by the rule, the ranges in use stay where they are, and the new range
     /// comes after them. The end and the live units follow the ranges in use.
     #[test]
@@ -160,5 +215,77 @@ mod tests {
         let mut ranges = Ranges::new(0);
         assert_eq!(ranges.grow_for(5), 8);
         assert_eq!(ranges.take(5), Some(0..5));
+    }
+
+    /// An aligned take starts at a multiple of the alignment, also of one that is not a power of
+    /// two, and the padding before it stays free for a later take.
+    #[test]
+    fn an_aligned_take_keeps_its_padding_free() {
+        let mut ranges = Ranges::new(1000);
+        assert_eq!(ranges.take(10), Some(0..10));
+        assert_eq!(ranges.take_aligned(100, 36), Some(36..136));
+        assert_eq!(ranges.live(), 110);
+        assert_eq!(ranges.free_units(), 890);
+        // The padding 10..36 serves a range that fits in it.
+        assert_eq!(ranges.take(26), Some(10..36));
+        assert_eq!(ranges.take_aligned(0, 36), Some(0..0));
+        assert_eq!(ranges.take_aligned(4, 1), Some(136..140));
+        assert_eq!(ranges.take_aligned(4, 0), Some(140..144));
+    }
+
+    /// N1 of verdict 1052: an aligned take is a best fit. Free ranges 0..40 and 60..76 hold 16
+    /// units at an alignment of 4; a first fit takes 0..16, the best fit takes 60..76.
+    #[test]
+    fn an_aligned_take_is_the_best_fit_and_not_the_first_fit() {
+        let mut ranges = Ranges::new(100);
+        let a = ranges.take(40).unwrap();
+        let _b = ranges.take(20).unwrap();
+        let c = ranges.take(16).unwrap();
+        let _d = ranges.take(24).unwrap();
+        ranges.give(a);
+        ranges.give(c);
+        assert_eq!(ranges.take_aligned(16, 4), Some(60..76));
+        assert_eq!(ranges.take_aligned(16, 4), Some(0..16));
+    }
+
+    /// A growth to an exact size: the new units at the end join the last free range, and the
+    /// free units count them. A growth to the same size does nothing.
+    #[test]
+    fn a_growth_to_a_size_adds_free_units_at_the_end() {
+        let mut ranges = Ranges::new(100);
+        assert_eq!(ranges.free_units(), 100);
+        assert_eq!(ranges.take(30), Some(0..30));
+        assert_eq!(ranges.take(30), Some(30..60));
+        ranges.give(0..30);
+        assert_eq!(ranges.free_units(), 70);
+        ranges.grow_to(130);
+        assert_eq!((ranges.size(), ranges.free_units()), (130, 100));
+        assert_eq!(ranges.take(70), Some(60..130));
+        ranges.grow_to(130);
+        assert_eq!(ranges.size(), 130);
+        // A full list grows a range of its own at the end.
+        let mut full = Ranges::new(10);
+        assert_eq!(full.take(10), Some(0..10));
+        full.grow_to(25);
+        assert_eq!(full.take(15), Some(10..25));
+    }
+
+    /// range-alloc does not check a smaller size; the wrapper does.
+    #[test]
+    #[should_panic(expected = "cannot grow")]
+    fn a_growth_to_a_smaller_size_panics() {
+        Ranges::new(100).grow_to(50);
+    }
+
+    /// An exact second give of a range panics in range-alloc.
+    #[test]
+    #[should_panic]
+    fn a_second_give_of_a_range_panics() {
+        let mut ranges = Ranges::new(100);
+        let _a = ranges.take(10).unwrap();
+        let b = ranges.take(10).unwrap();
+        let _c = ranges.take(10).unwrap();
+        ranges.give(b.clone());
+        ranges.give(b);
     }
 }

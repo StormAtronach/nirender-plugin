@@ -562,7 +562,7 @@ impl Player {
         }
         let influences = self.renderer.influences.report();
         println!(
-            "geometry pools: {:.1} MB of vertices in {} buffers of {:.0} MB in all, {:.1} MB of indexes in {} buffers of {:.0} MB in all, {} bytes of bone influences in a buffer of {} bytes that grew {} times",
+            "geometry pools: {:.1} MB of vertices in {} buffers of {:.0} MB in all, {:.1} MB of indexes in {} buffers of {:.0} MB in all, {} bytes of bone influences in a buffer of {} bytes that grew {} times, {} vertex and {} index ranges of another buffer given back and ignored",
             self.renderer.vertex_pool.used as f64 / 1e6,
             self.renderer.vertex_pool.chunks(),
             self.renderer.vertex_pool.capacity() as f64 / 1e6,
@@ -571,7 +571,9 @@ impl Player {
             self.renderer.index_pool.capacity() as f64 / 1e6,
             influences.0,
             influences.1,
-            influences.2
+            influences.2,
+            self.renderer.vertex_pool.ignored_gives,
+            self.renderer.index_pool.ignored_gives
         );
         for (format, count) in &c.texture_formats {
             println!("texture format {format:#x} not made: {count}");
