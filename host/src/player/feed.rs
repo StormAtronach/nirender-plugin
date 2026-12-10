@@ -205,6 +205,9 @@ impl Player {
             tag::MATERIAL if data.len() >= 4 => {
                 if let Some(parsed) = material::Material::parse(&data[4..]) {
                     let handle = word(data, 0);
+                    if let Some(bump) = parsed.bump_texture() {
+                        self.renderer.mark_bump(bump);
+                    }
                     if !self.renderer.materials.contains_key(&handle) {
                         self.changed("new material");
                     }
