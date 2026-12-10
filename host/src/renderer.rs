@@ -4115,6 +4115,40 @@ mod made_levels_gpu_tests {
         assert_eq!(renderer.made_levels.counts.done, 2);
     }
 
+    /// A replay makes all the queued levels in one frame (`MadeLevels::drain`, the W755 gate of
+    /// 208ed37): four textures of 2048 x 2048, each with a level 1 of 65536 blocks, the whole
+    /// budget of a frame. The null: with the live budget, one frame leaves jobs waiting.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_replay_makes_all_levels_in_one_frame() {
+        let blocks = checker(DXT1, 2048, 2048);
+        for drain in [false, true] {
+            let mut renderer = renderer();
+            renderer.made_levels.drain = drain;
+            for handle in 1..=4 {
+                renderer.texture(&record(handle, 0, 2048, 2048, DXT1, &blocks));
+            }
+            assert_eq!(renderer.made_levels.counts.queued, 4);
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            renderer.run_made_levels(&mut encoder);
+            renderer.queue.submit([encoder.finish()]);
+            let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
+            let waiting = (1..=4).filter(|&handle| renderer.made_levels.waits(handle)).count();
+            let counts = &renderer.made_levels.counts;
+            // The temporaries: all 11 levels of 4 textures (11968408 bytes each, the test
+            // the_temporaries_of_a_level_are_its_target_and_blocks), or level 1 of one texture.
+            if drain {
+                assert_eq!((waiting, counts.done, counts.temporary_most), (0, 4, 4 * 11_968_408));
+            } else {
+                assert_eq!(
+                    (waiting, counts.done, counts.temporary_most),
+                    (4, 0, 8_912_896),
+                    "the null: the budget of one frame"
+                );
+            }
+        }
+    }
+
     /// A texture that the game writes again gets no job.
     #[test]
     #[ignore = "needs a GPU"]
