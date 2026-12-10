@@ -505,10 +505,14 @@ pub struct VertexLayout {
 
 impl VertexLayout {
     /// The layout of a format with no blend weights. [`None`] for one that the renderer does not
-    /// draw, or that has blend weights.
+    /// draw, or that has blend weights. The tangent of a geometry with tangents is after the
+    /// parts here, inside `stride` (W767): the layout leaves it out.
     pub(crate) fn of(fvf: u32, stride: u32) -> Option<VertexLayout> {
         let attributes = attributes(fvf, stride)?;
-        if attributes.iter().any(|a| a.location >= 7) {
+        if attributes
+            .iter()
+            .any(|a| a.location >= 7 && a.location != crate::tangents::TANGENT_LOCATION)
+        {
             return None;
         }
         let at = |location: u32| attributes.iter().find(|a| a.location == location).map(|a| a.offset);

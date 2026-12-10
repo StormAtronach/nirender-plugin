@@ -1507,6 +1507,19 @@ mod tests {
         // indexes) have no layout for a held draw.
         assert!(VertexLayout::of(0x4 | 0x40, 20).is_none());
         assert!(VertexLayout::of(0xC | 0x1000 | 0x10, 40).is_none());
+        // A geometry with tangents (W767): the pool's stride, the game's parts at their places,
+        // and no part for the tangent at its end.
+        let layout = VertexLayout::of(0x2 | 0x10 | 0x40 | 0x200 | crate::tangents::FVF_TANGENTS, 48).unwrap();
+        assert_eq!(
+            layout,
+            VertexLayout {
+                stride: 48,
+                position: 0,
+                normal: Some(12),
+                color: Some(24),
+                coordinates: vec![28, 36]
+            }
+        );
     }
 
     #[test]

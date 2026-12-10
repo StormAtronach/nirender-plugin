@@ -526,6 +526,9 @@ struct VertexIn {
     // The record of the draw in `draws`, and for a retained skinned instance the first of its
     // bones in `retained_palette`.
     @location(13) record: vec2u,
+    // The tangent in the model and the sign of the bitangent (W767, `tangents.rs`): the last
+    // word of a vertex of a geometry with tangents, else zero from the buffer of defaults.
+    @location(14) tangent: vec4f,
 }
 
 // The values of a vertex and of a pixel, as the stages of the shader and the extensions
@@ -704,12 +707,22 @@ fn skin_bone(index: u32) -> mat4x4f {
     return palette[index];
 }
 
+// The vertex's tangent (W767) for a PBR draw with a normal map; zero for another draw.
+fn vertex_tangent(tangent: vec4f) -> vec4f {
+    let maps = PBR_BIT | 128u;
+    let pbr_shade = !FIXED || (FIXED_SHADE & PBR_BIT) != 0u;
+    if !pbr_shade || (draw_counts_w() & maps) != maps || (draws[record].pbr.z & PBR_NORMAL) == 0u {
+        return vec4f(0.0);
+    }
+    return tangent;
+}
+
 @vertex
 fn vs(in: VertexIn) -> StageOut {
     record = in.record.x;
     // The tangent turns with the normal in each blend below. It is zero for most draws: a
     // draw with no tangents skips the turns.
-    let local_tangent = vec4f(0.0);
+    let local_tangent = vertex_tangent(in.tangent);
     let has_tangent = local_tangent.w != 0.0;
     var world_tangent = vec3f(0.0);
     var local = vec4f(in.position, 1.0);
