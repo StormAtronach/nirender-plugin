@@ -41,6 +41,16 @@ Stages (capture, baseline and only by default, in this order):
            accepted pictures (`accepted/adapter.txt`) and printed with the result, after
            a fixed word: SAME, OTHER (another adapter: the pictures can differ by the
            GPU) or UNKNOWN (no adapter printed or recorded). release.py reads the word.
+           The distant land of the replays (W759, verdict 1000) is recorded the same way in each
+           accepted folder (`distant-land.txt`: the folder that the replays read, and from its
+           generation_report.toml the generator and format versions, request_fingerprint,
+           load_order_identity, and the report's md5) and checked before the first replay: SAME,
+           OTHER or UNKNOWN (the folder has no record: a warning; --accept-new writes a missing
+           record). OTHER (a field that differs, or that either side lacks) stops the stage before
+           the replays with the exit code DISTANT_LAND_EXIT and a NOT RUN line, which merge_step.py
+           shows as NOT RUN: a game start with another load order makes the distant land again,
+           and the pictures then differ for a cause outside the change. Equal fields with another
+           report md5 (the same inputs, made again) are SAME with a warning.
            The replays run with MGE_XE_CORE_MODS=0: no core mod joins the shaders.
            Then a second pass, the hook fixtures (W528 item 5): the same captures with our hook
            files, one for each kind of hook, read only from --hook-fixtures (tools/hook-fixtures;
@@ -142,11 +152,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-from common import (BUILD_PARTS, EARLY_WORLD_DRAWS, EXIT_REPLAY_CHECKS, EXIT_REPLAY_STAGE_SHADERS, NOT_RUN_EXIT, OWN_VIEWS, build_missing,  # noqa: E402
+from common import (BUILD_PARTS, DISTANT_LAND_EXIT, EARLY_WORLD_DRAWS, EXIT_REPLAY_CHECKS, EXIT_REPLAY_STAGE_SHADERS, NOT_RUN_EXIT, OWN_VIEWS, build_missing,  # noqa: E402
                     REPLAY_OUTPUT, capture_format_in, check_problems, helper_checks, keep_replay_output, plugin_lines, replay_fault_in)
 from validate_tour import NOT_RUN, NOT_RUN_CODE as TOUR_NOT_RUN, refusal_of, verdict_in as tour_verdict_in  # noqa: E402
 import stream_rule  # noqa: E402
@@ -389,12 +400,12 @@ def baseline_failure_code(stage="baseline"):
     """The exit code of a baseline stage (or the stage `order`) that did not pass: NOT RUN when it has no FAIL line and
     could not judge a thing (a capture of another format, which stops the stage at once; a check with no line in a
     replay's output; a check that no capture judges), with a "NOT RUN" line for merge_step.py; else 1. A FAIL comes
-    first."""
+    first. A stop for the distant land (LAND_STOPS, W759) has its own code, DISTANT_LAND_EXIT."""
     reasons = CAPTURE_FORMATS + NOT_RUN_LINES
     if FAILS[0] or not reasons:
         return 1
     print("NOT RUN %s: %s" % (stage, reasons[-1]), flush=True)
-    return NOT_RUN_EXIT
+    return DISTANT_LAND_EXIT if LAND_STOPS else NOT_RUN_EXIT
 
 
 def ran(result, tool, accepting=False):
@@ -514,6 +525,172 @@ def adapter_note(recorded, now):
     if recorded != now:
         return "adapter: %s: %s; the accepted pictures were made on %s, so a difference can be the GPU's" % (ADAPTER_OTHER, now, recorded)
     return "adapter: %s: %s, as the accepted pictures" % (ADAPTER_SAME, now)
+
+
+# W759 (verdict 1000): the distant land of the replays, recorded with the accepted pictures of each accepted folder and
+# checked before the replays. The replays read the distant land mod of the set's key in the test instance
+# (`replay.distant_land_of`), and a game start with automatic_rebuild and another load order makes that mod again: the
+# gate of the W756 round of 2026-12-10 then failed 12 pictures for a cause outside the change. The fields come from the
+# mod's generation report. load_order_identity hashes the plugins but not the meshes and the textures, so the md5 of
+# the report is recorded too.
+LAND_FILE = "distant-land.txt"
+LAND_REPORT = "generation_report.toml"
+# The values that must be equal. "folder" is the folder that the replays read.
+LAND_FIELDS = ("folder", "generator_version", "mge_xe_distant_land_version", "request_fingerprint", "load_order_identity")
+# Recorded beside the fields and not compared as fields: an md5 that differs while every field is equal is a
+# regeneration with the same inputs (a warning); the time and the cause name the report in the lines.
+LAND_NOTES = ("report_md5", "report_time", "rebuild_cause")
+LAND_SAME, LAND_OTHER, LAND_UNKNOWN = "SAME", "OTHER", "UNKNOWN"
+# The verdict of one accepted folder (`land_verdict`): its fixed word, its line, the text of its NOT RUN line for OTHER
+# (else None), and whether the line is a warning.
+LandVerdict = collections.namedtuple("LandVerdict", "word line stop warns")
+# The stops of this run: a stage with one ends with DISTANT_LAND_EXIT (`baseline_failure_code`).
+LAND_STOPS = []
+NO_VALUE = "(none)"
+
+
+def replay_land(mge_build):
+    """The distant land folder that the replays of the stage read, as replay.py chooses it (`replay.distant_land_of`):
+    the mod of the key of the build with replay.py's default mgeXE.toml. Each pass of the stage (the plain one, the
+    tour's and the hook fixtures') replays that build with that file, so one folder serves the three accepted folders.
+    (folder, None), or (None, the reason) when there is none: a replay refuses it too."""
+    import distant_land
+    import replay
+    import sets
+    try:
+        manifest = None if BUILD["option"] == "--archive" else sets.read_manifest(mge_build)
+        folder, _line = replay.distant_land_of(mge_build, manifest, replay.defaults()["config_root"])
+    except (distant_land.Problem, sets.SetError, OSError, KeyError) as error:
+        return None, str(error)
+    return folder, None
+
+
+def land_state(folder):
+    """The state of the distant land in `folder`, {name: text} of LAND_FIELDS and LAND_NOTES: the folder, the fields
+    of its generation report, the report's md5 and time. A value that is not there is left out: all but the folder when
+    the report is missing or does not read, all of them when `folder` is None."""
+    if folder is None:
+        return {}
+    state = {"folder": os.path.normpath(os.path.abspath(folder))}
+    path = os.path.join(folder, LAND_REPORT)
+    try:
+        with open(path, "rb") as file:
+            data = file.read()
+        report = tomllib.loads(data.decode("utf-8"))
+        changed = os.path.getmtime(path)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return state
+    state["report_md5"] = hashlib.md5(data).hexdigest()
+    state["report_time"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(changed))
+    for name in LAND_FIELDS[1:] + ("rebuild_cause",):
+        if name in report:
+            state[name] = " ".join(str(report[name]).split())
+    return state
+
+
+def read_land_record(accepted):
+    """The distant land state recorded in the accepted folder `accepted` ({name: text}), or None when it has no
+    record."""
+    path = os.path.join(accepted, LAND_FILE)
+    if not os.path.isfile(path):
+        return None
+    record = {}
+    with open(path, encoding="utf-8") as file:
+        for line in file:
+            name, colon, value = line.rstrip("\n").partition(": ")
+            if colon:
+                record[name] = value
+    return record
+
+
+def write_land_record(accepted, state):
+    with open(os.path.join(accepted, LAND_FILE), "w", encoding="utf-8", newline="\n") as file:
+        for name in LAND_FIELDS + LAND_NOTES:
+            if name in state:
+                file.write("%s: %s\n" % (name, state[name]))
+
+
+def land_fields(state):
+    return "; ".join("%s %s" % (name, state.get(name, NO_VALUE)) for name in LAND_FIELDS)
+
+
+def same_field(name, recorded, now):
+    if recorded is None or now is None:
+        return False
+    if name == "folder":
+        return os.path.normcase(recorded) == os.path.normcase(now)
+    return recorded == now
+
+
+def land_verdict(recorded, now, accepted):
+    """The distant land of the replays (`now`, `land_state`) against the record of the accepted folder `accepted`
+    (`recorded`, None when it has none): a LandVerdict. UNKNOWN only when the folder has no record, a warning. With a
+    record, a field that either side lacks or that differs is OTHER, and `stop` is the text of its NOT RUN line, which
+    stops the stage before the replays. Equal fields with another report md5 are SAME with a warning: the same inputs,
+    made again since the accept."""
+    folder = now.get("folder", "no folder")
+    if recorded is None:
+        return LandVerdict(LAND_UNKNOWN, "distant land: %s: %s; the accepted pictures of %s name none (accept again, or --accept-new, to record it)" % (
+            LAND_UNKNOWN, folder, accepted), None, True)
+    report = "its report of %s, rebuild_cause \"%s\"" % (now.get("report_time", NO_VALUE), now.get("rebuild_cause", NO_VALUE))
+    differ = [name for name in LAND_FIELDS if not same_field(name, recorded.get(name), now.get(name))]
+    if differ:
+        line = "distant land: %s: %s (%s); the accepted pictures of %s were made with another: %s" % (
+            LAND_OTHER, folder, report, accepted, ", ".join("%s %s, now %s" % (name, recorded.get(name, NO_VALUE), now.get(name, NO_VALUE)) for name in differ))
+        stop = ("the distant land of the replays is not the one of the accepted pictures of %s: %s, %s; accepted: %s; now: %s; "
+                "put the instance back and make its distant land again, or accept the pictures again for a planned change" % (
+                    accepted, folder, report, land_fields(recorded), land_fields(now)))
+        return LandVerdict(LAND_OTHER, line, stop, False)
+    if recorded.get("report_md5") != now.get("report_md5"):
+        return LandVerdict(LAND_SAME, "distant land: %s: %s, made again since the accept with the same inputs (%s; at the accept, the report of %s), as the accepted pictures of %s" % (
+            LAND_SAME, folder, report, recorded.get("report_time", NO_VALUE), accepted), None, True)
+    return LandVerdict(LAND_SAME, "distant land: %s: %s, as the accepted pictures of %s" % (LAND_SAME, folder, accepted), None, False)
+
+
+def land_folders(baseline, hooks):
+    """The accepted folders of the stage that its replays judge: the plain pass's, the tour's when the baseline has a
+    tour, and the hook fixtures' when that pass runs (`hooks` not None)."""
+    folders = [os.path.join(baseline, "accepted")]
+    if os.path.isdir(os.path.join(baseline, "tour")):
+        folders.append(os.path.join(baseline, "tour", "accepted"))
+    if hooks is not None:
+        folders.append(os.path.join(baseline, HOOKS_ACCEPTED))
+    return folders
+
+
+def check_land(folders, now):
+    """The distant land of the replays against the record of each accepted folder in `folders` that exists: a line for
+    each, and False when one of them is OTHER (its NOT RUN line, and a stop in LAND_STOPS)."""
+    for accepted in folders:
+        if not os.path.isdir(accepted):
+            continue
+        verdict = land_verdict(read_land_record(accepted), now, accepted)
+        if verdict.warns:
+            warn(verdict.line)
+        else:
+            print("       " + verdict.line, flush=True)
+        if verdict.stop:
+            LAND_STOPS.append(verdict.stop)
+            not_run(verdict.stop)
+    return not LAND_STOPS
+
+
+def record_land(folders, now, add):
+    """The distant land state `now` written into each accepted folder of `folders` that exists. `add` (--accept-new)
+    writes only into a folder that has no record. An accept with no distant land state removes an old record, which
+    would name another one."""
+    for accepted in folders:
+        if not os.path.isdir(accepted):
+            continue
+        there = os.path.isfile(os.path.join(accepted, LAND_FILE))
+        if add and there:
+            continue
+        if now:
+            write_land_record(accepted, now)
+            print("       distant land: recorded in %s: %s" % (accepted, land_fields(now)), flush=True)
+        elif there:
+            os.remove(os.path.join(accepted, LAND_FILE))
+            print("       distant land: no state of the replays' distant land; the old record of %s is removed" % accepted, flush=True)
 
 
 def self_test():
@@ -835,11 +1012,140 @@ def self_test():
     assert clusters_verdict({"problem": "the sizes differ"}) == (False, "replay with the clusters against the lights of the draws: the sizes differ")
     self_test_route()
     self_test_baseline()
+    self_test_land()
     self_test_scratch_folders()
     self_test_tour_stage()
     self_test_order_stage()
     self_test_fade_stage()
     print("validate_retained self-test: ok")
+
+
+def self_test_land():
+    """W759 (verdict 1000, C5): the distant land of the replays against the record of the accepted folders. The verdicts
+    SAME, SAME made again, OTHER (a field that differs, generator_version, a missing report, a field that the record
+    lacks) and UNKNOWN; then the stage on a planted baseline: OTHER stops it before any replay with DISTANT_LAND_EXIT,
+    an accept records the state, --accept-new writes only a missing record, and an accept with no state removes one."""
+    global run_code, build_missing, check_stream_rule, stage_objects
+    import common
+
+    real = run_code, build_missing, check_stream_rule, stage_objects
+    fields = ('generator_version = "0.1.0"\nmge_xe_distant_land_version = 22\nrequest_fingerprint = "82fe"\n'
+              'load_order_identity = "0711"\nrebuild_cause = "textures +143/-35/~981"\n')
+
+    def write_report(folder, text):
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, LAND_REPORT), "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+
+    with tempfile.TemporaryDirectory() as root:
+        land = os.path.join(root, "Distant land k", "distantland")
+        write_report(land, fields)
+        state = land_state(land)
+        assert state["mge_xe_distant_land_version"] == "22" and state["rebuild_cause"] == "textures +143/-35/~981", state
+        assert len(state["report_md5"]) == 32 and state["folder"] == os.path.normpath(land), state
+        no_report = {"folder": state["folder"]}
+        assert land_state(None) == {} and land_state(os.path.join(root, "none")) == {"folder": os.path.normpath(os.path.join(root, "none"))}
+        accepted = os.path.join(root, "accepted")
+        os.makedirs(accepted)
+        assert read_land_record(accepted) is None
+
+        # UNKNOWN only with no record: a warning, no stop (C1).
+        word, line, stop, warns = land_verdict(None, state, accepted)
+        assert word == LAND_UNKNOWN and stop is None and warns and "accept again, or --accept-new, to record it" in line, line
+        write_land_record(accepted, state)
+        recorded = read_land_record(accepted)
+        assert recorded == state, (recorded, state)
+        # SAME: every field and the md5 equal; the case of the folder does not count.
+        word, line, stop, warns = land_verdict(recorded, dict(state, folder=state["folder"].upper()), accepted)
+        assert word == LAND_SAME and stop is None and not warns and "as the accepted pictures of" in line, line
+        # SAME made again: equal fields and another report md5 (C3), a warning with no stop.
+        word, line, stop, warns = land_verdict(recorded, dict(state, report_md5="0" * 32, report_time="2026-12-10 02:45:00"), accepted)
+        assert word == LAND_SAME and stop is None and warns and "made again since the accept with the same inputs" in line, line
+        # OTHER: a field that differs, generator_version (C2), no report, a field that the record lacks (C1).
+        lacking = {name: value for name, value in recorded.items() if name != "load_order_identity"}
+        for case, now, record in (("a field differs", dict(state, request_fingerprint="b6a1"), recorded),
+                                  ("generator_version differs", dict(state, generator_version="0.2.0"), recorded),
+                                  ("no report", no_report, recorded),
+                                  ("the record lacks a field", state, lacking)):
+            word, line, stop, warns = land_verdict(record, now, accepted)
+            assert word == LAND_OTHER and stop and not warns, (case, line)
+            # C5: the stop names the folder, the time, rebuild_cause, both field sets and the two ways out.
+            for part in (now["folder"], "its report of", "rebuild_cause", "accepted: folder ", "now: folder ",
+                         "put the instance back and make its distant land again", "accept the pictures again"):
+                assert part in stop, (case, part, stop)
+        # C4: the accepted folders of the passes that run.
+        base = os.path.join(root, "base")
+        os.makedirs(base)
+        assert land_folders(base, None) == [os.path.join(base, "accepted")]
+        os.makedirs(os.path.join(base, "tour"))
+        assert land_folders(base, "fixtures") == [os.path.join(base, "accepted"), os.path.join(base, "tour", "accepted"), os.path.join(base, HOOKS_ACCEPTED)]
+        os.rmdir(os.path.join(base, "tour"))
+
+        # The stage on a planted baseline (the plant of self_test_baseline, in short; no tour, no hook pass).
+        open(os.path.join(base, "a.nircap"), "wb").close()
+        kept = os.path.join(base, "accepted")
+        record = os.path.join(kept, LAND_FILE)
+        checks = "adapter: plant\n" + "".join("check %s: 5 judged, 0 faults\n" % name for name in common.CHECK_NAMES)
+        replays = []
+        # True: each replay draws another shade, so an accept fails (its second replays do not give the pictures again).
+        unsteady = [False]
+
+        def run(command, env=None):
+            if not command[1].endswith("replay.py"):
+                return 0, ""
+            replays.append(command[3])
+            shade = (10, 20, 30 + len(replays)) if unsteady[0] else (10, 20, 30)
+            for frame in (1, 29):
+                save_plant(shade, "%s-%05d.png" % (command[3], frame))
+            return 0, checks
+
+        def stage(accept=False, add=False, folder=land):
+            global run_code
+            run_code = run
+            FAILS[0] = 0
+            del NOT_RUN_LINES[:]
+            del replays[:]
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                passed = stage_baseline(base, accept, "no build", None if accept else os.path.join(base, "now"), add, None,
+                                        land=lambda _build: (folder, None if folder else "planted: no folder"))
+                code = 0 if passed else baseline_failure_code()
+            return passed, printed.getvalue(), code
+
+        build_missing, check_stream_rule, stage_objects = (lambda _build: []), (lambda _folder: True), (lambda *_args, **_kw: True)
+        try:
+            passed, said, _code = stage(accept=True)
+            assert passed and read_land_record(kept) == state and "distant land: recorded in %s" % kept in said, said
+            passed, said, _code = stage()
+            assert passed and "distant land: SAME: " in said and replays, said
+            # The null: a regeneration with other inputs stops the stage before its first replay, with its own code.
+            write_report(land, fields.replace("82fe", "b6a1"))
+            passed, said, code = stage()
+            assert not passed and code == DISTANT_LAND_EXIT and not replays, (code, replays, said)
+            assert "distant land: OTHER: " in said and "NOT RUN baseline: the distant land of the replays is not the one of the accepted pictures of %s" % kept in said, said
+            # The same inputs made again: a warning, and the replays run.
+            write_report(land, fields + "# made again\n")
+            passed, said, code = stage()
+            assert passed and "warn distant land: SAME: " in said and "made again since the accept" in said and replays, said
+            # --accept-new keeps a record that is there and writes a missing one.
+            before = open(record, encoding="utf-8").read()
+            passed, said, _code = stage(add=True)
+            assert passed and open(record, encoding="utf-8").read() == before, said
+            os.remove(record)
+            passed, said, _code = stage(add=True)
+            assert passed and "warn distant land: UNKNOWN: " in said and read_land_record(kept)["report_md5"] != state["report_md5"], said
+            # A failed accept keeps the old record (verdict 1000's change): it must not name a distant land that the
+            # accepted pictures do not all match.
+            before = open(record, encoding="utf-8").read()
+            write_report(land, fields.replace("0711", "7a71"))
+            unsteady[0] = True
+            passed, said, _code = stage(accept=True)
+            unsteady[0] = False
+            assert not passed and open(record, encoding="utf-8").read() == before and "distant land: recorded in" not in said, said
+            # An accept with no distant land state removes the old record: it would name another one.
+            passed, said, _code = stage(accept=True, folder=None)
+            assert not os.path.isfile(record) and "the old record of %s is removed" % kept in said, said
+        finally:
+            run_code, build_missing, check_stream_rule, stage_objects = real
 
 
 NO_PLANT = "no picture"
@@ -2367,7 +2673,7 @@ def stage_accept_list(baseline, mge_build, now, hooks=HOOK_FIXTURES):
         len(pairs), path, md5, ", ".join(name for name, _, _ in pairs), len(logs)))
 
 
-def stage_baseline(baseline, accept, mge_build, now=None, add=False, hooks=HOOK_FIXTURES):
+def stage_baseline(baseline, accept, mge_build, now=None, add=False, hooks=HOOK_FIXTURES, land=None):
     """The captures of the baseline folder against their accepted state, in the order of the draws of the game, as
     a player has them. Each capture is judged, and what cannot be judged is said (W526): its checks (a missing line
     is NOT RUN, a fault is a FAIL, a check that judged at the accept and judges nothing now is a FAIL); its frame 1
@@ -2376,8 +2682,12 @@ def stage_baseline(baseline, accept, mge_build, now=None, add=False, hooks=HOOK_
     `accept` writes the accepted state of every capture again; `add`
     (--accept-new) writes only the state that a capture lacks, after the compare of what it has, and replaces
     nothing. Both accept a picture only when a second replay gives it again. Then the same captures with the hook
-    fixtures of the folder `hooks` ([`hooks_pass`]); None leaves that pass out."""
+    fixtures of the folder `hooks` ([`hooks_pass`]); None leaves that pass out.
+    Before the replays, the distant land that they read against the record of each accepted folder (W759,
+    [`check_land`]): another one stops the stage. An accept records it ([`record_land`]). `land` is the self-test's
+    stand-in of [`replay_land`]."""
     print("baseline %s" % baseline, flush=True)
+    del LAND_STOPS[:]
     missing = build_missing(mge_build)
     if missing:
         return check(False, "the build folder %s has no %s: its replays would draw other pictures" % (mge_build, ", ".join(missing)))
@@ -2391,11 +2701,23 @@ def stage_baseline(baseline, accept, mge_build, now=None, add=False, hooks=HOOK_
         return check(False, "--gate-list with --accept or --accept-new: a gate list compares, and the stage accept-list accepts it after a pass")
     if not gate_list_start(baseline):
         return False
+
+    folder, problem = (land or replay_land)(mge_build)
+    if problem:
+        print("distant land: the folder of the replays: %s" % problem, flush=True)
+    land_now = land_state(folder)
+    folders = land_folders(baseline, hooks)
+    if not accept and not check_land(folders, land_now):
+        return False
+
     out, tour_out = picture_folders(baseline, accept, now)
     ok = baseline_pass(baseline, captures, accept, mge_build, out, add, tour_out=tour_out)
     if hooks is not None:
         hooks_out = os.path.join(baseline, HOOKS_ACCEPTED) if accept else os.path.join(now, "hooks")
         ok = hooks_pass(baseline, captures, accept, mge_build, hooks_out, add, hooks) and ok
+    # Only after a pass: a failed accept keeps the old record, so the next gate stops until an accept passes.
+    if (accept or add) and ok:
+        record_land(folders, land_now, add)
     return gate_list_verdict() and ok
 
 

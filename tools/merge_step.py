@@ -305,7 +305,7 @@ import build_set  # noqa: E402  (the maker's trees and the round's set, W521)
 import gate_game  # noqa: E402  (the round's gate game folder, W609 step 5 part 0)
 import sets  # noqa: E402
 from common import checkout_of  # noqa: E402
-from common import (DEPLOY_WITHHELD, DEPLOYS_FILE, DIFFERS_EXIT, FORMAT_CHANGE_EXIT, NOT_RUN_EXIT, append_deploys,  # noqa: E402
+from common import (DEPLOY_WITHHELD, DEPLOYS_FILE, DIFFERS_EXIT, DISTANT_LAND_EXIT, FORMAT_CHANGE_EXIT, NOT_RUN_EXIT, append_deploys,  # noqa: E402
                     deploys_line, docs_place, git_env, local, main_checkout, open_deploys, open_deploys_text, tests_ran)
 from make_play_set import BASELINE, HARNESS, WAIT_SECONDS, has_captures, load_slots, say, slot_asker  # noqa: E402
 from mwse_tree import fallback_checks, installed_commit  # noqa: E402
@@ -1077,7 +1077,9 @@ def run_stage(name, folder, command, log):
     start = log.tell()
     code = subprocess.run(command, cwd=folder, env=stage_env(os.environ, name), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
     failure = ""
-    if code == NOT_RUN_CODE:
+    # W759: the gate's stop for a distant land that is not the one of its accepted pictures is NOT RUN, never a FAIL: the
+    # pictures were not judged.
+    if code == NOT_RUN_CODE or (code == DISTANT_LAND_EXIT and name == "replay gate"):
         output = output_since(log, start)
         reason = not_run_reason(output)
         verdict(log, "NOT RUN %s (%d s): %s" % (name, time.time() - began, reason))
@@ -3934,6 +3936,18 @@ def self_test():
         with open(os.path.join(root, "log5b.txt"), "w", encoding="utf-8") as log:
             not_run = "checks (plugin): 3 passed, 1 NOT RUN (--strict; not on this machine: planted)"
             assert not run_stage("checks", root, [sys.executable, "-c", "print(%r); raise SystemExit(%d)" % (not_run, NOT_RUN_CODE)], log)
+
+        # W759: the gate's stop for another distant land is NOT RUN with the reason of its last NOT RUN line, never a
+        # FAIL; the same code from another stage is a plain failure.
+        land_stop = "NOT RUN baseline: the distant land of the replays is not the one of the accepted pictures of planted"
+        with open(os.path.join(root, "log5c.txt"), "w", encoding="utf-8") as log:
+            stop = [sys.executable, "-c", "print(%r); raise SystemExit(%d)" % (land_stop, DISTANT_LAND_EXIT)]
+            assert not run_stage("replay gate", root, stop, log)
+            assert not run_stage("checks", root, stop, log)
+        with open(os.path.join(root, "log5c.txt"), encoding="utf-8") as log:
+            text = log.read()
+        assert re.search(r"== NOT RUN replay gate \(\d+ s\): the distant land of the replays is not the one of the accepted pictures of planted\n", text), text
+        assert re.search(r"== FAIL checks \(\d+ s\): exit code %d" % DISTANT_LAND_EXIT, text), text
 
         # W497: a stage whose MWSE checks read the sibling MWSE says so in its line, passed or failed.
         fell_back = "MWSE FALLBACK: mwse native: read the sibling checkout x: no single MWSE record in the installs: A none"
