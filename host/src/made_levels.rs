@@ -362,7 +362,7 @@ impl Block {
         }
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         self as usize
     }
 
@@ -716,6 +716,25 @@ pub(crate) struct Counts {
     /// DXT1 cut-outs among them.
     pub(crate) small_rgba8: u32,
     pub(crate) small_cutouts: u32,
+    /// The one-level textures that are not dynamic, by [`census_bin`] and by kind ([`Block::index`],
+    /// [`CENSUS_DECODED`], [`CENSUS_OTHER`]): the census of the W762 measurement M3.
+    pub(crate) census: [[u32; 5]; 4],
+}
+
+/// A kind of the census ([`Counts::census`]): a block texture that the CPU decodes (a side that
+/// is not a multiple of 4), and a texture of another format.
+pub(crate) const CENSUS_DECODED: usize = 3;
+pub(crate) const CENSUS_OTHER: usize = 4;
+
+/// The bin of a texture's larger side in the census ([`Counts::census`]): 16 or less, 32 or less,
+/// 64 or less, larger.
+pub(crate) fn census_bin(width: u32, height: u32) -> usize {
+    match width.max(height) {
+        0..=16 => 0,
+        17..=32 => 1,
+        33..=64 => 2,
+        _ => 3,
+    }
 }
 
 /// The queue of the textures whose levels are made, and its pipelines.
@@ -1086,6 +1105,30 @@ impl MadeLevels {
             c.rgba8_bytes as f64 / 1e6,
             c.small_rgba8,
             c.small_cutouts
+        )
+    }
+
+    /// The line of the census of the W762 measurement M3: the one-level textures by their larger
+    /// side and kind, and the jobs that still wait for a first use (a texture that only the UI
+    /// draws, or that no draw used) by their larger side.
+    pub(crate) fn census_line(&self) -> String {
+        const BINS: [&str; 4] = ["16 or less", "32 or less", "64 or less", "larger"];
+        let mut waiting = [0u32; 4];
+        for source in self.unused.values() {
+            waiting[census_bin(source.held.width(), source.held.height())] += 1;
+        }
+        let loaded: Vec<String> = BINS
+            .iter()
+            .zip(self.counts.census)
+            .map(|(bin, [bc1, bc2, bc3, decoded, other])| {
+                format!("{bin}: BC1 {bc1}, BC2 {bc2}, BC3 {bc3}, decoded {decoded}, other {other}")
+            })
+            .collect();
+        let waiting: Vec<String> = BINS.iter().zip(waiting).map(|(bin, n)| format!("{bin}: {n}")).collect();
+        format!(
+            "made mip levels by size: the one-level textures by their larger side: {}; the jobs that still wait for a use: {}",
+            loaded.join("; "),
+            waiting.join(", ")
         )
     }
 

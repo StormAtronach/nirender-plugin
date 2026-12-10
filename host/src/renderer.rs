@@ -1586,6 +1586,14 @@ impl Renderer {
         bytes: &[u8],
     ) -> bool {
         let (flags, width, height, d3d_format) = (word(data, 4), word(data, 8), word(data, 12), word(data, 20));
+        if levels == 1 && flags & made_levels::TEXTURE_DYNAMIC == 0 {
+            let kind = if decode {
+                made_levels::CENSUS_DECODED
+            } else {
+                made_levels::Block::of_format(format).map_or(made_levels::CENSUS_OTHER, made_levels::Block::index)
+            };
+            self.made_levels.counts.census[made_levels::census_bin(width, height)][kind] += 1;
+        }
         if crate::switches::switches().no_made_levels
             || !made_levels::wanted(levels as u32, width, height, format, flags, decode)
         {
@@ -4171,6 +4179,31 @@ mod made_levels_gpu_tests {
         assert!(!renderer.made_levels.waits(5));
         assert_eq!(renderer.made_levels.counts.skipped_cutout, 1);
         assert_eq!(renderer.texture_objects[&5].0.mip_level_count(), 1);
+    }
+
+    /// The census of the W762 measurement M3 (verdict 1028, N2): the one-level textures that are
+    /// not dynamic, by larger side and kind, a decoded one too; the jobs that wait for a use, by
+    /// larger side.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_the_census_counts_the_textures_by_size_and_kind() {
+        let mut renderer = renderer();
+        renderer.made_levels.at_use = true;
+        let mut cutout = checker(DXT1, 16, 16);
+        cutout[..8].copy_from_slice(&[0x00, 0x10, 0x00, 0x20, 0x03, 0x00, 0x00, 0x00]);
+        renderer.texture(&record(1, 0, 16, 16, DXT1, &cutout));
+        // 10 x 10: not a multiple of 4, so the CPU decodes it.
+        renderer.texture(&record(2, 0, 10, 10, DXT1, &checker(DXT1, 12, 12)));
+        renderer.texture(&record(3, 0, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+        renderer.texture(&record(4, 0, 128, 64, DXT3, &checker(DXT3, 128, 64)));
+        renderer.texture(&record(5, made_levels::TEXTURE_DYNAMIC, 32, 32, DXT1, &checker(DXT1, 32, 32)));
+        assert_eq!(renderer.counts.textures_decoded, 1);
+        let census = renderer.made_levels.counts.census;
+        assert_eq!(census, [[1, 0, 0, 1, 0], [0; 5], [0, 0, 1, 0, 0], [0, 1, 0, 0, 0]]);
+        assert_eq!(
+            renderer.made_levels.census_line(),
+            "made mip levels by size: the one-level textures by their larger side: 16 or less: BC1 1, BC2 0, BC3 0, decoded 1, other 0; 32 or less: BC1 0, BC2 0, BC3 0, decoded 0, other 0; 64 or less: BC1 0, BC2 0, BC3 1, decoded 0, other 0; larger: BC1 0, BC2 1, BC3 0, decoded 0, other 0; the jobs that still wait for a use: 16 or less: 0, 32 or less: 0, 64 or less: 1, larger: 1"
+        );
     }
 
     /// Test 3: a write of level 0 starts the job again; a texture made again drops its job; the
