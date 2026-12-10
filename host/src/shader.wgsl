@@ -107,6 +107,9 @@ struct Draw {
     // of the spec map, the flags (4 the draw has a normal map, 1 the normal map has a height, 2
     // the spec map is a PBR map), and the stage of the base map. All 0 for another draw.
     pbr: vec4u,
+    // The tangents of the vertices (W767): x the delta from `vertex_index` (which holds the base
+    // vertex) to the vertex's entry in `tangents`, y 1 when the geometry has tangents.
+    tangent: vec4i,
 }
 
 // The values of the extension for the frame, and its texture: see `FrameParameters`.
@@ -181,6 +184,10 @@ struct Scene {
 // The texture matrix of each texture effect of the table, one for each effect, whatever number
 // of shapes it lights: a stage with `slots.z` takes the entry `slots.z - 1` (`retained.rs`).
 @group(0) @binding(14) var<storage, read> effect_entries: array<mat4x4f>;
+// The tangents of the vertices for the normal maps of PBR draws (W767, `tangents.rs`): one
+// Snorm8x4 word for each vertex, the tangent in the model and the sign of the bitangent. A
+// vertex reads the word at its `vertex_index` and the delta of its draw (`Draw::tangent`).
+@group(0) @binding(15) var<storage, read> tangents: array<u32>;
 @group(0) @binding(11) var<storage, read> lights_retained: array<Light>;
 
 // The facts of a stage key (W530). This text declares them as `const`, with FIXED false: each
@@ -496,6 +503,9 @@ var<private> first_stage_dy: vec2f;
 var<private> first_stage_uv: vec2f;
 var<private> world_dx: vec3f;
 var<private> world_dy: vec3f;
+// The tangent of the pixel (W767): the vertices' tangents in the world and the sign of the
+// bitangent, made in `fs` with the gradients above. Zero for a draw with no tangents.
+var<private> pixel_tangent: vec4f;
 // The textures and the samplers of the frame in binding arrays: a stage names its slots
 // in its record (x the texture, y the sampler; the slot 0 is white and plain).
 @group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;
@@ -523,6 +533,9 @@ struct VertexIn {
     // The record of the draw in `draws`, and for a retained skinned instance the first of its
     // bones in `retained_palette`.
     @location(13) record: vec2u,
+    // The index of the vertex, the base vertex of the draw included: it finds the vertex's
+    // tangent (`vertex_tangent`).
+    @builtin(vertex_index) vertex_index: u32,
 }
 
 // The values of a vertex and of a pixel, as the stages of the shader and the extensions
@@ -553,6 +566,9 @@ struct VertexOut {
     // (D3DSHADE_FLAT). The same values as `color` and `world_normal`, not blended.
     color_flat: vec4f,
     world_normal_flat: vec3f,
+    // The tangent in the space of the lights and the sign of the bitangent (W767), for the
+    // normal map of a PBR draw. Zero for a draw with no tangents.
+    world_tangent: vec4f,
 }
 
 // A `VertexOut` between the stages. Two pairs of values share a location, so that the
@@ -578,6 +594,8 @@ struct StageOut {
     @location(11) @interpolate(flat, first) world_normal_flat_record: vec4f,
     @location(12) coordinate6: vec4f,
     @location(13) coordinate7: vec4f,
+    // The 15th location, the last of the downlevel profile (W767, verdict 1022 N1).
+    @location(14) world_tangent: vec4f,
 }
 
 fn stage_out(v: VertexOut) -> StageOut {
@@ -597,6 +615,7 @@ fn stage_out(v: VertexOut) -> StageOut {
     s.vertex_color = v.vertex_color;
     s.color_flat = v.color_flat;
     s.world_normal_flat_record = vec4f(v.world_normal_flat, f32(v.record));
+    s.world_tangent = v.world_tangent;
     return s;
 }
 
@@ -619,6 +638,7 @@ fn vertex_out(s: StageOut) -> VertexOut {
     v.record = u32(s.world_normal_flat_record.w);
     v.color_flat = s.color_flat;
     v.world_normal_flat = s.world_normal_flat_record.xyz;
+    v.world_tangent = s.world_tangent;
     return v;
 }
 
@@ -694,9 +714,29 @@ fn skin_bone(index: u32) -> mat4x4f {
     return palette[index];
 }
 
+// The tangent of a vertex in the model and the sign of its bitangent (W767), for a PBR draw
+// with a normal map whose geometry has tangents; zero for another draw.
+fn vertex_tangent(vertex_index: u32) -> vec4f {
+    let maps = PBR_BIT | 128u;
+    let pbr_shade = !FIXED || (FIXED_SHADE & PBR_BIT) != 0u;
+    if !pbr_shade || (draw_counts_w() & maps) != maps || (draws[record].pbr.z & PBR_NORMAL) == 0u {
+        return vec4f(0.0);
+    }
+    let tangent = draws[record].tangent;
+    if tangent.y != 1 {
+        return vec4f(0.0);
+    }
+    return unpack4x8snorm(tangents[u32(i32(vertex_index) + tangent.x)]);
+}
+
 @vertex
 fn vs(in: VertexIn) -> StageOut {
     record = in.record.x;
+    // The tangent turns with the normal in each blend below. It is zero for most draws: a
+    // draw with no tangents skips the turns.
+    let local_tangent = vertex_tangent(in.vertex_index);
+    let has_tangent = local_tangent.w != 0.0;
+    var world_tangent = vec3f(0.0);
     var local = vec4f(in.position, 1.0);
     if (draw_counts_w() & 4u) != 0u {
         local = vec4f(extension_sky_position(in.position), 1.0);
@@ -711,6 +751,7 @@ fn vs(in: VertexIn) -> StageOut {
         }
         world_position = world0 * local;
         world_normal = (world0 * vec4f(in.normal, 0.0)).xyz;
+        world_tangent = (world0 * vec4f(local_tangent.xyz, 0.0)).xyz;
     } else if weights == 4u && !from_scene() {
         // A skinned draw: four bones of the palette of the frame, the fourth weight 1 less
         // the sum of the three, as the vertex blend of Direct3D.
@@ -724,10 +765,16 @@ fn vs(in: VertexIn) -> StageOut {
             let bone = palette[first + in.bones[i]];
             world_position += weight * (bone * local);
             world_normal += weight * (bone * vec4f(in.normal, 0.0)).xyz;
+            if has_tangent {
+                world_tangent += weight * (bone * vec4f(local_tangent.xyz, 0.0)).xyz;
+            }
         }
         let bone = palette[first + in.bones[3]];
         world_position += last * (bone * local);
         world_normal += last * (bone * vec4f(in.normal, 0.0)).xyz;
+        if has_tangent {
+            world_tangent += last * (bone * vec4f(local_tangent.xyz, 0.0)).xyz;
+        }
     } else if weights == 5u {
         // A shape with a list: a shape that the game skins in software, or one with a vertex of
         // more than 4 influences. Each influence of the vertex with its weight, as
@@ -746,6 +793,9 @@ fn vs(in: VertexIn) -> StageOut {
             let scale = length(bone[0].xyz);
             if scale > 0.0 {
                 world_normal += weight * (bone * vec4f(in.normal, 0.0)).xyz / scale;
+                if has_tangent {
+                    world_tangent += weight * (bone * vec4f(local_tangent.xyz, 0.0)).xyz / scale;
+                }
             }
         }
     } else if weights == 4u {
@@ -761,10 +811,16 @@ fn vs(in: VertexIn) -> StageOut {
             let bone = retained_palette[first + in.bones[i]];
             world_position += weight * (bone * local);
             world_normal += weight * (bone * vec4f(in.normal, 0.0)).xyz;
+            if has_tangent {
+                world_tangent += weight * (bone * vec4f(local_tangent.xyz, 0.0)).xyz;
+            }
         }
         let bone = retained_palette[first + in.bones[3]];
         world_position += last * (bone * local);
         world_normal += last * (bone * vec4f(in.normal, 0.0)).xyz;
+        if has_tangent {
+            world_tangent += last * (bone * vec4f(local_tangent.xyz, 0.0)).xyz;
+        }
     } else {
         // The vertex blend of Direct3D: the last weight is 1 less the sum of the others.
         var last = 1.0;
@@ -775,9 +831,15 @@ fn vs(in: VertexIn) -> StageOut {
             last -= weight;
             world_position += weight * (draws[record].world[i] * local);
             world_normal += weight * (draws[record].world[i] * vec4f(in.normal, 0.0)).xyz;
+            if has_tangent {
+                world_tangent += weight * (draws[record].world[i] * vec4f(local_tangent.xyz, 0.0)).xyz;
+            }
         }
         world_position += last * (draws[record].world[weights] * local);
         world_normal += last * (draws[record].world[weights] * vec4f(in.normal, 0.0)).xyz;
+        if has_tangent {
+            world_tangent += last * (draws[record].world[weights] * vec4f(local_tangent.xyz, 0.0)).xyz;
+        }
     }
     let view_position = draw_view() * vec4f(world_position.xyz, 1.0);
 
@@ -806,6 +868,7 @@ fn vs(in: VertexIn) -> StageOut {
     out.world_normal = world_normal;
     out.vertex_color = vertex_color;
     out.world_normal_flat = world_normal;
+    out.world_tangent = vec4f(world_tangent, local_tangent.w);
     if (draw_counts_w() & 1036u) != 0u {
         // For the sky (the dome 4, the moon's shadow 8, the clouds with the extension's colour
         // 1024): the direction from the camera, in the space of the world.
@@ -988,9 +1051,10 @@ fn pbr_spec() -> vec4f {
     return pbr_map(draws[record].pbr.y);
 }
 // The normal of a PBR draw at the pixel: `normal` (of length 1, in the space of the world
-// position) turned by the normal map. The frame of the map comes from the gradients of the world
-// position and of stage 0's coordinate (no tangents in the vertices, so skinned and morphed shapes
-// take it too). A draw without a normal map, or a pixel whose gradients give no frame, keeps
+// position) turned by the normal map. The frame of the map comes from the tangents of the
+// vertices (W767) when the geometry has them and stage 0 reads coordinate set 0 as it is: the
+// tangents follow that set. Else it comes from the gradients of the world position and of stage
+// 0's coordinate. A draw without a normal map, or a pixel whose gradients give no frame, keeps
 // `normal`.
 fn pbr_normal(normal: vec3f) -> vec3f {
     let pbr = draws[record].pbr;
@@ -1001,11 +1065,47 @@ fn pbr_normal(normal: vec3f) -> vec3f {
     if (pbr.z & PBR_GREEN_FLIP) != 0u {
         turned.y = -turned.y;
     }
+    let how = draws[record].stages[0].coordinate;
+    let set_zero = how.x == 0u && (how.y & 3u) == 0u && how.z == 0u;
+    if set_zero && has_tangent_frame(normal, pixel_tangent) {
+        return tangent_frame_normal(turned, normal, pixel_tangent);
+    }
+    return gradient_frame_normal(turned, normal, world_dx, world_dy, first_stage_dx, first_stage_dy);
+}
+
+// NORMAL FRAMES BEGIN
+// The two frames of a normal map (W767). `turned` is the texel of the map in [-1, 1], with x
+// along u, y along v and z along the normal; `normal` has a length of 1. The tests of
+// `tangents.rs` draw these functions as they are.
+
+// A tangent gives a frame when it keeps a part at a right angle to the normal.
+fn has_tangent_frame(normal: vec3f, tangent: vec4f) -> bool {
+    let along = tangent.xyz - normal * dot(normal, tangent.xyz);
+    return dot(along, along) > 1e-12;
+}
+
+// The frame of the vertices' tangents: the tangent made at a right angle to the normal of the
+// pixel, and the bitangent from the sign in `tangent.w`, the direction in which v grows as in
+// the frame of the gradients.
+fn tangent_frame_normal(turned: vec3f, normal: vec3f, tangent: vec4f) -> vec3f {
+    let t = normalize(tangent.xyz - normal * dot(normal, tangent.xyz));
+    let bitangent = cross(normal, t) * select(-1.0, 1.0, tangent.w >= 0.0);
+    let turned_normal = t * turned.x + bitangent * turned.y + normal * turned.z;
+    let length_now = length(turned_normal);
+    if length_now <= 1e-6 {
+        return normal;
+    }
+    return turned_normal / length_now;
+}
+
+// The frame of the gradients on the screen: of the position (`position_dx`, `position_dy`) and
+// of the coordinate (`uv_dx`, `uv_dy`). It is constant in each 2 x 2 block of pixels.
+fn gradient_frame_normal(turned: vec3f, normal: vec3f, position_dx: vec3f, position_dy: vec3f, uv_dx: vec2f, uv_dy: vec2f) -> vec3f {
     // The directions on the surface in which the coordinate's u and v grow, of one length.
-    let across_y = cross(world_dy, normal);
-    let across_x = cross(normal, world_dx);
-    let u_way = across_y * first_stage_dx.x + across_x * first_stage_dy.x;
-    let v_way = across_y * first_stage_dx.y + across_x * first_stage_dy.y;
+    let across_y = cross(position_dy, normal);
+    let across_x = cross(normal, position_dx);
+    let u_way = across_y * uv_dx.x + across_x * uv_dy.x;
+    let v_way = across_y * uv_dx.y + across_x * uv_dy.y;
     let longest = max(dot(u_way, u_way), dot(v_way, v_way));
     if longest <= 1e-30 {
         return normal;
@@ -1018,6 +1118,7 @@ fn pbr_normal(normal: vec3f) -> vec3f {
     }
     return turned_normal / length_now;
 }
+// NORMAL FRAMES END
 
 // The first texture of the draw for `sky_map_read`: its size at level 0, its number of levels, a
 // read at an explicit level and a read with explicit gradients, with the stage's sampler.
@@ -1174,6 +1275,7 @@ fn fs(stage_in: StageOut) -> @location(0) vec4f {
         first_stage_uv = final_coordinate(0u, inp.coordinate0);
         world_dx = dpdx(inp.world_position);
         world_dy = dpdy(inp.world_position);
+        pixel_tangent = inp.world_tangent;
     }
     var texels: array<vec4f, 8>;
     // A bump stage moves the coordinate of the stage after it.

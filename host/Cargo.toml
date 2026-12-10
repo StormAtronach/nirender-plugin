@@ -27,6 +27,9 @@ mach-dxcompiler-rs = { path = "vendor/mach-dxcompiler-rs" }
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
+# The tangents of the vertices for the frame of the normal maps (`tangents.rs`, W767): the
+# Mikkelsen tangent space, the method of Blender and glTF.
+bevy_mikktspace = "1"
 # The debug overlay: the text and the graph are egui's, drawn by its wgpu renderer. No input.
 # Pin of egui PR 9018 (contributor fork) until egui merges or releases wgpu 31; no release ships
 # on this pin (W723, the owner's Q-BW). Then go back to a crates.io release.

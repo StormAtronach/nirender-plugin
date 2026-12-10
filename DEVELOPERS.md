@@ -192,7 +192,8 @@ The run:
   line mode are the only features (texture tier C, no float depth, no time stamps, no first
   instance or count of indirect draws), and the device has the limits of the profile, so that
   wgpu refuses anything above them. `least`: the least that the renderer asks for (32 sampled
-  textures in a stage, wgpu's defaults for the rest), with textures of 16384 as every
+  textures and 9 storage buffers in a stage, wgpu's defaults for the rest), with textures of
+  16384 as every
   Direct3D 12 card has. `downlevel`: wgpu's downlevel limits, which the live start refuses
   with the lacks named. The log says `MGE_XE_OLD_GPU=<profile>`. Not emulated: the
   sample counts of multisampling and the formats' capabilities stay those of the real card.
@@ -384,6 +385,9 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   acts only on draws without PBR maps.
 - `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
   way. It is for the test of the sign (W755 T5).
+- `MGE_XE_TANGENT_SUM=1`: with `MGE_XE_PBR=1`, the helper makes the tangents of the vertices
+  with a sum over the triangles of each vertex, in place of the Mikkelsen method
+  (`host/src/tangents.rs`, W767). It is for the A/B of the two methods.
 - `MGE_XE_NO_MADE_LEVELS=1`: the helper makes no mip levels. Without it, a block texture (DXT1,
   DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
   its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
