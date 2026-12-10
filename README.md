@@ -14,7 +14,7 @@ changes, the known issues and the checks to do by hand.
 This page has the quick install. [The install guide](docs/INSTALL.md) has the other ways to install, the settings,
 the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the failures and the bug report.
 
-Developers, see `DEVELOPERS.md` on GitHub:
+Developers, see `DEVELOPERS.md` on GitHub, at
 <https://github.com/StormAtronach/nirender-plugin/blob/master/DEVELOPERS.md>.
 
 ## Before you install
@@ -61,7 +61,7 @@ Developers, see `DEVELOPERS.md` on GitHub:
   back at the same place, and the other saves did not change.
 - **Direct3D 12 in a window: PASS.** The test covered game loads, weapons, spells, a torch, the menus, the water
   and snow. Direct3D 12 drew them with no graphics errors, and the saves did not change.
-- **Not done yet:** the Direct3D 12 tests in fullscreen.
+- **Not done yet.** We have not run the Direct3D 12 tests in fullscreen.
 
 Every code change passes automatic tests and picture comparisons before it goes in.
 
@@ -90,7 +90,7 @@ Root Builder does and where to get it. Without Root Builder, or without a mod ma
 10. Start `MGEXEgui.exe` from Mod Organizer 2. On the Graphics tab, set the resolution and the monitor. See
     [On the Graphics tab](docs/INSTALL.md#on-the-graphics-tab-of-mgexeguiexe).
 11. On the Distant Land tab, click "Distant land generator...", then "Save & Generate...". Do this one time,
-    before the first start of the game. This saves the generator's settings and makes the distant land.
+    before the first start of the game. The button saves the generator's settings and makes the distant land.
 12. Close `MGEXEgui.exe`. When it closes, it saves your other settings into `mgeXE.toml`.
 13. Start `Morrowind.exe` from Mod Organizer 2. Always start `MGEXEgui.exe` and the game from Mod Organizer 2.
 14. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
@@ -103,14 +103,15 @@ names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-
 ## Known issues
 
 - The sun shadow ends at the normal view range. The distant land and the distant statics take no sun shadow yet.
-- The distant statics can appear as they load after a move: a door, a silt strider or boat trip, Recall, or `coc`.
-  The console command `coc` moves you to a cell. The move does not wait for the distant statics.
-- The game can crash or hang when it closes, after play has ended. This does not change play.
+- After you travel, the distant statics can appear as they load. Travel here means a door, a silt strider or boat
+  trip, Recall, or `coc`, the console command that moves you to a cell. The trip does not wait for the distant
+  statics.
+- The game can crash or hang when it closes, after play has ended. The crash or hang does not change play.
 - **Memory use grows in long sessions.** The longer you play, and the more new land you visit, the more system
   memory and video memory the game uses. In our 8-hour test the game and the renderer together used about 2.7 GB of
   system memory, and the renderer used about 4.3 GB of video memory. The game did not crash. On a card with 2 GB of
   video memory, a long session can need more video memory than the card has. Then the frame rate can drop. If the
-  game becomes slower after some hours of play, save, quit and start the game again. We are working on this.
+  game becomes slower after some hours of play, save, quit and start the game again.
 
 The release notes have the full list.
 
@@ -127,5 +128,5 @@ Coordinator). -->
 
 ## License
 
-MIT. The text is in `LICENSE` on GitHub (<https://github.com/StormAtronach/nirender-plugin/blob/master/LICENSE>), and
-in `LICENSE-nirender.txt` in the archive.
+MIT. The text is in `LICENSE` on GitHub, at <https://github.com/StormAtronach/nirender-plugin/blob/master/LICENSE>,
+and in `LICENSE-nirender.txt` in the archive.

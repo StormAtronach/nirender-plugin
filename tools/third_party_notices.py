@@ -20,8 +20,10 @@ crates.
 
 The sources that are no crate are fixed entries (`shader_sources`): the WGSL of
 block_compression, which numidium.exe holds as text (the submodule
-third_party/block_compression of this repository, W755). Its LICENSE goes into the file the
-same way; an entry without a license file (the submodule not checked out) stops the run.
+third_party/block_compression of this repository, W755), and the WGSL port of Khronos PBR
+Neutral, the tone curve `khronos_pbr_neutral` (the folder third_party/khronos_pbr_neutral of
+the MGE XE repository, W765). Their license files go into the file the same way; an entry
+without a license file stops the run.
 """
 import argparse
 import hashlib
@@ -101,11 +103,13 @@ THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
 STANDARD = {"MIT": MIT, "Zlib": ZLIB, "BSL-1.0": BSL}
 BLOCK_COMPRESSION = os.path.join("third_party", "block_compression")
+KHRONOS_PBR_NEUTRAL = os.path.join("third_party", "khronos_pbr_neutral")
 
 
-def shader_sources(plugin=PLUGIN):
+def shader_sources(plugin=PLUGIN, mge=MGE):
     """The fixed entries: the sources inside the programs that are no crate, each with the folder of its license file
-    and its commit, which the tree of `plugin` pins."""
+    and its commit. The tree of `plugin` pins block_compression; the port of Khronos PBR Neutral in the MGE XE tree
+    `mge` names its commit in its README."""
     pin = subprocess.run(["git", "-C", plugin, "ls-files", "-s", "--", BLOCK_COMPRESSION.replace("\\", "/")],
                          capture_output=True, text=True).stdout.split()
     return [{
@@ -116,6 +120,14 @@ def shader_sources(plugin=PLUGIN):
         "from": "https://github.com/hasenbanck/block_compression",
         "folder": os.path.join(plugin, BLOCK_COMPRESSION),
         "in": "numidium.exe: the encoder of the mip levels that the helper makes",
+    }, {
+        "name": "Khronos PBR Neutral (WGSL port, Apache-2.0)",
+        "version": "commit 180b1a7b",
+        "license": "Apache-2.0",
+        "authors": "Copyright 2024 The Khronos Group, Inc.",
+        "from": "https://github.com/KhronosGroup/ToneMapping",
+        "folder": os.path.join(mge, KHRONOS_PBR_NEUTRAL),
+        "in": "numidium.exe: the tone curve khronos_pbr_neutral",
     }]
 
 
@@ -225,7 +237,8 @@ def notices(meta, roots, fixed=()):
     for entry in fixed:
         files = license_files(entry["folder"])
         if not files:
-            raise SystemExit("no license file for %s in %s: check out the submodule" % (entry["name"], entry["folder"]))
+            raise SystemExit("no license file for %s in %s: a submodule that is not checked out, or an MGE XE tree "
+                             "from before the entry" % (entry["name"], entry["folder"]))
         fixed_rows.append((entry, [number_of(read_text(path)) for path in files], [os.path.basename(path) for path in files]))
     out = []
     out.append("THIRD-PARTY NOTICES\n")
@@ -337,6 +350,9 @@ def self_test():
         # The real entry names the pin of this tree's index.
         real = shader_sources()[0]
         assert real["folder"].endswith(BLOCK_COMPRESSION) and real["version"].startswith("commit "), real
+        # The port of Khronos PBR Neutral is in the MGE XE tree that the run names.
+        khronos = shader_sources(mge=root)[1]
+        assert khronos["folder"] == os.path.join(root, KHRONOS_PBR_NEUTRAL), khronos
     print("third_party_notices self-test: ok")
 
 
@@ -353,7 +369,7 @@ def main():
     if not args.out:
         ap.error("--out is required")
     roots = args.root or ["mgeHost64", "MGEXEgui"]
-    text = notices(metadata(args.mge), roots, shader_sources())
+    text = notices(metadata(args.mge), roots, shader_sources(mge=args.mge))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8", newline="\n") as out:
         out.write(text)

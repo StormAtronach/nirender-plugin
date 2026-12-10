@@ -39,7 +39,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-from common import NOT_RUN_EXIT  # noqa: E402
+from common import NOT_RUN_EXIT, sibling  # noqa: E402
 
 MAGIC = b"NIRCAP01"
 STREAM_FORMAT_FILE = os.path.join("src", "stream_format.rs")
@@ -223,7 +223,7 @@ def self_test():
         code, lines = judge(rows, NUMBERS)
         assert code == 1 and lines[0].startswith("FAIL capture formats: 4 captures") and "c0.nircap, c1.nircap, c2.nircap, ..." in lines[0], lines
     # The numbers of this tree come from their homes.
-    numbers = layout(REPO, os.path.join(os.path.dirname(REPO), "MGE-XE-G7-render-link"))
+    numbers = layout(REPO, sibling("MGE-XE-G7-render-link"))
     assert numbers["header_format_at"] == 16 and numbers["tag_header"] == 11 and numbers["tag_extension"] == 16 and numbers["hello_id"] == 11, numbers
     print("capture_formats self-test: ok")
 

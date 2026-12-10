@@ -140,6 +140,16 @@ impl Player {
             c.geometry_bad,
             c.geometry_short
         );
+        if c.tangent_geometries != 0 {
+            println!(
+                "tangents: {} geometries, {} vertices, {} vertices with no tangent, {} split corners, {:.1} ms",
+                c.tangent_geometries,
+                c.tangent_vertices,
+                c.tangent_none,
+                c.tangent_split,
+                crate::ticks::duration(c.tangent_ticks).as_secs_f64() * 1000.0
+            );
+        }
         println!(
             "material: {} records; {} records of any tag shorter than their tag needs, refused",
             c.material_records, c.short_records

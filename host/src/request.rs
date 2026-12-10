@@ -1044,6 +1044,35 @@ mod tests {
     use super::*;
     use crate::objects::Create;
 
+    /// W761: the two colours between the stages (the lit colour and the vertex colour) are read
+    /// at the centroid of the covered samples, so an edge pixel of a multisampled target reads no
+    /// colour past the vertices' range. The other values between the stages keep their
+    /// interpolation: the null, so the change is the colours' alone.
+    #[test]
+    fn the_colours_are_read_at_the_centroid() {
+        use wgpu::naga::{Binding, Sampling, TypeInner};
+        let source = world_shader_source(&crate::extension::extension_shaders(None));
+        let module = crate::parse_wgsl("the world shader", &source);
+        let stage_out = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("StageOut"))
+            .map(|(_, ty)| ty)
+            .expect("the world shader has the struct StageOut");
+        let TypeInner::Struct { members, .. } = &stage_out.inner else {
+            panic!("StageOut is a struct");
+        };
+        let mut centroids = Vec::new();
+        for member in members {
+            if let Some(Binding::Location { sampling, .. }) = &member.binding {
+                if *sampling == Some(Sampling::Centroid) {
+                    centroids.push(member.name.clone().unwrap_or_default());
+                }
+            }
+        }
+        assert_eq!(centroids, ["color", "vertex_color"]);
+    }
+
     #[test]
     fn the_samples_are_the_largest_count_that_stands() {
         let all = |_: u32| true;
@@ -1459,6 +1488,11 @@ mod tests {
                 "stage {stage}"
             );
         }
+        // The tangents of W767 take the 15th location, the last (verdict 1022 N1).
+        assert_eq!(
+            locations, most,
+            "the next value between the stages needs a decision of its own"
+        );
     }
 
     /// Tier C binds a texture and a sampler for each stage beside the shader's own. The request

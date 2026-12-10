@@ -696,6 +696,7 @@ pub mod objects;
 mod overlay;
 pub mod pass_report;
 mod pool;
+mod tangents;
 mod ticks;
 
 /// The scheduling of this program on Windows. The thread of the frames goes to the cores of
@@ -1015,6 +1016,8 @@ struct Renderer {
     /// The bone influences of the shapes that the game skins in software.
     influences: influences::Influences,
     retired_influences: Vec<influences::ListRange>,
+    /// Whether the geometries get tangents: the switch `MGE_XE_PBR`.
+    make_tangents: bool,
     /// The number of the frame, 1 for the first: a geometry keeps the frame of its last draw
     /// (`Geometry::drawn_in`).
     geometry_frame: u32,
@@ -1503,6 +1506,19 @@ mod tests {
         // indexes) have no layout for a held draw.
         assert!(VertexLayout::of(0x4 | 0x40, 20).is_none());
         assert!(VertexLayout::of(0xC | 0x1000 | 0x10, 40).is_none());
+        // A geometry with tangents (W767): the pool's stride, the game's parts at their places,
+        // and no part for the tangent at its end.
+        let layout = VertexLayout::of(0x2 | 0x10 | 0x40 | 0x200 | crate::tangents::FVF_TANGENTS, 48).unwrap();
+        assert_eq!(
+            layout,
+            VertexLayout {
+                stride: 48,
+                position: 0,
+                normal: Some(12),
+                color: Some(24),
+                coordinates: vec![28, 36]
+            }
+        );
     }
 
     #[test]

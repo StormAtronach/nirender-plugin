@@ -11,7 +11,7 @@ in its repository. The form of a set, its name, its parts and its check are in s
 Each of the seven parts is made one time for its key. A part that a sealed set in E:/nirender-keep/mgebuilds has already,
 with the same key and kind, is copied from that set (its check is the proof), and no new build of it is used: so two
 sets that differ in one commit differ only in the parts of that commit, byte for byte. Else the tool builds: the plugin
-(`cargo build --release`) and `cargo xtask dist` in clean detached trees in C:/tmp/buildset (siblings, as the dist
+(`cargo build --release --locked`) and `cargo xtask dist` in clean detached trees in C:/tmp/buildset (siblings, as the dist
 needs), and MWSE.dll with MSBuild (Release, x86) in a detached worktree of the MWSE repository there, its LuaJIT built
 by build_luajit.bat of the docs and its MorrowindDir a folder of C:/tmp/buildset. The MWSE core Lua comes from that
 tree. lua51.dll, the luajit part, goes into the set's root beside MWSE.dll; the build parameter of the tree's
@@ -20,6 +20,12 @@ the tools of its build (rustc and cargo, MSBuild, cl's version line); a copied p
 record is in no key and no name (the design's 11.7). The part plugin-test is the nirender tree's mod/ folder less the
 Lua that the release ships, below plugin-test/ of the set: the test Lua, meshes and textures that a run stages beside
 the plugin, of the plugin's commit. A tree with changes makes no set.
+
+Before the cargo builds, `cargo metadata --locked` checks the Cargo.lock of the nirender tree and of the render-link
+tree (W768). A lock that does not fit its tree stops the set before cargo writes a lock, and the line names the fix: a
+commit with the new lock, or --patch with it. Without the check, a nirender commit that adds a crate made `cargo xtask
+dist` write render-link's Cargo.lock, and the next set stopped on the changed tree (twice on 2026-12-10, W767 and
+W762). The plugin build runs with --locked too.
 
 --patch REPO=FILE (REPO nirender, render-link or mwse) applies ONE patch file to the clean tree of that repo before the
 build. The set holds the patch as patches/<repo>.patch, the manifest has its md5, and the name has the mark +p<8 hex>
@@ -557,8 +563,9 @@ def update_submodules(tree, source):
 class Trees:
     """The real builds, in clean detached trees in `root`."""
 
-    def __init__(self, root=TREES, gate=e_gate, disk_usage=shutil.disk_usage):
+    def __init__(self, root=TREES, gate=e_gate, disk_usage=shutil.disk_usage, run=subprocess.run):
         self.root = root
+        self.run = run
         # The left folders of submodules go beside the trees (C:/tmp/buildset-parked), never into the bin.
         self.parked = os.path.normpath(root) + "-parked"
         self.log = os.path.join(root, "build_set.log")
@@ -685,13 +692,35 @@ class Trees:
         with open(self.log, "a", encoding="utf-8") as log:
             log.write("\n$ %s\n" % " ".join(command))
             log.flush()
-            done = subprocess.run(command, cwd=folder, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+            done = self.run(command, cwd=folder, env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         if done.returncode != 0:
             raise SetFault("the build failed with exit code %d: see %s" % (done.returncode, self.log))
 
+    def check_lock(self, repo):
+        """Stops the set when the Cargo.lock of `repo`'s tree does not fit the tree: `cargo metadata --locked` refuses a
+        lock that cargo would change, and writes nothing. Its JSON is not kept; its error text goes to the log."""
+        tree = self.trees[repo]
+        self.room("the lock check of %s" % repo)
+        command = ["cargo", "metadata", "--locked", "--format-version", "1"]
+        say("checking the lock: %s in %s" % (" ".join(command), tree))
+        with open(self.log, "a", encoding="utf-8") as log:
+            log.write("\n$ %s\n" % " ".join(command))
+            log.flush()
+            done = self.run(command, cwd=tree, env=build_environment(), stdout=subprocess.DEVNULL, stderr=log,
+                            stdin=subprocess.DEVNULL)
+        if done.returncode != 0:
+            raise SetFault("cargo metadata --locked failed in the %s tree %s with exit code %d, and nothing is built: a "
+                           "Cargo.lock that does not fit the tree, or another fault (no index, no toolchain; see %s). For "
+                           "a lock: make a %s commit with the lock (or --patch %s=<lock>)" % (
+                               repo, tree.replace("\\", "/"), done.returncode, self.log, repo, repo))
+
     def build_cargo(self):
         """The plugin and the dist: returns the dist stage folder."""
-        self.step(["cargo", "build", "--release"], self.trees["nirender"])
+        # render-link's lock names the crates of nirender's host crate (mgeHost64 reads it by path), so a nirender commit
+        # that adds a crate needs a render-link commit with the new lock. Both checks come before any build.
+        self.check_lock("nirender")
+        self.check_lock("render-link")
+        self.step(["cargo", "build", "--release", "--locked"], self.trees["nirender"])
         # --direct3d9 is for the older commits that have two forms (W326, verdict 731): their set is the developer form.
         # The xtask of another commit ignores it: one from before W326, or one without the forms (W327). Nothing checks
         # the form of the d3d8.dll, because each newer one writes "build: player form". So a reused part of an older
@@ -1427,6 +1456,44 @@ def rename_test():
         assert len(calls) == 1, calls
 
 
+def lock_check_test(scratch):
+    """W768: the lock checks of both trees come before any cargo build, and a lock that does not fit stops the set with
+    the fix in its line. The null: with no failing check, the builds run in their order, and the plugin build has
+    --locked."""
+    root = os.path.join(scratch, "lock-trees")
+    trees = {repo: os.path.join(root, TREE_NAMES[repo]) for repo in ("nirender", "render-link")}
+    built = os.path.join(trees["nirender"], PLUGIN_TARGET)
+    staged = os.path.join(trees["render-link"], "target", "dist-staging", *sets.PLUGIN_STAGED.split("/"))
+    for path in (built, staged):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as file:
+            file.write(b"the plugin of a test")
+    metadata = ["cargo", "metadata", "--locked", "--format-version", "1"]
+    for failing in (None, "nirender", "render-link"):
+        ran = []
+
+        def run(command, cwd, **_):
+            ran.append((command, cwd))
+            code = 101 if command == metadata and cwd == trees.get(failing) else 0
+            return subprocess.CompletedProcess(command, code)
+
+        builder = Trees(root, gate=lambda: (True, "e-ok: yes"),
+                        disk_usage=lambda path: shutil._ntuple_diskusage(0, 0, LEAST_FREE_BYTES), run=run)
+        builder.trees = dict(trees)
+        try:
+            stage = builder.build_cargo()
+        except SetFault as fault:
+            assert failing is not None, fault
+            assert "make a %s commit with the lock (or --patch %s=<lock>)" % (failing, failing) in str(fault), fault
+            assert all(command == metadata for command, _ in ran), ran
+            assert ran[-1][1] == trees[failing], ran
+            continue
+        assert failing is None, "a lock that does not fit the %s tree did not stop the set: %s" % (failing, ran)
+        assert ran == [(metadata, trees["nirender"]), (metadata, trees["render-link"]),
+                       (["cargo", "build", "--release", "--locked"], trees["nirender"]),
+                       (["cargo", "xtask", "dist", "--direct3d9"], trees["render-link"])], ran
+        assert stage == os.path.join(trees["render-link"], "target", "dist-staging"), stage
+
 def self_test():
     build_id_test()
     rename_test()
@@ -1957,6 +2024,7 @@ def self_test():
             assert fault.code == EXIT_REFUSED and "no build on E: now" in str(fault) and asked == [1], fault
         in_hold_test(os.path.join(scratch, "slot-state"))
         part_inputs_test(scratch)
+        lock_check_test(scratch)
     sets.self_test()
     print("build_set self-test: ok")
     return 0

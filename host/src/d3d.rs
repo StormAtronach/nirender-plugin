@@ -380,6 +380,16 @@ pub(crate) fn attributes(fvf: u32, stride: u32) -> Option<Vec<Attribute>> {
         });
         offset += 8;
     }
+    // The tangent of a geometry with tangents: the last word of the vertex in the pool
+    // (`tangents::appended`).
+    let tangent_bytes = u64::from(crate::tangents::TANGENT_BYTES);
+    if fvf & crate::tangents::FVF_TANGENTS != 0 && offset + tangent_bytes <= stride as u64 {
+        list.push(Attribute {
+            location: crate::tangents::TANGENT_LOCATION,
+            offset: stride as u64 - tangent_bytes,
+            format: Snorm8x4,
+        });
+    }
     Some(list)
 }
 

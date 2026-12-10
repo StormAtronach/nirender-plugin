@@ -9,8 +9,14 @@ use super::*;
 /// The geometry of a shape from a `GEOMETRY` record: resident buffers, keyed by the
 /// geometry data of the game. See `geometry_stream` of the plugin.
 pub(crate) struct Geometry {
+    /// The format and the stride of the vertices in the pool: those of the record, or with
+    /// [`crate::tangents::FVF_TANGENTS`] and [`crate::tangents::TANGENT_BYTES`] more for a
+    /// geometry with tangents (W767). The draws, the morphs and the held draws read these.
     pub(crate) fvf: u32,
     pub(crate) stride: u32,
+    /// The stride of the record's vertices, as the game sends them: the bound and the moves of
+    /// the influences read the record with it. It is `stride` for a geometry with no tangents.
+    pub(crate) game_stride: u32,
     /// The number of entries of the index list.
     pub(crate) entries: u32,
     /// The lengths of the strips, or empty for a triangle list.
@@ -708,6 +714,15 @@ pub(crate) struct Counts {
     /// The records of a known geometry with the same layout that a draw of the same frame
     /// named already: written into new ranges.
     pub(crate) geometry_drawn_in_frame: u32,
+    /// The tangents of the vertices (W767): the geometries that got them, their vertices,
+    /// the vertices of no triangle with an area (no tangent; the pixel takes the frame of the
+    /// derivatives), the corners whose tangent the Mikkelsen method split from the vertex's
+    /// first, and the time of the work, in ticks.
+    pub(crate) tangent_geometries: u32,
+    pub(crate) tangent_vertices: u64,
+    pub(crate) tangent_none: u64,
+    pub(crate) tangent_split: u64,
+    pub(crate) tangent_ticks: u64,
     /// The `GEOMETRY_UV` records: with the state of the vertices just sent, with a new state,
     /// and those of a geometry not held (or of another unique id).
     pub(crate) uv_bases: u32,

@@ -934,13 +934,21 @@ impl Renderer {
             gone_textures: Vec::new(),
             companions: FxHashMap::default(),
             // Storage too: the morph pass writes the positions of a morphed geometry in place.
+            // The tests read the vertices back (`tangent_pool_tests`).
             vertex_pool: pool::Pool::new(
                 "game vertices",
-                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+                wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::STORAGE
+                    | if cfg!(test) {
+                        wgpu::BufferUsages::COPY_SRC
+                    } else {
+                        wgpu::BufferUsages::empty()
+                    },
                 VERTEX_CHUNK,
             ),
             index_pool: pool::Pool::new("game indexes", wgpu::BufferUsages::INDEX, INDEX_CHUNK),
             influences,
+            make_tangents: crate::switches::switches().pbr,
             retired: Vec::new(),
             retired_indexes: Vec::new(),
             retired_influences: Vec::new(),
@@ -2117,11 +2125,20 @@ impl Renderer {
         } else {
             None
         };
+        // The tangents of the vertices (W767), from the record's vertices with the game's
+        // stride. With them, the vertices in the pool are wider by the tangent: the pool's format
+        // and stride.
+        let tangents = self.vertex_tangents(fvf, stride, vertices, vertex_bytes, index_bytes, entries, &strip_lengths);
+        let (pool_fvf, pool_stride) = match tangents {
+            Some(_) => (fvf | crate::tangents::FVF_TANGENTS, stride + crate::tangents::TANGENT_BYTES),
+            None => (fvf, stride),
+        };
         let same_layout = self.geometries.get(&handle).filter(|old| {
             list.is_none()
                 && old.unique == Some(word(data, 4))
-                && old.fvf == fvf
-                && old.stride == stride
+                && old.fvf == pool_fvf
+                && old.stride == pool_stride
+                && old.game_stride == stride
                 && old.entries == entries
                 && old.strips == strip_lengths
         });
@@ -2136,8 +2153,10 @@ impl Renderer {
             .map(|old| (old.vertex_range.as_ref(), old.index_range.as_ref()))
         {
             let fits = |range: &pool::Range, bytes: &[u8]| (bytes.len() as u64).next_multiple_of(4).max(4) == range.size;
-            if fits(vertex_range, vertex_bytes) && fits(index_range, index_bytes) {
-                pool::Pool::rewrite(&self.queue, vertex_range, vertex_bytes);
+            // A new version writes its tangents too: each vertex keeps its own.
+            let pool_bytes = crate::tangents::pool_vertices(vertex_bytes, stride, tangents.as_deref());
+            if fits(vertex_range, &pool_bytes) && fits(index_range, index_bytes) {
+                pool::Pool::rewrite(&self.queue, vertex_range, &pool_bytes);
                 pool::Pool::rewrite(&self.queue, index_range, index_bytes);
                 // The new positions: their bound, and no morph until the next step.
                 if let Some(old) = self.geometries.get_mut(&handle) {
@@ -2162,18 +2181,23 @@ impl Renderer {
             None => (None, None),
         };
         let vertex_bytes = moved.as_deref().unwrap_or(vertex_bytes);
-        let vertex_range = self.vertex_pool.take(&self.device, &self.queue, vertex_bytes, stride as u64);
+        // The tangents go last, after the moves of the influences with the game's stride.
+        let pool_bytes = crate::tangents::pool_vertices(vertex_bytes, stride, tangents.as_deref());
+        let vertex_range = self
+            .vertex_pool
+            .take(&self.device, &self.queue, &pool_bytes, u64::from(pool_stride));
         let index_range = self.index_pool.take(&self.device, &self.queue, index_bytes, 4);
         let geometry = Geometry {
             influence_range,
             bones_needed: list.map_or(0, crate::influences::bones_needed),
-            fvf,
-            stride,
+            fvf: pool_fvf,
+            stride: pool_stride,
+            game_stride: stride,
             entries,
             strips: strip_lengths,
             vertex: vertex_range.buffer.clone(),
             index: index_range.buffer.clone(),
-            base_vertex: (vertex_range.offset / stride as u64) as i32,
+            base_vertex: (vertex_range.offset / u64::from(pool_stride)) as i32,
             first_index: (index_range.offset / 2) as u32,
             vertex_range: Some(vertex_range),
             index_range: Some(index_range),
@@ -2187,6 +2211,34 @@ impl Renderer {
         self.put_geometry(handle, geometry);
         self.counts.times[TIME_BUFFERS] += clock.elapsed();
         false
+    }
+
+    /// The packed tangents of a geometry's vertices (W767), one for each vertex, with
+    /// `MGE_XE_PBR=1` and a layout with a normal and a coordinate set; else [`None`].
+    #[allow(clippy::too_many_arguments)]
+    fn vertex_tangents(
+        &mut self,
+        fvf: u32,
+        stride: u32,
+        vertices: u32,
+        vertex_bytes: &[u8],
+        index_bytes: &[u8],
+        entries: u32,
+        strips: &[u16],
+    ) -> Option<Vec<u32>> {
+        if !self.make_tangents {
+            return None;
+        }
+        let layout = crate::tangents::Layout::of(fvf, stride)?;
+        let clock = ticks::Clock::now();
+        let triangles = crate::tangents::triangles(index_bytes, entries, strips, vertices);
+        let made = crate::tangents::tangents(layout, vertex_bytes, &triangles);
+        self.counts.tangent_geometries += 1;
+        self.counts.tangent_vertices += made.packed.len() as u64;
+        self.counts.tangent_none += u64::from(made.none);
+        self.counts.tangent_split += u64::from(made.split);
+        self.counts.tangent_ticks += clock.elapsed();
+        Some(made.packed)
     }
 
     /// Puts a geometry under its handle. The ranges of the geometry it replaces go back to the
@@ -2491,6 +2543,7 @@ impl Renderer {
         let geometry = Geometry {
             fvf: 0x152,
             stride: STRIDE as u32,
+            game_stride: STRIDE as u32,
             entries: place.indices,
             strips: Vec::new(),
             vertex,
@@ -3068,11 +3121,15 @@ impl PipelineMaker {
                 shader_location: a.location,
             })
             .collect();
-        // An input that the vertex does not have comes from a buffer of zeros.
+        // An input that the vertex does not have comes from a buffer of zeros. A zero tangent
+        // is no tangent: the PBR draw takes the frame of the gradients (W767).
+        let tangent = (crate::tangents::TANGENT_LOCATION, wgpu::VertexFormat::Snorm8x4);
         let from_defaults: Vec<wgpu::VertexAttribute> = (0..INPUT_FORMATS.len() as u32)
-            .filter(|location| !present.iter().any(|a| a.location == *location))
-            .map(|location| wgpu::VertexAttribute {
-                format: INPUT_FORMATS[location as usize],
+            .map(|location| (location, INPUT_FORMATS[location as usize]))
+            .chain([tangent])
+            .filter(|(location, _)| !present.iter().any(|a| a.location == *location))
+            .map(|(location, format)| wgpu::VertexAttribute {
+                format,
                 offset: 0,
                 shader_location: location,
             })
@@ -5096,5 +5153,335 @@ mod made_levels_gpu_tests {
         let differ = per_level.iter().zip(&unpatched).filter(|(want, got)| want != got).count();
         println!("the encoder with no row offset: {differ} of 5 textures differ from the per-level path");
         assert!(differ > 0, "the null: the row offset changes no byte");
+    }
+}
+
+#[cfg(test)]
+mod tangent_pool_tests {
+    use super::*;
+    use crate::objects::Create;
+    use crate::tangents::{pack, FVF_TANGENTS, TANGENT_BYTES};
+
+    /// D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1: 32 bytes, a layout with tangents.
+    const PLAIN: u32 = 0x2 | 0x10 | 0x100;
+    /// A skinned vertex (D3DFVF_XYZB4 | D3DFVF_LASTBETA_UBYTE4, the list's bit) with a normal
+    /// and one coordinate set: 12 + 16 + 12 + 8 = 48 bytes.
+    const SKINNED: u32 = FVF_INFLUENCES | 0x100C | 0x10 | 0x100;
+
+    /// The backends of the tests: each test runs on both.
+    const BACKENDS: [wgpu::Backends; 2] = [wgpu::Backends::VULKAN, wgpu::Backends::DX12];
+
+    fn renderer(backend: wgpu::Backends) -> Renderer {
+        let (mut renderer, _) = Renderer::new(
+            backend,
+            None,
+            wgpu::TextureFormat::Rgba8Unorm,
+            crate::extension::extension_shaders(None),
+            0,
+            1,
+        )
+        .expect("a device");
+        renderer.make_tangents = true;
+        renderer
+    }
+
+    fn floats(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|f| f.to_le_bytes()).collect()
+    }
+
+    /// A `GEOMETRY` record of the vertices `vertices` (each of `stride` bytes), a list of 6
+    /// entries for each 4 vertices (two triangles of a quad), and the list of influences.
+    fn record(handle: u32, fvf: u32, stride: u32, vertices: &[Vec<u8>], list: Option<&[u8]>) -> Vec<u8> {
+        let quads = vertices.len() as u32 / 4;
+        let mut bytes: Vec<u8> = [handle, 1, 0, fvf, stride, vertices.len() as u32, quads * 6, 0]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        for vertex in vertices {
+            assert_eq!(vertex.len(), stride as usize);
+            bytes.extend(vertex);
+        }
+        for quad in 0..quads as u16 {
+            bytes.extend([0u16, 1, 2, 0, 2, 3].iter().flat_map(|i| (quad * 4 + i).to_le_bytes()));
+        }
+        if let Some(list) = list {
+            bytes.extend((list.len() as u32 / crate::influences::ENTRY_BYTES as u32).to_le_bytes());
+            bytes.extend(list);
+        }
+        bytes
+    }
+
+    /// The corners of quad `quad`: unit squares side by side along x in the plane z = 0, normal
+    /// +z, u along +x, v along +y; along -y with `mirrored` (the bitangent sign -1).
+    fn corners(quad: u32, mirrored: bool) -> [([f32; 3], [f32; 2]); 4] {
+        let x0 = quad as f32;
+        [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[x, y]| {
+            let v = if mirrored { 1.0 - y } else { y };
+            ([x0 + x, y, 0.0], [x0 + x, v])
+        })
+    }
+
+    /// The vertices of plain quads, one quad for each entry of `mirrored`, with a normal (32
+    /// bytes) or without one (20 bytes: no tangents).
+    fn plain(mirrored: &[bool], normal: bool) -> Vec<Vec<u8>> {
+        let mut vertices = Vec::new();
+        for (quad, &mirrored) in mirrored.iter().enumerate() {
+            for (position, uv) in corners(quad as u32, mirrored) {
+                let mut vertex = floats(&position);
+                if normal {
+                    vertex.extend(floats(&[0.0, 0.0, 1.0]));
+                }
+                vertex.extend(floats(&uv));
+                vertices.push(vertex);
+            }
+        }
+        vertices
+    }
+
+    /// The vertices of skinned quads: each vertex names one entry of the list (its own number)
+    /// with the count 1.
+    fn skinned(mirrored: &[bool]) -> Vec<Vec<u8>> {
+        let mut vertices = Vec::new();
+        for (quad, &mirrored) in mirrored.iter().enumerate() {
+            for (position, uv) in corners(quad as u32, mirrored) {
+                let entry = vertices.len() as f32;
+                let mut vertex = floats(&position);
+                vertex.extend(floats(&[entry, 1.0, 0.0]));
+                vertex.extend([0u8; 4]);
+                vertex.extend(floats(&[0.0, 0.0, 1.0]));
+                vertex.extend(floats(&uv));
+                vertices.push(vertex);
+            }
+        }
+        vertices
+    }
+
+    /// One entry (bone 0, weight 1) for each vertex.
+    fn list(vertices: usize) -> Vec<u8> {
+        (0..vertices)
+            .flat_map(|_| [0u32.to_le_bytes(), 1.0f32.to_le_bytes()].concat())
+            .collect()
+    }
+
+    /// The bytes of the geometry's vertices in its range of the pool, read back from the GPU
+    /// after the writes and the commands of the renderer that wait.
+    fn pool_bytes(renderer: &Renderer, handle: u32) -> Vec<u8> {
+        let range = renderer.geometries[&handle]
+            .vertex_range
+            .as_ref()
+            .expect("a range of the pool");
+        let readback = renderer.device.counted_buffer(&wgpu::BufferDescriptor {
+            label: Some("tangent pool test readback"),
+            size: range.size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = renderer
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(&range.buffer, range.offset, &readback, 0, range.size);
+        let mut buffers: Vec<wgpu::CommandBuffer> = renderer.commands.0.borrow_mut().drain(..).collect();
+        buffers.push(encoder.finish());
+        renderer.queue.submit(buffers);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.expect("the readback maps"));
+        renderer
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the device waits");
+        let bytes = readback.slice(..).get_mapped_range().expect("the readback").to_vec();
+        readback.unmap();
+        bytes
+    }
+
+    /// The tangent word of each vertex in the pool: the last word of the pool's stride, where
+    /// the vertex attribute of location 14 reads it (`d3d::attributes`).
+    fn tangent_words(renderer: &Renderer, handle: u32) -> Vec<u32> {
+        let stride = renderer.geometries[&handle].stride as usize;
+        pool_bytes(renderer, handle)
+            .chunks_exact(stride)
+            .map(|vertex| u32::from_le_bytes(vertex[stride - 4..].try_into().unwrap()))
+            .collect()
+    }
+
+    /// The game's part of each vertex in the pool, without its tangent.
+    fn game_parts(renderer: &Renderer, handle: u32) -> Vec<Vec<u8>> {
+        let geometry = &renderer.geometries[&handle];
+        let (stride, game) = (geometry.stride as usize, geometry.game_stride as usize);
+        pool_bytes(renderer, handle)
+            .chunks_exact(stride)
+            .map(|vertex| vertex[..game].to_vec())
+            .collect()
+    }
+
+    fn up() -> u32 {
+        pack([1.0, 0.0, 0.0], 1.0)
+    }
+
+    fn down() -> u32 {
+        pack([1.0, 0.0, 0.0], -1.0)
+    }
+
+    /// Verdict 1029 C2: every write of a geometry's vertices writes the tangents with them. A new
+    /// version with the same layout goes into the same ranges (the game's update), and a new
+    /// layout takes new ranges (the move). After each, each vertex reads its own tangent: the
+    /// quads alternate the bitangent's sign, so a vertex that read another quad's tangent shows.
+    /// The geometries without tangents (no normal) have the game's stride and no bit. Needs a
+    /// GPU: `cargo test -p nirender-host -- --ignored tangent_pool --test-threads=1`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn tangent_pool_each_vertex_reads_its_own_tangent_after_an_update_and_after_a_move() {
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            assert!(!renderer.geometry(&record(9, 0x2 | 0x100, 20, &plain(&[false; 3], false), None)));
+            let first = plain(&[false, true], true);
+            assert!(!renderer.geometry(&record(1, PLAIN, 32, &first, None)));
+            let geometry = &renderer.geometries[&1];
+            assert_eq!(
+                (geometry.fvf, geometry.stride, geometry.game_stride),
+                (PLAIN | FVF_TANGENTS, 36, 32)
+            );
+            assert_eq!(renderer.geometries[&9].fvf & FVF_TANGENTS, 0, "no normal, no tangents");
+            assert_eq!(renderer.geometries[&9].stride, 20);
+            let base = renderer.geometries[&1].base_vertex;
+            assert_eq!(
+                renderer.geometries[&1].vertex_range.as_ref().unwrap().offset,
+                base as u64 * 36,
+                "the base vertex counts vertices of the pool's stride"
+            );
+            assert_eq!(tangent_words(&renderer, 1), [[up(); 4], [down(); 4]].concat());
+            assert_eq!(game_parts(&renderer, 1), first);
+
+            // The game's update: the same layout, the signs the other way. The same ranges.
+            let update = plain(&[true, false], true);
+            assert!(renderer.geometry(&record(1, PLAIN, 32, &update, None)));
+            assert_eq!(renderer.geometries[&1].base_vertex, base);
+            assert_eq!(tangent_words(&renderer, 1), [[down(); 4], [up(); 4]].concat());
+            assert_eq!(game_parts(&renderer, 1), update);
+
+            // The move: another layout (three quads), after a geometry that took vertices.
+            assert!(!renderer.geometry(&record(8, 0x2 | 0x100, 20, &plain(&[false; 3], false), None)));
+            let moved = plain(&[false, true, false], true);
+            assert!(!renderer.geometry(&record(1, PLAIN, 32, &moved, None)));
+            assert_ne!(renderer.geometries[&1].base_vertex, base, "new ranges");
+            assert_eq!(tangent_words(&renderer, 1), [[up(); 4], [down(); 4], [up(); 4]].concat());
+            assert_eq!(game_parts(&renderer, 1), moved);
+
+            // The null: with PBR off no geometry gets tangents, and the pool keeps the game's stride.
+            renderer.make_tangents = false;
+            assert!(!renderer.geometry(&record(2, PLAIN, 32, &first, None)));
+            assert_eq!((renderer.geometries[&2].fvf, renderer.geometries[&2].stride), (PLAIN, 32));
+        }
+    }
+
+    /// Verdict 1029 C1: the morph writes the positions with the pool's stride, and the
+    /// tangents, the normals and the coordinates stay. One target, weight 1: the positions
+    /// become the target's (the record's moved by 2 along z). Needs a GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn tangent_pool_a_morph_moves_the_positions_and_keeps_the_tangents() {
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            assert!(!renderer.geometry(&record(9, 0x2 | 0x100, 20, &plain(&[false; 2], false), None)));
+            let vertices = plain(&[false, true], true);
+            assert!(!renderer.geometry(&record(1, PLAIN, 32, &vertices, None)));
+            let tangents = tangent_words(&renderer, 1);
+            let target: Vec<f32> = vertices
+                .iter()
+                .flat_map(|vertex| {
+                    let p: Vec<f32> = vertex[..12]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect();
+                    [p[0], p[1], p[2] + 2.0]
+                })
+                .collect();
+            let mut targets: Vec<u8> = [1u32, 1, 1, vertices.len() as u32]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            targets.extend(floats(&target));
+            renderer.morph_targets(&targets);
+            let mut weights: Vec<u8> = [1u32, 1, 1].iter().flat_map(|w| w.to_le_bytes()).collect();
+            weights.extend(1.0f32.to_le_bytes());
+            renderer.morph_weights(&weights);
+            assert_eq!(renderer.morph_counts(), (1, 0), "the morph step was made");
+            renderer.flush_morphs();
+
+            let parts = game_parts(&renderer, 1);
+            for (i, (part, vertex)) in parts.iter().zip(&vertices).enumerate() {
+                assert_eq!(
+                    &part[..12],
+                    &floats(&target[i * 3..i * 3 + 3])[..],
+                    "the position of vertex {i}"
+                );
+                assert_eq!(&part[12..], &vertex[12..], "the normal and the coordinate of vertex {i}");
+            }
+            assert_eq!(tangent_words(&renderer, 1), tangents, "the tangents stay");
+            // The null: the morph changed the positions.
+            assert_ne!(parts, vertices);
+        }
+    }
+
+    /// The Reviewer's addition to verdict 1029: a skinned geometry with tangents. The moves of
+    /// the influences read the game's stride, then the tangents are appended: each vertex names
+    /// its entries moved by the first entry of its list, and reads its own tangent. The first
+    /// skinned geometry takes the start of the list, so the second one's move is not 0. Needs a
+    /// GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn tangent_pool_a_skinned_geometry_keeps_its_moved_weights_and_its_tangents() {
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            let first = skinned(&[false]);
+            assert!(!renderer.geometry(&record(7, SKINNED, 48, &first, Some(&list(4)))));
+            let vertices = skinned(&[true, false]);
+            assert!(!renderer.geometry(&record(1, SKINNED, 48, &vertices, Some(&list(8)))));
+            let geometry = &renderer.geometries[&1];
+            assert_eq!(
+                (geometry.fvf, geometry.stride, geometry.game_stride),
+                (SKINNED | FVF_TANGENTS, 48 + TANGENT_BYTES, 48)
+            );
+            let list_first = (geometry.influence_range.unwrap().0 / crate::influences::ENTRY_BYTES) as f32;
+            assert_ne!(list_first, 0.0, "the list of the second geometry is moved");
+
+            let parts = game_parts(&renderer, 1);
+            for (i, (part, vertex)) in parts.iter().zip(&vertices).enumerate() {
+                let named = f32::from_le_bytes(part[12..16].try_into().unwrap());
+                assert_eq!(named, i as f32 + list_first, "the first entry of vertex {i}");
+                assert_eq!(&part[16..], &vertex[16..], "the rest of vertex {i}");
+                assert_eq!(&part[..12], &vertex[..12], "the position of vertex {i}");
+            }
+            assert_eq!(tangent_words(&renderer, 1), [[down(); 4], [up(); 4]].concat());
+        }
+    }
+
+    /// The world pipelines of the vertices with tangents: a plain and a skinned layout. The
+    /// tangent is the 15th vertex input of 16 (wgpu's default limit); a layout with no tangent
+    /// gets it from the buffer of defaults. Each key builds with no error of the device. Needs a
+    /// GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn tangent_pool_the_world_pipelines_of_the_vertices_with_tangents_build() {
+        for backend in BACKENDS {
+            let renderer = renderer(backend);
+            let first = crate::stage_shaders::first_world_key(renderer.samples);
+            for (fvf, stride) in [
+                (PLAIN | FVF_TANGENTS, 32 + TANGENT_BYTES),
+                (SKINNED | FVF_TANGENTS, 48 + TANGENT_BYTES),
+                (PLAIN, 32),
+                (SKINNED, 48),
+            ] {
+                let key = PipelineKey { fvf, stride, ..first };
+                let (pipeline, error) = renderer
+                    .maker
+                    .guarded_build(key, &renderer.shader, &[], Making::GeneralPipeline);
+                assert_eq!(error, None, "{fvf:#x}, {stride}");
+                assert!(pipeline.is_some(), "{fvf:#x}, {stride}");
+            }
+        }
     }
 }
