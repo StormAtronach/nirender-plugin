@@ -476,7 +476,7 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot;{} blocks, at most {} in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot;{} blocks, at most {} in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again)",
             c.queued,
             c.done,
             c.dropped,
