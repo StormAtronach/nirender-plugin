@@ -5569,7 +5569,7 @@ mod list_tests {
         assert_eq!(rebuilds_after(&mut set), 1);
         assert!(world_run_lights(&set, 0).is_empty());
         // The null: a rule that compares only the given keys leaves the light in S's run.
-        let (mut set, known) = world_set();
+        let (mut set, _) = world_set();
         set.world_keys.clear();
         assert_eq!(rebuilds_after(&mut set), 0);
         assert_eq!(world_run_lights(&set, 0), [set.light_slot_of[&LIGHT]]);
