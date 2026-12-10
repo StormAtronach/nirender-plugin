@@ -4472,6 +4472,57 @@ mod made_levels_gpu_tests {
         assert!(error.is_none(), "{error:?}");
     }
 
+    /// Words as the bytes of a record.
+    fn bytes_of_words(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    /// Verdict 1019, C2: the material and the instance come before the texture. The table's slot
+    /// pins its sampler at the insert, when the texture is not known: the material's filter 3, a
+    /// point mip. The texture's record then gets made levels, and the instance goes into the
+    /// table again (`Player::texture_made_late`): its slot pins the sampler with no mip filter,
+    /// level 0 only. The null: a texture without made levels (one the game writes again) puts no
+    /// instance into the table again.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_table_slot_made_before_its_texture_reads_level_0() {
+        use crate::material::{BASE, WORDS};
+        let point_mip = [1, 1, 1, 1, 1];
+        let level_0 = [1, 1, 1, 1, 0];
+        for made in [true, false] {
+            let mut player = crate::Player::new(renderer());
+            // Three vertices of a position and one set of coordinates (D3DFVF_XYZ | D3DFVF_TEX1),
+            // a list of one triangle.
+            let mut geometry = bytes_of_words(&[0x70, 1, 0, 0x102, 20, 3, 3, 0]);
+            geometry.extend(std::iter::repeat_n(0u8, 3 * 20));
+            geometry.extend([0u8, 0, 1, 0, 2, 0]);
+            player.feed(crate::tag::GEOMETRY, &geometry);
+            assert!(player.renderer.geometries.contains_key(&0x70), "the geometry");
+            // A material with texture 5 in the base map: wrap (clamp 3), filter 3.
+            let mut material = [0u32; 1 + WORDS];
+            material[0] = 0x60;
+            material[1 + 8 + BASE * 5..][..5].copy_from_slice(&[5, 3, 3, 0, 1]);
+            player.feed(crate::tag::MATERIAL, &bytes_of_words(&material));
+            // An instance in the table: identity rotation, a bound of radius 1.
+            let mut instance = [0u32; 44];
+            instance[..5].copy_from_slice(&[1, 0, crate::retained::INSTANCE_BLOCK, 0x70, 0x60]);
+            for row in 0..3 {
+                instance[5 + row * 5] = 1.0f32.to_bits();
+            }
+            instance[43] = 1.0f32.to_bits();
+            player.feed(crate::tag::INSTANCE, &bytes_of_words(&instance));
+            let pinned = |player: &crate::Player, values| player.renderer.pinned_samplers.iter().any(|(v, _)| *v == values);
+            assert!(player.renderer.is_pinned(5), "the slot pins the texture before its record");
+            assert!(pinned(&player, point_mip) && !pinned(&player, level_0), "made {made}");
+
+            let flags = if made { 0 } else { made_levels::TEXTURE_DYNAMIC };
+            player.feed(crate::tag::TEXTURE, &record(5, flags, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+            assert_eq!(player.renderer.made_level_kinds.contains_key(&5), made);
+            assert_eq!(player.retained.counts.refreshed_for_texture, made as u64, "made {made}");
+            assert_eq!(pinned(&player, level_0), made, "made {made}");
+        }
+    }
+
     /// A texture that the game writes again gets no job.
     #[test]
     #[ignore = "needs a GPU"]

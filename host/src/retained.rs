@@ -428,6 +428,9 @@ pub struct RetainedCounts {
     pub pixel_world_most: u32,
     /// The slots made again for a geometry sent again under its handle (a live shape).
     pub refreshed: u64,
+    /// The instances put into the table again for a texture that got made levels after their
+    /// slots pinned it (`Player::texture_made_late`).
+    pub refreshed_for_texture: u64,
     /// The `INSTANCE_BONES` records taken, and the skinned slots not drawn because their
     /// bones had not come.
     pub bone_records: u64,
@@ -3276,6 +3279,7 @@ impl Player {
                     0,
                     &m,
                     &self.renderer.textures,
+                    &self.renderer.made_level_kinds,
                     effects.as_ref(),
                     // The claim is never for the sky (above).
                     None,
@@ -3295,7 +3299,15 @@ impl Player {
         let mut slots = Vec::new();
         let sky = self.renderer.sky_filter(r.class);
         for pass in 0..derived.passes.len() {
-            let p = Pass::new(&derived, pass, &m, &self.renderer.textures, effects.as_ref(), sky);
+            let p = Pass::new(
+                &derived,
+                pass,
+                &m,
+                &self.renderer.textures,
+                &self.renderer.made_level_kinds,
+                effects.as_ref(),
+                sky,
+            );
             let key = PipelineKey {
                 fvf,
                 stride,

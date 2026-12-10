@@ -582,6 +582,7 @@ impl Pass {
         pass: usize,
         m: &material::Material,
         textures: &FxHashMap<u32, Rc<wgpu::TextureView>>,
+        made_textures: &FxHashMap<u32, (made_levels::Block, made_levels::Role)>,
         effects: Option<&[[u32; EFFECT_STAGE_WORDS]; 2]>,
         sky: Option<SkyMapFilter>,
     ) -> Pass {
@@ -630,7 +631,8 @@ impl Pass {
             let mut sampler = material::sampler_states(clamp, filter);
             let read = sky_read::of_stage(sky, filter, index);
             if let Some(view) = textures.get(&st.texture) {
-                sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), read);
+                let made = made_textures.contains_key(&st.texture);
+                sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), made, read);
             }
             if index == 0 && st.texture != 0 {
                 first_read = read.filter(|read| read.code() != 0);
