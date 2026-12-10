@@ -1488,6 +1488,11 @@ mod tests {
                 "stage {stage}"
             );
         }
+        // The tangents of W767 take the 15th location, the last (verdict 1022 N1).
+        assert_eq!(
+            locations, most,
+            "the next value between the stages needs a decision of its own"
+        );
     }
 
     /// Tier C binds a texture and a sampler for each stage beside the shader's own. The request
