@@ -381,6 +381,9 @@ pub(crate) struct Counts {
     pub(crate) frames_most: u32,
     pub(crate) swapped: u32,
     pub(crate) bytes: u64,
+    /// The most bytes of temporaries ([`temporary_bytes`]) that one frame's encoder holds until
+    /// its submit (verdict 1013, C1: a drained frame makes all the queued levels).
+    pub(crate) temporary_most: u64,
 }
 
 /// The queue of the textures whose levels are made, and its pipelines.
@@ -443,11 +446,13 @@ impl MadeLevels {
         }
         let pipelines = self.pipelines.get_or_insert_with(|| Pipelines::new(device));
         let mut spent = 0u32;
+        let mut temporaries = 0u64;
         while let Some(job) = self.jobs.front_mut() {
             let blocks = level_blocks(job.texture.width(), job.texture.height(), job.next);
             if !self.drain && spent > 0 && spent.saturating_add(blocks) > BLOCKS_PER_FRAME {
                 break;
             }
+            temporaries += temporary_bytes(job.texture.width(), job.texture.height(), job.next, job.block);
             make_level(device, encoder, pipelines, job);
             spent = spent.saturating_add(blocks);
             if job.next >= job.texture.mip_level_count() {
@@ -459,6 +464,7 @@ impl MadeLevels {
         }
         self.counts.blocks += u64::from(spent);
         self.counts.blocks_most = self.counts.blocks_most.max(spent);
+        self.counts.temporary_most = self.counts.temporary_most.max(temporaries);
         done
     }
 
@@ -466,7 +472,7 @@ impl MadeLevels {
     pub(crate) fn report_line(&self) -> String {
         let c = &self.counts;
         format!(
-            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot;{} blocks, at most {} in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again)",
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot;{} blocks, at most {} in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again); at most {:.1} MB of temporaries in a frame",
             c.queued,
             c.done,
             c.dropped,
@@ -477,9 +483,22 @@ impl MadeLevels {
             c.blocks_most,
             c.frames_most,
             // MB of 10^6 bytes, as the renderer's "held:" line.
-            c.bytes as f64 / 1e6
+            c.bytes as f64 / 1e6,
+            c.temporary_most as f64 / 1e6
         )
     }
+}
+
+/// The bytes of the two large temporaries of level `level` of a `width` x `height` texture of
+/// `block`: the `Rgba16Float` target at the encoder's width (8 bytes a texel) and the buffer of the
+/// blocks. A frame's encoder holds them until its submit. The uniforms (at most 96 bytes a level)
+/// are left out.
+pub(crate) fn temporary_bytes(width: u32, height: u32, level: u32, block: Block) -> u64 {
+    let physical_height = physical(level_side(height, level));
+    let layout = level_layout(physical(level_side(width, level)), physical_height, block.bytes());
+    let target = u64::from(layout.encoded_width) * u64::from(physical_height) * 8;
+    let blocks = u64::from(layout.encoded_width / 4) * u64::from(physical_height / 4) * u64::from(block.bytes());
+    target + blocks
 }
 
 /// Makes level `job.next` of the job's texture: the filter into an `Rgba16Float` of the level's
@@ -744,6 +763,22 @@ mod tests {
                 assert!(encoded_width >= width && encoded_width - width < 256 / block_bytes * 4);
             }
         }
+    }
+
+    /// C1 of verdict 1013: the temporaries of a level are its `Rgba16Float` target at the encoded
+    /// width and its block buffer. The sum is the drained frame's figure for a 2048 BC1 texture.
+    #[test]
+    fn the_temporaries_of_a_level_are_its_target_and_blocks() {
+        // Level 1, 1024 x 1024: 1024 x 1024 x 8 + 256 x 256 x 8.
+        assert_eq!(temporary_bytes(2048, 2048, 1, Block::Bc1), 8_388_608 + 524_288);
+        // Level 5, 64 x 64: encoded 128 wide (256 bytes a row of blocks).
+        assert_eq!(temporary_bytes(2048, 2048, 5, Block::Bc1), 128 * 64 * 8 + 32 * 16 * 8);
+        // Level 9 and below: one block, 4 x 4.
+        assert_eq!(temporary_bytes(2048, 2048, 11, Block::Bc1), 4 * 4 * 8 + 8);
+        let all: u64 = (1..full_levels(2048, 2048))
+            .map(|level| temporary_bytes(2048, 2048, level, Block::Bc1))
+            .sum();
+        assert_eq!(all, 11_968_408);
     }
 
     /// F3: a BC1 block of three colours that uses index 3 is a cut-out; one of four colours, or of
