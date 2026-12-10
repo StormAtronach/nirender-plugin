@@ -1,0 +1,3 @@
+[submodule "third_party/block_compression"]
+	path = third_party/block_compression
+	url = https://github.com/hasenbanck/block_compression

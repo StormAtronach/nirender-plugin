@@ -608,7 +608,8 @@ def main(argv=None, start=start_helper, verify=None, current=None, local_path=No
     ap.add_argument("--game-dir", help="the game folder with Morrowind.ini and the archives")
     ap.add_argument("--backend", default="vulkan")
     ap.add_argument("--core-mods", metavar="FOLDER|off", help="the core mods only from this folder, or off: none")
-    ap.add_argument("--anisotropy", type=int, default=None, help="the anisotropic filter of the textures the game filters (1 without this)")
+    ap.add_argument("--anisotropy", type=int, default=None, help="the anisotropic filter of the textures the game filters; without this, the value of the "
+                    "mgeXE.toml that the tool copies from --config-root (the helper takes 1 only when no mgeXE.toml loads)")
     ap.add_argument("--sky-map-filter", choices=("engine", "trilinear", "bias", "area", "area-tent"), default=None,
                     help="how the sky's draws read their BILERP maps (W632); without this, the setting of the mgeXE.toml")
     ap.add_argument("--sky-lod-bias", type=float, default=None,

@@ -781,6 +781,22 @@ impl Player {
         for stage in count..STAGES {
             draw_data.stage_mut(stage).slots = [0; 4];
         }
+        // The PBR maps of stage 0's texture (W755): the table of the maps is empty without the
+        // switch `MGE_XE_PBR`.
+        draw_data.pbr = [0; 4];
+        if !renderer.companions.is_empty() {
+            if let Some([normal, spec, flags]) = renderer.pbr_maps(&draw_data, handles[0]) {
+                let spec = renderer.frame_texture_slot(spec);
+                let normal = renderer.frame_texture_slot(normal);
+                // A full room gives slot 0, the white texture: no PBR light from it.
+                if spec != 0 {
+                    let flags = if normal == 0 { flags & !crate::PBR_NORMAL } else { flags };
+                    draw_data.pbr = [normal, spec, flags, 0];
+                    draw_data.counts[3] |= crate::PBR_BIT;
+                    renderer.counts.pbr_draws += 1;
+                }
+            }
+        }
         renderer.counts.times[TIME_DRAW_GROUPS] += clock.elapsed();
         if self.target.is_some() {
             renderer.counts.target_draws += 1;

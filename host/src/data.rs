@@ -274,6 +274,10 @@ pub struct DrawData {
     /// A plane in the space of the world of the draw: a pixel on its negative side is not
     /// drawn. All 0: no plane.
     pub clip_plane: [f32; 4],
+    /// The PBR maps of a draw with [`crate::PBR_BIT`] (W755): the slot of the normal map, the
+    /// slot of the spec map, the flags ([`crate::PBR_NORMAL`] and the plugin's), and the stage of
+    /// the base map (0). All 0 for another draw.
+    pub pbr: [u32; 4],
     /// The stages after the first `RECORD_STAGES`: not in the record.
     pub later: LaterStages,
 }
@@ -613,6 +617,17 @@ pub(crate) struct Counts {
     /// Freed textures whose handle had a new texture by the start of the next frame: the new
     /// one stays.
     pub(crate) textures_gone_replaced: u64,
+    /// The `TEXTURE_COMPANIONS` records (W755): taken with the switch `MGE_XE_PBR`, ignored
+    /// without it, and taken for a base that a slot of the table had pinned already (such a slot
+    /// has no PBR maps until its instance is made again).
+    pub(crate) pbr_records: u64,
+    pub(crate) pbr_records_ignored: u64,
+    pub(crate) pbr_after_pin: u64,
+    /// The draws with [`crate::PBR_BIT`] (the slots of the table counted when they are made),
+    /// and the draws whose stage 0 had a spec map but did not take the bit: not lit, a stage 0
+    /// that does not multiply the texture by the light, or a map not held (with tier C, every one).
+    pub(crate) pbr_draws: u64,
+    pub(crate) pbr_refused: u64,
     /// The `GEOMETRY_GONE` records: of a geometry held here, and of none or of another unique
     /// id (a data never drawn, or a later data at the same address).
     pub(crate) geometries_gone: u64,
@@ -1092,7 +1107,7 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(RECORD_SIZE, 1712, "the record of a draw of 6 stages");
+        assert_eq!(RECORD_SIZE, 1728, "the record of a draw of 6 stages");
     }
 
     /// A draw of more than [`RECORD_STAGES`] stages writes its record with the index of its
@@ -1129,7 +1144,7 @@ mod tests {
         assert!(!data.overflows());
         let mut bytes = Vec::new();
         data.frame_records(&mut bytes);
-        assert_eq!(bytes.len(), RECORD_SIZE, "a draw of 6 stages writes one record of 1712 bytes");
+        assert_eq!(bytes.len(), RECORD_SIZE, "a draw of 6 stages writes one record of 1728 bytes");
     }
 
     /// W125: the most of a frame keeps the frame with the most writes and the frame with the most

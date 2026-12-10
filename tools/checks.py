@@ -35,6 +35,8 @@ The checks of each list:
   with a world position (`matrix * vec4f(world, 1.0)`); the known products are on an allow-list.
   Use `clip_with` (W49). Also: each vertex stage ends in `clip_of` or `clip_with`, and none reads
   `u.view_projection`.
+- `check_submodules.py`: each submodule (third_party/block_compression, W755) is checked out at the
+  commit that the index pins, with the files that the build and the notices read.
 - `build_module_map.py` (docs): every module of ours has a `//!` header.
 - `check_names.py` (docs): no skill names a switch or a Lua call the code lost.
 - `check_format.py`: the Rust code is formatted as `cargo fmt` writes it, in each Rust root of
@@ -189,6 +191,9 @@ CHECKS = {
     "bc7": (PLUGIN / "tools" / "bc7.py", PLUGIN, ["--self-test"]),
     "the run wait": (PLUGIN / "tools" / "wait_once.py", PLUGIN, ["--self-test"]),
     "frame census": (PLUGIN / "tools" / "frame_census.py", PLUGIN, ["--self-test"]),
+    # The submodules at their pins, with the files the build reads (W755).
+    "submodules": (PLUGIN / "tools" / "check_submodules.py", PLUGIN),
+    "submodules self-test": (PLUGIN / "tools" / "check_submodules.py", PLUGIN, ["--self-test"]),
 }
 # The tools with a --self-test that no check runs, each with the reason. A new tool with a --self-test is a check, or a
 # line here (sibling of self_tests_without_check).
@@ -196,7 +201,7 @@ SELF_TESTS_NOT_CHECKED = {
     "symbols.py": "about 11 s and symstore.exe: too slow for the hook of each commit",
 }
 LISTS = {
-    "plugin": ["readme", "contract", "contract parsing", "mge contract", "stream tags", "stream tags parsing", "capture A/B parsing", "replay run folder", "handshake", "handshake search", "clip products parsing", "mwse native", "mwse native parsing", "mwse tree", "mwse vtable fills", "mwse vtable fills parsing", "module headers", "skill names", "hand offsets", "offset moves", "sharedse layouts", "sharedse layouts parsing", "notices", "release", "local places", "runner", "the close of a game", "the play set", "the merge step", "the instance A/B", "the capture formats", "clippy arguments", "doc crates", "gate", "gate game folder", "tour", "distant land", "stream rule", "clean worktrees", "clean results", "hooks", "check places", "fuzz", "format", "format self-test", "counted objects", "counted objects self-test", "plain guards self-test", "lua checks", "build sets", "sets", "mwse sites parsing", "bc7", "frame census"],
+    "plugin": ["readme", "contract", "contract parsing", "mge contract", "stream tags", "stream tags parsing", "capture A/B parsing", "replay run folder", "handshake", "handshake search", "clip products parsing", "mwse native", "mwse native parsing", "mwse tree", "mwse vtable fills", "mwse vtable fills parsing", "module headers", "skill names", "hand offsets", "offset moves", "sharedse layouts", "sharedse layouts parsing", "notices", "release", "local places", "runner", "the close of a game", "the play set", "the merge step", "the instance A/B", "the capture formats", "clippy arguments", "doc crates", "gate", "gate game folder", "tour", "distant land", "stream rule", "clean worktrees", "clean results", "hooks", "check places", "fuzz", "format", "format self-test", "counted objects", "counted objects self-test", "plain guards self-test", "lua checks", "build sets", "sets", "mwse sites parsing", "bc7", "frame census", "submodules", "submodules self-test"],
     "mge": ["mge readme", "mge handshake", "mge contract", "clip products", "mwse native", "module headers", "skill names", "mge format", "mge counted objects", "mge plain guards"],
 }
 LISTS["all"] = list(dict.fromkeys(LISTS["plugin"] + LISTS["mge"]))

@@ -540,7 +540,10 @@ def write_manifest(folder, name, kind, commits, patches, parts_from, keys, now, 
 def update_submodules(tree, source):
     """Checks out the submodules of the worktree `tree` from the modules of the checkout `source` on this machine, not
     from the network. Their URL goes to the one command by `git -c`: a worktree's `git config` would write the config of
-    the owner's repository (2026-11-16: an earlier form of this tool changed the URL of deps/rubic0n there)."""
+    the owner's repository (2026-11-16: an earlier form of this tool changed the URL of deps/rubic0n there). A tree
+    without `.gitmodules` (a nirender commit before W755) has none."""
+    if not os.path.isfile(os.path.join(tree, ".gitmodules")):
+        return
     overrides = ["-c", "protocol.file.allow=always"]
     for line in git(tree, "config", "--file", ".gitmodules", "--get-regexp", r"submodule\..*\.path").splitlines():
         key = line.split(None, 1)[0]
@@ -556,6 +559,8 @@ class Trees:
 
     def __init__(self, root=TREES, gate=e_gate, disk_usage=shutil.disk_usage):
         self.root = root
+        # The left folders of submodules go beside the trees (C:/tmp/buildset-parked), never into the bin.
+        self.parked = os.path.normpath(root) + "-parked"
         self.log = os.path.join(root, "build_set.log")
         self.trees = {}
         self.applied = []
@@ -602,16 +607,47 @@ class Trees:
             self.room("the tree %s" % tree)
             git(SOURCE_REPOS[repo], "worktree", "add", "--detach", tree, commit)
         else:
+            # A folder that an earlier checkout left is no change of the tree (before the check), and the checkout
+            # leaves none for the next set (after it). Before the check, a folder is left when the tree's own commit
+            # has no submodule there, whatever the set's commit has: a build_set.py without this step left the
+            # folder of block_compression at a master commit (2026-12-10), and the set of a W755 commit stopped on it.
+            self.park_left_submodules(tree, git(tree, "rev-parse", "HEAD"))
             # An untracked file is a change too: a build can read it (a stray Lua file of the mod folder goes into the
             # dist). The build outputs are ignored files.
             changed = git(tree, "status", "--porcelain", "--ignore-submodules=untracked")
             if changed:
                 raise SetFault("the tree %s has changes, and no set is made:\n%s" % (tree, changed))
             git(tree, "checkout", "--quiet", "--detach", commit)
-        if repo == "mwse":
-            update_submodules(tree, SOURCE_REPOS["mwse"])
+            self.park_left_submodules(tree, commit)
+        # MWSE: deps/rubic0n. nirender: third_party/block_compression, the WGSL of the made mip levels (W755).
+        if repo in ("mwse", "nirender"):
+            update_submodules(tree, SOURCE_REPOS[repo])
         self.trees[repo] = tree
         return tree
+
+    def park_left_submodules(self, tree, commit):
+        """Moves each untracked folder of `tree` that holds a .git file (the working folder of a submodule) and that
+        `commit` has no submodule at, to <root>-parked/<name>-<time>, with one line. A checkout from a commit with a
+        submodule to one without leaves the submodule's folder (nirender 602f34f and later: third_party/
+        block_compression), and the next set stopped on it (2026-12-10). The folder is moved, not deleted."""
+        listed = git(tree, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=untracked")
+        for entry in listed.split("\0"):
+            if not entry.startswith("?? ") or not entry.endswith("/"):
+                continue
+            path = entry[3:].rstrip("/")
+            folder = os.path.join(tree, *path.split("/"))
+            if not os.path.isfile(os.path.join(folder, ".git")):
+                continue
+            if git(tree, "ls-tree", commit, "--", path).startswith("160000 "):
+                continue
+            os.makedirs(self.parked, exist_ok=True)
+            stamp = "%s-%s" % (os.path.basename(folder), datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+            target, number = os.path.join(self.parked, stamp), 2
+            while os.path.exists(target):
+                target, number = os.path.join(self.parked, "%s-%d" % (stamp, number)), number + 1
+            os.rename(folder, target)
+            say("the tree %s: the folder %s of a submodule that %s does not have is moved to %s" % (
+                tree.replace("\\", "/"), path, commit[:8], target.replace("\\", "/")))
 
     def patch(self, repo, patch_file):
         git(self.trees[repo], "apply", "--whitespace=nowarn", patch_file)
@@ -1833,6 +1869,65 @@ def self_test():
         assert git(main, "config", "--get-regexp", r"^submodule\.") == before, "the main checkout's config changed"
         git(linked, "config", "submodule.deps/sub.url", "elsewhere")
         assert git(main, "config", "--get-regexp", r"^submodule\.") != before, "the null cannot fail"
+        # A tree without .gitmodules (a nirender commit before W755) has no submodules, and no fault. The null: git's own
+        # answer for the missing file is a fault.
+        update_submodules(sub, main)
+        assert git_code(sub, "config", "--file", ".gitmodules", "--get-regexp", r"submodule\..*\.path") != 0
+        # A checkout from a commit with a submodule to one without leaves the submodule's folder; the tree moves it to
+        # <root>-parked and takes the commit (2026-12-10: nirender 602f34f, then 36064b7). The null: a plain checkout
+        # leaves the folder as an untracked change, which the tree's check refuses.
+        with_sub = git(main, "rev-parse", "HEAD")
+        # Without .gitmodules, as a nirender commit before W755.
+        git(main, "rm", "-q", "deps/sub")
+        git(main, "rm", "-q", "-f", ".gitmodules")
+        git(main, "commit", "-q", "-m", "n")
+        without_sub = git(main, "rev-parse", "HEAD")
+        parking = Trees(os.path.join(scratch, "park", "trees"))
+        SOURCE_REPOS["nirender"], saved = main, SOURCE_REPOS["nirender"]
+        try:
+            tree = parking.ready("nirender", with_sub)
+            left = os.path.join(tree, "deps", "sub")
+            assert os.path.isfile(os.path.join(left, ".git")), "the submodule was not checked out"
+            assert parking.ready("nirender", with_sub) == tree and os.path.isdir(left), "a submodule of the commit was moved"
+            git(tree, "checkout", "-q", "--detach", without_sub)
+            assert "deps/" in git(tree, "status", "--porcelain", "--ignore-submodules=untracked"), "the null: no left folder"
+            # A tree that an earlier checkout left (the case of 2026-12-10).
+            assert parking.ready("nirender", without_sub) == tree, "the left tree was not taken"
+            assert not os.path.exists(left) and len(os.listdir(parking.parked)) == 1, os.listdir(parking.parked)
+            assert git(tree, "status", "--porcelain", "--ignore-submodules=untracked") == ""
+            # The checkout of the set itself leaves no folder for the next set.
+            parking.ready("nirender", with_sub)
+            assert os.path.isfile(os.path.join(left, "s.txt")), "the submodule did not come back"
+            parking.ready("nirender", without_sub)
+            assert not os.path.exists(left) and len(os.listdir(parking.parked)) == 2, os.listdir(parking.parked)
+            assert git(tree, "status", "--porcelain", "--ignore-submodules=untracked") == ""
+            for name in os.listdir(parking.parked):
+                assert name.startswith("sub-") and os.path.isfile(os.path.join(parking.parked, name, "s.txt")), name
+            # A tree that a checkout without the park left, at a commit without the submodule, and a set of a commit
+            # with it (the case of 2026-12-10 08:34: master's af24d98, then W755's 62b87fd). The null: a park against
+            # the set's commit keeps the folder, and the check refuses it.
+            parking.ready("nirender", with_sub)
+            git(tree, "checkout", "-q", "--detach", without_sub)
+            assert os.path.isdir(left), "the null: no left folder"
+            parking.park_left_submodules(tree, with_sub)
+            assert os.path.isdir(left) and len(os.listdir(parking.parked)) == 2, "the null: a park against the set's commit moved it"
+            assert parking.ready("nirender", with_sub) == tree, "the left tree was not taken for a commit with the submodule"
+            assert len(os.listdir(parking.parked)) == 3, os.listdir(parking.parked)
+            assert os.path.isfile(os.path.join(left, "s.txt")), "the submodule of the set was not checked out"
+            assert git(tree, "status", "--porcelain", "--ignore-submodules=untracked") == ""
+            parking.ready("nirender", without_sub)
+            # An untracked folder without a .git file stays a change.
+            os.makedirs(os.path.join(tree, "deps", "plain"))
+            with open(os.path.join(tree, "deps", "plain", "p.txt"), "w", encoding="ascii") as file:
+                file.write("p\n")
+            try:
+                parking.ready("nirender", without_sub)
+                raise AssertionError("a tree with an untracked folder was taken")
+            except SetFault as fault:
+                assert "has changes" in str(fault) and "deps/" in str(fault), fault
+            assert os.path.isdir(os.path.join(tree, "deps", "plain")), "a folder without a .git file was moved"
+        finally:
+            SOURCE_REPOS["nirender"] = saved
         # The floor of free space, and the E: gate for trees on the disk of the sets.
         usage = lambda free: (lambda path: shutil._ntuple_diskusage(0, 0, free))  # noqa: E731
         low = Trees(os.path.join(scratch, "low"), gate=yes, disk_usage=usage(LEAST_FREE_BYTES - 1))

@@ -81,6 +81,7 @@ mod replay;
 pub use replay::*;
 mod data;
 pub use data::*;
+mod made_levels;
 mod renderer;
 use renderer::*;
 mod stream;
@@ -430,6 +431,23 @@ pub const PARTICLE_HOOK_BIT: u32 = 1 << 11;
 /// the read's code. A line of the stage pipeline list from before W632 has the bit clear, which
 /// is the same pipeline as before.
 pub const AREA_READ_BIT: u32 = 1 << 13;
+
+/// Bit 4096 of `counts.w`, set by this crate only with the switch `MGE_XE_PBR` (W755): stage 0
+/// of a lit draw multiplies (MODULATE) the texture by the light, and that texture has a spec map
+/// (`tag::TEXTURE_COMPANIONS`). The record's `pbr` names the slots of the maps
+/// ([`crate::data::DrawData::pbr`]). The fragment stage reads the maps before its branches
+/// (`pbr_read` in `shader.wgsl`), and the extension's shade lights the draw with them when it
+/// also lights it for each pixel (`draw_pbr`). A fact of the stage key: no other draw's shader
+/// reads the maps.
+pub const PBR_BIT: u32 = 1 << 12;
+
+/// Bit 4 of `pbr.z` of a draw with [`PBR_BIT`]: the draw has a normal map in `pbr.x`. Bits 1 and 2
+/// are the plugin's flags: 1 the normal map has a height in its alpha, 2 the spec map is a PBR map.
+pub const PBR_NORMAL: u32 = 4;
+
+/// Bit 8 of `pbr.z` of a draw with [`PBR_BIT`]: the green of the normal map points the other way
+/// (the switch `MGE_XE_PBR_GREEN_FLIP=1`, for the test of the sign, W755 T5).
+pub const PBR_GREEN_FLIP: u32 = 8;
 
 /// A line of WGSL that an extension puts into its text only for W317's test of a core mod that
 /// fails in the driver: each world pipeline of a text with it names a fragment entry point that
@@ -928,6 +946,11 @@ struct Renderer {
     decoded: std::collections::HashSet<u32>,
     /// The textures themselves, for a write of a level later.
     texture_objects: FxHashMap<u32, (wgpu::Texture, u32)>,
+    /// The jobs that make the levels of one-level block textures, and their counts.
+    made_levels: made_levels::MadeLevels,
+    /// The block format and the role of each texture with made levels, for a new job after a
+    /// write of level 0.
+    made_level_kinds: FxHashMap<u32, (made_levels::Block, made_levels::Role)>,
     white: Rc<wgpu::TextureView>,
     /// The resources of the extension for the frame: bind group 0 of each draw.
     frame_layout: wgpu::BindGroupLayout,
@@ -974,6 +997,10 @@ struct Renderer {
     /// The textures freed in this frame, with their view at the free: they go at the start of
     /// the next frame (`Renderer::drop_gone_textures`).
     gone_textures: Vec<(u32, Rc<wgpu::TextureView>)>,
+    /// The PBR maps of the base textures (`tag::TEXTURE_COMPANIONS`, W755), only with the switch
+    /// `MGE_XE_PBR`: by the base's handle, the handle of its normal map (0 for none), the handle
+    /// of its spec map, and the plugin's flags. An entry goes with the base's `TEXTURE_GONE`.
+    pub(crate) companions: FxHashMap<u32, [u32; 3]>,
     vertex_pool: pool::Pool,
     index_pool: pool::Pool,
     retired: Vec<pool::Range>,

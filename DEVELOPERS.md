@@ -374,6 +374,31 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   the start: after 30 s the helper's box names the backend and the step, and the helper ends
   with the exit code 21.
 - `MGE_XE_CORES=0`: the threads of the helper are left to the scheduler.
+- `MGE_XE_PBR=1`: PBR lighting (W755), off by default. The plugin reads the PBR maps of each
+  texture with a file (`<name>_nh.dds` or `<name>_n.dds`, and `<name>_spec.dds`, as the PBR
+  texture packs name them; `src/pbr_maps.rs`) and sends them in `TEXTURE_COMPANIONS` records.
+  The helper lights a draw whose base texture has a spec map with the PBR path of the extension
+  (`PBR_BIT`). Every spec map counts as a PBR map (the owner's D1118). Both the game and a replay
+  read the switch: a replay of a capture with the maps and without the switch draws as before.
+  With PBR materials, a shadow removes the sun's light; the shadow colour of a shadow shader mod
+  acts only on draws without PBR maps.
+- `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
+  way. It is for the test of the sign (W755 T5).
+- `MGE_XE_NO_MADE_LEVELS=1`: the helper makes no mip levels. Without it, a block texture (DXT1,
+  DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
+  its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
+  draws its level 0 until its levels are made at the start of later frames, within
+  `BLOCKS_PER_FRAME` blocks a frame; a replay makes them at the same frames. The levels stay in
+  the block format: a filter of the texture's role (a colour in linear light, a normal map
+  renormalized, a spec map as stored) into an `Rgba16Float` level, then the block encoder of
+  block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
+  transparent texel keeps its one level. The counts file has the line `made mip levels: ...`.
+  A test switch only.
+- `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
+  takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
+  between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
+  softness test of the made levels (W755 test 8): a replay at anisotropy 1 with and without it
+  shows the share of the linear filter between levels. A test switch only.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit

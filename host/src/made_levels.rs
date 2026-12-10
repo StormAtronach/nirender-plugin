@@ -1,0 +1,806 @@
+//! The mip levels that the helper makes for a block texture with one level (W755; the design
+//! "mip levels made on the GPU for one-level textures" v1, verdict 1003; the owner's D1128).
+//!
+//! Many texture files have only level 0 (9681 of the 12696 files of the PBR pack 53645; other
+//! mods too). Without levels a texture gets no mip filter and no anisotropy, and its detail of
+//! one or two pixels sparkles at distance (SPOTCHECK-1 F1). This module makes the missing levels
+//! on the GPU, in the block format of the file, so the memory stays compressed:
+//!
+//! - `Renderer::texture` makes such a texture with all its levels, writes level 0, and puts a
+//!   view of level 0 only in place: the first frame draws it as before. It queues a job here.
+//! - At the start of a frame, [`MadeLevels::run`] makes levels within a budget of blocks
+//!   ([`BLOCKS_PER_FRAME`]): each level from the one above by our filter (the role of the texture
+//!   decides it, [`Role`]) into an `Rgba16Float` texture, then the block encoder of
+//!   `block_compression` (MIT, a submodule: third_party/block_compression) writes its blocks
+//!   into a buffer, and a copy puts them into the level.
+//! - When a texture has all its levels, `Renderer` swaps its view for a view of all levels.
+//!
+//! A job goes when its texture is freed, made again or written again (`forget`): the next job
+//! of the handle starts over. The pictures of a replay are the same each time: the budget is a
+//! number of blocks, not a time (verdict 1003 C2).
+
+use std::collections::VecDeque;
+
+use crate::objects::{Create, CreateView};
+
+/// The most blocks of made levels in one frame. A level larger than this runs alone in its frame.
+/// A start value. A block count does not limit the GPU time of a frame: each level also has a
+/// fixed cost, and the cost of 65536 blocks rose from 0.31 to 3.8 ms in the replays of a town
+/// load (E:/nirender-keep/w755-mips-2026-12-10/NUMBERS.txt). W762 replaces this budget. The GPU
+/// tests (`made_levels_gpu_tests`) print only the time of a submit and its wait.
+pub(crate) const BLOCKS_PER_FRAME: u32 = 65536;
+
+/// The encoder of the blocks: the WGSL of block_compression v0.11.0 (MIT; Nils Hasenbanck and
+/// Intel Corporation; its LICENSE beside it), unchanged, from the pinned submodule.
+const ENCODER: &str = include_str!("../../third_party/block_compression/src/shader/bc1_to_5.wgsl");
+
+/// Our filter of a level.
+const SHADERS: &str = r"
+struct Level {
+    source_size: vec2u,
+    size: vec2u,
+    role: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+    // Half a step of the integers that the encoder makes of each channel: the encoder truncates
+    // them (bc1_to_5.wgsl, enc_rgb565 and the alpha of BC2 and BC3), so the level holds each value
+    // plus this, and the truncation rounds.
+    bias: vec4f,
+    // The bias of the source: 0 for level 0, the bias of the level above for the others.
+    source_bias: vec4f,
+}
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var level: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var<uniform> facts: Level;
+
+fn texel(p: vec2u) -> vec4f {
+    return textureLoad(source, min(p, facts.source_size - vec2u(1u)), 0) - facts.source_bias;
+}
+fn to_linear(c: vec3f) -> vec3f {
+    return pow(max(c, vec3f(0.0)), vec3f(2.2));
+}
+fn to_stored(c: vec3f) -> vec3f {
+    return pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.2));
+}
+
+// One texel of the level from the 2 x 2 texels above it. A texel past the level's own size (the
+// level is written at the size of its blocks) repeats its last column or row.
+@compute @workgroup_size(8, 8)
+fn shrink(@builtin(global_invocation_id) id: vec3u) {
+    let written = textureDimensions(level);
+    if id.x >= written.x || id.y >= written.y {
+        return;
+    }
+    let p = 2u * min(id.xy, facts.size - vec2u(1u));
+    let a = texel(p);
+    let b = texel(p + vec2u(1u, 0u));
+    let c = texel(p + vec2u(0u, 1u));
+    let d = texel(p + vec2u(1u, 1u));
+    let alpha = (a.a + b.a + c.a + d.a) * 0.25;
+    var rgb: vec3f;
+    if facts.role == 1u {
+        // A normal map: the mean of the normals, normalized again; opposite normals give the
+        // normal of a flat surface.
+        let n = ((a.rgb + b.rgb + c.rgb + d.rgb) * 0.25) * 2.0 - vec3f(1.0);
+        let length_of_n = length(n);
+        var unit = vec3f(0.0, 0.0, 1.0);
+        if length_of_n > 1e-4 {
+            unit = n / length_of_n;
+        }
+        rgb = unit * 0.5 + vec3f(0.5);
+    } else if facts.role == 2u {
+        // A spec map: each channel is data, the mean of the stored values.
+        rgb = (a.rgb + b.rgb + c.rgb + d.rgb) * 0.25;
+    } else {
+        // A colour: the mean in linear light.
+        rgb = to_stored((to_linear(a.rgb) + to_linear(b.rgb) + to_linear(c.rgb) + to_linear(d.rgb)) * 0.25);
+    }
+    textureStore(level, id.xy, vec4f(rgb, alpha) + facts.bias);
+}
+";
+
+/// The pass that keeps a flat BC1 block opaque.
+const OPAQUE: &str = r"
+@group(0) @binding(0) var<storage, read_write> blocks: array<u32>;
+@group(0) @binding(1) var<uniform> count: vec4u;
+
+// A BC1 block whose two colours are the same value reads as a block of three colours and a
+// transparent index 3. The encoder's choice of indices for it is not fixed (its quantizer divides
+// by a length of 0), so its indices become 0: the first colour (verdict 1003, F3).
+@compute @workgroup_size(64)
+fn keep_flat_blocks_opaque(@builtin(global_invocation_id) id: vec3u) {
+    if id.x >= count.x {
+        return;
+    }
+    let colours = blocks[2u * id.x];
+    if (colours & 0xFFFFu) == (colours >> 16u) {
+        blocks[2u * id.x + 1u] = 0u;
+    }
+}
+";
+
+/// What a texture holds: the filter of its levels. From the role bits of its record
+/// (`TEXTURE_NORMAL_MAP`, `TEXTURE_SPEC_MAP` of the plugin's link).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Role {
+    /// A colour: averaged in linear light, the alpha as stored.
+    Colour,
+    /// A normal map: the normals averaged and normalized again, the height as stored.
+    Normal,
+    /// A spec map: each channel averaged as stored.
+    Spec,
+}
+
+/// The role bits of the flags word of a texture record (the plugin's `link.rs`).
+pub(crate) const TEXTURE_DYNAMIC: u32 = 0x1;
+pub(crate) const TEXTURE_NORMAL_MAP: u32 = 0x2;
+pub(crate) const TEXTURE_SPEC_MAP: u32 = 0x4;
+
+impl Role {
+    pub(crate) fn of_flags(flags: u32) -> Role {
+        if flags & TEXTURE_NORMAL_MAP != 0 {
+            Role::Normal
+        } else if flags & TEXTURE_SPEC_MAP != 0 {
+            Role::Spec
+        } else {
+            Role::Colour
+        }
+    }
+
+    /// The number of the role in the filter's uniform (`facts.role`).
+    fn code(self) -> u32 {
+        match self {
+            Role::Colour => 0,
+            Role::Normal => 1,
+            Role::Spec => 2,
+        }
+    }
+}
+
+/// The block formats that get made levels, with the encoder's entry point of each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Block {
+    Bc1,
+    Bc2,
+    Bc3,
+}
+
+impl Block {
+    pub(crate) fn of_format(format: wgpu::TextureFormat) -> Option<Block> {
+        match format {
+            wgpu::TextureFormat::Bc1RgbaUnorm => Some(Block::Bc1),
+            wgpu::TextureFormat::Bc2RgbaUnorm => Some(Block::Bc2),
+            wgpu::TextureFormat::Bc3RgbaUnorm => Some(Block::Bc3),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn bytes(self) -> u32 {
+        match self {
+            Block::Bc1 => 8,
+            Block::Bc2 | Block::Bc3 => 16,
+        }
+    }
+
+    fn entry_point(self) -> &'static str {
+        match self {
+            Block::Bc1 => "compress_bc1",
+            Block::Bc2 => "compress_bc2",
+            Block::Bc3 => "compress_bc3",
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Half a step of the integers that the encoder makes of each channel (red, green, blue,
+    /// alpha): 0 to 255, and 0 to 15 for the alpha of BC2. The encoder truncates them, so the
+    /// filter adds this, and the truncation rounds ([`SHADERS`], `bias`).
+    pub(crate) fn bias(self) -> [f32; 4] {
+        let byte = 0.5 / 255.0;
+        match self {
+            Block::Bc2 => [byte, byte, byte, 0.5 / 15.0],
+            Block::Bc1 | Block::Bc3 => [byte; 4],
+        }
+    }
+}
+
+/// The number of levels of a full chain down to 1 x 1.
+pub(crate) fn full_levels(width: u32, height: u32) -> u32 {
+    32 - width.max(height).max(1).leading_zeros()
+}
+
+/// The side of level `level` of a side `side` of level 0.
+pub(crate) fn level_side(side: u32, level: u32) -> u32 {
+    (side >> level).max(1)
+}
+
+/// The side of the blocks that hold a side of `side` texels: a multiple of 4 (verdict 1003, F2).
+pub(crate) fn physical(side: u32) -> u32 {
+    side.max(1).div_ceil(4) * 4
+}
+
+/// The blocks of level `level` of a texture of `width` x `height`.
+pub(crate) fn level_blocks(width: u32, height: u32, level: u32) -> u32 {
+    (physical(level_side(width, level)) / 4) * (physical(level_side(height, level)) / 4)
+}
+
+/// Whether a texture of this record gets made levels: one level, both sides 8 or more, a block
+/// format that the GPU takes as it is (not decoded to pixels), and not a texture that the game
+/// writes again (`TEXTURE_DYNAMIC`). A BC1 texture with a transparent texel (a cut-out) needs
+/// [`has_cutout`] too: the encoder writes no transparent texel.
+pub(crate) fn wanted(levels: u32, width: u32, height: u32, format: wgpu::TextureFormat, flags: u32, decoded: bool) -> bool {
+    levels == 1
+        && width >= 8
+        && height >= 8
+        && !decoded
+        && flags & TEXTURE_DYNAMIC == 0
+        && Block::of_format(format).is_some()
+}
+
+/// Whether the BC1 blocks `bc1` have a transparent texel: a block of three colours (its first
+/// colour not above its second, as u16) that uses index 3 (verdict 1003, F3).
+pub(crate) fn has_cutout(bc1: &[u8]) -> bool {
+    let (blocks, _) = bc1.as_chunks::<8>();
+    blocks.iter().any(|block| {
+        let first = u16::from_le_bytes([block[0], block[1]]);
+        let second = u16::from_le_bytes([block[2], block[3]]);
+        if first > second {
+            return false;
+        }
+        let indexes = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+        (0..16).any(|texel| (indexes >> (2 * texel)) & 3 == 3)
+    })
+}
+
+/// How the encoder writes a level's blocks into its buffer, for one copy of the whole level: the
+/// width in texels that the encoder encodes, and the bytes of a row of blocks in the buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct LevelLayout {
+    pub(crate) encoded_width: u32,
+    pub(crate) bytes_per_row: Option<u32>,
+}
+
+/// The layout of a level of `width` x `height` texels (its physical size, multiples of 4) with
+/// blocks of `block_bytes`. A copy of 2 or more rows of blocks needs a row of a multiple of 256
+/// bytes (wgpu's COPY_BYTES_PER_ROW_ALIGNMENT; verdict 1003, F1). So the encoder encodes a width
+/// whose row of blocks has that size, and the copy takes only the level's own width of each row.
+/// One copy for each row of blocks was a fixed cost of each row that the budget did not see
+/// (W755, item 4). A level of one row of blocks needs no row length.
+pub(crate) fn level_layout(width: u32, height: u32, block_bytes: u32) -> LevelLayout {
+    if height / 4 == 1 {
+        return LevelLayout {
+            encoded_width: width,
+            bytes_per_row: None,
+        };
+    }
+    let row = (width / 4 * block_bytes).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    LevelLayout {
+        encoded_width: row / block_bytes * 4,
+        bytes_per_row: Some(row),
+    }
+}
+
+/// The filter of [`SHADERS`]'s `shrink` on the CPU, for the tests: the texel of a level from its
+/// 2 x 2 texels above, as stored values 0..1.
+#[cfg(test)]
+pub(crate) fn shrink_texel(role: Role, texels: [[f32; 4]; 4]) -> [f32; 4] {
+    let mean = |channel: usize, f: &dyn Fn(f32) -> f32| texels.iter().map(|t| f(t[channel])).sum::<f32>() * 0.25;
+    let alpha = mean(3, &|v| v);
+    match role {
+        Role::Normal => {
+            let n: Vec<f32> = (0..3).map(|c| mean(c, &|v| v) * 2.0 - 1.0).collect();
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            let unit = if length > 1e-4 {
+                [n[0] / length, n[1] / length, n[2] / length]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            [unit[0] * 0.5 + 0.5, unit[1] * 0.5 + 0.5, unit[2] * 0.5 + 0.5, alpha]
+        }
+        Role::Spec => [mean(0, &|v| v), mean(1, &|v| v), mean(2, &|v| v), alpha],
+        Role::Colour => {
+            let linear = |v: f32| v.max(0.0).powf(2.2);
+            let stored = |v: f32| v.max(0.0).powf(1.0 / 2.2);
+            [
+                stored(mean(0, &linear)),
+                stored(mean(1, &linear)),
+                stored(mean(2, &linear)),
+                alpha,
+            ]
+        }
+    }
+}
+
+/// The pipelines, made at the first job.
+struct Pipelines {
+    shrink: wgpu::ComputePipeline,
+    encoders: [wgpu::ComputePipeline; 3],
+    opaque: wgpu::ComputePipeline,
+}
+
+impl Pipelines {
+    fn new(device: &wgpu::Device) -> Pipelines {
+        let ours = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("made levels"),
+            source: wgpu::ShaderSource::Wgsl(SHADERS.into()),
+        });
+        let opaque = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("made levels, flat blocks"),
+            source: wgpu::ShaderSource::Wgsl(OPAQUE.into()),
+        });
+        let encoder = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("made levels, the block encoder"),
+            source: wgpu::ShaderSource::Wgsl(ENCODER.into()),
+        });
+        let pipeline = |module: &wgpu::ShaderModule, entry: &str| {
+            let _long = crate::LongStep::begin();
+            device.counted_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        Pipelines {
+            shrink: pipeline(&ours, "shrink"),
+            encoders: [Block::Bc1, Block::Bc2, Block::Bc3].map(|block| pipeline(&encoder, block.entry_point())),
+            opaque: pipeline(&opaque, "keep_flat_blocks_opaque"),
+        }
+    }
+}
+
+/// A texture whose levels are being made.
+struct Job {
+    handle: u32,
+    texture: wgpu::Texture,
+    block: Block,
+    role: Role,
+    /// The next level to make (from 1).
+    next: u32,
+    /// The level above `next` as `Rgba16Float`, or None for level 1 (it reads level 0 of the
+    /// texture itself: the GPU decodes its blocks).
+    above: Option<wgpu::Texture>,
+    /// The frame of the queue, for the count of frames until the swap.
+    queued_at: u32,
+}
+
+/// The counts of the report ([`MadeLevels::report_line`]).
+#[derive(Default, Debug)]
+pub(crate) struct Counts {
+    pub(crate) queued: u32,
+    pub(crate) done: u32,
+    pub(crate) dropped: u32,
+    pub(crate) skipped_cutout: u32,
+    pub(crate) blocks: u64,
+    pub(crate) blocks_most: u32,
+    pub(crate) frames_most: u32,
+    pub(crate) swapped: u32,
+    pub(crate) bytes: u64,
+}
+
+/// The queue of the textures whose levels are made, and its pipelines.
+#[derive(Default)]
+pub(crate) struct MadeLevels {
+    jobs: VecDeque<Job>,
+    pipelines: Option<Pipelines>,
+    pub(crate) counts: Counts,
+}
+
+impl MadeLevels {
+    /// Queues the texture `texture` of `handle` (all levels, level 0 written) for its levels.
+    pub(crate) fn queue(&mut self, handle: u32, texture: wgpu::Texture, block: Block, role: Role, frame: u32) {
+        self.forget(handle);
+        self.counts.queued += 1;
+        self.counts.bytes += (1..texture.mip_level_count())
+            .map(|level| u64::from(level_blocks(texture.width(), texture.height(), level) * block.bytes()))
+            .sum::<u64>();
+        self.jobs.push_back(Job {
+            handle,
+            texture,
+            block,
+            role,
+            next: 1,
+            above: None,
+            queued_at: frame,
+        });
+    }
+
+    /// The job of `handle` goes: its texture was freed, made again or written again.
+    pub(crate) fn forget(&mut self, handle: u32) {
+        let before = self.jobs.len();
+        self.jobs.retain(|job| job.handle != handle);
+        self.counts.dropped += (before - self.jobs.len()) as u32;
+    }
+
+    /// Whether a job of `handle` waits.
+    #[cfg(test)]
+    pub(crate) fn waits(&self, handle: u32) -> bool {
+        self.jobs.iter().any(|job| job.handle == handle)
+    }
+
+    /// Makes levels within the frame's budget into `encoder`, and gives the textures whose levels
+    /// are all made, for the swap of their views.
+    pub(crate) fn run(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: u32,
+    ) -> Vec<(u32, wgpu::Texture)> {
+        let mut done = Vec::new();
+        if self.jobs.is_empty() {
+            return done;
+        }
+        let pipelines = self.pipelines.get_or_insert_with(|| Pipelines::new(device));
+        let mut spent = 0u32;
+        while let Some(job) = self.jobs.front_mut() {
+            let blocks = level_blocks(job.texture.width(), job.texture.height(), job.next);
+            if spent > 0 && spent.saturating_add(blocks) > BLOCKS_PER_FRAME {
+                break;
+            }
+            make_level(device, encoder, pipelines, job);
+            spent = spent.saturating_add(blocks);
+            if job.next >= job.texture.mip_level_count() {
+                let job = self.jobs.pop_front().expect("the front job");
+                self.counts.done += 1;
+                self.counts.frames_most = self.counts.frames_most.max(frame.saturating_sub(job.queued_at));
+                done.push((job.handle, job.texture));
+            }
+        }
+        self.counts.blocks += u64::from(spent);
+        self.counts.blocks_most = self.counts.blocks_most.max(spent);
+        done
+    }
+
+    /// The line of the counts file.
+    pub(crate) fn report_line(&self) -> String {
+        let c = &self.counts;
+        format!(
+            "made mip levels: {} textures queued, {} done, {} dropped, {} waiting, {} skipped as DXT1 cut-outs, {} swaps of a view in a pinned slot;{} blocks, at most {} in a frame (budget {BLOCKS_PER_FRAME}); at most {} frames from the queue to the swap; {:.1} MB of levels queued (a texture written again counts again)",
+            c.queued,
+            c.done,
+            c.dropped,
+            self.jobs.len(),
+            c.skipped_cutout,
+            c.swapped,
+            c.blocks,
+            c.blocks_most,
+            c.frames_most,
+            // MB of 10^6 bytes, as the renderer's "held:" line.
+            c.bytes as f64 / 1e6
+        )
+    }
+}
+
+/// Makes level `job.next` of the job's texture: the filter into an `Rgba16Float` of the level's
+/// physical size, the encoder into a buffer, the opaque pass for BC1, and the copies.
+fn make_level(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines, job: &mut Job) {
+    let level = job.next;
+    let (width, height) = (job.texture.width(), job.texture.height());
+    let size = [level_side(width, level), level_side(height, level)];
+    let source_size = [level_side(width, level - 1), level_side(height, level - 1)];
+    let (physical_width, physical_height) = (physical(size[0]), physical(size[1]));
+    let layout = level_layout(physical_width, physical_height, job.block.bytes());
+
+    // The level at the encoder's width. The filter writes each column: a column past the level's
+    // size repeats its last one, so the encoder reads no unwritten texel. The copy leaves the
+    // blocks of those columns out.
+    let target = device.counted_texture(&wgpu::TextureDescriptor {
+        label: Some("made level"),
+        size: wgpu::Extent3d {
+            width: layout.encoded_width,
+            height: physical_height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let source = match &job.above {
+        Some(above) => above.counted_view(&Default::default()),
+        None => job.texture.counted_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        }),
+    };
+    let target_view = target.counted_view(&Default::default());
+    let bias = job.block.bias();
+    let source_bias = if job.above.is_some() { bias } else { [0.0; 4] };
+    let mut words = vec![source_size[0], source_size[1], size[0], size[1], job.role.code(), 0, 0, 0];
+    words.extend(bias.iter().chain(&source_bias).map(|v| v.to_bits()));
+    let facts = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("made level, the facts"),
+        contents: bytemuck::cast_slice(&words),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let shrink_group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("made level, the filter"),
+        layout: &pipelines.shrink.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&source),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&target_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: facts.as_entire_binding(),
+            },
+        ],
+    });
+
+    let (blocks_wide, blocks_high) = (layout.encoded_width / 4, physical_height / 4);
+    let block_count = blocks_wide * blocks_high;
+    let blocks = device.counted_buffer(&wgpu::BufferDescriptor {
+        label: Some("made level, the blocks"),
+        size: u64::from(block_count * job.block.bytes()),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    // The encoder's uniform: width, height, texture_y_offset, blocks_offset (bc1_to_5.wgsl:18).
+    let sizes = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("made level, the sizes"),
+        contents: bytemuck::cast_slice(&[layout.encoded_width, physical_height, 0u32, 0u32]),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let encoder_pipeline = &pipelines.encoders[job.block.index()];
+    let encode_group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("made level, the encoder"),
+        layout: &encoder_pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&target_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: blocks.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: sizes.as_entire_binding(),
+            },
+        ],
+    });
+
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("made levels"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&pipelines.shrink);
+        pass.set_bind_group(0, &shrink_group, &[]);
+        pass.dispatch_workgroups(layout.encoded_width.div_ceil(8), physical_height.div_ceil(8), 1);
+        pass.set_pipeline(encoder_pipeline);
+        pass.set_bind_group(0, &encode_group, &[]);
+        pass.dispatch_workgroups(blocks_wide.div_ceil(8), blocks_high.div_ceil(8), 1);
+        if job.block == Block::Bc1 {
+            let count = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("made level, the block count"),
+                contents: bytemuck::cast_slice(&[block_count, 0, 0, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let opaque_group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("made level, flat blocks"),
+                layout: &pipelines.opaque.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: blocks.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: count.as_entire_binding(),
+                    },
+                ],
+            });
+            pass.set_pipeline(&pipelines.opaque);
+            pass.set_bind_group(0, &opaque_group, &[]);
+            pass.dispatch_workgroups(block_count.div_ceil(64), 1, 1);
+        }
+    }
+
+    encoder.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: &blocks,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: layout.bytes_per_row,
+                rows_per_image: None,
+            },
+        },
+        wgpu::TexelCopyTextureInfo {
+            texture: &job.texture,
+            mip_level: level,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::Extent3d {
+            width: physical_width,
+            height: physical_height,
+            depth_or_array_layers: 1,
+        },
+    );
+    job.above = Some(target);
+    job.next += 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Test 1 (design section 6): the filter of each role on known texels.
+    #[test]
+    fn the_filter_of_each_role_gives_the_known_mean() {
+        // A colour: the mean in linear light, so black and white give 0.5^(1/2.2), not 0.5.
+        let black_white = [
+            [0.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ];
+        let colour = shrink_texel(Role::Colour, black_white);
+        assert!((colour[0] - 0.5f32.powf(1.0 / 2.2)).abs() < 1e-5, "{colour:?}");
+        assert!((colour[3] - 0.5).abs() < 1e-6, "the alpha as stored: {colour:?}");
+        // A spec map: the stored values.
+        let spec = shrink_texel(Role::Spec, black_white);
+        assert!((spec[0] - 0.5).abs() < 1e-6, "{spec:?}");
+        // A normal map: unit normals stay unit normals.
+        let tilted = [
+            [0.8, 0.5, 0.9, 1.0],
+            [0.5, 0.8, 0.9, 1.0],
+            [0.5, 0.5, 1.0, 1.0],
+            [0.2, 0.5, 0.9, 0.0],
+        ];
+        let normal = shrink_texel(Role::Normal, tilted);
+        let n: Vec<f32> = normal[..3].iter().map(|v| v * 2.0 - 1.0).collect();
+        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        assert!((length - 1.0).abs() < 1e-5, "{normal:?}");
+        assert!((normal[3] - 0.75).abs() < 1e-6, "the height as stored: {normal:?}");
+    }
+
+    /// Test 1, F5: opposite normals average to a length of 0; the level has the normal of a flat
+    /// surface, not a NaN.
+    #[test]
+    fn opposite_normals_give_the_normal_of_a_flat_surface() {
+        let opposite = [
+            [1.0, 0.5, 0.5, 1.0],
+            [0.0, 0.5, 0.5, 1.0],
+            [1.0, 0.5, 0.5, 1.0],
+            [0.0, 0.5, 0.5, 1.0],
+        ];
+        let normal = shrink_texel(Role::Normal, opposite);
+        assert_eq!(normal, [0.5, 0.5, 1.0, 1.0]);
+        // The shader has the same rule.
+        assert!(SHADERS.contains("if length_of_n > 1e-4 {"));
+        assert!(SHADERS.contains("var unit = vec3f(0.0, 0.0, 1.0);"));
+    }
+
+    /// Test 1, F2: each level is written at a size of whole blocks.
+    #[test]
+    fn a_level_has_the_size_of_whole_blocks() {
+        let sides: Vec<u32> = (0..full_levels(1000, 12)).map(|level| level_side(1000, level)).collect();
+        assert_eq!(sides, [1000, 500, 250, 125, 62, 31, 15, 7, 3, 1]);
+        let physical_sides: Vec<u32> = sides.iter().map(|&s| physical(s)).collect();
+        assert_eq!(physical_sides, [1000, 500, 252, 128, 64, 32, 16, 8, 4, 4]);
+        assert_eq!(physical(12), 12);
+        assert_eq!(physical(level_side(12, 1)), 8);
+        assert_eq!(full_levels(1024, 1024), 11);
+        // The blocks below level 0 (design section 4).
+        let below = |w, h| (1..full_levels(w, h)).map(|level| level_blocks(w, h, level)).sum::<u32>();
+        assert_eq!(below(1024, 1024), 21847);
+        assert_eq!(below(2048, 2048), 87383);
+    }
+
+    /// F1: the encoder writes each row of blocks at a multiple of 256 bytes, so one copy takes a
+    /// level; a level of one row of blocks keeps its own width and needs no row length.
+    #[test]
+    fn the_layout_keeps_the_row_rule_of_wgpu() {
+        let layout = |encoded_width, bytes_per_row| LevelLayout {
+            encoded_width,
+            bytes_per_row,
+        };
+        // BC3, 64 wide: 16 blocks of 16 bytes = 256 bytes a row, as it is.
+        assert_eq!(level_layout(64, 64, 16), layout(64, Some(256)));
+        // BC3, 32 wide: 128 bytes a row, encoded at 64 texels (256 bytes).
+        assert_eq!(level_layout(32, 32, 16), layout(64, Some(256)));
+        // BC1, 128 wide: 32 blocks of 8 bytes = 256 bytes, as it is.
+        assert_eq!(level_layout(128, 8, 8), layout(128, Some(256)));
+        // BC1, 8 wide: 16 bytes a row, encoded at 128 texels.
+        assert_eq!(level_layout(8, 8, 8), layout(128, Some(256)));
+        // A level of one row of blocks: its own width.
+        assert_eq!(level_layout(4, 4, 8), layout(4, None));
+        assert_eq!(level_layout(500, 4, 16), layout(500, None));
+        // 500 wide BC3: 125 x 16 = 2000 bytes, encoded at 2048 bytes (128 blocks).
+        assert_eq!(level_layout(500, 500, 16), layout(512, Some(2048)));
+        // Each encoded row is a multiple of 256 bytes and holds the level's own row.
+        for width in (4..=2048).step_by(4) {
+            for block_bytes in [8, 16] {
+                let LevelLayout {
+                    encoded_width,
+                    bytes_per_row,
+                } = level_layout(width, 8, block_bytes);
+                let row = bytes_per_row.expect("two rows of blocks");
+                assert_eq!(row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+                assert_eq!(encoded_width / 4 * block_bytes, row);
+                assert!(encoded_width >= width && encoded_width - width < 256 / block_bytes * 4);
+            }
+        }
+    }
+
+    /// F3: a BC1 block of three colours that uses index 3 is a cut-out; one of four colours, or of
+    /// three colours without index 3, is not.
+    #[test]
+    fn a_dxt1_cutout_is_found() {
+        let block = |first: u16, second: u16, indexes: u32| {
+            let mut b = Vec::new();
+            b.extend_from_slice(&first.to_le_bytes());
+            b.extend_from_slice(&second.to_le_bytes());
+            b.extend_from_slice(&indexes.to_le_bytes());
+            b
+        };
+        assert!(
+            !has_cutout(&block(0xF800, 0x001F, 0xFFFF_FFFF)),
+            "four colours: index 3 is a colour"
+        );
+        assert!(!has_cutout(&block(0x001F, 0xF800, 0xAAAA_AAAA)), "three colours, no index 3");
+        assert!(has_cutout(&block(0x001F, 0xF800, 0x0000_00C0)), "three colours, index 3 once");
+        assert!(
+            has_cutout(&block(0x1234, 0x1234, 0x3000_0000)),
+            "equal colours read as three colours"
+        );
+    }
+
+    /// Which textures get made levels.
+    #[test]
+    fn only_one_level_block_textures_that_stay_get_levels() {
+        let bc3 = wgpu::TextureFormat::Bc3RgbaUnorm;
+        assert!(wanted(1, 1024, 512, bc3, 0, false));
+        assert!(wanted(1, 8, 8, wgpu::TextureFormat::Bc1RgbaUnorm, TEXTURE_SPEC_MAP, false));
+        assert!(!wanted(2, 1024, 512, bc3, 0, false), "the file has levels");
+        assert!(!wanted(1, 4, 512, bc3, 0, false), "a side under 8");
+        assert!(!wanted(1, 1024, 512, bc3, TEXTURE_DYNAMIC, false), "the game writes it again");
+        assert!(!wanted(1, 1024, 512, bc3, 0, true), "decoded to pixels");
+        assert!(
+            !wanted(1, 1024, 512, wgpu::TextureFormat::Bgra8Unorm, 0, false),
+            "not a block format"
+        );
+        assert_eq!(Role::of_flags(TEXTURE_NORMAL_MAP), Role::Normal);
+        assert_eq!(Role::of_flags(TEXTURE_SPEC_MAP), Role::Spec);
+        assert_eq!(Role::of_flags(0), Role::Colour);
+    }
+
+    /// The encoder is the pinned file of the submodule, with the entry points and the uniform that
+    /// the driver here fills; the pass that keeps a flat block opaque reads the words of BC1.
+    #[test]
+    fn the_encoder_has_the_interface_of_the_driver() {
+        for entry in ["fn compress_bc1(", "fn compress_bc2(", "fn compress_bc3("] {
+            assert_eq!(ENCODER.matches(entry).count(), 1, "{entry}");
+        }
+        assert!(ENCODER.contains("struct Uniforms {\n    width: u32,\n    height: u32,\n    texture_y_offset: u32,\n    blocks_offset: u32,\n}") || ENCODER.contains("struct Uniforms {\r\n    width: u32,\r\n    height: u32,\r\n    texture_y_offset: u32,\r\n    blocks_offset: u32,\r\n}"));
+        assert!(ENCODER.contains("@group(0) @binding(0) var source_texture: texture_2d<f32>;"));
+        assert!(ENCODER.contains("@group(0) @binding(1) var<storage, read_write> block_buffer: array<u32>;"));
+        assert!(ENCODER.contains("@group(0) @binding(2) var<uniform> uniforms: Uniforms;"));
+        assert!(ENCODER.contains("Copyright (c) 2016-2024, Intel Corporation"));
+    }
+
+    /// Both shaders are valid WGSL for naga.
+    #[test]
+    fn the_shaders_are_valid() {
+        crate::assert_wgsl("made levels, the filter", SHADERS);
+        crate::assert_wgsl("made levels, flat blocks", OPAQUE);
+        crate::assert_wgsl("made levels, the encoder", ENCODER);
+    }
+}

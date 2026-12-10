@@ -376,6 +376,8 @@ pub unsafe fn drain() {
     let t = &crate::main_thread::MainThread::claim();
     // The textures freed on any thread since the last drain take their materials with them.
     crate::material_stream::drain_freed_textures(t);
+    // The PBR maps of the textures that the cell worker made (W755).
+    crate::pbr_maps::drain(t);
     if !WAITING.load(Ordering::Acquire) {
         return;
     }

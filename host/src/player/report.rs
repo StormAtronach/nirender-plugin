@@ -77,6 +77,9 @@ impl Player {
         self.mark_passes = passes;
         self.mark_named = named;
         println!("  {}", self.renderer.held_line());
+        if let Some(line) = self.renderer.pbr_line() {
+            println!("  {line}");
+        }
         if let Some(file) = crate::switches::switches()
             .held_dump
             .as_deref()
@@ -151,6 +154,9 @@ impl Player {
             );
         }
         println!("{}", self.renderer.held_line());
+        if let Some(line) = self.renderer.pbr_line() {
+            println!("{line}");
+        }
         println!("{}", self.renderer.stage_shaders.report());
         println!("{}", self.renderer.stage_shaders.facts_report());
         println!("{}", self.renderer.stage_shaders.uber_set_report());
@@ -466,6 +472,7 @@ impl Player {
             "texture levels written again {}, not written {}; textures with a block format made as pixels {}",
             c.texture_updates, c.texture_updates_lost, c.textures_decoded
         );
+        println!("{}", self.renderer.made_levels.report_line());
         println!("sky map filter: {}", self.renderer.sky_map_filter.name());
         for (reason, count) in &c.lost_reasons {
             println!("  not written: {reason}: {count}");

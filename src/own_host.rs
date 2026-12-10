@@ -74,6 +74,9 @@ struct Object {
     /// changes (a new revision of its pixel data). Its unlocks keep their blocks from then on,
     /// so that each change reuses them.
     dynamic: bool,
+    /// A texture with PBR maps (W755, [`crate::pbr_maps`]): the textures of its normal map and
+    /// its spec map (0 for none). It holds one reference to each, and its free releases them.
+    companions: [u32; 2],
 }
 
 /// The bytes of a level with this width and height, and the bytes of one of its rows.
@@ -435,6 +438,7 @@ unsafe fn new_object(lock: &DeviceLock, kind: Kind, table: &'static Table) -> *m
         level_memory: Vec::new(),
         freed_levels: 0,
         dynamic: false,
+        companions: [0; 2],
     }));
     LIVE.get(&lock).push(object as usize);
     object
@@ -553,9 +557,13 @@ unsafe extern "system" fn release(this: *mut Object) -> u32 {
     let left = (*this).references;
     if left == 0 {
         let owner = (*this).owner;
-        let live = &mut *LIVE.get(&lock);
-        if let Some(at) = live.iter().position(|&o| o == this as usize) {
-            live.swap_remove(at);
+        // The table closes before the releases below: a release that frees its object opens it
+        // again (a texture's PBR maps, W755).
+        {
+            let live = &mut *LIVE.get(&lock);
+            if let Some(at) = live.iter().position(|&o| o == this as usize) {
+                live.swap_remove(at);
+            }
         }
         // A new texture can get the address.
         forget_read(&lock, this as u32);
@@ -567,9 +575,15 @@ unsafe extern "system" fn release(this: *mut Object) -> u32 {
         if (*this).kind == Kind::Texture {
             FREED_TEXTURES.get(&lock).push((*this).serial);
         }
+        let companions = (*this).companions;
         drop(Box::from_raw(this));
         if !owner.is_null() {
             release(owner);
+        }
+        // The PBR maps go with their texture (W755): each release sends its own TEXTURE_GONE.
+        for companion in companions.into_iter().filter(|&c| c != 0) {
+            crate::pbr_maps::note_freed();
+            release(companion as usize as *mut Object);
         }
     }
     left
@@ -877,6 +891,37 @@ pub unsafe fn texture_size(handle: u32) -> Option<(u32, u32)> {
     own(handle)
         .filter(|object| object.kind == Kind::Texture)
         .map(|object| (object.width, object.height))
+}
+
+/// Gives the texture `base` its PBR maps (W755): it takes over one reference to each
+/// (`companions`, 0 for none), and its free releases them. False when `base` is no texture of
+/// this host, or already has maps: the caller keeps its references then.
+///
+/// # Safety
+///
+/// `base` is 0, a live object of this host, or another host's; the caller holds a reference to it.
+pub unsafe fn set_companions(base: u32, companions: [u32; 2]) -> bool {
+    let _lock = crate::sync::device_lock();
+    match own(base) {
+        Some(object) if object.kind == Kind::Texture && object.companions == [0; 2] => {
+            object.companions = companions;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The PBR maps of the texture `base` (W755): the normal map and the spec map, 0 for none.
+///
+/// # Safety
+///
+/// As for [`set_companions`].
+pub unsafe fn companions_of(base: u32) -> [u32; 2] {
+    let _lock = crate::sync::device_lock();
+    match own(base) {
+        Some(object) if object.kind == Kind::Texture => object.companions,
+        _ => [0; 2],
+    }
 }
 
 pub unsafe fn texture_of(surface: u32) -> u32 {
@@ -1660,6 +1705,31 @@ mod tests {
         let (here_after, global_after) = (COUNTED_HERE.with(Cell::get), Counts::global());
         assert_eq!(here_after.since(here), expected, "{what}: the count of this thread");
         assert!(global_after.since(global).covers(expected), "{what}: the global counters");
+    }
+
+    /// A texture with PBR maps (W755) frees its maps at its own free: each map's last release
+    /// frees it inside the texture's release, so the table of the live objects must be closed
+    /// then. The null: the table open across the releases, the panic of run
+    /// 20261210-013759-w755-on-pack ("a table open at src\own_host.rs:560:31 is opened again").
+    #[test]
+    fn a_texture_frees_its_pbr_maps_with_it() {
+        unsafe {
+            let made = |kind| {
+                let lock = crate::sync::device_lock();
+                new_object(&lock, kind, &TEXTURE_TABLE)
+            };
+            let (base, normal, spec) = (made(Kind::Texture), made(Kind::Texture), made(Kind::Texture));
+            assert!(super::set_companions(base as u32, [normal as u32, spec as u32]));
+            assert_eq!(super::companions_of(base as u32), [normal as u32, spec as u32]);
+            let live = |object: *mut Object| {
+                let lock = crate::sync::device_lock();
+                let found = super::LIVE.get(&lock).contains(&(object as usize));
+                found
+            };
+            assert!(live(base) && live(normal) && live(spec));
+            assert_eq!(super::release(base), 0);
+            assert!(!live(base) && !live(normal) && !live(spec));
+        }
     }
 
     /// A surface of this host of 4 x 4 pixels of 4 bytes, for the tests of the reads.

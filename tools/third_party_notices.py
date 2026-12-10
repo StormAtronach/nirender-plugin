@@ -17,6 +17,11 @@ run and names itself. The output is sorted and carries no date. The roots are `m
 crates.
 
 `release.py` runs it and puts the file into the archive as THIRD-PARTY-NOTICES.txt.
+
+The sources that are no crate are fixed entries (`shader_sources`): the WGSL of
+block_compression, which numidium.exe holds as text (the submodule
+third_party/block_compression of this repository, W755). Its LICENSE goes into the file the
+same way; an entry without a license file (the submodule not checked out) stops the run.
 """
 import argparse
 import hashlib
@@ -95,6 +100,23 @@ CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFT
 THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
 STANDARD = {"MIT": MIT, "Zlib": ZLIB, "BSL-1.0": BSL}
+BLOCK_COMPRESSION = os.path.join("third_party", "block_compression")
+
+
+def shader_sources(plugin=PLUGIN):
+    """The fixed entries: the sources inside the programs that are no crate, each with the folder of its license file
+    and its commit, which the tree of `plugin` pins."""
+    pin = subprocess.run(["git", "-C", plugin, "ls-files", "-s", "--", BLOCK_COMPRESSION.replace("\\", "/")],
+                         capture_output=True, text=True).stdout.split()
+    return [{
+        "name": "block_compression (WGSL shaders, MIT)",
+        "version": "commit %s" % (pin[1][:8] if len(pin) > 1 else "not pinned"),
+        "license": "MIT",
+        "authors": "Nils Hasenbanck, Intel Corporation",
+        "from": "https://github.com/hasenbanck/block_compression",
+        "folder": os.path.join(plugin, BLOCK_COMPRESSION),
+        "in": "numidium.exe: the encoder of the mip levels that the helper makes",
+    }]
 
 
 def metadata(mge):
@@ -157,8 +179,8 @@ def license_ids(expression):
     return [t.strip("() ") for t in expression.replace(" OR ", "|").replace(" AND ", "|").replace("/", "|").split("|")]
 
 
-def notices(meta, roots):
-    """The text of the notices file."""
+def notices(meta, roots, fixed=()):
+    """The text of the notices file: the crates of `roots`, then the fixed entries `fixed` (`shader_sources`)."""
     packages = reachable(meta, roots)
     texts = {}  # the hash of a text: (its number, the text)
 
@@ -198,6 +220,13 @@ def notices(meta, roots):
             unknown.append("%s %s (%s, %s)" % (p["name"], p["version"], expression or "no license named", os.path.dirname(p["manifest_path"])))
     if unknown:
         raise SystemExit("no license file and no standard text for: " + "; ".join(unknown))
+    # The fixed entries: their own license files only.
+    fixed_rows = []
+    for entry in fixed:
+        files = license_files(entry["folder"])
+        if not files:
+            raise SystemExit("no license file for %s in %s: check out the submodule" % (entry["name"], entry["folder"]))
+        fixed_rows.append((entry, [number_of(read_text(path)) for path in files], [os.path.basename(path) for path in files]))
     out = []
     out.append("THIRD-PARTY NOTICES\n")
     out.append("The programs of this archive built from Rust (numidium.exe, MGEXEgui.exe, d3d8.dll, dinput8.dll)")
@@ -214,6 +243,12 @@ def notices(meta, roots):
         out.append("%s %s\n  license: %s\n  authors: %s\n  from: %s\n  texts: %s (%s)" % (
             p["name"], p["version"], p.get("license") or "not named in the crate", ", ".join(p.get("authors") or []) or "not named",
             where, ", ".join(str(n) for n in numbers), ", ".join(names)))
+    if fixed_rows:
+        out.append("\nOTHER SOURCES (no crate)\n")
+        for entry, numbers, names in fixed_rows:
+            out.append("%s %s\n  license: %s\n  authors: %s\n  from: %s\n  in: %s\n  texts: %s (%s)" % (
+                entry["name"], entry["version"], entry["license"], entry["authors"], entry["from"], entry["in"],
+                ", ".join(str(n) for n in numbers), ", ".join(names)))
     out.append("\nTHE LICENSE TEXTS\n")
     for number, text in sorted(texts.values()):
         out.append("=" * 78)
@@ -274,6 +309,34 @@ def self_test():
             assert "odd 1.0.0 (EUPL-1.2" in str(stop), stop
         else:
             raise AssertionError("a crate without a license file and without a standard text did not stop the run")
+        meta["packages"].pop(), meta["resolve"]["nodes"][0]["deps"].pop(), meta["resolve"]["nodes"].pop()
+
+        # A fixed entry (W755): its LICENSE is a text of its own, after the crates; an entry whose LICENSE has the text
+        # of a crate shares that number. The null: the same meta without the entries has 3 texts.
+        shaders = os.path.join(root, "shaders")
+        os.makedirs(shaders)
+        with open(os.path.join(shaders, "LICENSE"), "w", encoding="utf-8") as out:
+            out.write("the mit text of the shaders\n")
+        entry = {"name": "shaders (WGSL, MIT)", "version": "commit 975d5fa1", "license": "MIT", "authors": "D. Author",
+                 "from": "https://example.org/shaders", "folder": shaders, "in": "numidium.exe"}
+        same = dict(entry, name="same text", folder=os.path.join(root, "two-files"))
+        text = notices(meta, ["app"], [entry])
+        assert "3 crates, 4 distinct license texts." in text, text
+        assert ("OTHER SOURCES (no crate)\n\nshaders (WGSL, MIT) commit 975d5fa1\n  license: MIT\n  authors: D. Author\n"
+                "  from: https://example.org/shaders\n  in: numidium.exe\n  texts: 4 (LICENSE)") in text, text
+        assert "the mit text of the shaders" in text, text
+        assert "3 crates, 3 distinct license texts." in notices(meta, ["app"]), "the null"
+        assert "texts: 1, 2 (LICENSE-APACHE, LICENSE-MIT)" in notices(meta, ["app"], [same]).split("OTHER SOURCES")[1]
+        # An entry without a license file (the submodule not checked out) stops the run.
+        try:
+            notices(meta, ["app"], [dict(entry, folder=os.path.join(root, "no-file"))])
+        except SystemExit as stop:
+            assert "no license file for shaders (WGSL, MIT)" in str(stop), stop
+        else:
+            raise AssertionError("an entry without a license file did not stop the run")
+        # The real entry names the pin of this tree's index.
+        real = shader_sources()[0]
+        assert real["folder"].endswith(BLOCK_COMPRESSION) and real["version"].startswith("commit "), real
     print("third_party_notices self-test: ok")
 
 
@@ -290,7 +353,7 @@ def main():
     if not args.out:
         ap.error("--out is required")
     roots = args.root or ["mgeHost64", "MGEXEgui"]
-    text = notices(metadata(args.mge), roots)
+    text = notices(metadata(args.mge), roots, shader_sources())
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8", newline="\n") as out:
         out.write(text)

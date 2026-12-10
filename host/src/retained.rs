@@ -273,6 +273,14 @@ impl<K: Clone + Eq + std::hash::Hash> BucketTable<K> {
     }
 }
 
+/// The textures that a slot can pin ([`Slot::pinned`]): one for each stage, and the two PBR maps.
+const PINNED: usize = STAGES + 2;
+
+/// The pinned slots of a slot for the next frame ([`Player::retained_settle_late`]): the texture
+/// and the sampler slots of each stage, and the slots of the normal map and the spec map of a
+/// draw with [`crate::PBR_BIT`] (0 for none).
+type LateSlots = ([[u32; 2]; STAGES], [u32; 2]);
+
 /// One pass of one instance: a record and an instance of the segments.
 struct Slot {
     #[allow(dead_code)]
@@ -309,8 +317,9 @@ struct Slot {
     /// an instance, read by the rule of a unit.
     fog_map: bool,
     /// The texture handles the slot pinned ([`Renderer::pin_texture`]), one use each: their
-    /// uses go when the slot goes.
-    pinned: [u32; STAGES],
+    /// uses go when the slot goes. The stages' textures, then the normal map and the spec map of
+    /// a draw with [`crate::PBR_BIT`] (W755).
+    pinned: [u32; PINNED],
     /// A skinned slot: the first of the bones of its instance in the table's palette (its
     /// instance carries it to the shader), or [`NO_BONES`].
     bones_first: u32,
@@ -710,7 +719,7 @@ pub struct RetainedSet {
     /// The slots that draw a stage from a slot of the frame in the frame they were made,
     /// with the pinned texture and sampler slots of each stage for the next frame
     /// ([`Player::retained_settle_late`]).
-    late: Vec<(u32, [[u32; 2]; STAGES])>,
+    late: Vec<(u32, LateSlots)>,
     /// The generations of the record and instance buffers the segments were written into.
     record_generation: u32,
     instance_generation: u32,
@@ -2344,6 +2353,11 @@ impl Renderer {
         }
     }
 
+    /// A slot of the table pinned the texture (`pin_texture`).
+    pub fn is_pinned(&self, handle: u32) -> bool {
+        self.pinned_index.contains_key(&handle)
+    }
+
     /// A slot of the sampler array of the frame that a sampler state keeps.
     pub fn pin_sampler(&mut self, values: [u32; 5]) -> u32 {
         if let Some(slot) = self.pinned_samplers.iter().position(|(v, _)| *v == values) {
@@ -3148,7 +3162,7 @@ impl Player {
     /// hold. After `pin_into_frame`.
     pub(super) fn retained_settle_late(&mut self) {
         let set = &mut self.retained;
-        for (slot, pinned_slots) in set.late.drain(..) {
+        for (slot, (pinned_slots, pbr_slots)) in set.late.drain(..) {
             let Some(s) = set.slots.get_mut(slot as usize).and_then(Option::as_mut) else {
                 continue;
             };
@@ -3157,6 +3171,7 @@ impl Player {
                 slots[0] = texture;
                 slots[1] = sampler;
             }
+            s.data.pbr[..2].copy_from_slice(&pbr_slots);
             set.dirty.push(slot);
         }
     }
@@ -3350,7 +3365,7 @@ impl Player {
             if r.geometry == crate::dump_wanted() {
                 println!("key dump retained table: fvf {} stride {} topology {} blend {:?} depth {:?} cull {} fill {} color_write {} stencil {:?} reference {} textures {:?} samplers {:?} stages {} passes {} ranges {:?} base {}", key.fvf, key.stride, key.topology, key.blend, key.depth, key.cull, key.fill, key.color_write, key.stencil, stencil[2], handles, sampler_values, data.counts[1], derived.passes.len(), ranges, base_vertex);
             }
-            let mut pinned = [0u32; STAGES];
+            let mut pinned = [0u32; PINNED];
             // The pinned slots of the stages, and whether one of them is not in the arrays of
             // the frame yet: then this frame draws the stage from a slot of the frame, and
             // the next frame puts the pinned slots back (`retained_settle_late`).
@@ -3380,6 +3395,43 @@ impl Player {
                     self.renderer.counts.pinned_late += 1;
                 }
                 data.stage_mut(stage).slots = [texture, sampler, 0, 0];
+            }
+            // The PBR maps of stage 0's texture (W755), pinned as the stages' textures are. The
+            // table of the maps is empty without the switch `MGE_XE_PBR`.
+            data.pbr = [0; 4];
+            let mut pbr_slots = [0u32; 2];
+            let maps = (pin_stages != 0 && !self.renderer.companions.is_empty())
+                .then(|| self.renderer.pbr_maps(&data, handles[0]))
+                .flatten();
+            if let Some([normal, spec, flags]) = maps {
+                let mut frame_slots = [0u32; 2];
+                for (i, handle) in [normal, spec].into_iter().enumerate() {
+                    let slot = self.renderer.pin_texture(handle);
+                    if slot != 0 {
+                        pinned[STAGES + i] = handle;
+                    }
+                    pbr_slots[i] = slot;
+                    frame_slots[i] = slot;
+                    if !self.renderer.texture_slot_in_frame(slot) {
+                        frame_slots[i] = self.renderer.frame_texture_slot(handle);
+                        late = true;
+                        self.renderer.counts.pinned_late += 1;
+                    }
+                }
+                // A full room gives no slot for the spec map: no PBR light. The normal map's
+                // use goes with the slot, as the other pinned textures' do.
+                if pbr_slots[1] != 0 {
+                    let flags = if pbr_slots[0] == 0 {
+                        flags & !crate::PBR_NORMAL
+                    } else {
+                        flags
+                    };
+                    data.pbr = [frame_slots[0], frame_slots[1], flags, 0];
+                    data.counts[3] |= crate::PBR_BIT;
+                    self.renderer.counts.pbr_draws += 1;
+                } else {
+                    pbr_slots = [0; 2];
+                }
             }
             // The stages of the texture effects name their entries: one value for each effect.
             let mut effect_entries = Vec::new();
@@ -3432,7 +3484,7 @@ impl Player {
             // A late entry of an earlier instance in this slot has no meaning now.
             set.late.retain(|&(s, _)| s != slot);
             if late {
-                set.late.push((slot, pinned_slots));
+                set.late.push((slot, (pinned_slots, pbr_slots)));
             }
             // A skinned instance keeps its range of bones when it is made again; its bound
             // comes with the bones that the plugin sends after the instance record.
@@ -4444,7 +4496,7 @@ mod list_tests {
             sorted: false,
             alpha_test: false,
             fog_map: false,
-            pinned: [0; STAGES],
+            pinned: [0; PINNED],
             bones_first: NO_BONES,
             bones_needed: 0,
             no_lights: false,
