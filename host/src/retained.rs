@@ -3195,7 +3195,7 @@ impl Player {
     pub(super) fn retained_insert(&mut self, id: u32, r: &Retained) {
         let keys = self.retained.keys_of.get(&id).cloned();
         self.retained_remove_slots(id);
-        let Some((fvf, stride, entries, strips, vertex, index, base_vertex, first_index, tangent)) =
+        let Some((fvf, stride, entries, strips, vertex, index, base_vertex, first_index)) =
             self.renderer.geometries.get(&r.geometry).map(|g| {
                 (
                     g.fvf,
@@ -3206,7 +3206,6 @@ impl Player {
                     g.index.clone(),
                     g.base_vertex,
                     g.first_index,
-                    g.tangent_word(),
                 )
             })
         else {
@@ -3412,7 +3411,6 @@ impl Player {
             // The PBR maps of stage 0's texture (W755), pinned as the stages' textures are. The
             // table of the maps is empty without the switch `MGE_XE_PBR`.
             data.pbr = [0; 4];
-            data.tangent = [0; 4];
             let mut pbr_slots = [0u32; 2];
             let maps = (pin_stages != 0 && !self.renderer.companions.is_empty())
                 .then(|| self.renderer.pbr_maps(&data, handles[0]))
@@ -3441,7 +3439,6 @@ impl Player {
                         flags
                     };
                     data.pbr = [frame_slots[0], frame_slots[1], flags, 0];
-                    data.tangent = tangent;
                     data.counts[3] |= crate::PBR_BIT;
                     self.renderer.counts.pbr_draws += 1;
                 } else {

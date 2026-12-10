@@ -425,7 +425,7 @@ impl Player {
         }
         // The buffers of the geometry record of the shape.
         let frame = renderer.geometry_frame;
-        let Some((vertex_buffer, index_buffer, base_vertex, geometry_first, particles, model_bound, tangent)) = renderer
+        let Some((vertex_buffer, index_buffer, base_vertex, geometry_first, particles, model_bound)) = renderer
             .geometries
             .get_mut(&shape.geometry)
             .filter(|g| first_index + indexes <= g.entries)
@@ -438,7 +438,6 @@ impl Player {
                     g.first_index,
                     g.particles,
                     g.model_bound(),
-                    g.tangent_word(),
                 )
             })
         else {
@@ -785,7 +784,6 @@ impl Player {
         // The PBR maps of stage 0's texture (W755): the table of the maps is empty without the
         // switch `MGE_XE_PBR`.
         draw_data.pbr = [0; 4];
-        draw_data.tangent = [0; 4];
         if !renderer.companions.is_empty() {
             if let Some([normal, spec, flags]) = renderer.pbr_maps(&draw_data, handles[0]) {
                 let spec = renderer.frame_texture_slot(spec);
@@ -794,7 +792,6 @@ impl Player {
                 if spec != 0 {
                     let flags = if normal == 0 { flags & !crate::PBR_NORMAL } else { flags };
                     draw_data.pbr = [normal, spec, flags, 0];
-                    draw_data.tangent = tangent;
                     draw_data.counts[3] |= crate::PBR_BIT;
                     renderer.counts.pbr_draws += 1;
                 }

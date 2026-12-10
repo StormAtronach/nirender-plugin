@@ -266,7 +266,6 @@ impl Player {
             &renderer.retained_bone_buffer,
             &renderer.influences.buffer,
             &renderer.effect_entry_buffer,
-            &renderer.tangents.buffer,
         );
         if *renderer.frame_group != group {
             renderer.frame_group = Rc::new(group);

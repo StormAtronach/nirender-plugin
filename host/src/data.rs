@@ -22,13 +22,7 @@ pub(crate) struct Geometry {
     pub(crate) vertex_range: Option<pool::Range>,
     pub(crate) index_range: Option<pool::Range>,
     /// The range of the bone influences of a shape that the game skins in software.
-    pub(crate) influence_range: Option<crate::storage_lists::ListRange>,
-    /// The range of the tangents of the vertices (W767), with `MGE_XE_PBR=1` and a layout
-    /// with a normal and a coordinate set.
-    pub(crate) tangent_range: Option<crate::storage_lists::ListRange>,
-    /// The first tangent less the base vertex: a vertex reads its tangent at its index (the
-    /// base vertex included) and this delta. 0 with no range.
-    pub(crate) tangent_delta: i32,
+    pub(crate) influence_range: Option<crate::influences::ListRange>,
     /// The bones of an instance that the list of the geometry names, 0 with no list.
     pub(crate) bones_needed: u32,
     /// The first vertex of the geometry in its buffer (the base vertex of a draw) and its
@@ -60,16 +54,6 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
-    /// The tangent words of a draw's record ([`DrawData::tangent`]): the delta from a
-    /// vertex's index to its tangent and 1, or zeros for a geometry with no tangents. A record
-    /// reads it where it reads the base vertex, so the two change together.
-    pub(crate) fn tangent_word(&self) -> [i32; 4] {
-        match self.tangent_range {
-            Some(_) => [self.tangent_delta, 1, 0, 0],
-            None => [0; 4],
-        }
-    }
-
     /// The model bound that holds the vertices as the frame's draws see them: the record's,
     /// widened to hold its morph too.
     pub(crate) fn model_bound(&self) -> Option<crate::bound::ModelBound> {
@@ -294,11 +278,6 @@ pub struct DrawData {
     /// slot of the spec map, the flags ([`crate::PBR_NORMAL`] and the plugin's), and the stage of
     /// the base map (0). All 0 for another draw.
     pub pbr: [u32; 4],
-    /// The tangents of the draw's vertices (W767, `tangents.rs`): x the delta from the
-    /// `vertex_index` of the vertex stage (which holds the base vertex of the draw) to the
-    /// vertex's tangent in the tangent buffer, y 1 when the geometry has tangents. All 0 for a
-    /// draw with none: the shader then takes the frame of the normal map from the derivatives.
-    pub tangent: [i32; 4],
     /// The stages after the first `RECORD_STAGES`: not in the record.
     pub later: LaterStages,
 }
@@ -1137,7 +1116,7 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(RECORD_SIZE, 1744, "the record of a draw of 6 stages");
+        assert_eq!(RECORD_SIZE, 1728, "the record of a draw of 6 stages");
     }
 
     /// A draw of more than [`RECORD_STAGES`] stages writes its record with the index of its
@@ -1174,7 +1153,7 @@ mod tests {
         assert!(!data.overflows());
         let mut bytes = Vec::new();
         data.frame_records(&mut bytes);
-        assert_eq!(bytes.len(), RECORD_SIZE, "a draw of 6 stages writes one record of 1744 bytes");
+        assert_eq!(bytes.len(), RECORD_SIZE, "a draw of 6 stages writes one record of 1728 bytes");
     }
 
     /// W125: the most of a frame keeps the frame with the most writes and the frame with the most

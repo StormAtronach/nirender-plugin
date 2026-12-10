@@ -26,7 +26,6 @@ pub(crate) fn frame_group(
     retained_bones: &wgpu::Buffer,
     influences: &wgpu::Buffer,
     effect_entries: &wgpu::Buffer,
-    tangents: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     kept.get(
         device,
@@ -97,10 +96,6 @@ pub(crate) fn frame_group(
                 wgpu::BindGroupEntry {
                     binding: 14,
                     resource: effect_entries.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 15,
-                    resource: tangents.as_entire_binding(),
                 },
             ],
         },
@@ -603,8 +598,8 @@ impl Renderer {
                     },
                     count: None,
                 },
-                // The clusters: only a pixel reads them. The vertex stage has room for 9
-                // storage buffers, the limit of `request::fixed_limits` (binding 15).
+                // The clusters: only a pixel reads them. The vertex stage has room for 8
+                // storage buffers, the default limit of a stage (binding 13).
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -713,22 +708,9 @@ impl Renderer {
                     count: None,
                 },
                 // The texture matrices of the table's texture effects. The vertex stage reads 8
-                // storage buffers with it.
+                // storage buffers with it, the limit of `request::fixed_limits`.
                 wgpu::BindGroupLayoutEntry {
                     binding: 14,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The tangents of the vertices (W767, verdict 1027). The vertex stage reads 9
-                // storage buffers with it, the limit of `request::fixed_limits`: a new storage
-                // buffer of the vertex stage needs a decision of its own.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 15,
                     visibility: wgpu::ShaderStages::VERTEX,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -805,8 +787,7 @@ impl Renderer {
         let first_indirect = indirect_buffer(&device, RECORDS_AT_FIRST);
         let first_retained_bones = bone_buffer(&device, RETAINED_BONES_AT_FIRST);
         let first_effect_entries = effect_entry_buffer(&device, EFFECT_ENTRIES_AT_FIRST);
-        let influences = crate::storage_lists::StorageLists::new(&device, "bone influences");
-        let tangents = crate::storage_lists::StorageLists::new(&device, "vertex tangents");
+        let influences = crate::influences::Influences::new(&device);
         let mut frame_kept = crate::gpu::KeptGroup::default();
         let frame_group = Rc::new(frame_group(
             &mut frame_kept,
@@ -825,7 +806,6 @@ impl Renderer {
             &first_retained_bones,
             &influences.buffer,
             &first_effect_entries,
-            &tangents.buffer,
         ));
         let timing = make_timing(&device, &queue);
         let stamps = timing
@@ -958,7 +938,6 @@ impl Renderer {
             ),
             index_pool: pool::Pool::new("game indexes", wgpu::BufferUsages::INDEX, INDEX_CHUNK),
             influences,
-            tangents,
             tangent_method: crate::switches::switches().pbr.then(|| {
                 if crate::switches::switches().tangent_sum {
                     crate::tangents::Method::Sum
@@ -969,7 +948,6 @@ impl Renderer {
             retired: Vec::new(),
             retired_indexes: Vec::new(),
             retired_influences: Vec::new(),
-            retired_tangents: Vec::new(),
             geometry_frame: 1,
             quad_indexes: None,
             particle_quads: None,
@@ -2094,7 +2072,6 @@ impl Renderer {
         } else {
             None
         };
-        let tangents = self.vertex_tangents(fvf, stride, vertices, vertex_bytes, index_bytes, entries, &strip_lengths);
         let same_layout = self.geometries.get(&handle).filter(|old| {
             list.is_none()
                 && old.unique == Some(word(data, 4))
@@ -2109,23 +2086,14 @@ impl Renderer {
         if drawn_in_frame {
             self.counts.geometry_drawn_in_frame += 1;
         }
-        if let Some((Some(vertex_range), Some(index_range), tangent_range)) = same_layout
+        if let Some((Some(vertex_range), Some(index_range))) = same_layout
             .filter(|_| !drawn_in_frame)
-            .map(|old| (old.vertex_range.as_ref(), old.index_range.as_ref(), old.tangent_range))
+            .map(|old| (old.vertex_range.as_ref(), old.index_range.as_ref()))
         {
             let fits = |range: &pool::Range, bytes: &[u8]| (bytes.len() as u64).next_multiple_of(4).max(4) == range.size;
-            // The tangents go into their range too, so that the draws keep their delta.
-            let tangents_fit = match (tangent_range, tangents.as_deref()) {
-                (Some(range), Some(list)) => (list.len() as u64).max(crate::storage_lists::ALIGN) == range.1,
-                (None, None) => true,
-                _ => false,
-            };
-            if fits(vertex_range, vertex_bytes) && fits(index_range, index_bytes) && tangents_fit {
+            if fits(vertex_range, vertex_bytes) && fits(index_range, index_bytes) {
                 pool::Pool::rewrite(&self.queue, vertex_range, vertex_bytes);
                 pool::Pool::rewrite(&self.queue, index_range, index_bytes);
-                if let (Some(range), Some(list)) = (tangent_range, tangents.as_deref()) {
-                    self.tangents.rewrite(&self.queue, range, list);
-                }
                 // The new positions: their bound, and no morph until the next step.
                 if let Some(old) = self.geometries.get_mut(&handle) {
                     old.bound = crate::bound::geometry_bound(fvf, stride, vertex_bytes, None);
@@ -2140,9 +2108,7 @@ impl Renderer {
         let bound = crate::bound::geometry_bound(fvf, stride, vertex_bytes, list);
         let (moved, influence_range) = match list {
             Some(list) => {
-                let (range, first) = self
-                    .influences
-                    .put(&self.device, &self.queue, list, crate::influences::ENTRY_BYTES);
+                let (range, first) = self.influences.put(&self.device, &self.queue, list);
                 (
                     Some(crate::influences::moved_vertices(vertex_bytes, stride as usize, first)),
                     Some(range),
@@ -2153,19 +2119,8 @@ impl Renderer {
         let vertex_bytes = moved.as_deref().unwrap_or(vertex_bytes);
         let vertex_range = self.vertex_pool.take(&self.device, &self.queue, vertex_bytes, stride as u64);
         let index_range = self.index_pool.take(&self.device, &self.queue, index_bytes, 4);
-        let base_vertex = (vertex_range.offset / stride as u64) as i32;
-        // A vertex reads its tangent at its index, the base vertex included, and the delta.
-        let (tangent_range, tangent_delta) = match tangents.as_deref() {
-            Some(list) => {
-                let (range, first) = self.tangents.put(&self.device, &self.queue, list, 4);
-                (Some(range), first as i32 - base_vertex)
-            }
-            None => (None, 0),
-        };
         let geometry = Geometry {
             influence_range,
-            tangent_range,
-            tangent_delta,
             bones_needed: list.map_or(0, crate::influences::bones_needed),
             fvf,
             stride,
@@ -2173,7 +2128,7 @@ impl Renderer {
             strips: strip_lengths,
             vertex: vertex_range.buffer.clone(),
             index: index_range.buffer.clone(),
-            base_vertex,
+            base_vertex: (vertex_range.offset / stride as u64) as i32,
             first_index: (index_range.offset / 2) as u32,
             vertex_range: Some(vertex_range),
             index_range: Some(index_range),
@@ -2222,7 +2177,6 @@ impl Renderer {
             self.retired.extend(old.vertex_range);
             self.retired_indexes.extend(old.index_range);
             self.retired_influences.extend(old.influence_range);
-            self.retired_tangents.extend(old.tangent_range);
         }
     }
 
@@ -2242,7 +2196,6 @@ impl Renderer {
             self.retired.extend(old.vertex_range);
             self.retired_indexes.extend(old.index_range);
             self.retired_influences.extend(old.influence_range);
-            self.retired_tangents.extend(old.tangent_range);
         }
         if let Some(morphs) = self.morphs.as_mut() {
             morphs.gone(handle, unique);
@@ -2529,8 +2482,6 @@ impl Renderer {
             first_index: 0,
             unique: None,
             influence_range: None,
-            tangent_range: None,
-            tangent_delta: 0,
             bones_needed: 0,
             uv: None,
             drawn_in: 0,
@@ -4613,87 +4564,5 @@ mod made_levels_gpu_tests {
         renderer.texture(&record(5, made_levels::TEXTURE_DYNAMIC, 64, 64, DXT5, &checker(DXT5, 64, 64)));
         assert!(!renderer.made_levels.waits(5));
         assert_eq!(renderer.texture_objects[&5].0.mip_level_count(), 1);
-    }
-}
-
-#[cfg(test)]
-mod tangent_move_tests {
-    use super::*;
-
-    /// A `GEOMETRY` record of `quads` unit quads side by side in the plane z = 0, u along x and
-    /// v along y times `v_scale`: with a normal (+z) and a coordinate set (32 bytes, tangents), or
-    /// with a coordinate set only (20 bytes, no tangents). A list of 6 entries for each quad.
-    fn quads(handle: u32, quads: u32, v_scale: f32, normal: bool) -> Vec<u8> {
-        let (fvf, stride) = if normal { (0x2 | 0x10 | 0x100, 32) } else { (0x2 | 0x100, 20) };
-        let mut bytes: Vec<u8> = [handle, 1, 0, fvf, stride, quads * 4, quads * 6, 0]
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
-        for quad in 0..quads {
-            for [x, y] in [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] {
-                let x = x + quad as f32;
-                bytes.extend([x, y, 0.0].iter().flat_map(|f| f.to_le_bytes()));
-                if normal {
-                    bytes.extend([0.0f32, 0.0, 1.0].iter().flat_map(|f| f.to_le_bytes()));
-                }
-                bytes.extend([x, y * v_scale].iter().flat_map(|f| f.to_le_bytes()));
-            }
-        }
-        for quad in 0..quads as u16 {
-            bytes.extend([0u16, 1, 2, 0, 2, 3].iter().flat_map(|i| (quad * 4 + i).to_le_bytes()));
-        }
-        bytes
-    }
-
-    /// The tangent words that the vertices of handle 1 read with `delta`, as the vertex stage
-    /// reads them: at the index of the vertex (the base vertex included) and the delta.
-    fn reads(renderer: &Renderer, delta: i32, vertices: i32) -> Vec<u32> {
-        let base = renderer.geometries[&1].base_vertex;
-        (0..vertices)
-            .map(|vertex| renderer.tangents.word((base + vertex + delta) as u32))
-            .collect()
-    }
-
-    /// Verdict 1026 C1: a record reads the tangent words where it reads the base vertex
-    /// ([`Geometry::tangent_word`]), so a geometry that moves gives its records a new delta. A
-    /// new version with the same layout keeps its ranges and its delta, and its tangents are
-    /// written again. The null: the old delta with the moved geometry reads other words. The
-    /// geometries without tangents between them make the two deltas differ. Needs a GPU:
-    /// `cargo test -p nirender-host -- --ignored a_draw_reads_the_tangents --test-threads=1`.
-    #[test]
-    #[ignore = "needs a GPU"]
-    fn a_draw_reads_the_tangents_of_its_geometry_after_a_rewrite_and_after_a_move() {
-        let (mut renderer, _) = Renderer::new(
-            wgpu::Backends::all(),
-            None,
-            wgpu::TextureFormat::Rgba8Unorm,
-            crate::extension::extension_shaders(None),
-            0,
-            1,
-        )
-        .expect("a device");
-        renderer.tangent_method = Some(crate::tangents::Method::Mikkelsen);
-        let up = crate::tangents::pack([1.0, 0.0, 0.0], 1.0);
-        let down = crate::tangents::pack([1.0, 0.0, 0.0], -1.0);
-
-        assert!(!renderer.geometry(&quads(9, 3, 1.0, false)));
-        assert!(!renderer.geometry(&quads(1, 1, 1.0, true)));
-        let first = renderer.geometries[&1].tangent_word();
-        assert_eq!(first[1], 1, "the geometry has tangents");
-        assert_eq!(renderer.geometries[&9].tangent_word(), [0; 4], "no normal, no tangents");
-        assert_eq!(reads(&renderer, first[0], 4), vec![up; 4]);
-
-        // The same layout with v mirrored: into the same ranges, with the same delta.
-        assert!(renderer.geometry(&quads(1, 1, -1.0, true)));
-        assert_eq!(renderer.geometries[&1].tangent_word(), first);
-        assert_eq!(reads(&renderer, first[0], 4), vec![down; 4]);
-
-        // Another layout: new ranges, after a geometry that took vertices and no tangents.
-        assert!(!renderer.geometry(&quads(8, 3, 1.0, false)));
-        assert!(!renderer.geometry(&quads(1, 2, 1.0, true)));
-        let moved = renderer.geometries[&1].tangent_word();
-        assert_ne!(moved[0], first[0], "the move changes the delta");
-        assert_eq!(reads(&renderer, moved[0], 8), vec![up; 8]);
-        assert_ne!(reads(&renderer, first[0], 8), vec![up; 8], "the old delta reads other words");
     }
 }

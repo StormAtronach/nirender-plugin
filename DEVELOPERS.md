@@ -192,8 +192,7 @@ The run:
   line mode are the only features (texture tier C, no float depth, no time stamps, no first
   instance or count of indirect draws), and the device has the limits of the profile, so that
   wgpu refuses anything above them. `least`: the least that the renderer asks for (32 sampled
-  textures and 9 storage buffers in a stage, wgpu's defaults for the rest), with textures of
-  16384 as every
+  textures in a stage, wgpu's defaults for the rest), with textures of 16384 as every
   Direct3D 12 card has. `downlevel`: wgpu's downlevel limits, which the live start refuses
   with the lacks named. The log says `MGE_XE_OLD_GPU=<profile>`. Not emulated: the
   sample counts of multisampling and the formats' capabilities stay those of the real card.

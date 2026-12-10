@@ -696,7 +696,6 @@ pub mod objects;
 mod overlay;
 pub mod pass_report;
 mod pool;
-mod storage_lists;
 mod tangents;
 mod ticks;
 
@@ -1015,12 +1014,8 @@ struct Renderer {
     retired: Vec<pool::Range>,
     retired_indexes: Vec<pool::Range>,
     /// The bone influences of the shapes that the game skins in software.
-    influences: storage_lists::StorageLists,
-    retired_influences: Vec<storage_lists::ListRange>,
-    /// The tangents of the vertices for the normal maps of the PBR draws (W767): one 4-byte
-    /// word for each vertex of a geometry, read at the vertex's index and the draw's delta.
-    tangents: storage_lists::StorageLists,
-    retired_tangents: Vec<storage_lists::ListRange>,
+    influences: influences::Influences,
+    retired_influences: Vec<influences::ListRange>,
     /// The method of the tangents, from the switches `MGE_XE_PBR` and `MGE_XE_TANGENT_SUM`;
     /// [`None`] with PBR off: no geometry gets tangents.
     tangent_method: Option<tangents::Method>,

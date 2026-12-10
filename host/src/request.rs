@@ -3,9 +3,8 @@
 //!
 //! The live start and a replay call one function, [`request`]. The needs are what the
 //! renderer cannot do without: an adapter, the binding arrays of textures with their room,
-//! the BC compression, the sampled textures and the storage buffers of a stage
-//! ([`required_features`], [`ARRAY_TEXTURES`], [`ARRAY_SAMPLERS`], [`SAMPLED_TEXTURES`],
-//! [`STORAGE_BUFFERS`]). The rest of the request
+//! the BC compression and the sampled textures of a stage ([`required_features`],
+//! [`ARRAY_TEXTURES`], [`ARRAY_SAMPLERS`], [`SAMPLED_TEXTURES`]). The rest of the request
 //! takes what the adapter has, with a fallback (the float depth, the samples, the line mode,
 //! the indirect draws). A refusal names the backend, the adapter and the lack with its
 //! number. The backends are tried in an order: with `auto`, Vulkan then Direct3D 12; a named
@@ -21,11 +20,6 @@ use crate::{depth, gpu, retained, WindowTarget};
 /// shader of a mod may read more. One fixed number, not the adapter's: an adapter with
 /// fewer fails in the game whatever a check says.
 pub const SAMPLED_TEXTURES: u32 = 32;
-/// The storage buffers of one stage the renderer requires: the vertex stage of the world
-/// shader reads 9 (`renderer.rs`, the frame layout; the 9th is the tangents of W767, verdict
-/// 1027). One more than wgpu's default of 8. A Direct3D 12 adapter of resource binding tier 2,
-/// or of tier 1 with feature level 11_1, has 16 in wgpu (`wgpu-hal` 31, `dx12/adapter.rs`).
-pub const STORAGE_BUFFERS: u32 = 9;
 /// The room for textures in the binding arrays of a frame that the renderer requires.
 pub const ARRAY_TEXTURES: u32 = MIN_TEXTURE_SLOTS;
 /// The room for samplers in the binding arrays of a frame that the renderer requires.
@@ -53,7 +47,6 @@ pub fn required_features_of(tier: TextureTier) -> wgpu::Features {
 pub fn fixed_limits() -> wgpu::Limits {
     wgpu::Limits {
         max_sampled_textures_per_shader_stage: SAMPLED_TEXTURES,
-        max_storage_buffers_per_shader_stage: STORAGE_BUFFERS,
         ..wgpu::Limits::default()
     }
 }
@@ -65,8 +58,7 @@ pub fn fixed_limits() -> wgpu::Limits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OldGpu {
     /// `least`: the limits that the request asks for ([`fixed_limits`]: wgpu's defaults with
-    /// 32 sampled textures and 9 storage buffers in a stage; buffers of 256 MiB and storage
-    /// bindings of 128 MiB),
+    /// 32 sampled textures in a stage; buffers of 256 MiB and storage bindings of 128 MiB),
     /// with textures of 16384, as every Direct3D 12 adapter of wgpu has (the atlas of MGE XE's
     /// distant statics is 16384 wide). A real adapter of tier C (on Direct3D 12, resource
     /// binding tier 2, NVIDIA Kepler; wgpu 30 offers no tier 1 adapter) is above it in each
@@ -1379,14 +1371,12 @@ mod tests {
             max_texture_dimension_2d: 32768,
             max_storage_buffer_binding_size: 1 << 32,
             max_sampled_textures_per_shader_stage: 1 << 20,
-            max_storage_buffers_per_shader_stage: 16,
             ..wgpu::Limits::default()
         };
         let least = OldGpu::Least.limits(&large);
         assert_eq!(least.max_texture_dimension_2d, 16384);
         assert_eq!(least.max_storage_buffer_binding_size, 128 << 20);
         assert_eq!(least.max_sampled_textures_per_shader_stage, SAMPLED_TEXTURES);
-        assert_eq!(least.max_storage_buffers_per_shader_stage, STORAGE_BUFFERS);
         assert!(
             fixed_limits().check_limits(&least),
             "the request does not take its least adapter"
@@ -1474,39 +1464,6 @@ mod tests {
             locations, most,
             "the next value between the stages needs a decision of its own"
         );
-    }
-
-    /// The vertex stage of the world shader reads as many storage buffers as the request asks
-    /// for ([`STORAGE_BUFFERS`]), and an adapter with wgpu's default of 8 is refused by the name
-    /// of the limit before its device is requested (verdict 1027 C1). A new storage buffer of the
-    /// vertex stage fails here: it needs a decision of its own (verdict 1027 C2).
-    #[test]
-    fn the_vertex_stage_reads_the_storage_buffers_that_the_request_asks_for() {
-        use wgpu::naga::{self, AddressSpace, ShaderStage};
-        let source = world_shader_source(&crate::extension::extension_shaders(None));
-        let module = crate::parse_wgsl("the world shader", &source);
-        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-            .validate(&module)
-            .expect("the world shader is valid");
-        let vs = module
-            .entry_points
-            .iter()
-            .position(|entry| entry.stage == ShaderStage::Vertex && entry.name == "vs")
-            .expect("the entry vs");
-        let used = info.get_entry_point(vs);
-        let storage = module
-            .global_variables
-            .iter()
-            .filter(|(handle, variable)| matches!(variable.space, AddressSpace::Storage { .. }) && !used[*handle].is_empty())
-            .count() as u32;
-        assert_eq!(storage, STORAGE_BUFFERS);
-        let eight = wgpu::Limits {
-            max_sampled_textures_per_shader_stage: SAMPLED_TEXTURES,
-            ..wgpu::Limits::default()
-        };
-        let mut lacks = Vec::new();
-        fixed_limits().check_limits_with_fail_fn(&eight, false, |name, _, _| lacks.push(name));
-        assert_eq!(lacks, ["max_storage_buffers_per_shader_stage"]);
     }
 
     /// Tier C binds a texture and a sampler for each stage beside the shader's own. The request
