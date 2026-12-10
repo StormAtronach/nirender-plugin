@@ -4894,6 +4894,68 @@ mod made_levels_gpu_tests {
         assert!(frames.len() > 1);
     }
 
+    /// A batch of all three block formats: its BC2 and BC3 regions start below row 0 of the atlas,
+    /// and their tails get the bytes of the per-level path in each level (T2 has one texture in a
+    /// batch, so each region starts at row 0). The null: the encoder as the submodule has it,
+    /// with no row offset in its reads of the colour, makes other bytes (the fault found in the
+    /// replays of W762 M1, 2026-12-10).
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_batch_of_all_block_formats_makes_the_bytes_of_the_per_level_path() {
+        let textures = [
+            (DXT1, 64, 64, 0),
+            (DXT5, 64, 64, 0),
+            (DXT3, 128, 64, made_levels::TEXTURE_SPEC_MAP),
+            (DXT5, 256, 256, made_levels::TEXTURE_NORMAL_MAP),
+            (DXT1, 8, 512, 0),
+        ];
+        let made = |per_level_only: bool, encoder_without_offset: bool| -> Vec<Vec<Vec<u8>>> {
+            let mut renderer = renderer();
+            renderer.made_levels.drain = true;
+            renderer.made_levels.per_level_only = per_level_only;
+            renderer.made_levels.encoder_without_offset = encoder_without_offset;
+            let scope = renderer.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            for (handle, (d3d_format, width, height, flags)) in (1..).zip(textures) {
+                renderer.texture(&record(
+                    handle,
+                    flags,
+                    width,
+                    height,
+                    d3d_format,
+                    &noise(d3d_format, width, height),
+                ));
+            }
+            assert_eq!(run_all(&mut renderer).len(), 1);
+            let work = renderer.made_levels.counts.frame_most;
+            assert_eq!(
+                (work.batches, work.tail_textures),
+                if per_level_only { (0, 0) } else { (1, 5) }
+            );
+            let error = pollster::block_on(scope.pop());
+            assert!(error.is_none(), "{error:?}");
+            (1..)
+                .zip(textures)
+                .map(|(handle, (d3d_format, ..))| {
+                    levels_of(&renderer, handle, d3d_format)
+                        .into_iter()
+                        .map(|level| level.3)
+                        .collect()
+                })
+                .collect()
+        };
+        let per_level = made(true, false);
+        let batched = made(false, false);
+        for (index, (want, got)) in per_level.iter().zip(&batched).enumerate() {
+            for (level, (want, got)) in want.iter().zip(got).enumerate() {
+                assert!(want == got, "texture {index} ({:?}): level {level} differs", textures[index]);
+            }
+        }
+        let unpatched = made(false, true);
+        let differ = per_level.iter().zip(&unpatched).filter(|(want, got)| want != got).count();
+        println!("the encoder with no row offset: {differ} of 5 textures differ from the per-level path");
+        assert!(differ > 0, "the null: the row offset changes no byte");
+    }
+
     /// The kernel of [`gpu_texels`].
     const TEXELS: &str = r"
 @group(0) @binding(0) var source: texture_2d<f32>;

@@ -48,8 +48,23 @@ pub(crate) use tail::tail_start;
 pub(crate) const BLOCKS_PER_FRAME: u32 = 65536;
 
 /// The encoder of the blocks: the WGSL of block_compression v0.11.0 (MIT; Nils Hasenbanck and
-/// Intel Corporation; its LICENSE beside it), unchanged, from the pinned submodule.
+/// Intel Corporation; its LICENSE beside it), unchanged, from the pinned submodule. The pipelines
+/// take it with one change ([`encoder_shader`]).
 const ENCODER: &str = include_str!("../../third_party/block_compression/src/shader/bc1_to_5.wgsl");
+
+/// The row of a texel in the encoder's reads of the colour and of the red and green channels:
+/// they do not add `uniforms.texture_y_offset`, and only the alpha read of BC2 does
+/// (bc1_to_5.wgsl:44, 60, 72 against 86).
+const ENCODER_ROW: &str = "let pixel_y = yy * 4u + y;";
+
+/// [`ENCODER`] with the offset in each read of a texel: the tail batch encodes a region of each
+/// block format below the one before it in one atlas (`tail::make_tails`), so the rows of a
+/// region start at its `texture_y_offset`. Without it, the BC2 and BC3 regions of a batch with
+/// BC1 tails encoded the colours of the BC1 rows. The per-level path gives the offset 0.
+fn encoder_shader() -> String {
+    assert_eq!(ENCODER.matches(ENCODER_ROW).count(), 3);
+    ENCODER.replace(ENCODER_ROW, "let pixel_y = yy * 4u + y + uniforms.texture_y_offset;")
+}
 
 /// The filter of a texel of a level, by the role of the texture: one text for the per-level path
 /// ([`LEVEL`]) and the tail batch (`tail::TAIL`), so that both make the same values.
@@ -535,6 +550,7 @@ struct Shaders {
     level: String,
     rgba8: String,
     tail: String,
+    encoder: String,
     small: Option<(String, String)>,
 }
 
@@ -550,7 +566,7 @@ impl Pipelines {
         });
         let encoder = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("made levels, the block encoder"),
-            source: wgpu::ShaderSource::Wgsl(ENCODER.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders.encoder.into()),
         });
         let rgba8 = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("made levels, Rgba8"),
@@ -773,6 +789,10 @@ pub(crate) struct MadeLevels {
     /// The per-level path with no rounding in the shader: the store rounds, as before W762.
     #[cfg(test)]
     pub(crate) level_without_rounding: bool,
+    /// The encoder as the submodule has it, with no offset in its reads of the colour: the null
+    /// of the GPU test of a batch of all block formats.
+    #[cfg(test)]
+    pub(crate) encoder_without_offset: bool,
     pipelines: Option<Pipelines>,
     pub(crate) counts: Counts,
     /// Each frame makes all the queued levels, with no budget: set for a replay (`cli.rs`), so
@@ -908,10 +928,14 @@ impl MadeLevels {
             level: level_shaders(),
             rgba8: rgba8_shaders(),
             tail: tail::tail_shaders(),
+            encoder: encoder_shader(),
             small: self.small_rgba8.then(|| (small_shaders(), tail::small_tail_shaders())),
         };
         #[cfg(test)]
         {
+            if self.encoder_without_offset {
+                shaders.encoder = ENCODER.to_string();
+            }
             if self.level_without_rounding {
                 shaders.level = shaders.level.replace(LEVEL_STORED, "return value;");
             }
@@ -1696,5 +1720,8 @@ mod tests {
         crate::assert_wgsl("made levels, Rgba8 of small textures", &small);
         crate::assert_wgsl("made levels, flat blocks", OPAQUE);
         crate::assert_wgsl("made levels, the encoder", ENCODER);
+        let encoder = encoder_shader();
+        assert_eq!(encoder.matches("+ uniforms.texture_y_offset;").count(), 4);
+        crate::assert_wgsl("made levels, the encoder with the row offset", &encoder);
     }
 }
