@@ -159,7 +159,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from common import (BUILD_PARTS, DISTANT_LAND_EXIT, EARLY_WORLD_DRAWS, EXIT_REPLAY_CHECKS, EXIT_REPLAY_STAGE_SHADERS, NOT_RUN_EXIT, OWN_VIEWS, build_missing,  # noqa: E402
                     REPLAY_OUTPUT, capture_format_in, check_problems, helper_checks, keep_replay_output, plugin_lines, replay_fault_in)
-from validate_tour import NOT_RUN, NOT_RUN_CODE as TOUR_NOT_RUN, refusal_of, verdict_in as tour_verdict_in  # noqa: E402
+from validate_tour import NOT_RUN, NOT_RUN_CODE as TOUR_NOT_RUN, VERDICT as TOUR_VERDICT, refusal_of, verdict_in as tour_verdict_in  # noqa: E402
 import stream_rule  # noqa: E402
 PY = sys.executable
 # The variables of the baseline replays: no core mod (`Data Files/shaders/core-mods/*.wgsl`) of
@@ -408,6 +408,10 @@ def baseline_failure_code(stage="baseline"):
     return DISTANT_LAND_EXIT if LAND_STOPS else NOT_RUN_EXIT
 
 
+# validate_tour.py's count line when at least one of its pictures failed.
+FAILED_PICTURES = re.compile(r"\d+ pictures, [1-9]\d* failed")
+
+
 def ran(result, tool, accepting=False):
     """True when a tool of this folder ended with the code 0. `result` comes from `run_code`. Else
     its last lines go to the console and the stage fails: a failed tool would only show later as
@@ -424,7 +428,7 @@ def ran(result, tool, accepting=False):
         print("       " + line[:200], flush=True)
     refused = refusal_of(output)
     # A failed picture first: validate_tour.py prints its count, and a NOT RUN must not hide it.
-    failed = re.search(r"\d+ pictures, [1-9]\d* failed", output)
+    failed = FAILED_PICTURES.search(output)
     if refused and not failed:
         return check(False, "%s: %s: %s" % (NOT_RUN, tool, refused[refused.index("Refused"):]))
     # A capture of another format than the build under test: the gate cannot judge this build with it.
@@ -442,6 +446,16 @@ def ran(result, tool, accepting=False):
     if fault:
         return check(False, "%s: %s%s" % (tool, fault, mix))
     return check(False, "%s ended with the code %d%s" % (tool, code, mix))
+
+
+def tour_failed(result):
+    """True when validate_tour.py ended with its own FAIL verdict (`result` from `run_code`) and `ran` takes it as a
+    FAIL: its replays ran to the verdict, so its pictures are there to compare."""
+    code, output = result
+    if code != 1 or not tour_verdict_in(output).startswith(TOUR_VERDICT + "FAIL"):
+        return False
+    # As `ran`: a refusal of the slot check or a capture of another format, with no failed picture, is NOT RUN.
+    return bool(FAILED_PICTURES.search(output)) or not (refusal_of(output) or capture_format_in(output))
 
 
 def plugin_report(folder):
@@ -1974,12 +1988,66 @@ def self_test_baseline():
             del GATE_LIST_NOTE[:]
         self_test_gate_list(stage, plant, grey, other, prefixes)
         self_test_one_step(stage, plant, grey)
+        self_test_tour_fail(stage, plant, grey)
     finally:
         run_code, build_missing, check_stream_rule, stage_objects = real
         FAILS[0] = 0
         del NOT_RUN_LINES[:]
         GATE_LIST.clear()
         del GATE_LIST_NOTE[:], CHANGED[:]
+
+
+def self_test_tour_fail(stage, plant, grey):
+    """W764 on a planted baseline folder (the plants of self_test_baseline) with a planted tour: the tour tool's own
+    FAIL verdict stops neither compare, so the lines of the main pictures and of the tour against its accepted
+    pictures still come. A tour that did not run, a tour tool that ended with no verdict, and an accept still stop the
+    pass at the tour."""
+    other = (250, 0, 250)
+    stops = ("1-01-x.png", "1-02-y.png")
+    tour_fail = "2 pictures, 0 failed\npairs: 0 of 1 equal\ntour verdict: FAIL: 1 pairs of mode gpu against mode off differ by more than the limit 0.050\n"
+
+    def tool(tour_result, shades=None):
+        """A run_code whose tour tool draws its stops and ends with `tour_result`; each picture is grey, but
+        `shades[name]` for a name of the gate list's form."""
+        shades = shades or {}
+
+        def run(command, env=None):
+            if command[1].endswith("validate_tour.py"):
+                out = command[command.index("--out") + 1]
+                os.makedirs(out, exist_ok=True)
+                for stop in stops:
+                    save_plant(shades.get(TOUR_PREFIX + stop, grey), os.path.join(out, stop))
+                return tour_result
+            name = os.path.basename(command[3])
+            return plant({name: {1: shades.get(name + ".png", grey), 29: grey}})(command, env)
+        return run
+
+    with tempfile.TemporaryDirectory() as folder:
+        os.makedirs(os.path.join(folder, "tour"))
+        for name in ("a", "b"):
+            open(os.path.join(folder, name + ".nircap"), "wb").close()
+        assert stage(folder, tool((0, "tour verdict: PASS\n")), accept=True)[0]
+
+        # The tour's FAIL verdict and a difference in each compare: the stage fails, and both compares name theirs.
+        passed, said, code = stage(folder, tool((1, tour_fail), {"a.png": other, TOUR_PREFIX + stops[0]: other}))
+        assert not passed and code == 1 and "  FAIL validate_tour.py ended with the code 1" in said, said
+        assert "  FAIL 3 of 4 pictures equal to the accepted ones in " in said and "  FAIL 1 of 2 pictures equal to the accepted ones in " in said, said
+        assert "a.png" in said.split("FAIL validate_tour.py")[1] and TOUR_PREFIX + stops[0] in said, said
+        # The same verdict with equal pictures: both compares print their ok line, and the tour's FAIL still fails the stage.
+        passed, said, code = stage(folder, tool((1, tour_fail)))
+        assert not passed and code == 1 and "  ok   4 of 4 pictures equal to the accepted ones in " in said and "  ok   2 of 2 pictures equal to the accepted ones in " in said, said
+
+        # A tour that did not run, a tour tool that ended with no verdict (an exception), and a FAIL verdict that the
+        # stage takes as NOT RUN (a refusal of the slot check, no failed picture): no compare line.
+        for result in ((TOUR_NOT_RUN, "tour verdict: NOT RUN: replay of tour-1.nircap: the helper's output has no line of the checks\n"),
+                       (1, "Traceback (most recent call last):\nValueError: a planted fault\n"),
+                       (1, "Refused by the slot check: the game slot is held\n" + tour_fail)):
+            passed, said, _code = stage(folder, tool(result, {"a.png": other}))
+            assert not passed and "pictures equal to the accepted ones" not in said, (result, said)
+
+        # An accept with the tour's FAIL verdict stops at the tour: no accept line.
+        passed, said, _code = stage(folder, tool((1, tour_fail)), accept=True)
+        assert not passed and "captures accepted" not in said, said
 
 
 def self_test_one_step(stage, plant, grey):
@@ -2770,8 +2838,15 @@ def baseline_pass(baseline, captures, accept, mge_build, out, add, env=None, acc
         if not any(checks.get(check_name, (0, 0))[0] for checks, _pictures in now_state.values()):
             ok &= not_run("%sno capture of the baseline judges the check \"%s\": the stage cannot show it" % (title, check_name))
     tour = os.path.join(baseline, "tour") if plain else None
-    if tour and os.path.isdir(tour) and not ran(run_code([PY, os.path.join(HERE, "validate_tour.py"), tour, "--out", tour_out, "--jobs", "4"] + build_option(mge_build), env), "validate_tour.py", accept):
-        return False
+    if tour and os.path.isdir(tour):
+        tour_result = run_code([PY, os.path.join(HERE, "validate_tour.py"), tour, "--out", tour_out, "--jobs", "4"] + build_option(mge_build), env)
+        if not ran(tour_result, "validate_tour.py", accept):
+            # W764: after the tour's own FAIL verdict its pictures are there, so both compares below still run and
+            # print what differs; a FAIL that stopped them hid every other difference from a gate list. A tour
+            # that did not run, ended with no verdict or is NOT RUN for `ran`, and an accept stop here.
+            if accept or not tour_failed(tour_result):
+                return False
+            ok = False
     adapter_path = os.path.join(accepted, ADAPTER_FILE)
     if accept:
         for name, (checks, pictures) in sorted(now_state.items()):
