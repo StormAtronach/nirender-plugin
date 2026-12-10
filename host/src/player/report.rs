@@ -256,8 +256,12 @@ impl Player {
             r.instances, r.slots, r.buckets, r.bucket_places, r.drawn, r.sorted, r.culled, r.without_bones, r.stale_bucket_entries, r.calls, r.views, r.moves, r.refreshed, r.refreshed_for_texture, r.no_geometry, r.no_material, r.rebases, r.kind_changes
         );
         println!(
-            "retained vertex world: {} world runs made, {} world lights moved, came or went, {} tests of them against a slot, {} lights left out by the cap, {} compactions, {} times every slot pointed again",
-            r.vertex_world_rebuilds, r.vertex_world_changed_lights, r.vertex_world_tests, r.vertex_world_dropped, r.vertex_world_compactions, r.vertex_world_repoints
+            "retained vertex world: {} world runs made, {} world lights moved, came or went, {} tests of them against a slot, {} lights left out by the cap, {} times every slot pointed again",
+            r.vertex_world_rebuilds, r.vertex_world_changed_lights, r.vertex_world_tests, r.vertex_world_dropped, r.vertex_world_repoints
+        );
+        println!(
+            "retained light runs: a list of {} indexes, grown {} times; the most end {} with {} live; the largest end for its live units {} with {} live; {} uploads with the end past 4 x live + 1024",
+            r.light_list_size, r.light_list_grows, r.light_list_end_most[0], r.light_list_end_most[1], r.light_list_worst[0], r.light_list_worst[1], r.light_list_past_bound
         );
         println!(
             "retained pixel world: {} of the world runs for slots lit for each pixel, {} lights left out of them by the cap, the most in one run {}",

@@ -131,8 +131,7 @@ impl Player {
         // The world runs of the slots go up with the records. The shade of this frame and its
         // clusters come after the upload, so the kinds come from the last frame's.
         let (vertex_kinds, pixel_kinds) = (self.vertex_kinds(), self.pixel_kinds());
-        self.retained
-            .refresh_world_runs(vertex_kinds, pixel_kinds, &self.renderer.lights_known);
+        self.retained.refresh_world_runs(vertex_kinds, pixel_kinds);
         self.renderer.retained_upload(&mut self.retained);
         // A new shape can make the segment grow in any frame. The uploads below write the frame's
         // records and instances again, at the new place.

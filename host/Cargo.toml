@@ -34,8 +34,9 @@ bytemuck = { version = "1", features = ["derive"] }
 # Mikkelsen tangent space, the method of Blender and glTF.
 bevy_mikktspace = "1"
 # The debug overlay: the text and the graph are egui's, drawn by its wgpu renderer. No input.
-# Pin of egui PR 9018 (contributor fork) until egui merges or releases wgpu 31; no release ships
-# on this pin (W723, the owner's Q-BW). Then go back to a crates.io release.
+# Pin of egui PR 9018 (contributor fork) until egui merges or releases wgpu 31 (W723, the owner's
+# Q-BW). Releases ship on this pin as a known issue (D1172; ALLOWED_GIT_PACKAGES in
+# tools/release.py names this commit). Then go back to a crates.io release.
 egui = { git = "https://github.com/M0Rf30/egui", rev = "919318047be52750242306255afcc20126c56cd9", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { git = "https://github.com/M0Rf30/egui", rev = "919318047be52750242306255afcc20126c56cd9", default-features = false }
 jpeg-encoder = "0.7.1"
@@ -43,6 +44,9 @@ jpeg-encoder = "0.7.1"
 log = "0.4"
 png = "0.18"
 pollster = "0.3"
+# The ranges of the light runs of the retained table (`ranges.rs`, W711): gfx-rs's allocator, the
+# version that wgpu-hal takes.
+range-alloc = "0.1.5"
 rustc-hash = "2"
 # `counters`: the counts of wgpu's objects for the memory report (`gpu::memory_lines`).
 wgpu = { version = "31", features = ["static-dxc", "counters"] }
