@@ -56,7 +56,8 @@ pub(crate) const BLOCKS_PER_FRAME: u32 = 65536;
 
 /// The GPU time of a frame's made levels where the fill stops, in ms, unless
 /// `MGE_XE_MADE_LEVELS_MS` sets another (the W770 design, 2.3): a share of a frame, the same on
-/// each GPU. The owner sets the default after the measurements M4 and A1.
+/// each GPU. The owner's D1183 after the measurement M4: the live default, with the start guard
+/// ([`clock::Reach`]) and the blocks as the fallback; the player sets it (`render.mip_budget_ms`).
 pub(crate) const TARGET_MS: f64 = 0.5;
 
 /// Where the fill of a frame stops ([`MadeLevels::run`] and the batches).
@@ -66,8 +67,12 @@ pub(crate) enum Limit {
     None,
     /// The blocks that the encoder writes ([`BLOCKS_PER_FRAME`]).
     Blocks(u32),
-    /// The GPU time that the cost model predicts, in ms.
-    Time { target: f64, terms: clock::Terms },
+    /// The GPU time that the cost model predicts, in ms, inside the reach of its readings.
+    Time {
+        target: f64,
+        terms: clock::Terms,
+        reach: clock::Reach,
+    },
 }
 
 impl Limit {
@@ -78,11 +83,12 @@ impl Limit {
         if spent_units == 0 {
             return false;
         }
+        let units = spent_units + units;
         let blocks = spent_blocks.saturating_add(blocks);
         match self {
             Limit::None => false,
             Limit::Blocks(most) => blocks > most,
-            Limit::Time { target, terms } => terms.predict(spent_units + units, blocks) > target,
+            Limit::Time { target, terms, reach } => !reach.covers(units, blocks) || terms.predict(units, blocks) > target,
         }
     }
 }
@@ -858,7 +864,8 @@ impl MadeLevels {
         }
     }
 
-    /// Where this frame's fill stops: the time when the model has terms, else the blocks.
+    /// Where this frame's fill stops: the time when the model has terms, inside the reach of its
+    /// readings; else the blocks.
     fn limit(&self) -> Limit {
         if self.drain {
             return Limit::None;
@@ -867,6 +874,7 @@ impl MadeLevels {
             (Clock::On(_), Some(terms)) => Limit::Time {
                 target: self.target_ms,
                 terms,
+                reach: self.model.reach(BLOCKS_PER_FRAME),
             },
             _ => Limit::Blocks(BLOCKS_PER_FRAME),
         }
@@ -1330,12 +1338,17 @@ impl MadeLevels {
     /// The terms of the cost model for the report line, or that it has none yet.
     fn model_text(&self) -> String {
         match self.model.terms() {
-            Some(terms) => format!(
-                "the model: {:.4} ms a frame, {:.5} ms a unit, {:.4} ms for {BLOCKS_PER_FRAME} blocks",
-                terms.c,
-                terms.a,
-                terms.b * f64::from(BLOCKS_PER_FRAME)
-            ),
+            Some(terms) => {
+                let reach = self.model.reach(BLOCKS_PER_FRAME);
+                format!(
+                    "the model: {:.4} ms a frame, {:.5} ms a unit, {:.4} ms for {BLOCKS_PER_FRAME} blocks, trusted to {} units and {} blocks",
+                    terms.c,
+                    terms.a,
+                    terms.b * f64::from(BLOCKS_PER_FRAME),
+                    reach.units,
+                    reach.blocks
+                )
+            }
             None => "no model (no reading)".to_owned(),
         }
     }
@@ -1831,7 +1844,11 @@ mod tests {
             a: 0.0625,
             b: 1.0 / 8192.0,
         };
-        let time = Limit::Time { target: 0.5, terms };
+        let time = Limit::Time {
+            target: 0.5,
+            terms,
+            reach: clock::Reach::ANY,
+        };
         for limit in [Limit::None, Limit::Blocks(10), time] {
             assert!(!limit.over(0, 0, 1, 1_000_000), "{limit:?}: the first item of a frame");
         }
@@ -1845,6 +1862,79 @@ mod tests {
         assert!(!time.over(3, 512, 1, 512));
         assert!(time.over(4, 512, 1, 512));
         assert!(!Limit::None.over(u32::MAX - 1, u32::MAX, 1, u32::MAX));
+    }
+
+    /// T4, the start guard (the owner's option A after M4): the model is trusted up to 2 times
+    /// the most units and blocks of its readings, and in blocks at least the fallback's (with no
+    /// bound of the units up to them). After the fallback frames of M4 (9 units, 64512
+    /// blocks, 0.135 ms), the first timed frame stops at 129024 blocks and 18 units, not where the
+    /// fit's prediction reaches 0.5 ms (233536 blocks in M4); its reading then widens the reach.
+    #[test]
+    fn the_fill_stops_at_the_reach_of_the_readings() {
+        let mut model = clock::CostModel::default();
+        let fallback = clock::Reading {
+            units: 9,
+            blocks: 64512,
+            ms: 0.135,
+        };
+        model.add(fallback);
+        model.add(fallback);
+        let reach = model.reach(BLOCKS_PER_FRAME);
+        assert_eq!(
+            reach,
+            clock::Reach {
+                units: 18,
+                blocks: 129_024,
+                floor: BLOCKS_PER_FRAME
+            }
+        );
+        let time = Limit::Time {
+            target: 0.5,
+            terms: model.terms().expect("terms"),
+            reach,
+        };
+        // The prediction alone would go on: with terms of 0 or more, twice the mix of the readings
+        // predicts at most twice their 0.135 ms.
+        let terms = model.terms().expect("terms");
+        assert!(terms.predict(18, 129_025) < 0.5, "{terms:?}");
+        assert!(!time.over(9, 64_512, 1, 64_512));
+        assert!(time.over(9, 64_512, 1, 64_513), "the blocks past the reach");
+        assert!(time.over(18, 70_000, 1, 1000), "the units past the reach, above the floor");
+        assert!(!time.over(18, 1000, 1, 1000), "no bound of the units up to the floor");
+        // A larger reading widens the reach; the first item of a frame still runs past it.
+        model.add(clock::Reading {
+            units: 18,
+            blocks: 129_024,
+            ms: 0.3,
+        });
+        assert_eq!(
+            model.reach(BLOCKS_PER_FRAME),
+            clock::Reach {
+                units: 36,
+                blocks: 258_048,
+                floor: BLOCKS_PER_FRAME
+            }
+        );
+        assert!(!time.over(0, 0, 1, 1_000_000));
+    }
+
+    /// T4, the floor of the reach (verdict 1051 C1): a window of only small readings (after a
+    /// quiet stretch) still reaches the blocks of the fallback, with no bound of the units up to
+    /// them, so the time budget never does less in a frame than the fallback.
+    #[test]
+    fn the_reach_never_falls_under_the_fallback() {
+        let mut model = clock::CostModel::default();
+        for _ in 0..clock::WINDOW {
+            model.add(clock::Reading {
+                units: 1,
+                blocks: 1056,
+                ms: 0.03,
+            });
+        }
+        let reach = model.reach(BLOCKS_PER_FRAME);
+        assert_eq!((reach.units, reach.blocks), (2, BLOCKS_PER_FRAME));
+        assert!(reach.covers(40, BLOCKS_PER_FRAME));
+        assert!(!reach.covers(1, BLOCKS_PER_FRAME + 1));
     }
 
     /// T5: a bad reading goes to no fit, and 8 bad readings in a row stop the time budget for

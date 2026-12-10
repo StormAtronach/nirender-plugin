@@ -577,7 +577,10 @@ pub(super) fn make_tails(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{clock::Terms, Limit};
+    use super::super::{
+        clock::{Reach, Terms},
+        Limit,
+    };
     use super::*;
 
     fn job(width: u32, height: u32, block: Block) -> TailJob {
@@ -700,7 +703,11 @@ mod tests {
         let time = |spent_units, spent_blocks, target| BatchLimits {
             spent_units,
             spent_blocks,
-            limit: Limit::Time { target, terms },
+            limit: Limit::Time {
+                target,
+                terms,
+                reach: Reach::ANY,
+            },
             ..OPEN
         };
         // 3 tails: 0.01 + 0.06 + 3.168 = 3.238 ms.

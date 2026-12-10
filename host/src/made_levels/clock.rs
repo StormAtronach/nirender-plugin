@@ -30,6 +30,13 @@ const RIDGE: f64 = 1e-3;
 /// The slots of the ring of readings.
 const RING: usize = 4;
 
+/// How far the model is trusted: up to this many times the most units and the most blocks of the
+/// readings in its window ([`CostModel::reach`], the owner's option A after W770 M4). Past that
+/// the fit extrapolates: in M4 the first fit, from fallback frames of one mix, was 10 to 47 % low
+/// at 3.6 to 5 times their blocks. So the first timed frames grow by this factor for each reading.
+/// A factor of the estimator, not a figure of a GPU.
+const REACH: u32 = 2;
+
 /// Bad readings in a row (an end before its begin, or 0) after which the fill of the session
 /// stops at the blocks again ([`super::MadeLevels::run`]).
 pub(crate) const BAD_IN_A_ROW: u32 = 8;
@@ -57,6 +64,33 @@ impl Terms {
     }
 }
 
+/// The most units and blocks of a frame that the model's prediction covers ([`REACH`]), with a
+/// floor of blocks: the time budget never does less in a frame than the fallback of blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reach {
+    pub(crate) units: u32,
+    pub(crate) blocks: u32,
+    /// The blocks of the fallback ([`super::BLOCKS_PER_FRAME`]): the reach in blocks is never
+    /// under them, and up to them the units have no bound (verdict 1051 C1: after a quiet
+    /// stretch the window can hold only small readings, and the reach grows once per reading).
+    pub(crate) floor: u32,
+}
+
+impl Reach {
+    /// No bound: the tests of the prediction alone.
+    #[cfg(test)]
+    pub(crate) const ANY: Reach = Reach {
+        units: u32::MAX,
+        blocks: u32::MAX,
+        floor: u32::MAX,
+    };
+
+    /// Whether a frame of `units` units and `blocks` blocks is inside the reach.
+    pub(crate) fn covers(self, units: u32, blocks: u32) -> bool {
+        blocks <= self.blocks && (blocks <= self.floor || units <= self.units)
+    }
+}
+
 /// The estimator of the cost model: least squares over the last [`WINDOW`] readings.
 #[derive(Default)]
 pub(crate) struct CostModel {
@@ -68,6 +102,17 @@ impl CostModel {
     /// The terms of the readings so far, or [`None`] before the first reading.
     pub(crate) fn terms(&self) -> Option<Terms> {
         self.terms
+    }
+
+    /// How far the terms are trusted: [`REACH`] times the most units and the most blocks of the
+    /// readings in the window, and in blocks at least `floor`.
+    pub(crate) fn reach(&self, floor: u32) -> Reach {
+        let most = |of: fn(&Reading) -> u32| self.readings.iter().map(of).max().unwrap_or(0).saturating_mul(REACH);
+        Reach {
+            units: most(|reading| reading.units),
+            blocks: most(|reading| reading.blocks).max(floor),
+            floor,
+        }
     }
 
     /// Adds a reading of a frame with work and fits the terms again.
