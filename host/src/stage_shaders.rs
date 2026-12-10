@@ -53,7 +53,7 @@
 //! a variant do not go to the list, and a change of the variant drops them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::hash::{Hash, Hasher};
+use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
@@ -585,11 +585,10 @@ pub fn stage_rewrite_refusals(world_source: &str) -> Vec<String> {
     kinds().into_iter().map(|(kind, _)| format!("{kind}: {refusal}")).collect()
 }
 
-/// The hash of a text, for the list's check that it was written for this world shader.
+/// The hash of a text, for the list's check that it was written for this world shader. A list of
+/// another hash is still read: its keys are made again (verdict 1002).
 fn text_hash(text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
+    rustc_hash::FxBuildHasher.hash_one(text)
 }
 
 fn pipeline_words(key: &PipelineKey) -> Vec<u32> {
@@ -2931,7 +2930,7 @@ mod tests {
         });
         let read = device.counted_buffer(&wgpu::BufferDescriptor {
             label: Some("the pixel"),
-            size: 256,
+            size: wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -2998,7 +2997,7 @@ mod tests {
                     buffer: &read,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(256),
+                        bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
                         rows_per_image: None,
                     },
                 },
