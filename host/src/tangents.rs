@@ -16,6 +16,8 @@
 //!   the bitangent (+1 when the bitangent is cross(normal, tangent), -1 when it is the other
 //!   way: the coordinates are mirrored). A vertex with no tangent gets 0: the shader then keeps
 //!   the derivative frame.
+//! - A limit: a morph (`morph.rs`) moves the positions only, so the tangents stay those of the
+//!   record, as the normals do (verdict 1031 N2).
 
 use crate::d3d;
 
@@ -791,9 +793,14 @@ struct Out {{
 
     /// Draws the two triangles of `quad` (0 1 2, 0 2 3) at `SIDE` x `SIDE` pixels, for each mode,
     /// and gives the pixels: the turned normal, and 1 in w where the quad is.
-    fn draw_frames(quad: &[FrameVertex; 4], turned: [f32; 3], modes: &[[u32; 2]]) -> Vec<Vec<[f32; 4]>> {
+    fn draw_frames(
+        backend: wgpu::Backends,
+        quad: &[FrameVertex; 4],
+        turned: [f32; 3],
+        modes: &[[u32; 2]],
+    ) -> Vec<Vec<[f32; 4]>> {
         const SIDE: u32 = 64;
-        let (device, queue, _) = device_on(wgpu::Backends::all()).expect("an adapter");
+        let (device, queue, _) = device_on(backend).expect("an adapter");
         let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("normal frames test"),
             source: wgpu::ShaderSource::Wgsl(frame_shader().into()),
@@ -929,16 +936,18 @@ struct Out {{
             for vertex in &mut quad {
                 vertex.tangent = tangent;
             }
-            let pictures = draw_frames(&quad, turned, &[[0, 0], [1, 0], [0, 1]]);
-            let agree = largest_difference(&pictures[0], &pictures[1]);
-            let null = largest_difference(&pictures[2], &pictures[1]);
-            println!(
-                "mirrored u {mirrored}: tangent {tangent:?}; frames differ by {:.3} levels at most; the null by {:.1}",
-                agree / LEVEL,
-                null / LEVEL
-            );
-            assert!(agree <= LEVEL, "mirrored u {mirrored}: {} levels", agree / LEVEL);
-            assert!(null > LEVEL, "mirrored u {mirrored}: the null does not show");
+            for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12] {
+                let pictures = draw_frames(backend, &quad, turned, &[[0, 0], [1, 0], [0, 1]]);
+                let agree = largest_difference(&pictures[0], &pictures[1]);
+                let null = largest_difference(&pictures[2], &pictures[1]);
+                println!(
+                    "{backend:?}, mirrored u {mirrored}: tangent {tangent:?}; frames differ by {:.3} levels at most; the null by {:.1}",
+                    agree / LEVEL,
+                    null / LEVEL
+                );
+                assert!(agree <= LEVEL, "{backend:?}, mirrored u {mirrored}: {} levels", agree / LEVEL);
+                assert!(null > LEVEL, "{backend:?}, mirrored u {mirrored}: the null does not show");
+            }
         }
     }
 }

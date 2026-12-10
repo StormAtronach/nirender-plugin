@@ -4607,9 +4607,12 @@ mod tangent_pool_tests {
     /// and one coordinate set: 12 + 16 + 12 + 8 = 48 bytes.
     const SKINNED: u32 = FVF_INFLUENCES | 0x100C | 0x10 | 0x100;
 
-    fn renderer() -> Renderer {
+    /// The backends of the tests: each test runs on both.
+    const BACKENDS: [wgpu::Backends; 2] = [wgpu::Backends::VULKAN, wgpu::Backends::DX12];
+
+    fn renderer(backend: wgpu::Backends) -> Renderer {
         let (mut renderer, _) = Renderer::new(
-            wgpu::Backends::all(),
+            backend,
             None,
             wgpu::TextureFormat::Rgba8Unorm,
             crate::extension::extension_shaders(None),
@@ -4768,45 +4771,47 @@ mod tangent_pool_tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn tangent_pool_each_vertex_reads_its_own_tangent_after_an_update_and_after_a_move() {
-        let mut renderer = renderer();
-        assert!(!renderer.geometry(&record(9, 0x2 | 0x100, 20, &plain(&[false; 3], false), None)));
-        let first = plain(&[false, true], true);
-        assert!(!renderer.geometry(&record(1, PLAIN, 32, &first, None)));
-        let geometry = &renderer.geometries[&1];
-        assert_eq!(
-            (geometry.fvf, geometry.stride, geometry.game_stride),
-            (PLAIN | FVF_TANGENTS, 36, 32)
-        );
-        assert_eq!(renderer.geometries[&9].fvf & FVF_TANGENTS, 0, "no normal, no tangents");
-        assert_eq!(renderer.geometries[&9].stride, 20);
-        let base = renderer.geometries[&1].base_vertex;
-        assert_eq!(
-            renderer.geometries[&1].vertex_range.as_ref().unwrap().offset,
-            base as u64 * 36,
-            "the base vertex counts vertices of the pool's stride"
-        );
-        assert_eq!(tangent_words(&renderer, 1), [[up(); 4], [down(); 4]].concat());
-        assert_eq!(game_parts(&renderer, 1), first);
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            assert!(!renderer.geometry(&record(9, 0x2 | 0x100, 20, &plain(&[false; 3], false), None)));
+            let first = plain(&[false, true], true);
+            assert!(!renderer.geometry(&record(1, PLAIN, 32, &first, None)));
+            let geometry = &renderer.geometries[&1];
+            assert_eq!(
+                (geometry.fvf, geometry.stride, geometry.game_stride),
+                (PLAIN | FVF_TANGENTS, 36, 32)
+            );
+            assert_eq!(renderer.geometries[&9].fvf & FVF_TANGENTS, 0, "no normal, no tangents");
+            assert_eq!(renderer.geometries[&9].stride, 20);
+            let base = renderer.geometries[&1].base_vertex;
+            assert_eq!(
+                renderer.geometries[&1].vertex_range.as_ref().unwrap().offset,
+                base as u64 * 36,
+                "the base vertex counts vertices of the pool's stride"
+            );
+            assert_eq!(tangent_words(&renderer, 1), [[up(); 4], [down(); 4]].concat());
+            assert_eq!(game_parts(&renderer, 1), first);
 
-        // The game's update: the same layout, the signs the other way. The same ranges.
-        let update = plain(&[true, false], true);
-        assert!(renderer.geometry(&record(1, PLAIN, 32, &update, None)));
-        assert_eq!(renderer.geometries[&1].base_vertex, base);
-        assert_eq!(tangent_words(&renderer, 1), [[down(); 4], [up(); 4]].concat());
-        assert_eq!(game_parts(&renderer, 1), update);
+            // The game's update: the same layout, the signs the other way. The same ranges.
+            let update = plain(&[true, false], true);
+            assert!(renderer.geometry(&record(1, PLAIN, 32, &update, None)));
+            assert_eq!(renderer.geometries[&1].base_vertex, base);
+            assert_eq!(tangent_words(&renderer, 1), [[down(); 4], [up(); 4]].concat());
+            assert_eq!(game_parts(&renderer, 1), update);
 
-        // The move: another layout (three quads), after a geometry that took vertices.
-        assert!(!renderer.geometry(&record(8, 0x2 | 0x100, 20, &plain(&[false; 3], false), None)));
-        let moved = plain(&[false, true, false], true);
-        assert!(!renderer.geometry(&record(1, PLAIN, 32, &moved, None)));
-        assert_ne!(renderer.geometries[&1].base_vertex, base, "new ranges");
-        assert_eq!(tangent_words(&renderer, 1), [[up(); 4], [down(); 4], [up(); 4]].concat());
-        assert_eq!(game_parts(&renderer, 1), moved);
+            // The move: another layout (three quads), after a geometry that took vertices.
+            assert!(!renderer.geometry(&record(8, 0x2 | 0x100, 20, &plain(&[false; 3], false), None)));
+            let moved = plain(&[false, true, false], true);
+            assert!(!renderer.geometry(&record(1, PLAIN, 32, &moved, None)));
+            assert_ne!(renderer.geometries[&1].base_vertex, base, "new ranges");
+            assert_eq!(tangent_words(&renderer, 1), [[up(); 4], [down(); 4], [up(); 4]].concat());
+            assert_eq!(game_parts(&renderer, 1), moved);
 
-        // The null: with PBR off no geometry gets tangents, and the pool keeps the game's stride.
-        renderer.tangent_method = None;
-        assert!(!renderer.geometry(&record(2, PLAIN, 32, &first, None)));
-        assert_eq!((renderer.geometries[&2].fvf, renderer.geometries[&2].stride), (PLAIN, 32));
+            // The null: with PBR off no geometry gets tangents, and the pool keeps the game's stride.
+            renderer.tangent_method = None;
+            assert!(!renderer.geometry(&record(2, PLAIN, 32, &first, None)));
+            assert_eq!((renderer.geometries[&2].fvf, renderer.geometries[&2].stride), (PLAIN, 32));
+        }
     }
 
     /// Verdict 1029 C1: the morph writes the positions with the pool's stride, and the
@@ -4815,47 +4820,49 @@ mod tangent_pool_tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn tangent_pool_a_morph_moves_the_positions_and_keeps_the_tangents() {
-        let mut renderer = renderer();
-        assert!(!renderer.geometry(&record(9, 0x2 | 0x100, 20, &plain(&[false; 2], false), None)));
-        let vertices = plain(&[false, true], true);
-        assert!(!renderer.geometry(&record(1, PLAIN, 32, &vertices, None)));
-        let tangents = tangent_words(&renderer, 1);
-        let target: Vec<f32> = vertices
-            .iter()
-            .flat_map(|vertex| {
-                let p: Vec<f32> = vertex[..12]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| f32::from_le_bytes(*b))
-                    .collect();
-                [p[0], p[1], p[2] + 2.0]
-            })
-            .collect();
-        let mut targets: Vec<u8> = [1u32, 1, 1, vertices.len() as u32]
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect();
-        targets.extend(floats(&target));
-        renderer.morph_targets(&targets);
-        let mut weights: Vec<u8> = [1u32, 1, 1].iter().flat_map(|w| w.to_le_bytes()).collect();
-        weights.extend(1.0f32.to_le_bytes());
-        renderer.morph_weights(&weights);
-        assert_eq!(renderer.morph_counts(), (1, 0), "the morph step was made");
-        renderer.flush_morphs();
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            assert!(!renderer.geometry(&record(9, 0x2 | 0x100, 20, &plain(&[false; 2], false), None)));
+            let vertices = plain(&[false, true], true);
+            assert!(!renderer.geometry(&record(1, PLAIN, 32, &vertices, None)));
+            let tangents = tangent_words(&renderer, 1);
+            let target: Vec<f32> = vertices
+                .iter()
+                .flat_map(|vertex| {
+                    let p: Vec<f32> = vertex[..12]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|b| f32::from_le_bytes(*b))
+                        .collect();
+                    [p[0], p[1], p[2] + 2.0]
+                })
+                .collect();
+            let mut targets: Vec<u8> = [1u32, 1, 1, vertices.len() as u32]
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            targets.extend(floats(&target));
+            renderer.morph_targets(&targets);
+            let mut weights: Vec<u8> = [1u32, 1, 1].iter().flat_map(|w| w.to_le_bytes()).collect();
+            weights.extend(1.0f32.to_le_bytes());
+            renderer.morph_weights(&weights);
+            assert_eq!(renderer.morph_counts(), (1, 0), "the morph step was made");
+            renderer.flush_morphs();
 
-        let parts = game_parts(&renderer, 1);
-        for (i, (part, vertex)) in parts.iter().zip(&vertices).enumerate() {
-            assert_eq!(
-                &part[..12],
-                &floats(&target[i * 3..i * 3 + 3])[..],
-                "the position of vertex {i}"
-            );
-            assert_eq!(&part[12..], &vertex[12..], "the normal and the coordinate of vertex {i}");
+            let parts = game_parts(&renderer, 1);
+            for (i, (part, vertex)) in parts.iter().zip(&vertices).enumerate() {
+                assert_eq!(
+                    &part[..12],
+                    &floats(&target[i * 3..i * 3 + 3])[..],
+                    "the position of vertex {i}"
+                );
+                assert_eq!(&part[12..], &vertex[12..], "the normal and the coordinate of vertex {i}");
+            }
+            assert_eq!(tangent_words(&renderer, 1), tangents, "the tangents stay");
+            // The null: the morph changed the positions.
+            assert_ne!(parts, vertices);
         }
-        assert_eq!(tangent_words(&renderer, 1), tangents, "the tangents stay");
-        // The null: the morph changed the positions.
-        assert_ne!(parts, vertices);
     }
 
     /// The Reviewer's addition to verdict 1029: a skinned geometry with tangents. The moves of
@@ -4866,27 +4873,29 @@ mod tangent_pool_tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn tangent_pool_a_skinned_geometry_keeps_its_moved_weights_and_its_tangents() {
-        let mut renderer = renderer();
-        let first = skinned(&[false]);
-        assert!(!renderer.geometry(&record(7, SKINNED, 48, &first, Some(&list(4)))));
-        let vertices = skinned(&[true, false]);
-        assert!(!renderer.geometry(&record(1, SKINNED, 48, &vertices, Some(&list(8)))));
-        let geometry = &renderer.geometries[&1];
-        assert_eq!(
-            (geometry.fvf, geometry.stride, geometry.game_stride),
-            (SKINNED | FVF_TANGENTS, 48 + TANGENT_BYTES, 48)
-        );
-        let list_first = (geometry.influence_range.unwrap().0 / crate::influences::ENTRY_BYTES) as f32;
-        assert_ne!(list_first, 0.0, "the list of the second geometry is moved");
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            let first = skinned(&[false]);
+            assert!(!renderer.geometry(&record(7, SKINNED, 48, &first, Some(&list(4)))));
+            let vertices = skinned(&[true, false]);
+            assert!(!renderer.geometry(&record(1, SKINNED, 48, &vertices, Some(&list(8)))));
+            let geometry = &renderer.geometries[&1];
+            assert_eq!(
+                (geometry.fvf, geometry.stride, geometry.game_stride),
+                (SKINNED | FVF_TANGENTS, 48 + TANGENT_BYTES, 48)
+            );
+            let list_first = (geometry.influence_range.unwrap().0 / crate::influences::ENTRY_BYTES) as f32;
+            assert_ne!(list_first, 0.0, "the list of the second geometry is moved");
 
-        let parts = game_parts(&renderer, 1);
-        for (i, (part, vertex)) in parts.iter().zip(&vertices).enumerate() {
-            let named = f32::from_le_bytes(part[12..16].try_into().unwrap());
-            assert_eq!(named, i as f32 + list_first, "the first entry of vertex {i}");
-            assert_eq!(&part[16..], &vertex[16..], "the rest of vertex {i}");
-            assert_eq!(&part[..12], &vertex[..12], "the position of vertex {i}");
+            let parts = game_parts(&renderer, 1);
+            for (i, (part, vertex)) in parts.iter().zip(&vertices).enumerate() {
+                let named = f32::from_le_bytes(part[12..16].try_into().unwrap());
+                assert_eq!(named, i as f32 + list_first, "the first entry of vertex {i}");
+                assert_eq!(&part[16..], &vertex[16..], "the rest of vertex {i}");
+                assert_eq!(&part[..12], &vertex[..12], "the position of vertex {i}");
+            }
+            assert_eq!(tangent_words(&renderer, 1), [[down(); 4], [up(); 4]].concat());
         }
-        assert_eq!(tangent_words(&renderer, 1), [[down(); 4], [up(); 4]].concat());
     }
 
     /// The world pipelines of the vertices with tangents: a plain and a skinned layout. The
@@ -4896,20 +4905,22 @@ mod tangent_pool_tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn tangent_pool_the_world_pipelines_of_the_vertices_with_tangents_build() {
-        let renderer = renderer();
-        let first = crate::stage_shaders::first_world_key(renderer.samples);
-        for (fvf, stride) in [
-            (PLAIN | FVF_TANGENTS, 32 + TANGENT_BYTES),
-            (SKINNED | FVF_TANGENTS, 48 + TANGENT_BYTES),
-            (PLAIN, 32),
-            (SKINNED, 48),
-        ] {
-            let key = PipelineKey { fvf, stride, ..first };
-            let (pipeline, error) = renderer
-                .maker
-                .guarded_build(key, &renderer.shader, &[], Making::GeneralPipeline);
-            assert_eq!(error, None, "{fvf:#x}, {stride}");
-            assert!(pipeline.is_some(), "{fvf:#x}, {stride}");
+        for backend in BACKENDS {
+            let renderer = renderer(backend);
+            let first = crate::stage_shaders::first_world_key(renderer.samples);
+            for (fvf, stride) in [
+                (PLAIN | FVF_TANGENTS, 32 + TANGENT_BYTES),
+                (SKINNED | FVF_TANGENTS, 48 + TANGENT_BYTES),
+                (PLAIN, 32),
+                (SKINNED, 48),
+            ] {
+                let key = PipelineKey { fvf, stride, ..first };
+                let (pipeline, error) = renderer
+                    .maker
+                    .guarded_build(key, &renderer.shader, &[], Making::GeneralPipeline);
+                assert_eq!(error, None, "{fvf:#x}, {stride}");
+                assert!(pipeline.is_some(), "{fvf:#x}, {stride}");
+            }
         }
     }
 }
