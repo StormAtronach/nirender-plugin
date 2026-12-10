@@ -623,6 +623,15 @@ pub trait Extension {
         None
     }
 
+    /// The GPU time in ms of a frame's made mip levels, from the settings of the extension
+    /// (W770): where the fill of a frame stops (`made_levels::Limit::Time`); 0 for the fixed
+    /// budget of blocks in each frame. [`None`] for an extension without such a setting (the
+    /// default time). The renderer asks one time, when it is made; `MGE_XE_MADE_LEVELS_MS`
+    /// overrides it for a test.
+    fn made_levels_ms(&self) -> Option<f64> {
+        None
+    }
+
     /// Whether the window waits for the refresh of the screen before it shows a frame, from
     /// the settings of the extension: the frame rate is then capped at the refresh rate.
     /// Without it, the window shows a frame when the game gives one. The window asks one

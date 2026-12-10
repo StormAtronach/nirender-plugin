@@ -220,9 +220,9 @@ impl BatchLayout {
 /// The limits of a batch.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BatchLimits {
-    /// The blocks charged in the frame before the batch, and the budget (None with the drain).
-    pub(crate) spent: u32,
-    pub(crate) budget: Option<u32>,
+    /// The frame's work before the batch, and where the frame stops.
+    pub(crate) spent: super::Spent,
+    pub(crate) limit: super::Limit,
     /// The most rows of an atlas: the device's `max_texture_dimension_2d`.
     pub(crate) rows: u32,
     /// The most elements of the scratch: the device's `max_storage_buffer_binding_size` / 16.
@@ -230,24 +230,26 @@ pub(crate) struct BatchLimits {
 }
 
 /// The layout of the next batch of the tails `waiting`, in their order: it takes tails until the
-/// budget or a limit of the atlases ends. A frame that has spent nothing takes its first tail
-/// whatever its charge, as the per-level path does with a large level.
+/// frame's limit or a limit of the atlases ends. Each tail is an item of the limit
+/// ([`super::Item::Tail`]). A frame that has done nothing takes its first tail whatever its
+/// charge, as the per-level path does with a large level.
 pub(crate) fn batch_layout(waiting: impl IntoIterator<Item = TailJob>, limits: BatchLimits) -> BatchLayout {
     let mut taken = Vec::new();
+    let mut spent = limits.spent;
     let (mut charge, mut rows, mut source_rows, mut scratch) = (0u32, 0u32, 0u32, 0u32);
     for tail in waiting {
+        let item = super::Item::Tail(tail.charge());
         let next_charge = charge + tail.charge();
-        let over_budget = limits
-            .budget
-            .is_some_and(|budget| limits.spent + charge > 0 && limits.spent + next_charge > budget);
+        let over_limit = limits.limit.over(spent, item);
         let next_rows = rows + tail.rows();
         let next_source_rows = source_rows + tail.source().1[1];
         let next_scratch = scratch + 2 * tail.half();
-        if over_budget || next_rows > limits.rows || next_source_rows > limits.rows || next_scratch > limits.scratch_elements
+        if over_limit || next_rows > limits.rows || next_source_rows > limits.rows || next_scratch > limits.scratch_elements
         {
             break;
         }
         taken.push(tail);
+        spent = spent.with(limits.limit, item);
         (charge, rows, source_rows, scratch) = (next_charge, next_rows, next_source_rows, next_scratch);
     }
 
@@ -574,7 +576,31 @@ pub(super) fn make_tails(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        clock::{self, LevelPrice, Prices, Reach},
+        Item, Limit, Spent,
+    };
     use super::*;
+
+    /// A frame that has done nothing.
+    const NOTHING: Spent = Spent {
+        items: 0,
+        blocks: 0,
+        level_blocks: 0,
+        levels: 0,
+        tails: 0,
+        ms: 0.0,
+        unpriced: false,
+    };
+
+    /// A frame that made one level of `blocks` blocks (none for 0) under `limit`.
+    fn after_a_level(limit: Limit, blocks: u32) -> Spent {
+        if blocks == 0 {
+            NOTHING
+        } else {
+            NOTHING.with(limit, Item::Level(blocks))
+        }
+    }
 
     fn job(width: u32, height: u32, block: Block) -> TailJob {
         TailJob {
@@ -586,8 +612,8 @@ mod tests {
     }
 
     const OPEN: BatchLimits = BatchLimits {
-        spent: 0,
-        budget: None,
+        spent: NOTHING,
+        limit: Limit::None,
         rows: 8192,
         scratch_elements: u32::MAX,
     };
@@ -657,9 +683,10 @@ mod tests {
     fn a_batch_stops_at_the_budget_and_at_the_device_limits() {
         let tail = job(1024, 1024, Block::Bc1);
         let many = [tail; 100];
+        // A frame that charged blocks has made a level.
         let budget = |spent, budget| BatchLimits {
-            spent,
-            budget: Some(budget),
+            spent: after_a_level(Limit::Blocks(budget), spent),
+            limit: Limit::Blocks(budget),
             ..OPEN
         };
         assert_eq!(batch_layout(many, budget(0, 3 * 1056)).places.len(), 3);
@@ -676,6 +703,84 @@ mod tests {
             ..OPEN
         };
         assert_eq!(batch_layout(many, scratch).places.len(), 5);
+    }
+
+    /// T4: with the prices, a batch takes tails until the predicted time of the frame passes its
+    /// aim, each tail at the price of a tail, and inside the reach of the tails. A frame that has
+    /// done nothing takes its first tail. With no price of a tail yet the tails take the price of
+    /// a level, with no reach; with no price of either part they stop at the blocks of the
+    /// fallback.
+    #[test]
+    fn a_batch_stops_at_the_predicted_time() {
+        let tail = job(1024, 1024, Block::Bc1);
+        let many = [tail; 100];
+        // Powers of 2, so that the sums are exact: 0.25 ms a tail; 1/16 ms a level and 1/4096 ms
+        // a block of a level (so a level of 1024 blocks costs 0.25 ms).
+        let prices = Prices {
+            levels: Some(LevelPrice {
+                level: 0.0625,
+                block: 1.0 / 4096.0,
+            }),
+            tail: Some(0.25),
+        };
+        let time = |level_blocks, aim, prices, reach| {
+            let limit = Limit::Time { aim, prices, reach };
+            BatchLimits {
+                spent: after_a_level(limit, level_blocks),
+                limit,
+                ..OPEN
+            }
+        };
+        let taken = |limits| batch_layout(many, limits).places.len();
+        // 3 tails: 0.75 ms.
+        assert_eq!(taken(time(0, 0.75, prices, Reach::ANY)), 3);
+        assert_eq!(taken(time(0, 0.74, prices, Reach::ANY)), 2);
+        assert_eq!(taken(time(0, 0.001, prices, Reach::ANY)), 1, "the first tail of a frame");
+        // A frame with a level of 1024 blocks (0.25 ms) before the batch.
+        assert_eq!(taken(time(1024, 0.75, prices, Reach::ANY)), 2);
+        assert_eq!(taken(time(1024, 0.25, prices, Reach::ANY)), 0, "a frame that made a level");
+        // The reach of the tails stops the batch before the time does.
+        let reach = Reach { tails: 2, ..Reach::ANY };
+        assert_eq!(taken(time(0, 100.0, prices, reach)), 2);
+        // No price of a tail yet: a tail takes the price of a level (1/16 ms), and the reach of
+        // the tails does not stop it. 8 tails are 0.5 ms; after a level of 0.25 ms, 4 tails.
+        let borrowed = Prices { tail: None, ..prices };
+        let no_tails = Reach { tails: 0, ..Reach::ANY };
+        assert_eq!(taken(time(0, 0.5, borrowed, no_tails)), 8);
+        assert_eq!(taken(time(1024, 0.5, borrowed, no_tails)), 4);
+        // No price of either part: the tails stop at the fallback's blocks, with the level's.
+        let unpriced = Prices::default();
+        assert_eq!(taken(time(64512, 100.0, unpriced, Reach::ANY)), 0);
+        assert_eq!(taken(time(64512 - 1056, 100.0, unpriced, Reach::ANY)), 1);
+        assert_eq!(taken(time(64512 - 2 * 1056, 100.0, unpriced, Reach::ANY)), 2);
+    }
+
+    /// T4 (addendum 2, section 4): a frame of 140 small tails after a window that priced a tail at
+    /// 0.005 ms stops near (T - m) / 0.005 tails. Night r1 of the M4 rerun took 140 tails in frame
+    /// 27 (0.798 ms) under the three-term fit.
+    #[test]
+    fn many_small_tails_stop_at_the_aim() {
+        let mut model = clock::CostModel::default();
+        for i in 0..clock::WINDOW {
+            // 48 tails in 0.24 ms: 0.005 ms a tail, a reach of 96 tails.
+            model.add_tails(48, 0.24);
+            // An error of +-0.05 ms in turn: a margin of about 0.046 ms.
+            model.add_error(if i % 2 == 0 { 0.05 } else { -0.05 });
+        }
+        let aim = 0.5 - model.margin();
+        assert!((0.45..0.46).contains(&aim), "{aim}");
+        let limits = BatchLimits {
+            spent: NOTHING,
+            limit: Limit::Time {
+                aim,
+                prices: model.prices(),
+                reach: model.reach(super::super::BLOCKS_PER_FRAME),
+            },
+            ..OPEN
+        };
+        let small = [job(64, 64, Block::Bc1); 140];
+        // 90 tails are 0.450 ms, 91 are 0.455 ms: past the aim of about 0.454 ms.
+        assert_eq!(batch_layout(small, limits).places.len(), 90);
     }
 
     /// The facts of a tail: the words of the struct `Tail` of the kernel.

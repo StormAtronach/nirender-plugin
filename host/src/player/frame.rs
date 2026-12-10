@@ -756,6 +756,7 @@ impl Player {
             if let (Some(timing), Some(slot)) = (renderer.timing.as_ref(), slot) {
                 timing.map(slot);
             }
+            renderer.made_levels.after_submit();
         }
         let blue_first = matches!(
             self.renderer.target_format,

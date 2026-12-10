@@ -1138,6 +1138,11 @@ impl App {
             .map_or(crate::SkyMapFilter::Engine, |extension| extension.sky_map_filter());
         let setting = player.extension.as_ref().and_then(|extension| extension.table_order());
         player.take_table_order(setting);
+        if switches().made_levels_ms.is_none() {
+            if let Some(ms) = player.extension.as_ref().and_then(|extension| extension.made_levels_ms()) {
+                player.renderer.made_levels.take_setting(ms);
+            }
+        }
         player.film_shot = self.shot_film.take();
         player.film_shot_at = self.shot_film_frame;
         player.reply = self.reply.take().map(|mut reply| {

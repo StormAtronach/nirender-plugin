@@ -387,8 +387,9 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
 - `MGE_XE_NO_MADE_LEVELS=1`: the helper makes no mip levels. Without it, a block texture (DXT1,
   DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
   its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
-  draws its level 0 until its levels are made at the start of later frames, within
-  `BLOCKS_PER_FRAME` blocks a frame; a replay makes all of them in each frame. The levels stay in
+  draws its level 0 until its levels are made at the start of later frames, within a GPU time
+  of each frame (W770, `MGE_XE_MADE_LEVELS_MS`); a replay makes all of them in each frame. The
+  levels stay in
   the block format: a filter of the texture's role (a colour in linear light, a normal map
   renormalized, a spec map as stored) into an `Rgba16Float` level, then the block encoder of
   block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
@@ -402,10 +403,28 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   pins at its load starts at once. The line `made mip levels: ...` counts the textures that
   waited for a use.
 - `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). `budget`:
-  at most `BLOCKS_PER_FRAME` blocks a frame, also in a replay. `all`: all the queued levels in
-  each frame, also in the live game (the arm "all at once"). Without it, the live game keeps the
-  budget and a replay makes all: the owner's default after W762 M2 and M3. The line
-  `made mip levels: ...` names the arm.
+  the time budget (below), also in a replay. `all`: all the queued levels in each frame, also in
+  the live game (the arm "all at once"). Without it, the live game keeps the budget and a replay
+  makes all: the owner's default after W762 M2 and M3. The line `made mip levels: ...` names the
+  arm.
+- `MGE_XE_MADE_LEVELS_MS=<ms>` (above 0; not set: 0.5): the GPU time of a frame's made levels
+  where the budget stops (W770; `host/src/made_levels/clock.rs`). A pair of time stamps goes
+  around each of the two parts of a frame's made levels: the per-level path and the tail
+  batches. Each part has prices over its last 16 readings: ms per level and ms per encoded block
+  of the per-level path, ms per tail of the batches. A level costs the larger of the price of a
+  level and the price of its blocks. The fill stops where the prices of the frame's work
+  pass the target less a margin (2 standard deviations of the error of the last 16 timed frames,
+  over the square root of 5), and inside the reach of each part (2 times its most levels, blocks
+  or tails in a reading; the blocks never under `BLOCKS_PER_FRAME`). The first level or tail of a
+  frame always runs. Before the first reading of the batches a tail costs the price of a level;
+  before the first reading of the per-level path its levels stop at `BLOCKS_PER_FRAME` blocks; on
+  a device with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
+  readings in a row, the whole fill does. The line `made mip levels: ...` says which, and gives
+  the readings of each part, the frames above the target, the prices, the margin and the reach.
+- `MGE_XE_MADE_LEVELS_FRAMES=1`: a log line for each reading of the GPU time of the made levels
+  (W770 M4): the frame, its levels and tails with their blocks, the predicted and the measured
+  ms, the frame of the reading, the time of each part, and the limit of the frame's fill (the
+  aim, the margin, the prices and the reach). A measuring switch.
 - `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
   takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
