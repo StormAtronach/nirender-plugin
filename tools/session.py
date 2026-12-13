@@ -339,7 +339,7 @@ class Run:
         return spec
 
     def launch(self, spec, timeout, tag, mods=(), disable=(), facts=(), full_dump=False, enable=(), plugins=(), stop=None, before_restore=None,
-               stall_watch=True, max_fps=None):
+               stall_watch=True, max_fps=None, allow_focus=False):
         """Starts the game with `spec` and follows it until the scenario says DONE.
 
         `mods` are the other mods of the run, as (name, {path in the mod: source file}); the
@@ -356,6 +356,9 @@ class Run:
         `stall_watch` False: the harness's stall watch only measures (`harness.run_game` stall_seconds None; W63).
         `max_fps`: the game's frame limit for the run, a timing run's (W741; `harness.Deployment.raise_max_fps`): the
         profile's Morrowind.ini gets it for the run and is put back byte for byte after; None changes nothing.
+        `allow_focus`: the harness may bring the game window to the front for a step of the batch that asks for it, and
+        gives the focus back after the step (W787, the owner's D1227; `harness.FocusDesk`). Without it the harness
+        refuses each request. A harness without the desk gets no such argument, and the run says so.
 
         A run is a background run unless NIRENDER_FOREGROUND=1 (the owner, 2026-10-20): the
         runner stages MWSE.json with RunInBackground = true (stage_mwse_config) and does
@@ -399,6 +402,12 @@ class Run:
             # The same for the stall watch (W63): only a harness with the watch gets the switch.
             if not stall_watch and hasattr(harness, "STALL_SECONDS"):
                 step["stall_seconds"] = None
+            # The same for the focus desk (W787): only a harness with the desk gets the switch.
+            if allow_focus:
+                if hasattr(harness, "FocusDesk"):
+                    step["allow_focus"] = True
+                else:
+                    print("warning: --allow-focus does nothing: the harness has no focus desk (W787)", flush=True)
             done = harness.run_game(self.progress, timeout, tag, deployment, self.started, foreground=foreground, facts=facts, stop=watch, **step)
         finally:
             # run_game also restores. This restore is for a failure before run_game gets to
