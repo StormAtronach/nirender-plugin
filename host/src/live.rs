@@ -925,7 +925,7 @@ fn take_gamma_ramp(gamma: &mut Option<super::gamma::Gamma>, player: &Player) {
     let Some(ramp) = player.gamma_ramp.as_ref() else { return };
     let renderer = &player.renderer;
     gamma
-        .get_or_insert_with(|| super::gamma::Gamma::new(&renderer.device, renderer.target_format))
+        .get_or_insert_with(|| super::gamma::Gamma::new(&renderer.device, renderer.output_format))
         .set(&renderer.queue, ramp);
 }
 
@@ -957,7 +957,7 @@ impl App {
             &player.renderer.device,
             width,
             height,
-            player.renderer.target_format,
+            player.renderer.scene_format,
             usage,
         ));
         // An extension can read the depth in a pass that does not have it as a target.
@@ -1116,7 +1116,7 @@ impl App {
         );
         self.configuration = Some(wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
-            format: renderer.target_format,
+            format: renderer.output_format,
             width: 0,
             height: 0,
             present_mode,
@@ -1126,7 +1126,7 @@ impl App {
             color_space: Default::default(),
         });
         // The request refused a window without COPY_DST (`request::window_lacks`).
-        self.overlay = Some(super::overlay::Overlay::new(&renderer.device, renderer.target_format));
+        self.overlay = Some(super::overlay::Overlay::new(&renderer.device, renderer.output_format));
         let mut player = Player::new(renderer);
         // The abilities of the stream are in its head: the player reads them as a replay does.
         player.feed(super::tag::HEADER, &self.header);
@@ -1467,7 +1467,7 @@ impl ApplicationHandler for App {
             self.not_shown += frame.is_none() as u32;
             let in_window = frame.is_some();
             let blue_first = matches!(
-                player.renderer.target_format,
+                player.renderer.scene_format,
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
             let take_shot = self.shot.is_some() && !self.shot_done && self.frames + 1 >= self.shot_frame;
@@ -1616,7 +1616,7 @@ impl ApplicationHandler for App {
             if player.extension.is_some() {
                 let facts = player.world_facts(false);
                 let commands = player.renderer.commands.clone();
-                let scene = facts.view(&device, &queue, &commands, player.renderer.target_format);
+                let scene = facts.view(&device, &queue, &commands);
                 let readiness = player.renderer.stage_shaders.readiness();
                 if let Some(extension) = player.extension.as_mut() {
                     extension.host_readiness(&readiness);

@@ -450,6 +450,23 @@ pub(crate) fn sum_except(times: &[u64; TIME_COUNT], skip: usize) -> u64 {
     times.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, t)| *t).sum()
 }
 
+/// [`PipelineKey::target`] of a draw into the scene: the back buffer and the other targets of
+/// the frame, in the scene format.
+pub(crate) const TARGET_SCENE: u32 = 0;
+/// [`PipelineKey::target`] of a draw into a texture that the game or an extension draws into,
+/// in the 8-bit format that the game reads as bytes.
+pub(crate) const TARGET_TEXTURE: u32 = 1;
+
+/// The [`PipelineKey::target`] of a pass: [`TARGET_TEXTURE`] for a texture, else
+/// [`TARGET_SCENE`].
+pub(crate) fn pass_target(in_texture: bool) -> u32 {
+    if in_texture {
+        TARGET_TEXTURE
+    } else {
+        TARGET_SCENE
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct PipelineKey {
     pub(crate) fvf: u32,
@@ -467,6 +484,9 @@ pub(crate) struct PipelineKey {
     /// The samples for each pixel of the targets of the pass: [`Renderer::samples`] for the
     /// targets of the frame, 1 for a texture that the game or an extension draws into.
     pub(crate) samples: u32,
+    /// The colour target of the pass: [`TARGET_SCENE`] or [`TARGET_TEXTURE`]. The two have
+    /// their own formats ([`crate::Renderer::pass_format`]).
+    pub(crate) target: u32,
     /// The id of the draw's stage key (`crate::stage_shaders`): the fragment shader made for
     /// its stage state, or 0 for the world shader's own `fs` (the uber-shader).
     pub(crate) stages: u32,

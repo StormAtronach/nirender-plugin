@@ -125,6 +125,8 @@ impl Draw {
 /// The kept draws with the renderer, for [`Replay`].
 pub(crate) struct Replayer<'a> {
     pub(crate) renderer: &'a mut Renderer,
+    /// The colour target of the pass ([`PipelineKey::target`]): that of the call's scene.
+    pub(crate) target: u32,
     pub(crate) kept: &'a [Rc<Draw>],
     /// The instances of the frame: the world matrices of the kept draws' instances.
     pub(crate) instances: &'a [Instance],
@@ -199,6 +201,7 @@ impl Replay for Replayer<'_> {
                 key.stages = self.renderer.stage_shaders.id_with_plane(&data, true);
             }
             key.samples = view.samples;
+            key.target = self.target;
             if view.force_depth_test {
                 // D3DCMP_LESSEQUAL is 4.
                 key.depth = [1, key.depth[1], 4];

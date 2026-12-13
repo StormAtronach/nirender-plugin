@@ -759,7 +759,7 @@ impl Player {
             renderer.made_levels.after_submit();
         }
         let blue_first = matches!(
-            self.renderer.target_format,
+            self.renderer.scene_format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
         for (buffer, row, width, height, path) in std::mem::take(&mut self.early_pictures) {
@@ -968,6 +968,7 @@ mod tests {
                 stencil: [0; 7],
                 color_write: 0,
                 samples: 1,
+                target: crate::TARGET_SCENE,
                 stages: 0,
                 debug: 0,
             },

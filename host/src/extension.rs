@@ -57,7 +57,8 @@ pub struct SceneView<'a> {
     pub queue: &'a wgpu::Queue,
     /// For the command buffers of the extension: [`FrameCommands::defer`].
     pub commands: &'a FrameCommands,
-    /// The formats of the targets of the pass.
+    /// The format of the colour target of the pass: the scene format, or for a view into a
+    /// texture of the game, the 8-bit format of the game's textures.
     pub target_format: wgpu::TextureFormat,
     pub depth_format: wgpu::TextureFormat,
     pub target_size: (u32, u32),

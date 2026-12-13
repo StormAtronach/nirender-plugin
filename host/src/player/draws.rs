@@ -416,6 +416,7 @@ impl Player {
             // The samples of the targets that the draw goes into, known now: the pass that
             // draws it opens later, when the items run.
             samples: if in_back_buffer { renderer.samples } else { 1 },
+            target: crate::pass_target(!in_back_buffer),
             stages: 0,
             debug: 0,
         };

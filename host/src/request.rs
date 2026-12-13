@@ -255,8 +255,12 @@ pub(crate) struct Request {
     pub surface: Option<wgpu::Surface<'static>>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    /// The format of the target: the wanted one, or a format of the surface without sRGB.
-    pub target_format: wgpu::TextureFormat,
+    /// The format of the output: the wanted one, or a format of the surface without sRGB. The
+    /// window's picture has it, and so do the replay's pictures.
+    pub output_format: wgpu::TextureFormat,
+    /// The format of the scene: the back buffer and every pipeline that draws into it
+    /// ([`scene_format_of`]).
+    pub scene_format: wgpu::TextureFormat,
     pub present_modes: Vec<wgpu::PresentMode>,
     pub depth_format: wgpu::TextureFormat,
     /// The samples of each pixel of the frame: the largest count up to the wanted one that
@@ -292,6 +296,7 @@ impl Request {
             if switches().depth24 { "; MGE_XE_DEPTH_FORMAT=24" } else { "" }
         );
         println!("multisampling: {} samples for each pixel of the frame", self.samples);
+        println!("formats: scene {:?}, output {:?}", self.scene_format, self.output_format);
         if let Some(old) = switches().old_gpu {
             println!(
                 "old graphics card: MGE_XE_OLD_GPU={}: the features the BC compression and the line mode; textures up to {}, {} sampled textures in a stage, {} storage buffers in a stage, storage bindings of {} MiB",
@@ -709,15 +714,16 @@ fn try_backend(
         }
     });
     // The needs of the window. Its lacks join the adapter's, so that the other backend is tried.
-    let mut target_format = wanted_format;
+    let mut output_format = wanted_format;
     let mut present_modes = Vec::new();
     if let Some(surface) = surface.as_ref() {
         let capabilities = surface.get_capabilities(&adapter);
         let format = window_format(wanted_format, &capabilities.formats);
         lacks.extend(window_lacks(format, capabilities.usages));
-        target_format = format.unwrap_or(wanted_format);
+        output_format = format.unwrap_or(wanted_format);
         present_modes = capabilities.present_modes;
     }
+    let scene_format = scene_format_of(output_format);
     if !lacks.is_empty() {
         return Err(refuse(name, lacks_text(backend, &lacks)));
     }
@@ -740,7 +746,7 @@ fn try_backend(
         if !adapter_formats {
             return GUARANTEED_SAMPLES.contains(&count);
         }
-        let color = adapter.get_texture_format_features(target_format).flags;
+        let color = adapter.get_texture_format_features(scene_format).flags;
         let depth = adapter.get_texture_format_features(depth_format).flags;
         color.sample_count_supported(count)
             && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
@@ -796,7 +802,8 @@ fn try_backend(
         surface,
         device,
         queue,
-        target_format,
+        output_format,
+        scene_format,
         present_modes,
         depth_format,
         samples,
@@ -856,6 +863,12 @@ fn lacks_text(backend: wgpu::Backends, lacks: &[String]) -> String {
 
 /// The lacks that a refusal names before their count ([`lacks_text`]).
 const LACKS_NAMED: usize = 3;
+
+/// The format of the scene for an output format. The scene is drawn in it, and the output pass
+/// (`crate::gamma`) writes the output format from it.
+pub(crate) fn scene_format_of(output_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    output_format
+}
 
 /// The format of the window's picture: `wanted` when the surface offers it, else the first
 /// offered format that is not sRGB (the game gives colours that are ready for the screen),

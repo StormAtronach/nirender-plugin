@@ -622,7 +622,7 @@ impl Player {
         let renderer = &mut self.renderer;
         // The samples of the targets of the draw: the pass that draws it opens later.
         let samples = if self.target.is_none() { renderer.samples } else { 1 };
-        let pipeline = renderer.screen_pipeline(samples);
+        let pipeline = renderer.screen_pipeline(samples, crate::pass_target(self.target.is_some()));
         let clock = ticks::Clock::now();
         let buffer = renderer.device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("screen draw"),
@@ -1166,6 +1166,8 @@ impl Player {
         let mut facts = self.world_facts(true);
         facts.view_key = key;
         facts.samples = self.target_samples();
+        facts.target = crate::pass_target(self.target.is_some());
+        facts.target_format = self.renderer.pass_format(facts.target);
         Box::new(facts)
     }
 
