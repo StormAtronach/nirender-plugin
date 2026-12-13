@@ -1700,6 +1700,29 @@ impl RetainedSet {
         }));
     }
 
+    /// The point lights of the world that are on, for the extension's lights (W788): the values
+    /// of `shaded` (the table's lights as the extension shaded them for the main view, by slot)
+    /// or, without it, the values of the records; the positions relative to `origin`, the
+    /// origin of the extension's scene (absolute without one). Empty when the set has no point
+    /// light.
+    pub(crate) fn world_point_lights(&self, shaded: Option<&[LightData]>, origin: Option<[f64; 3]>) -> Vec<LightData> {
+        let values = shaded
+            .filter(|s| s.len() == self.light_values.len())
+            .unwrap_or(&self.light_values);
+        let from = self.light_origin().unwrap_or([0.0; 3]);
+        let to = origin.unwrap_or([0.0; 3]);
+        self.world_light_slots()
+            .into_iter()
+            .map(|slot| {
+                let mut light = values[slot as usize];
+                for axis in 0..3 {
+                    light.position[axis] = (light.position[axis] as f64 + from[axis] - to[axis]) as f32;
+                }
+                light
+            })
+            .collect()
+    }
+
     /// The line source `lights` of the debug views: a sphere for each point light of the world
     /// that is on, at its absolute place from the game's record (`known`), with the reach that
     /// the draws use (W587). A light with an end (the extension's fade, in `shaded`: the

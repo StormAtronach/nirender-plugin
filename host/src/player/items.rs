@@ -1279,13 +1279,26 @@ impl Player {
 
     /// The lights for the extension, binned for the view that it draws with, once in a frame:
     /// a held draw in place can come before the held draws, or be the only one.
+    ///
+    /// The point lights are those of the set of the world's lights whose sphere meets the view
+    /// (W788), with the values of the table's shade of this frame.
     fn build_extension_lights(&mut self, facts: &WorldFacts) {
         let renderer = &mut self.renderer;
         if !renderer.extension_lights.built {
+            let world = self.retained.has_world_lights().then(|| {
+                let shaded = (self.table_shaded.as_ref().map(|(lights, _)| lights))
+                    .or(self.lights_drawn.as_ref())
+                    .map(Vec::as_slice);
+                crate::lights::WorldPointLights {
+                    lights: self.retained.world_point_lights(shaded, facts.origin),
+                    origin: facts.origin,
+                }
+            });
             renderer.extension_lights.build(
                 &renderer.device,
                 &renderer.queue,
                 &self.frame_lights,
+                world,
                 facts.view,
                 facts.projection,
                 facts.depth_range(),
