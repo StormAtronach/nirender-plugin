@@ -10,7 +10,10 @@
 //!   made for one frame, with their CPU time, for the marks of a scenario.
 //! - `memory_lines` reports the GPU memory that wgpu's allocator holds, by the kind of object
 //!   (its label), and the counts of wgpu's objects, for a long run (risk 43, the growth of the
-//!   helper's memory; `MGE_XE_MEMORY_MINUTES`).
+//!   helper's memory; `MGE_XE_MEMORY_MINUTES`). The renderer adds the lines of the grow-only
+//!   buffers and of the game's textures by size (`grow_only_line`, `texture_sizes_line`, W719).
+//! - `memory_budget` is the one reader of the Vulkan budget, for this crate and the helper,
+//!   with `MGE_XE_GPU_BUDGET_MB` in place of the driver's budget when it is set (W719).
 
 use crate::objects::Create;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -701,11 +704,47 @@ pub fn exit_now(code: u32) -> ! {
     std::process::exit(code as i32)
 }
 
-/// The budget and the use of this process of the largest device-local memory heap of the GPU,
-/// from `VK_EXT_memory_budget`, which wgpu turns on when the driver has it. [`None`] on another
-/// backend than Vulkan, or without the extension. The same function as `memory_budget` of the
-/// helper's `statics.rs` (render-link); one function for both crates is a follow-up of W762.
-pub(crate) fn memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
+/// The budget and the use of this process, in bytes, of the largest device-local memory heap of
+/// the GPU: the driver's (`driver_memory_budget`), with the budget of `MGE_XE_GPU_BUDGET_MB` in
+/// its place when the switch is set (`apply_budget_switch`). [`None`] on another backend than
+/// Vulkan, or without the extension. The one reader of the budget for this crate and the helper
+/// (render-link's statics and views).
+pub fn memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
+    apply_budget_switch(driver_memory_budget(device), crate::switches().gpu_budget_mib)
+}
+
+/// The budget of `MGE_XE_GPU_BUDGET_MB` in place of the driver's: `real` with its budget
+/// replaced by `switch_mib` MiB, and its use kept. Unset, `real`; with no real budget, [`None`]:
+/// the switch acts only where the driver gives a budget.
+pub(crate) fn apply_budget_switch(real: Option<(u64, u64)>, switch_mib: Option<u64>) -> Option<(u64, u64)> {
+    match (real, switch_mib) {
+        (Some((_, used)), Some(mib)) => Some((mib << 20, used)),
+        _ => real,
+    }
+}
+
+/// The start line of the budget, from the driver's budget and use and the switch.
+pub(crate) fn budget_line(real: Option<(u64, u64)>, switch_mib: Option<u64>) -> String {
+    match (real, switch_mib) {
+        (Some((budget, used)), None) => format!(
+            "gpu budget: the driver's budget {:.1} MiB, {:.1} MiB in use",
+            megabytes(budget),
+            megabytes(used)
+        ),
+        (Some((budget, used)), Some(mib)) => format!(
+            "gpu budget: MGE_XE_GPU_BUDGET_MB gives {mib} MiB in place of the driver's {:.1} MiB ({:.1} MiB in use)",
+            megabytes(budget),
+            megabytes(used)
+        ),
+        (None, None) => "gpu budget: the driver gives no budget".to_string(),
+        (None, Some(_)) => "gpu budget: the driver gives no budget; MGE_XE_GPU_BUDGET_MB is not used".to_string(),
+    }
+}
+
+/// The driver's budget and use of this process of the largest device-local memory heap of the
+/// GPU, from `VK_EXT_memory_budget`, which wgpu turns on when the driver has it. [`None`] on
+/// another backend than Vulkan, or without the extension.
+pub(crate) fn driver_memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
     use ash::vk;
     // SAFETY: the guard keeps the device alive, and the calls only read the properties of its
     // physical device.
@@ -860,6 +899,96 @@ fn counter_line(counts: &[(&str, isize)], buffer_memory: isize, texture_memory: 
     )
 }
 
+/// The largest need of a grow-only buffer since the last memory report (M2 of W719), in bytes:
+/// [`Peak::note`] at each change of the need, [`Peak::restart`] after the report.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Peak(u64);
+
+impl Peak {
+    /// Keeps `need` when it is the largest since the last restart.
+    pub fn note(&mut self, need: u64) {
+        self.0 = self.0.max(need);
+    }
+
+    /// The largest need since the last restart.
+    pub fn bytes(self) -> u64 {
+        self.0
+    }
+
+    /// Starts again from the need now, after a memory report.
+    pub fn restart(&mut self, need: u64) {
+        self.0 = need;
+    }
+}
+
+/// A buffer that only grows, for [`grow_only_line`]: its size, the bytes in use of a pool
+/// (none for a buffer that is not a pool), and its peak need since the last memory report, all
+/// in bytes.
+pub(crate) struct GrowOnly {
+    pub(crate) name: &'static str,
+    pub(crate) size: u64,
+    pub(crate) in_use: Option<u64>,
+    pub(crate) peak_need: u64,
+}
+
+/// The line of the grow-only buffers in the memory report (M2 of W719), in MiB; the unit is
+/// named once, after the first size.
+pub(crate) fn grow_only_line(buffers: &[GrowOnly]) -> String {
+    let parts: Vec<String> = buffers
+        .iter()
+        .enumerate()
+        .map(|(index, buffer)| {
+            let unit = if index == 0 { " MiB" } else { "" };
+            let in_use = buffer
+                .in_use
+                .map_or_else(String::new, |bytes| format!(", in use {:.1}", megabytes(bytes)));
+            format!(
+                "{} {:.1}{unit}{in_use}, peak need {:.1}",
+                buffer.name,
+                megabytes(buffer.size),
+                megabytes(buffer.peak_need)
+            )
+        })
+        .collect();
+    format!("memory: grow-only: {}", parts.join("; "))
+}
+
+/// The names of the classes of [`texture_class`].
+pub(crate) const TEXTURE_CLASSES: [&str; 5] = ["256 or less", "512", "1024", "2048", "larger"];
+
+/// The class of a texture in the memory report (M3 of W719), by the larger of its width and
+/// height: an index into [`TEXTURE_CLASSES`].
+pub(crate) fn texture_class(width: u32, height: u32) -> usize {
+    match width.max(height) {
+        0..=256 => 0,
+        257..=512 => 1,
+        513..=1024 => 2,
+        1025..=2048 => 3,
+        _ => 4,
+    }
+}
+
+/// The line of the game's textures by size in the memory report (M3 of W719): the count and
+/// the bytes of each class of [`TEXTURE_CLASSES`], then of the rendered textures, in MiB; the
+/// unit is named once, after the first bytes.
+pub(crate) fn texture_sizes_line(classes: &[(usize, u64); 5], rendered: (usize, u64)) -> String {
+    let parts: Vec<String> = TEXTURE_CLASSES
+        .iter()
+        .zip(classes)
+        .enumerate()
+        .map(|(index, (name, (count, bytes)))| {
+            let unit = if index == 0 { " MiB" } else { "" };
+            format!("{name} {count}, {:.1}{unit}", megabytes(*bytes))
+        })
+        .collect();
+    format!(
+        "memory: game textures by the larger side: {}; rendered {}, {:.1}",
+        parts.join("; "),
+        rendered.0,
+        megabytes(rendered.1)
+    )
+}
+
 #[cfg(test)]
 mod box_tests {
     use super::*;
@@ -1000,6 +1129,113 @@ mod memory_tests {
     fn the_counter_line_names_each_count() {
         let line = counter_line(&[("buffers", 12), ("bind groups", 3)], 2 * 1024 * 1024, 0, 7);
         assert_eq!(line, "memory: wgpu's objects: buffers 12, bind groups 3; buffer memory 2.0 MB, texture memory 0.0 MB, 7 device memory allocations");
+    }
+
+    const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn the_budget_switch_replaces_only_a_real_budget_and_keeps_the_use() {
+        let real = Some((12_000 * MIB, 900 * MIB));
+        assert_eq!(apply_budget_switch(real, None), real);
+        assert_eq!(apply_budget_switch(real, Some(2048)), Some((2048 * MIB, 900 * MIB)));
+        assert_eq!(apply_budget_switch(None, Some(2048)), None);
+        assert_eq!(apply_budget_switch(None, None), None);
+    }
+
+    #[test]
+    fn the_budget_line_names_the_driver_and_the_switch() {
+        let real = Some((11_878 * MIB + MIB / 2, 1_024 * MIB));
+        assert_eq!(
+            budget_line(real, None),
+            "gpu budget: the driver's budget 11878.5 MiB, 1024.0 MiB in use"
+        );
+        assert_eq!(
+            budget_line(real, Some(2048)),
+            "gpu budget: MGE_XE_GPU_BUDGET_MB gives 2048 MiB in place of the driver's 11878.5 MiB (1024.0 MiB in use)"
+        );
+        assert_eq!(budget_line(None, None), "gpu budget: the driver gives no budget");
+        assert_eq!(
+            budget_line(None, Some(2048)),
+            "gpu budget: the driver gives no budget; MGE_XE_GPU_BUDGET_MB is not used"
+        );
+    }
+
+    #[test]
+    fn the_grow_only_line_gives_each_size_and_peak_need() {
+        let tenths = |tenths: u64| tenths * MIB / 10;
+        let buffers = [
+            GrowOnly {
+                name: "draw records",
+                size: tenths(1572),
+                in_use: None,
+                peak_need: tenths(123),
+            },
+            GrowOnly {
+                name: "morph targets",
+                size: 256 * MIB,
+                in_use: None,
+                peak_need: tenths(1401),
+            },
+            GrowOnly {
+                name: "game vertices",
+                size: 256 * MIB,
+                in_use: Some(tenths(1816)),
+                peak_need: 190 * MIB,
+            },
+            GrowOnly {
+                name: "game indexes",
+                size: 48 * MIB,
+                in_use: Some(tenths(428)),
+                peak_need: 44 * MIB,
+            },
+        ];
+        assert_eq!(
+            grow_only_line(&buffers),
+            "memory: grow-only: draw records 157.2 MiB, peak need 12.3; morph targets 256.0, peak need 140.1; \
+             game vertices 256.0, in use 181.6, peak need 190.0; game indexes 48.0, in use 42.8, peak need 44.0"
+        );
+    }
+
+    #[test]
+    fn the_peak_keeps_the_largest_need_and_restarts_from_the_need_now() {
+        let mut peak = Peak::default();
+        peak.note(10);
+        peak.note(40);
+        peak.note(25);
+        assert_eq!(peak.bytes(), 40);
+        // After a report the peak starts again from the need now, also when it is lower.
+        peak.restart(25);
+        assert_eq!(peak.bytes(), 25);
+        peak.note(30);
+        peak.note(5);
+        assert_eq!(peak.bytes(), 30);
+    }
+
+    #[test]
+    fn a_texture_goes_in_the_class_of_its_larger_side() {
+        assert_eq!(TEXTURE_CLASSES[texture_class(256, 512)], "512");
+        assert_eq!(TEXTURE_CLASSES[texture_class(2048, 2048)], "2048");
+        assert_eq!(TEXTURE_CLASSES[texture_class(4096, 1024)], "larger");
+        assert_eq!(TEXTURE_CLASSES[texture_class(256, 256)], "256 or less");
+        assert_eq!(TEXTURE_CLASSES[texture_class(257, 1)], "512");
+        assert_eq!(TEXTURE_CLASSES[texture_class(1, 1025)], "2048");
+    }
+
+    #[test]
+    fn the_texture_line_gives_each_class_and_the_rendered_ones() {
+        let tenths = |tenths: u64| tenths * MIB / 10;
+        let classes = [
+            (4120, tenths(612)),
+            (1210, tenths(1205)),
+            (480, tenths(1803)),
+            (60, tenths(951)),
+            (4, 21 * MIB),
+        ];
+        assert_eq!(
+            texture_sizes_line(&classes, (312, tenths(205))),
+            "memory: game textures by the larger side: 256 or less 4120, 61.2 MiB; 512 1210, 120.5; \
+             1024 480, 180.3; 2048 60, 95.1; larger 4, 21.0; rendered 312, 20.5"
+        );
     }
 }
 

@@ -29,6 +29,8 @@ pub struct Pool {
     chunks: Vec<Chunk>,
     /// The bytes in use.
     pub used: u64,
+    /// The most bytes in use since the last memory report.
+    pub peak_used: crate::gpu::Peak,
     /// The gives of a range of a buffer that is not a chunk of this pool: they do nothing.
     pub ignored_gives: u64,
 }
@@ -80,6 +82,7 @@ impl Pool {
             chunk_size,
             chunks: Vec::new(),
             used: 0,
+            peak_used: crate::gpu::Peak::default(),
             ignored_gives: 0,
         }
     }
@@ -124,6 +127,7 @@ impl Pool {
         let buffer = &self.chunks[index].buffer;
         write_padded(queue, buffer, at, bytes, size);
         self.used += size;
+        self.peak_used.note(self.used);
         Range {
             buffer: buffer.clone(),
             offset: at,

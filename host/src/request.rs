@@ -784,12 +784,17 @@ fn try_backend(
             max_binding_array_sampler_elements_per_shader_stage: sampler_cap,
             ..fixed_limits()
         },
-        memory_hints: wgpu::MemoryHints::default(),
+        memory_hints: memory_hints(switches().memory_usage_hints),
         ..Default::default()
     }));
     step.end();
     let (device, queue) =
         made.map_err(|error| refuse(name.clone(), format!("the driver did not make the device ({error})")))?;
+    println!("{}", memory_hints_line(switches().memory_usage_hints));
+    println!(
+        "{}",
+        crate::gpu::budget_line(crate::gpu::driver_memory_budget(&device), switches().gpu_budget_mib)
+    );
 
     Ok(Request {
         info,
@@ -806,6 +811,26 @@ fn try_backend(
         features,
         limits,
     })
+}
+
+/// The memory hints of the device: [`wgpu::MemoryHints::MemoryUsage`] with
+/// `MGE_XE_MEMORY_HINTS=memory` (`memory_usage`), else wgpu's default,
+/// [`wgpu::MemoryHints::Performance`].
+fn memory_hints(memory_usage: bool) -> wgpu::MemoryHints {
+    if memory_usage {
+        wgpu::MemoryHints::MemoryUsage
+    } else {
+        wgpu::MemoryHints::Performance
+    }
+}
+
+/// The start line of the memory hints.
+fn memory_hints_line(memory_usage: bool) -> &'static str {
+    if memory_usage {
+        "memory hints: MemoryUsage (MGE_XE_MEMORY_HINTS)"
+    } else {
+        "memory hints: Performance"
+    }
 }
 
 /// The counts of samples that the WebGPU spec guarantees for the formats of the frame. A
@@ -1071,6 +1096,14 @@ mod tests {
             }
         }
         assert_eq!(centroids, ["color", "vertex_color"]);
+    }
+
+    #[test]
+    fn the_memory_hints_are_wgpus_default_unless_the_switch_asks_for_memory() {
+        assert_eq!(memory_hints(false), wgpu::MemoryHints::default());
+        assert_eq!(memory_hints(true), wgpu::MemoryHints::MemoryUsage);
+        assert_eq!(memory_hints_line(false), "memory hints: Performance");
+        assert_eq!(memory_hints_line(true), "memory hints: MemoryUsage (MGE_XE_MEMORY_HINTS)");
     }
 
     #[test]

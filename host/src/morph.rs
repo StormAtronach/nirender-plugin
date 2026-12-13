@@ -79,6 +79,8 @@ pub(crate) struct Morphs {
     data: Vec<f32>,
     buffer: wgpu::Buffer,
     capacity: usize,
+    /// The most bytes of `data` since the last memory report ([`Morphs::restart_peak`]).
+    peak: crate::gpu::Peak,
     weights: Vec<f32>,
     weights_buffer: wgpu::Buffer,
     weights_capacity: usize,
@@ -159,6 +161,7 @@ impl Morphs {
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             ),
             capacity,
+            peak: crate::gpu::Peak::default(),
             weights: Vec::new(),
             weights_buffer: buffer(
                 device,
@@ -216,6 +219,7 @@ impl Morphs {
         }
         let first = self.data.len();
         self.data.extend_from_slice(floats);
+        self.peak.note(self.need_bytes());
         queue.write_buffer(&self.buffer, first as u64 * 4, bytemuck::cast_slice(floats));
         // Target `t` is `vertices` positions from float `t * vertices * 3`, as the shader
         // reads them.
@@ -246,6 +250,26 @@ impl Morphs {
         let targets = self.targets.get(&handle)?;
         (targets.spheres.len() == weights.len() && !weights.is_empty())
             .then(|| crate::bound::morphed(&targets.spheres, weights))
+    }
+
+    /// The bytes of the targets' buffer.
+    pub(crate) fn size_bytes(&self) -> u64 {
+        self.capacity as u64 * 4
+    }
+
+    /// The bytes of the targets' buffer that the floats of `data` need.
+    pub(crate) fn need_bytes(&self) -> u64 {
+        self.data.len() as u64 * 4
+    }
+
+    /// The most bytes that the floats needed since the last restart.
+    pub(crate) fn peak_bytes(&self) -> u64 {
+        self.peak.bytes()
+    }
+
+    /// Starts the peak again from the need now, after a memory report.
+    pub(crate) fn restart_peak(&mut self) {
+        self.peak.restart(self.need_bytes());
     }
 
     /// The floats of the geometries that are held, from the start; the others go.
