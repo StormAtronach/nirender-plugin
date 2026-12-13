@@ -6,14 +6,17 @@
 1. Each `NATIVE_*` constant of `src/mwse_native.rs` has the same value in the header, as a
    `#define MWSE_NATIVE_*` number or a status of `MwseNativeStatus` (the header name is the Rust
    name with `MWSE_`). A constant that the header does not have fails.
-2. MGE XE's copy of the header (`d3d8/cpp/mwse/MWSENativeApi.h` of the render-link worktree) is
-   MWSE's header, or MWSE's header with lines taken away: each line of the copy is in MWSE's
-   header, in the same order, line ends aside. So a changed number or a line that MWSE does not
-   have fails.
+2. MGE XE's copy of the header (`d3d8/cpp/mwse/MWSENativeApi.h` of the render-link worktree),
+   line ends aside:
+   - each `typedef struct <Name> {` ... `} <Name>;` block and each `typedef enum` block of the
+     copy is in MWSE's header with the same name and the same text, as a whole. So a field that
+     the copy lacks or that MWSE inserted fails: the later fields would have other offsets.
+   - each line outside the blocks is in MWSE's header outside its blocks, in the same order. So
+     a changed number, a changed signature and a line that MWSE does not have fail.
 
-A number or a line that only MWSE's header has passes: MWSE added it, and a tree that does not
-use it yet must not fail (W780: a new request of MWSE blocked the commits of every tree without
-it).
+A number, a line or a whole block that only MWSE's header has passes: MWSE added it, and a tree
+that does not use it yet must not fail (W780: a new request of MWSE blocked the commits of every
+tree without it).
 
 The header is `MWSE/MWSENativeApi.h` of the MWSE commit that the test installs run (`mwse_tree.resolve`, W497), else of
 the sibling checkout with a FALLBACK line. The exit code is 0 when all checks pass.
@@ -34,15 +37,54 @@ DEFAULT_MGE = sibling("MGE-XE-G7-render-link")
 COPY_IN_MGE = os.path.join("d3d8", "cpp", "mwse", "MWSENativeApi.h")
 
 
-def first_line_not_in(copy, header):
-    """The first line of the text `copy` that the text `header` does not have after the lines before it, or None when
-    each line of `copy` is in `header` in the same order (MWSE's header is the copy with lines added)."""
-    header_lines = iter(header.split("\n"))
-    for line in copy.split("\n"):
+BLOCK_START = re.compile(r"^typedef (?:struct|enum) (\w+) \{$")
+
+
+def split_blocks(text):
+    """The lines of the text `text` outside its typedef struct and enum blocks, and the blocks as {name: their text}."""
+    lines = text.split("\n")
+    outside, blocks = [], {}
+    index = 0
+    while index < len(lines):
+        start = BLOCK_START.match(lines[index])
+        if not start:
+            outside.append(lines[index])
+            index += 1
+            continue
+        name = start.group(1)
+        end = index
+        while end < len(lines) - 1 and lines[end] != "} %s;" % name:
+            end += 1
+        blocks[name] = "\n".join(lines[index : end + 1])
+        index = end + 1
+    return outside, blocks
+
+
+def first_line_not_in(copy_lines, header_lines):
+    """The first of the lines `copy_lines` that `header_lines` does not have after the lines before it, or None when
+    each is in `header_lines` in the same order (MWSE's lines are the copy's with lines added)."""
+    remaining = iter(header_lines)
+    for line in copy_lines:
         # `any` takes lines of the header until the match, so the next line of the copy is looked for after it.
-        if not any(line == header_line for header_line in header_lines):
+        if not any(line == header_line for header_line in remaining):
             return line
     return None
+
+
+def copy_differences(copy, header):
+    """A line for each difference of the copy's text `copy` from MWSE's header text `header` (both with LF)."""
+    copy_outside, copy_blocks = split_blocks(copy)
+    header_outside, header_blocks = split_blocks(header)
+    differences = []
+    for name, block in copy_blocks.items():
+        if name not in header_blocks:
+            differences.append("MWSE's header has no block %s" % name)
+        elif header_blocks[name] != block:
+            differences.append("its block %s is not the same as MWSE's" % name)
+    missing = first_line_not_in(copy_outside, header_outside)
+    if missing is not None:
+        differences.append("MWSE's header does not have its line %r" % missing)
+    return differences
 
 
 def compare(header, rust, copies):
@@ -69,9 +111,8 @@ def compare(header, rust, copies):
         if data is None:
             problems.append("no copy at %s" % path)
             continue
-        missing = first_line_not_in(data.replace(b"\r\n", b"\n").decode("ascii"), text)
-        if missing is not None:
-            problems.append("%s differs from the header of MWSE: MWSE's header does not have its line %r" % (path, missing))
+        for difference in copy_differences(data.replace(b"\r\n", b"\n").decode("ascii"), text):
+            problems.append("%s differs from the header of MWSE: %s" % (path, difference))
     return len(names), problems
 
 
@@ -98,6 +139,17 @@ def self_test():
     swapped = {"copy.h": "#define MWSE_NATIVE_B 7u\r\n#define MWSE_NATIVE_A 2u\r\n".encode("ascii")}
     assert compare(new, rust, swapped)[1] == ["copy.h differs from the header of MWSE: MWSE's header does not have its line '#define MWSE_NATIVE_A 2u'"]
     assert compare(new, rust, {"none.h": None})[1] == ["no copy at none.h"]
+    # The blocks (verdict 1085 C1): a struct is compared as a whole, since a field more or less moves the later fields.
+    struct = "typedef struct S {\r\n\tuint32_t a;\r\n\tuint32_t b;\r\n\tuint32_t c;\r\n} S;\r\n"
+    with_struct = new + struct
+    block_s = "copy.h differs from the header of MWSE: its block S is not the same as MWSE's"
+    assert compare(with_struct, rust, {"copy.h": with_struct.encode("ascii")}) == (2, []), "the same struct passes"
+    lacks_middle = with_struct.replace("\tuint32_t b;\r\n", "")
+    assert compare(with_struct, rust, {"copy.h": lacks_middle.encode("ascii")})[1] == [block_s], "a copy without a middle field fails"
+    inserted = with_struct.replace("\tuint32_t b;\r\n", "\tuint32_t x;\r\n\tuint32_t b;\r\n")
+    assert compare(inserted, rust, {"copy.h": with_struct.encode("ascii")})[1] == [block_s], "a field that MWSE inserted fails"
+    assert compare(with_struct, rust, copy) == (2, []), "a whole block that only MWSE has passes"
+    assert compare(new, rust, {"copy.h": with_struct.encode("ascii")})[1] == ["copy.h differs from the header of MWSE: MWSE's header has no block S"]
     # W527 (W524 F-G-20 C23): a header with no number fails. The null: before W527 it gave (0, []), "mwse native ok: 0
     # numbers", a pass.
     reworded = new.replace("#define MWSE_", "#define MWSE_X_")
