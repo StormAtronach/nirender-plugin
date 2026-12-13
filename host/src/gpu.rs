@@ -705,8 +705,8 @@ pub fn exit_now(code: u32) -> ! {
 }
 
 /// The budget and the use of this process, in bytes, of the largest device-local memory heap of
-/// the GPU: the driver's ([`driver_memory_budget`]), with the budget of `MGE_XE_GPU_BUDGET_MB` in
-/// its place when the switch is set ([`apply_budget_switch`]). [`None`] on another backend than
+/// the GPU: the driver's (`driver_memory_budget`), with the budget of `MGE_XE_GPU_BUDGET_MB` in
+/// its place when the switch is set (`apply_budget_switch`). [`None`] on another backend than
 /// Vulkan, or without the extension. The one reader of the budget for this crate and the helper
 /// (render-link's statics and views).
 pub fn memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
