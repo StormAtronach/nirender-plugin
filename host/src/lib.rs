@@ -861,6 +861,9 @@ struct Renderer {
     record_count: usize,
     record_written: usize,
     record_extras: usize,
+    /// The most bytes of records that a frame needed since the last memory report, before the
+    /// cut to `record_limit` (`upload_records`).
+    record_peak: gpu::Peak,
     /// The instances of the frame on the GPU (`upload_instances`), and the copies made while
     /// the frame draws (`append_instances`), from the end of the room.
     instance_len: usize,

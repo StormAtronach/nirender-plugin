@@ -1695,6 +1695,8 @@ impl ApplicationHandler for App {
                 for line in super::gpu::memory_lines(&device) {
                     println!("{line}");
                 }
+                println!("{}", player.renderer.grow_only_line());
+                println!("{}", player.renderer.texture_sizes_line());
             }
             if self.frames_wanted != 0 && self.frames >= self.frames_wanted {
                 return self.finish(event_loop, "all the frames that were asked for");

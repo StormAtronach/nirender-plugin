@@ -154,6 +154,14 @@ pub(crate) struct Switches {
     /// ([`crate::gpu::memory_lines`]) at the first frame and then every n minutes; 0 or unset:
     /// none. For a long run (risk 43).
     pub(crate) memory_minutes: u32,
+    /// `MGE_XE_GPU_BUDGET_MB=<n>`: the budget of GPU memory is n MiB in place of the driver's,
+    /// for the check of a small card on a large one (W719); the use stays the driver's
+    /// ([`crate::gpu::apply_budget_switch`]). Without a Vulkan budget it does nothing.
+    pub(crate) gpu_budget_mib: Option<u64>,
+    /// `MGE_XE_MEMORY_HINTS=memory`: the device asks for [`wgpu::MemoryHints::MemoryUsage`],
+    /// smaller blocks of the allocator, for the measurement W1 of W719; unset or `performance`:
+    /// [`wgpu::MemoryHints::Performance`].
+    pub(crate) memory_usage_hints: bool,
     /// `NIRENDER_OBJECTS_WARN_ALL=1`: each steady frame that makes GPU objects gives its
     /// warning line ([`crate::objects`]). Unset: the first 10 such frames and then each 600th.
     pub(crate) objects_warn_all: bool,
@@ -241,6 +249,10 @@ impl Switches {
                 }
             }),
             memory_minutes: read.number("MGE_XE_MEMORY_MINUTES").unwrap_or(0),
+            gpu_budget_mib: read.parsed("MGE_XE_GPU_BUDGET_MB", "a number of MiB above 0", |v| {
+                v.trim().parse::<u64>().ok().filter(|mib| *mib > 0)
+            }),
+            memory_usage_hints: read.choice("MGE_XE_MEMORY_HINTS", &["performance", "memory"]) == Some("memory"),
             objects_warn_all: read.on("NIRENDER_OBJECTS_WARN_ALL") == Some(true),
         };
         read.report();

@@ -885,6 +885,7 @@ impl Renderer {
             record_count: 0,
             record_written: 0,
             record_extras: 0,
+            record_peak: crate::gpu::Peak::default(),
             instance_len: 0,
             instance_extras: 0,
             light_capacity: LIGHTS_AT_FIRST,
@@ -1410,8 +1411,11 @@ impl Renderer {
     /// Puts the records made since the last upload on the GPU, with room after them for
     /// `copies` records of `record_now`. Before the draws of a part of the frame.
     pub(crate) fn upload_records(&mut self, copies: usize) {
-        // At most the device's limit: the copies past it find no room (`record_now`).
-        let needed = (self.retained_records + self.record_count + copies).min(self.record_limit);
+        // At most the device's limit: the copies past it find no room (`record_now`). The peak
+        // of the memory report takes the need before that cut.
+        let wanted = self.retained_records + self.record_count + copies;
+        self.record_peak.note((wanted * RECORD_SIZE) as u64);
+        let needed = wanted.min(self.record_limit);
         if needed > self.record_capacity || std::mem::take(&mut self.force_record_growth) {
             self.record_capacity = needed.next_power_of_two().min(self.record_limit).max(self.record_capacity);
             self.record_buffer = Rc::new(record_buffer(&self.device, self.record_capacity));
@@ -2504,6 +2508,65 @@ impl Renderer {
             self.counts.geometries_gone_not_held,
             self.counts.geometry_orphans
         )
+    }
+
+    /// The line of the grow-only buffers in the memory report (M2 of W719): the size of each
+    /// and its peak need since the last report. The peaks then start again from the need now.
+    pub(crate) fn grow_only_line(&mut self) -> String {
+        use crate::gpu::GrowOnly;
+        let records_now = ((self.retained_records + self.record_count) * RECORD_SIZE) as u64;
+        let (morph_size, morph_peak) = self
+            .morphs
+            .as_ref()
+            .map_or((0, 0), |morphs| (morphs.size_bytes(), morphs.peak_bytes()));
+        let line = crate::gpu::grow_only_line(&[
+            GrowOnly {
+                name: "draw records",
+                size: (self.record_capacity * RECORD_SIZE) as u64,
+                in_use: None,
+                peak_need: self.record_peak.bytes(),
+            },
+            GrowOnly {
+                name: "morph targets",
+                size: morph_size,
+                in_use: None,
+                peak_need: morph_peak,
+            },
+            GrowOnly {
+                name: "game vertices",
+                size: self.vertex_pool.capacity(),
+                in_use: Some(self.vertex_pool.used),
+                peak_need: self.vertex_pool.peak_used.bytes(),
+            },
+            GrowOnly {
+                name: "game indexes",
+                size: self.index_pool.capacity(),
+                in_use: Some(self.index_pool.used),
+                peak_need: self.index_pool.peak_used.bytes(),
+            },
+        ]);
+
+        self.record_peak.restart(records_now);
+        if let Some(morphs) = self.morphs.as_mut() {
+            morphs.restart_peak();
+        }
+        let (vertices_now, indexes_now) = (self.vertex_pool.used, self.index_pool.used);
+        self.vertex_pool.peak_used.restart(vertices_now);
+        self.index_pool.peak_used.restart(indexes_now);
+        line
+    }
+
+    /// The line of the game's textures by their larger side in the memory report (M3 of W719):
+    /// the textures that the game wrote here, by class, and the rendered textures as one class.
+    pub(crate) fn texture_sizes_line(&self) -> String {
+        let mut classes = [(0usize, 0u64); 5];
+        for (texture, _) in self.texture_objects.values() {
+            let class = &mut classes[crate::gpu::texture_class(texture.width(), texture.height())];
+            class.0 += 1;
+            class.1 += bytes_of(texture);
+        }
+        let rendered: u64 = self.targets.values().map(|target| bytes_of(&target.texture)).sum();
+        crate::gpu::texture_sizes_line(&classes, (self.targets.len(), rendered))
     }
 
     /// The lines of the held dump (`MGE_XE_HELD_DUMP`, W723 step B): the header, then one line
