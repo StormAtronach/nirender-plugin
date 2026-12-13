@@ -884,8 +884,9 @@ fn window_format(wanted: wgpu::TextureFormat, offered: &[wgpu::TextureFormat]) -
         .or_else(|| offered.first().copied())
 }
 
-/// What the window lacks: a format for its picture ([`window_format`]), and the copy into its
-/// picture, which the live frame needs (`COPY_DST` in the configuration of the surface).
+/// What the window lacks: a format for its picture ([`window_format`]), and the draw into its
+/// picture, which the output pass of the live frame needs (`RENDER_ATTACHMENT` in the
+/// configuration of the surface).
 fn window_lacks(format: Option<wgpu::TextureFormat>, usages: wgpu::TextureUsages) -> Vec<String> {
     let mut lacks = Vec::new();
     if format.is_none() {

@@ -111,8 +111,9 @@ fn sdr(colour: vec4f, position: vec4f) -> vec4f {
 ";
 
 /// The levels that the SDR function rounds to for a target of `format`: 255 for an 8-bit unorm
-/// target, 0 (no rounding) for the others.
-/// - The store of a float into an 8-bit unorm target may miss the nearest level by up to 0.6 of
+/// target, 1023 for a 10-bit one (the window can take Rgb10a2Unorm when the surface offers no
+/// Bgra8Unorm, `request::window_format`), 0 (no rounding) for the others.
+/// - The store of a float into a unorm target may miss the nearest level by up to 0.6 of
 ///   a level's step (the Direct3D 11 rule of the conversion). This GPU stored the values 0.502 to
 ///   0.545 above a level as that level (T3 (a), 24 of 256 values of the gamma 0.5 ramp), and
 ///   moved exact values with the dither down by one level on 2.7 % of the pixels (T3 (b)). A
@@ -121,6 +122,7 @@ fn sdr(colour: vec4f, position: vec4f) -> vec4f {
 pub(crate) fn sdr_levels(format: wgpu::TextureFormat) -> f64 {
     match format {
         wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm => 255.0,
+        wgpu::TextureFormat::Rgb10a2Unorm => 1023.0,
         _ => 0.0,
     }
 }
@@ -348,6 +350,18 @@ mod tests {
         let ramp = identity_ramp();
         assert_eq!(ramp.len(), RAMP_VALUES);
         assert_eq!((ramp[0], ramp[255], ramp[256], ramp[767]), (0.0, 1.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn the_sdr_function_rounds_to_the_levels_of_a_unorm_target_only() {
+        use wgpu::TextureFormat::*;
+        assert_eq!(sdr_levels(Rgba8Unorm), 255.0);
+        assert_eq!(sdr_levels(Bgra8Unorm), 255.0);
+        assert_eq!(sdr_levels(Rgb10a2Unorm), 1023.0);
+        for format in [Rgba8UnormSrgb, Bgra8UnormSrgb, Rgba16Float] {
+            assert_eq!(sdr_levels(format), 0.0, "{format:?}");
+        }
+        assert_eq!(sdr_constants(true, Bgra8Unorm), [("dither_on", 1.0), ("levels", 255.0)]);
     }
 
     #[test]
