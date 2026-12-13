@@ -1208,7 +1208,7 @@ impl Player {
         scene.picture = picture.as_ref();
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts);
+        self.build_extension_lights(facts, extension.as_mut());
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         let part = self.part_begin("held draws (extension: caustics, water volumes, far water)");
@@ -1255,7 +1255,7 @@ impl Player {
         scene.picture = picture.as_ref();
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts);
+        self.build_extension_lights(facts, extension.as_mut());
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         self.begin_pass();
@@ -1281,31 +1281,39 @@ impl Player {
     /// a held draw in place can come before the held draws, or be the only one.
     ///
     /// The point lights are those of the set of the world's lights whose sphere meets the view
-    /// (W788), with the values of the table's shade of this frame.
-    fn build_extension_lights(&mut self, facts: &WorldFacts) {
-        let renderer = &mut self.renderer;
-        if !renderer.extension_lights.built {
-            let world = self.retained.has_world_lights().then(|| {
-                let shaded = (self.table_shaded.as_ref().map(|(lights, _)| lights))
-                    .or(self.lights_drawn.as_ref())
-                    .map(Vec::as_slice);
-                crate::lights::WorldPointLights {
-                    lights: self.retained.world_point_lights(shaded, facts.origin),
-                    origin: facts.origin,
-                }
-            });
-            renderer.extension_lights.build(
-                &renderer.device,
-                &renderer.queue,
-                &self.frame_lights,
-                world,
-                facts.view,
-                facts.projection,
-                facts.depth_range(),
-                self.frame_size,
-                &mut renderer.counts,
-            );
+    /// (W788), with the values of the table's shade of this frame. A frame with no shade of the
+    /// table yet (a table that drew nothing) gets one shade by `extension` here.
+    fn build_extension_lights(&mut self, facts: &WorldFacts, extension: &mut dyn Extension) {
+        if self.renderer.extension_lights.built {
+            return;
         }
+        let world = self.retained.has_world_lights().then(|| {
+            let kept = (self.table_shaded.as_ref().map(|(lights, _)| lights)).or(self.lights_drawn.as_ref());
+            let made;
+            let shaded = match kept {
+                Some(lights) => lights,
+                None => {
+                    made = self.shade_table_by(extension, &facts.view).0;
+                    &made
+                }
+            };
+            crate::lights::WorldPointLights {
+                lights: self.retained.world_point_lights(shaded, facts.origin),
+                origin: facts.origin,
+            }
+        });
+        let renderer = &mut self.renderer;
+        renderer.extension_lights.build(
+            &renderer.device,
+            &renderer.queue,
+            &self.frame_lights,
+            world,
+            facts.view,
+            facts.projection,
+            facts.depth_range(),
+            self.frame_size,
+            &mut renderer.counts,
+        );
     }
 
     /// Keeps the picture of the frame as it is now, for [`Extension::blend`].
@@ -1582,7 +1590,7 @@ impl Player {
         scene.picture = picture.as_ref();
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts);
+        self.build_extension_lights(facts, extension.as_mut());
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         // The extension writes the picture with one sample: the back buffer, which the pass

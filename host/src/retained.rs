@@ -1701,14 +1701,16 @@ impl RetainedSet {
     }
 
     /// The point lights of the world that are on, for the extension's lights (W788): the values
-    /// of `shaded` (the table's lights as the extension shaded them for the main view, by slot)
-    /// or, without it, the values of the records; the positions relative to `origin`, the
-    /// origin of the extension's scene (absolute without one). Empty when the set has no point
-    /// light.
-    pub(crate) fn world_point_lights(&self, shaded: Option<&[LightData]>, origin: Option<[f64; 3]>) -> Vec<LightData> {
-        let values = shaded
-            .filter(|s| s.len() == self.light_values.len())
-            .unwrap_or(&self.light_values);
+    /// of `shaded` (the table's lights as the extension shaded them for the main view, by slot;
+    /// a list of another length, made before the table's lights changed, gives the values of the
+    /// records); the positions relative to `origin`, the origin of the extension's scene
+    /// (absolute without one). Empty when the set has no point light.
+    pub(crate) fn world_point_lights(&self, shaded: &[LightData], origin: Option<[f64; 3]>) -> Vec<LightData> {
+        let values = if shaded.len() == self.light_values.len() {
+            shaded
+        } else {
+            &self.light_values
+        };
         let from = self.light_origin().unwrap_or([0.0; 3]);
         let to = origin.unwrap_or([0.0; 3]);
         self.world_light_slots()
@@ -3773,14 +3775,28 @@ impl Player {
     /// frame ([`Extension::shade_table`]), and the values the shade gives the scene; the lights
     /// unshaded when the extension does not shade.
     pub(super) fn shade_table_main(&mut self, view: &[f32; 16]) -> (Vec<LightData>, Option<TableShade>) {
-        let mut lights = self.retained.light_values.clone();
-        let mut shade = None;
-        if self.parameters.as_ref().is_some_and(|p| p.shade) {
-            if let Some(extension) = self.extension.as_mut() {
-                // The kinds of a slot (`slot_kind`) are those of `TABLE_KINDS`.
-                shade = Some(extension.shade_table(view, &mut lights, &TABLE_KINDS));
+        match self.extension.take() {
+            Some(mut extension) => {
+                let shaded = self.shade_table_by(extension.as_mut(), view);
+                self.extension = Some(extension);
+                shaded
             }
+            None => (self.retained.light_values.clone(), None),
         }
+    }
+
+    /// [`Self::shade_table_main`] by an extension that the caller holds (taken out of
+    /// `self.extension` for its call).
+    pub(super) fn shade_table_by(
+        &self,
+        extension: &mut dyn Extension,
+        view: &[f32; 16],
+    ) -> (Vec<LightData>, Option<TableShade>) {
+        let mut lights = self.retained.light_values.clone();
+        let shade = self.parameters.as_ref().is_some_and(|p| p.shade).then(|| {
+            // The kinds of a slot (`slot_kind`) are those of `TABLE_KINDS`.
+            extension.shade_table(view, &mut lights, &TABLE_KINDS)
+        });
         (lights, shade)
     }
 
