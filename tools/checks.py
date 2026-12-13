@@ -24,7 +24,7 @@ The checks of each list:
   refusal of a picture inside an instance or the game folder, and what stays after a run (no
   helper starts).
 - `check_mwse_native.py`: the plugin's and MGE XE's copies of MWSE's native ABI against MWSE's
-  header.
+  header; numbers and lines that only MWSE added pass (W780).
 - `check_mwse_vtable_fills.py`: each vtable slot that MWSE fills from a member function gets the
   member of its own name (W93).
 - `check_handshake.py`: the host crate reads the plugin's `src/stream_format.rs`, and no
