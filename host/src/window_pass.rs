@@ -2,8 +2,8 @@
 //! black bars where the window's aspect differs (the release bar's item: a fullscreen game
 //! covers its monitor without a change of the display mode, and a lower fullscreen size fills
 //! it as Direct3D 9's change of the mode did). [`fit`] gives the rectangle; [`Scale`] draws
-//! the back buffer into it with a linear filter, through the gamma ramp of the device when the
-//! game set one. A window of the picture's size keeps the exact copy of `live::to_window`.
+//! the back buffer into it with a linear filter, through the table of the output pass
+//! (`gamma.rs`). A window of the picture's size takes the output pass itself ([`exact`]).
 
 use super::*;
 use crate::objects::Create;
@@ -31,34 +31,33 @@ pub(crate) fn fit(picture: (u32, u32), window: (u32, u32)) -> [u32; 4] {
 }
 
 /// The draw of the back buffer into the rectangle of [`fit`]: a triangle over the target, a
-/// viewport of the rectangle, a linear sample at each pixel, then the ramp of the device (the
-/// gamma pass's table, or an identity table when the game set none).
-const SHADER: &str = "
-struct Quad { @builtin(position) position: vec4f, @location(0) at: vec2f }
-@vertex fn vs(@builtin(vertex_index) index: u32) -> Quad {
+/// viewport of the rectangle, a linear sample at each pixel, then the SDR function of the output
+/// pass with its table (the gamma ramp of the device, or the identity).
+fn shader() -> String {
+    format!(
+        "
+struct Quad {{ @builtin(position) position: vec4f, @location(0) at: vec2f }}
+@vertex fn vs(@builtin(vertex_index) index: u32) -> Quad {{
     let x = f32(i32(index & 1u) * 4 - 1);
     let y = f32(i32(index >> 1u) * 4 - 1);
     return Quad(vec4f(x, y, 0.0, 1.0), vec2f((x + 1.0) * 0.5, (1.0 - y) * 0.5));
-}
+}}
 @group(0) @binding(0) var picture: texture_2d<f32>;
-@group(0) @binding(1) var<uniform> ramp: array<vec4f, 192>;
 @group(0) @binding(2) var linear: sampler;
-fn entry(channel: u32, value: f32) -> f32 {
-    let at = channel * 256u + u32(round(clamp(value, 0.0, 1.0) * 255.0));
-    return ramp[at / 4u][at % 4u];
+{}
+@fragment fn fs(in: Quad) -> @location(0) vec4f {{
+    return sdr(textureSample(picture, linear, in.at), in.position);
+}}
+",
+        gamma::SDR_WGSL
+    )
 }
-@fragment fn fs(in: Quad) -> @location(0) vec4f {
-    let colour = textureSample(picture, linear, in.at);
-    return vec4f(entry(0u, colour.r), entry(1u, colour.g), entry(2u, colour.b), colour.a);
-}
-";
 
-/// The pipeline of the scaled draw, its sampler and its identity ramp.
+/// The pipeline of the scaled draw and its sampler.
 pub(crate) struct Scale {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
-    identity: wgpu::Buffer,
     /// The view of the back buffer and the group of the draw, kept while what they bind stays
     /// the same.
     source_view: gpu::KeptView,
@@ -66,7 +65,9 @@ pub(crate) struct Scale {
 }
 
 impl Scale {
-    pub(crate) fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Scale {
+    /// The draw into targets of `output_format`, with the dither of the output pass
+    /// ([`gamma::Gamma::dither`]).
+    pub(crate) fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat, dither: bool) -> Scale {
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scaled picture"),
@@ -101,7 +102,7 @@ impl Scale {
         });
         let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scaled picture"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(shader().into()),
         });
         let pipeline_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scaled picture"),
@@ -124,9 +125,12 @@ impl Scale {
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &gamma::sdr_constants(dither, output_format),
+                    ..Default::default()
+                },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: output_format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -140,25 +144,17 @@ impl Scale {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let floats: Vec<u8> = identity_ramp().iter().flat_map(|value| value.to_le_bytes()).collect();
-        let identity = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("identity ramp"),
-            contents: &floats,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
         Scale {
             layout,
             pipeline,
             sampler,
-            identity,
             source_view: gpu::KeptView::default(),
             group: gpu::KeptGroup::default(),
         }
     }
 
     /// Draws `source` (the back buffer) into the rectangle `rect` of `target` (the view of the
-    /// picture of the window), black outside it, through `ramp` (the gamma pass's table) or the
-    /// identity.
+    /// picture of the window), black outside it, through `ramp` (the output pass's table).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &mut self,
@@ -167,7 +163,7 @@ impl Scale {
         source: &wgpu::Texture,
         target: &wgpu::TextureView,
         rect: [u32; 4],
-        ramp: Option<&wgpu::Buffer>,
+        ramp: &wgpu::Buffer,
     ) {
         let source_view = self.source_view.get(source);
         let group = self.group.get(
@@ -182,7 +178,7 @@ impl Scale {
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: ramp.unwrap_or(&self.identity).as_entire_binding(),
+                        resource: ramp.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
@@ -220,33 +216,19 @@ impl Scale {
     }
 }
 
-/// The back buffer into the picture of the window at its own size, the part that the two have:
-/// through the gamma ramp of the device, or a plain copy for an identity ramp. The window shots
-/// take it as it is (their picture has the back buffer's size). `window_view` is the view of
-/// `window`, made once for each picture of the window by the caller.
+/// The back buffer into the picture of the window at its own size, the part that the two have,
+/// through the output pass. The window shots take it as it is (their picture has the back
+/// buffer's size). `window_view` is the view of `window`, made once for each picture of the
+/// window by the caller.
 pub(crate) fn exact(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    gamma: Option<&gamma::Gamma>,
+    output: &gamma::Gamma,
     back_buffer: &wgpu::Texture,
     window: &wgpu::Texture,
     window_view: &wgpu::TextureView,
 ) {
-    match gamma {
-        Some(gamma) => gamma.draw(device, encoder, back_buffer, window, window_view),
-        None => {
-            crate::pass_report::note_skipped(gamma::NAME, "the identity ramp: a copy");
-            encoder.copy_texture_to_texture(
-                back_buffer.as_image_copy(),
-                window.as_image_copy(),
-                wgpu::Extent3d {
-                    width: back_buffer.width().min(window.width()),
-                    height: back_buffer.height().min(window.height()),
-                    depth_or_array_layers: 1,
-                },
-            )
-        }
-    }
+    output.draw(device, encoder, back_buffer, window, window_view);
 }
 
 /// The back buffer into the window of the helper at each frame: [`exact`] when the window has
@@ -263,7 +245,7 @@ impl ToWindow {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        gamma: Option<&gamma::Gamma>,
+        output: &gamma::Gamma,
         back_buffer: &wgpu::Texture,
         window: &wgpu::Texture,
         window_view: &wgpu::TextureView,
@@ -288,24 +270,14 @@ impl ToWindow {
         // undefined pixels beside the copy, and the scaled draw clears them black.
         if (window.width(), window.height()) == picture {
             crate::pass_report::note_skipped(SCALED, "the window has the picture's size");
-            return exact(device, encoder, gamma, back_buffer, window, window_view);
+            return exact(device, encoder, output, back_buffer, window, window_view);
         }
-        crate::pass_report::note_skipped(gamma::NAME, "the scaled picture takes the ramp");
-        let scale = self.scale.get_or_insert_with(|| Scale::new(device, window.format()));
-        scale.draw(
-            device,
-            encoder,
-            back_buffer,
-            window_view,
-            rect,
-            gamma.map(gamma::Gamma::table),
-        );
+        crate::pass_report::note_skipped(gamma::NAME, "the scaled picture takes its table");
+        let scale = self
+            .scale
+            .get_or_insert_with(|| Scale::new(device, window.format(), output.dither()));
+        scale.draw(device, encoder, back_buffer, window_view, rect, output.table());
     }
-}
-
-/// The ramp that changes no value: 256 steps from 0 to 1 for red, green and blue.
-fn identity_ramp() -> Vec<f32> {
-    (0..gamma::RAMP_VALUES).map(|at| (at % 256) as f32 / 255.0).collect()
 }
 
 #[cfg(test)]
@@ -314,7 +286,7 @@ mod tests {
 
     #[test]
     fn the_scale_shader_is_valid_wgsl() {
-        crate::assert_wgsl("scaled picture", SHADER);
+        crate::assert_wgsl("scaled picture", &shader());
     }
 
     #[test]
@@ -351,12 +323,5 @@ mod tests {
         assert_eq!(fit((1366, 768), (1280, 1024)), [0, 152, 1280, 720]);
         // No pixels: the whole window.
         assert_eq!(fit((0, 0), (640, 480)), [0, 0, 640, 480]);
-    }
-
-    #[test]
-    fn the_identity_ramp_changes_no_value() {
-        let ramp = identity_ramp();
-        assert_eq!(ramp.len(), gamma::RAMP_VALUES);
-        assert_eq!((ramp[0], ramp[255], ramp[256], ramp[767]), (0.0, 1.0, 0.0, 1.0));
     }
 }

@@ -26,6 +26,11 @@ impl DepthTarget {
     }
 }
 
+/// True when the pixels of a texture of `format` are blue first (a BGRA format).
+pub(crate) fn blue_first(format: wgpu::TextureFormat) -> bool {
+    matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb)
+}
+
 /// The size of a texture that the game draws into: each side the size that the game asked
 /// for, cut to `largest`, the device's largest side of a 2D texture. A larger texture is an
 /// error of the device, and each submission whose commands use it is lost whole, the frame's

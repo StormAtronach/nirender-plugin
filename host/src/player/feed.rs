@@ -141,7 +141,7 @@ impl Player {
                         "gamma ramp: a look-up table for the window; red 64 -> {}, 128 -> {}, 192 -> {} (of 65535)",
                         ramp[64], ramp[128], ramp[192]
                     ),
-                    None => println!("gamma ramp: the identity; the window takes the plain copy"),
+                    None => println!("gamma ramp: the identity; the output pass has the identity table"),
                 }
             }
             tag::EXTENSION if data.len() >= 4 => {

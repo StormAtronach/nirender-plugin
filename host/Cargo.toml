@@ -52,6 +52,11 @@ rustc-hash = "2"
 wgpu = { version = "31", features = ["static-dxc", "counters"] }
 winit = "0.30"
 
+[dev-dependencies]
+# The f16 values of the float scene in the tests of the output pass (W766, T3); the version that
+# wgpu takes.
+half = "2.7"
+
 # A link in a doc comment that rustdoc cannot resolve fails the doc build (`tools/docs.py`).
 [lints.rustdoc]
 broken_intra_doc_links = "deny"

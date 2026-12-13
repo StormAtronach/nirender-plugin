@@ -891,8 +891,8 @@ fn window_lacks(format: Option<wgpu::TextureFormat>, usages: wgpu::TextureUsages
     if format.is_none() {
         lacks.push("a format for the picture of the window (the surface offers none)".to_string());
     }
-    if !usages.contains(wgpu::TextureUsages::COPY_DST) {
-        lacks.push("a copy into the picture of the window (COPY_DST)".to_string());
+    if !usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
+        lacks.push("a draw into the picture of the window (RENDER_ATTACHMENT)".to_string());
     }
     lacks
 }
@@ -1394,13 +1394,13 @@ mod tests {
     }
 
     #[test]
-    fn a_window_without_a_format_or_a_copy_is_a_lack_of_its_backend() {
-        let all = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
-        assert!(window_lacks(Some(wgpu::TextureFormat::Bgra8Unorm), all).is_empty());
-        let lacks = window_lacks(None, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    fn a_window_without_a_format_or_a_draw_is_a_lack_of_its_backend() {
+        let draw = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        assert!(window_lacks(Some(wgpu::TextureFormat::Bgra8Unorm), draw).is_empty());
+        let lacks = window_lacks(None, wgpu::TextureUsages::COPY_DST);
         assert_eq!(lacks.len(), 2);
         assert!(lacks[0].contains("the surface offers none"));
-        assert!(lacks[1].contains("COPY_DST"));
+        assert!(lacks[1].contains("RENDER_ATTACHMENT"));
     }
 
     #[test]

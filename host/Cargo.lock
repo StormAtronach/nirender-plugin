@@ -1134,6 +1134,7 @@ dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
+ "half",
  "jpeg-encoder",
  "log",
  "png",
