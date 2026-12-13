@@ -214,11 +214,15 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
         player.extension = Some(extension);
     }
     let device = player.renderer.device.clone();
+    // The back buffer of the replay has the scene's format; its pictures come from the 8-bit
+    // point.
+    let point = Rc::clone(&player.point);
+    let blue_first = crate::picture::blue_first(point.format());
     let target = target_texture(
         &device,
         width,
         height,
-        wgpu::TextureFormat::Rgba8Unorm,
+        player.renderer.scene_format,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
     );
     let depth = target_texture(
@@ -254,7 +258,8 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
                 let this_one = pictured(frame);
                 player.end_frame(|encoder| {
                     if this_one {
-                        read = Some(copy_picture(&device, encoder, &target, width, height));
+                        let picture = point.through(&device, encoder, &target);
+                        read = Some(copy_picture(&device, encoder, &picture, width, height));
                     }
                 });
                 if let Some((buffer, row)) = read {
@@ -263,7 +268,7 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
                     } else {
                         format!("{}-{:05}.png", args[2], frame)
                     };
-                    save_picture(&device, &buffer, row, width, height, false, &path);
+                    save_picture(&device, &buffer, row, width, height, blue_first, &path);
                     buffer.unmap();
                 }
                 if let Some(digest) = player.retained.take_digest() {

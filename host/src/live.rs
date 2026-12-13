@@ -1467,10 +1467,9 @@ impl ApplicationHandler for App {
             player.renderer.counts.times[super::TIME_ACQUIRE] += clock.elapsed();
             self.not_shown += frame.is_none() as u32;
             let in_window = frame.is_some();
-            let blue_first = matches!(
-                player.renderer.scene_format,
-                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-            );
+            // The shots read the back buffer through the 8-bit point.
+            let point = std::rc::Rc::clone(&player.point);
+            let blue_first = super::picture::blue_first(point.format());
             let take_shot = self.shot.is_some() && !self.shot_done && self.frames + 1 >= self.shot_frame;
             let back_buffer = self.back_buffer.as_ref().unwrap();
             let (width, height) = (back_buffer.width(), back_buffer.height());
@@ -1541,7 +1540,8 @@ impl ApplicationHandler for App {
                     }
                 }
                 if take_shot {
-                    read = Some(copy_picture(&device, encoder, back_buffer, width, height));
+                    let picture = point.through(&device, encoder, back_buffer);
+                    read = Some(copy_picture(&device, encoder, &picture, width, height));
                 }
             });
             super::watchdog::phase(super::watchdog::Phase::Pictures);
@@ -1557,7 +1557,8 @@ impl ApplicationHandler for App {
             }
             if !shots.is_empty() {
                 let mut encoder = device.create_command_encoder(&Default::default());
-                let (buffer, row) = copy_picture(&device, &mut encoder, back_buffer, width, height);
+                let picture = point.through(&device, &mut encoder, back_buffer);
+                let (buffer, row) = copy_picture(&device, &mut encoder, &picture, width, height);
                 player.renderer.upload_indirect(&player.frame_args);
                 crate::gpu::submit(
                     &player.renderer.queue,

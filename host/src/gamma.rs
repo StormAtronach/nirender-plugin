@@ -71,12 +71,13 @@ pub(crate) fn dither_on() -> bool {
 ///   the entry: an f16 scene keeps v/255 within 0.0623 of a level of v (half of its step of 2^-11
 ///   near 1, times 255), so each 8-bit value gives its own entry, as the look-up of Direct3D does.
 /// - The dither is W660's (moved from render-link's post chain): interleaved gradient noise of the
-///   pixel (Jimenez 2014), less than half a level each way, the same in every frame, so that a
-///   replay of a capture stays exact. Alpha keeps its value.
+///   pixel (Jimenez 2014), less than half a level of the target each way ([`dither_step`]), the
+///   same in every frame, so that a replay of a capture stays exact. Alpha keeps its value.
 pub(crate) const SDR_WGSL: &str = "
 @group(0) @binding(1) var<uniform> ramp: array<vec4f, 192>;
 override dither_on: bool = false;
 override levels: f32 = 0.0;
+override dither_step: f32 = 0.0;
 fn ramp_entry(channel: u32, at: u32) -> f32 {
     let index = channel * 256u + at;
     return ramp[index / 4u][index % 4u];
@@ -92,7 +93,7 @@ fn ramp_of(channel: u32, value: f32) -> f32 {
 }
 fn mge_xe_dither(color: vec4f, position: vec4f) -> vec4f {
     let noise = fract(52.9829189 * fract(dot(floor(position.xy), vec2f(0.06711056, 0.00583715))));
-    return vec4f(color.rgb + (noise - 0.5) * (0.99 / 255.0), color.a);
+    return vec4f(color.rgb + (noise - 0.5) * 0.99 * dither_step, color.a);
 }
 fn sdr_rounded(colour: vec4f) -> vec4f {
     if levels <= 0.0 {
@@ -127,9 +128,31 @@ pub(crate) fn sdr_levels(format: wgpu::TextureFormat) -> f64 {
     }
 }
 
+/// The step of a level that the dither moves a value by for a target of `format`, before its
+/// factor of 0.99 (the brief's section 2a: less than half a level each way): one level of the
+/// rounding ([`sdr_levels`]), 1/255 for an 8-bit sRGB target, and 0 (no dither) for a float
+/// target, which keeps the value as it is.
+pub(crate) fn dither_step(format: wgpu::TextureFormat) -> f64 {
+    let levels = sdr_levels(format);
+    if levels > 0.0 {
+        1.0 / levels
+    } else if matches!(
+        format,
+        wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb
+    ) {
+        1.0 / 255.0
+    } else {
+        0.0
+    }
+}
+
 /// The pipeline constants of a module with [`SDR_WGSL`], for a target of `format`.
-pub(crate) fn sdr_constants(dither: bool, format: wgpu::TextureFormat) -> [(&'static str, f64); 2] {
-    [("dither_on", f64::from(u8::from(dither))), ("levels", sdr_levels(format))]
+pub(crate) fn sdr_constants(dither: bool, format: wgpu::TextureFormat) -> [(&'static str, f64); 3] {
+    [
+        ("dither_on", f64::from(u8::from(dither))),
+        ("levels", sdr_levels(format)),
+        ("dither_step", dither_step(format)),
+    ]
 }
 
 /// The output pass: a triangle over the whole target, from the index of the vertex, and the SDR
@@ -306,6 +329,60 @@ impl Gamma {
     }
 }
 
+/// The 8-bit point (W766, the brief's section 2a): the scene through the SDR function with the
+/// identity table, into a texture of the texture format. Every read of the scene's pixels (the
+/// game's reads of the back buffer, the pictures of a replay, the shots) reads this texture, so
+/// that it gets the bytes of the window without the game's ramp.
+pub(crate) struct EightBitPoint {
+    pass: Gamma,
+    format: wgpu::TextureFormat,
+    /// The texture of the last scene's size and its view.
+    kept: std::cell::RefCell<Option<(wgpu::Texture, wgpu::TextureView)>>,
+}
+
+impl EightBitPoint {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> EightBitPoint {
+        EightBitPoint {
+            pass: Gamma::new(device, format, dither_on()),
+            format,
+            kept: Default::default(),
+        }
+    }
+
+    pub(crate) fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// Draws `scene` into the point's texture in `encoder`, and gives that texture, of the
+    /// scene's size, to copy from.
+    pub(crate) fn through(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::Texture,
+    ) -> wgpu::Texture {
+        let mut kept = self.kept.borrow_mut();
+        let size = (scene.width(), scene.height());
+        if kept
+            .as_ref()
+            .is_none_or(|(texture, _)| (texture.width(), texture.height()) != size)
+        {
+            let texture = crate::picture::target_texture(
+                device,
+                size.0,
+                size.1,
+                self.format,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            );
+            let view = crate::objects::CreateView::counted_view(&texture, &Default::default());
+            *kept = Some((texture, view));
+        }
+        let (texture, view) = kept.as_ref().expect("a texture, kept or made above");
+        self.pass.draw(device, encoder, scene, texture, view);
+        texture.clone()
+    }
+}
+
 /// The bytes of the table's floats.
 fn floats_of(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|value| value.to_le_bytes()).collect()
@@ -361,7 +438,22 @@ mod tests {
         for format in [Rgba8UnormSrgb, Bgra8UnormSrgb, Rgba16Float] {
             assert_eq!(sdr_levels(format), 0.0, "{format:?}");
         }
-        assert_eq!(sdr_constants(true, Bgra8Unorm), [("dither_on", 1.0), ("levels", 255.0)]);
+        assert_eq!(
+            sdr_constants(true, Bgra8Unorm),
+            [("dither_on", 1.0), ("levels", 255.0), ("dither_step", 1.0 / 255.0)]
+        );
+    }
+
+    #[test]
+    fn the_dither_moves_less_than_half_a_level_of_the_target_and_not_a_float_target() {
+        use wgpu::TextureFormat::*;
+        assert_eq!(dither_step(Rgba8Unorm), 1.0 / 255.0);
+        assert_eq!(dither_step(Rgb10a2Unorm), 1.0 / 1023.0);
+        assert_eq!(dither_step(Bgra8UnormSrgb), 1.0 / 255.0);
+        assert_eq!(dither_step(Rgba16Float), 0.0);
+        for format in [Rgba8Unorm, Bgra8Unorm, Rgb10a2Unorm] {
+            assert!(0.99 * dither_step(format) * sdr_levels(format) / 2.0 < 0.5, "{format:?}");
+        }
     }
 
     #[test]
@@ -387,8 +479,8 @@ mod tests {
     }
 
     /// Draws a scene of `size` in Rgba16Float, with `texel` at each pixel (red, green, blue,
-    /// alpha), through the pass with `ramp` (or the identity) and `dither`, into an Rgba8Unorm
-    /// target, and gives its pixels row by row.
+    /// alpha), through the pass with `ramp` (or the identity) and `dither`, into a target of
+    /// `format` (Rgba8Unorm or Rgb10a2Unorm), and gives the levels of its pixels row by row.
     fn draw_scene(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -396,7 +488,8 @@ mod tests {
         texel: impl Fn(u32, u32) -> [half::f16; 4],
         ramp: Option<&[u16]>,
         dither: bool,
-    ) -> Vec<[u8; 4]> {
+        format: wgpu::TextureFormat,
+    ) -> Vec<[u32; 4]> {
         let (width, height) = size;
         let extent = wgpu::Extent3d {
             width,
@@ -423,7 +516,7 @@ mod tests {
         );
         let output = texture(
             "output",
-            wgpu::TextureFormat::Rgba8Unorm,
+            format,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
         let texels: Vec<u8> = (0..height)
@@ -448,7 +541,7 @@ mod tests {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let pass = Gamma::new(device, wgpu::TextureFormat::Rgba8Unorm, dither);
+        let pass = Gamma::new(device, format, dither);
         pass.set(queue, ramp);
         let output_view = output.counted_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -471,9 +564,18 @@ mod tests {
             .map_async(wgpu::MapMode::Read, |result| result.expect("the readback maps"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
         let bytes = readback.slice(..).get_mapped_range().expect("the readback").to_vec();
+        let ten_bits = format == wgpu::TextureFormat::Rgb10a2Unorm;
         bytes
             .chunks_exact(row as usize)
             .flat_map(|line| line[..(width * 4) as usize].as_chunks::<4>().0.iter().copied())
+            .map(|pixel| {
+                if ten_bits {
+                    let word = u32::from_le_bytes(pixel);
+                    [word & 0x3ff, (word >> 10) & 0x3ff, (word >> 20) & 0x3ff, word >> 30]
+                } else {
+                    pixel.map(u32::from)
+                }
+            })
             .collect()
     }
 
@@ -495,14 +597,22 @@ mod tests {
             ("gamma 0.5", Some(engine_ramp(0.5))),
             ("gamma 1.5", Some(engine_ramp(1.5))),
         ] {
-            let pixels = draw_scene(&device, &queue, (256, 1), texel, ramp.as_deref(), false);
-            let wanted = |v: u32| -> [u8; 4] {
+            let pixels = draw_scene(
+                &device,
+                &queue,
+                (256, 1),
+                texel,
+                ramp.as_deref(),
+                false,
+                wgpu::TextureFormat::Rgba8Unorm,
+            );
+            let wanted = |v: u32| -> [u32; 4] {
                 let entry = |channel: usize, level: u32| match ramp.as_deref() {
-                    Some(ramp) => (f32::from(ramp[channel * 256 + level as usize]) / 65535.0 * 255.0).round() as u8,
-                    None => level as u8,
+                    Some(ramp) => (f32::from(ramp[channel * 256 + level as usize]) / 65535.0 * 255.0).round() as u32,
+                    None => level,
                 };
                 let [r, g, b, a] = levels(v);
-                [entry(0, r), entry(1, g), entry(2, b), a as u8]
+                [entry(0, r), entry(1, g), entry(2, b), a]
             };
             let wrong: Vec<String> = (0..256u32)
                 .filter(|&v| pixels[v as usize] != wanted(v))
@@ -525,67 +635,76 @@ mod tests {
         y / BLOCK * BLOCKS_A_ROW + x / BLOCK
     }
 
-    /// T3 (b) of W766, with the dither on (the lasting test): each value v/255 comes out as v - 1,
-    /// v or v + 1, the mean of its 64 x 64 block is v within 0.05 of a level, and the pattern is
-    /// the same at each run. The identity ramp. A second scene puts each value 3/8 of a level
-    /// above v: there the dither must keep the block's mean at the scene's value within 0.05.
+    /// T3 (b) of W766, with the dither on (the lasting test), into an 8-bit and a 10-bit target:
+    /// each pixel comes out as one of the two levels next to the value after the ramp (an exact
+    /// level as that level), the mean of its 64 x 64 block is that value within 0.05 of a level,
+    /// and the pattern is the same at each run. The identity ramp. The first scene has the 256
+    /// values v/255; the second puts each value 3/8 of a level of the target above v/255.
     #[test]
     #[ignore = "needs a GPU"]
     fn the_dither_keeps_each_8_bit_value_within_a_level_and_its_mean() {
         let (device, queue) = test_device();
         let side = BLOCK * BLOCKS_A_ROW;
-        for offset in [0.0f32, 0.375] {
-            let value_of = |x: u32, y: u32| half::f16::from_f32((block_value(x, y) as f32 + offset) / 255.0);
-            let texel = |x: u32, y: u32| {
-                let v = value_of(x, y);
-                [v, v, v, half::f16::ONE]
-            };
-            let pixels = draw_scene(&device, &queue, (side, side), texel, None, true);
-            let mut sums = vec![0u64; 256];
-            let mut moved = 0usize;
-            let mut wrong = Vec::new();
-            for (at, pixel) in pixels.iter().enumerate() {
-                let (x, y) = (at as u32 % side, at as u32 / side);
-                let v = block_value(x, y) as i32;
-                if pixel[..3].iter().any(|&c| (i32::from(c) - v).abs() > 1) || pixel[3] != 255 {
-                    wrong.push(format!("({x}, {y}) of {v}: {pixel:?}"));
-                }
-                moved += usize::from(i32::from(pixel[0]) != v);
-                sums[v as usize] += u64::from(pixel[0]);
-            }
-            assert!(
-                wrong.is_empty(),
-                "offset {offset}: {} pixels more than a level away: {:?}",
-                wrong.len(),
-                &wrong[..wrong.len().min(8)]
-            );
-            let count = f64::from(BLOCK * BLOCK);
-            let far: Vec<String> = (0..256u32)
-                .map(|v| {
-                    let x = v % BLOCKS_A_ROW * BLOCK;
-                    let y = v / BLOCKS_A_ROW * BLOCK;
-                    // The value after the ramp: the identity's entry within 1/16 of a level.
+        for (format, levels) in [
+            (wgpu::TextureFormat::Rgba8Unorm, 255.0f64),
+            (wgpu::TextureFormat::Rgb10a2Unorm, 1023.0),
+        ] {
+            let opaque = if levels > 255.0 { 3 } else { 255 };
+            for offset in [0.0f64, 0.375] {
+                let value_of = |x: u32, y: u32| half::f16::from_f64(f64::from(block_value(x, y)) / 255.0 + offset / levels);
+                // The value after the identity ramp, in levels of the target: an 8-bit entry
+                // within 1/16 of its level, else the value itself.
+                let wanted_of = |x: u32, y: u32| {
                     let level = (f64::from(value_of(x, y).to_f32()) * 255.0).min(255.0);
-                    let wanted = if (level - level.round()).abs() <= 0.0625 {
+                    let toned = if (level - level.round()).abs() <= 0.0625 {
                         level.round()
                     } else {
                         level
                     };
-                    (v, sums[v as usize] as f64 / count - wanted)
-                })
-                .filter(|(_, off)| off.abs() > 0.05)
-                .map(|(v, off)| format!("{v}: {off:+.3}"))
-                .collect();
-            println!(
-                "offset {offset}: the dither moved {moved} of {} pixels by one level",
-                pixels.len()
-            );
-            assert!(
-                far.is_empty(),
-                "offset {offset}: block means more than 0.05 of a level away: {far:?}"
-            );
-            let again = draw_scene(&device, &queue, (side, side), texel, None, true);
-            assert!(pixels == again, "offset {offset}: the pattern differs between two runs");
+                    toned / 255.0 * levels
+                };
+                let texel = |x: u32, y: u32| {
+                    let v = value_of(x, y);
+                    [v, v, v, half::f16::ONE]
+                };
+                let pixels = draw_scene(&device, &queue, (side, side), texel, None, true, format);
+                let mut sums = vec![0u64; 256];
+                let mut moved = 0usize;
+                let mut wrong = Vec::new();
+                for (at, pixel) in pixels.iter().enumerate() {
+                    let (x, y) = (at as u32 % side, at as u32 / side);
+                    let wanted = wanted_of(x, y);
+                    let far = |c: u32| (f64::from(c) - wanted).abs() >= 1.0 - 1e-6;
+                    if pixel[..3].iter().any(|&c| far(c)) || pixel[3] != opaque {
+                        wrong.push(format!("({x}, {y}) of {wanted:.3}: {pixel:?}"));
+                    }
+                    moved += usize::from(f64::from(pixel[0]) != wanted.round());
+                    sums[block_value(x, y) as usize] += u64::from(pixel[0]);
+                }
+                let what = format!("{format:?}, offset {offset}");
+                assert!(
+                    wrong.is_empty(),
+                    "{what}: {} pixels a level or more away: {:?}",
+                    wrong.len(),
+                    &wrong[..wrong.len().min(8)]
+                );
+                let count = f64::from(BLOCK * BLOCK);
+                let far: Vec<String> = (0..256u32)
+                    .map(|v| {
+                        let wanted = wanted_of(v % BLOCKS_A_ROW * BLOCK, v / BLOCKS_A_ROW * BLOCK);
+                        (v, sums[v as usize] as f64 / count - wanted)
+                    })
+                    .filter(|(_, off)| off.abs() > 0.05)
+                    .map(|(v, off)| format!("{v}: {off:+.3}"))
+                    .collect();
+                println!(
+                    "{what}: the dither moved {moved} of {} pixels off the nearest level",
+                    pixels.len()
+                );
+                assert!(far.is_empty(), "{what}: block means more than 0.05 of a level away: {far:?}");
+                let again = draw_scene(&device, &queue, (side, side), texel, None, true, format);
+                assert!(pixels == again, "{what}: the pattern differs between two runs");
+            }
         }
     }
 }

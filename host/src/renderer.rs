@@ -525,8 +525,9 @@ impl Renderer {
 
         let multisample = (samples > 1).then(|| multisample::Multisample::new(&device, scene_format, depth_format, samples));
         // The game reads its render textures and its pixel reads as bytes: they keep the 8-bit
-        // format of the output.
-        let texture_format = output_format;
+        // format that the caller wants (Bgra8Unorm live, Rgba8Unorm in a replay), whatever the
+        // window takes and whatever the scene is drawn in.
+        let texture_format = wanted_format;
         let wireframe = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let source = world_source_of(&extension_shader, tier);
         let (shader, world_fault) = world_module(&device, &source);

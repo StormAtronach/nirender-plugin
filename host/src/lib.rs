@@ -1148,6 +1148,9 @@ struct Player {
     depth: Option<Rc<wgpu::TextureView>>,
     /// The texture of `color`, for a read of its pixels. It stays after the frame.
     back_buffer: Option<wgpu::Texture>,
+    /// The 8-bit point: each read of the back buffer's pixels reads it through this pass
+    /// ([`gamma::EightBitPoint`]). Shared with the readers of the live mode and of a replay.
+    point: Rc<gamma::EightBitPoint>,
     /// With more than one sample: the view of the back buffer, which the pass resolves its
     /// colour into, and the multisampled colour and depth targets that `color` and `depth`
     /// view. [`None`] with one sample. See `multisample.rs`.

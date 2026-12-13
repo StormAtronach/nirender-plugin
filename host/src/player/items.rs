@@ -1612,10 +1612,12 @@ impl Player {
                 match self
                     .back_buffer
                     .as_ref()
-                    .filter(|source| !request.with_ui && source.usage().contains(wgpu::TextureUsages::COPY_SRC))
+                    .filter(|source| !request.with_ui && source.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING))
                 {
                     Some(source) => {
-                        let (buffer, row) = copy_picture(&device, encoder, source, source.width(), source.height());
+                        // Through the 8-bit point, as every read of the back buffer.
+                        let point = self.point.through(&device, encoder, source);
+                        let (buffer, row) = copy_picture(&device, encoder, &point, source.width(), source.height());
                         self.early_pictures
                             .push((buffer, row, source.width(), source.height(), request.path));
                     }
