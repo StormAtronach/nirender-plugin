@@ -1845,7 +1845,7 @@ mod tests {
     #[test]
     fn both_paths_of_fs_call_one_step() {
         let shader = include_str!("shader.wgsl");
-        let fs_start = shader.find("@fragment\nfn fs(").expect("fs");
+        let fs_start = shader.find("\nfn fs_body(").expect("fs_body");
         let fs = &shader[fs_start..fs_start + shader[fs_start..].find("\n}\n").expect("the end of fs")];
         assert_eq!(fs.matches("stage_step(").count(), STAGES + 1, "{fs}");
         for stage in 0..STAGES {
@@ -2231,7 +2231,7 @@ mod tests {
     #[test]
     fn fs_reads_the_texels_only_in_the_reads_and_the_stage_steps() {
         let shader = include_str!("shader.wgsl");
-        let fs_start = shader.find("@fragment\nfn fs(").expect("fs");
+        let fs_start = shader.find("\nfn fs_body(").expect("fs_body");
         let fs = &shader[fs_start..fs_start + shader[fs_start..].find("\n}\n").expect("the end of fs")];
         let reads: Vec<String> = (0..STAGES).map(|stage| format!("    texels[{stage}] = ")).collect();
         let mut read_lines = 0;

@@ -369,7 +369,8 @@ impl DrawData {
     }
 }
 
-/// The shader for a draw in screen coordinates: the colour of the vertex times the texture.
+/// The shader for a draw in screen coordinates: the colour of the vertex times the texture,
+/// through the store of "mge" (`request::store_wgsl`, which its users add).
 pub(crate) const SCREEN_SHADER: &str = "
 struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f, @location(1) uv: vec2f }
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -378,7 +379,7 @@ struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f, @loc
     return Out(position, color, uv);
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
-    return in.color * textureSample(picture, picture_sampler, in.uv);
+    return mge_xe_store(in.color * textureSample(picture, picture_sampler, in.uv));
 }
 ";
 
@@ -1109,7 +1110,7 @@ mod tests {
 
     #[test]
     fn the_screen_shader_is_valid_wgsl() {
-        crate::assert_wgsl("screen draw", &SCREEN_SHADER);
+        crate::assert_wgsl("screen draw", &format!("{SCREEN_SHADER}{}", crate::request::store_wgsl()));
     }
 
     /// [`IndirectArgs`] has the fields of wgpu's indexed indirect arguments in their order: five

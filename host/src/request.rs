@@ -200,10 +200,34 @@ pub fn world_shader_source(extension_text: &str) -> String {
         PLAIN_PARTICLE_COLOR
     };
     format!(
-        "{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
+        "{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
         include_str!("shader.wgsl"),
+        store_wgsl(),
         depth::wgsl(),
         crate::spot::WGSL
+    )
+}
+
+/// The store of "mge" as WGSL (W766, the brief's item 4): `mge_xe_store(colour)` clamps a draw's
+/// colour to 0..1. Each host entry of a draw into the scene returns its colour through it, after
+/// the hooks of an extension or a mod, so that their text cannot drop it.
+/// - An 8-bit target clamps the colour of the shader to 0..1 before its blend. With the clamp in
+///   the shader, a float scene gets the same colour into the blend.
+/// - `MGE_XE_ROUND_DRAWS=1` (a test switch of T1, `crate::switches`) also rounds the colour to
+///   1/255. It rounds before the blend; the store of an 8-bit target rounds after it.
+pub fn store_wgsl() -> String {
+    let round = crate::switches::switches().round_draws;
+    format!(
+        "
+const MGE_XE_ROUND_DRAWS: bool = {round};
+fn mge_xe_store(colour: vec4f) -> vec4f {{
+    let stored = clamp(colour, vec4f(0.0), vec4f(1.0));
+    if MGE_XE_ROUND_DRAWS {{
+        return floor(stored * 255.0 + 0.5) / 255.0;
+    }}
+    return stored;
+}}
+"
     )
 }
 

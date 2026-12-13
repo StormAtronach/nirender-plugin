@@ -1828,7 +1828,7 @@ impl Renderer {
         }
         let module = self.device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("screen draw"),
-            source: wgpu::ShaderSource::Wgsl(SCREEN_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{SCREEN_SHADER}{}", crate::request::store_wgsl()).into()),
         });
         let layout = self.device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("screen draw"),
