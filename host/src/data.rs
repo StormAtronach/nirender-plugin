@@ -947,6 +947,12 @@ pub(crate) struct Counts {
     pub(crate) cluster_drops: [crate::lights::ClusterDrops; 3],
     /// The lights of the frames for the extension ([`FrameLights`]).
     pub(crate) extension_lights: u64,
+    /// The point lights of the world for the extension: kept, outside the view, past the cap
+    /// (W788).
+    pub(crate) extension_world: crate::lights::ViewCullSums,
+    /// The builds of the extension's lights with no set of the world's lights: they kept the
+    /// noted lights.
+    pub(crate) extension_without_set: u32,
     /// The frames with more clustered lights than a mask of a draw has bits.
     pub(crate) cluster_frames_many: u32,
     /// The GPU time of the render passes and of the frame's encoders' commands, in

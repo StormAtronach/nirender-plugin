@@ -259,9 +259,17 @@ impl FrameParameters {
 }
 
 /// The lights of the world of a frame, for an extension that lights what it draws as the
-/// draws of the game are lit ([`FrameParameters::lights`]). The lights are those of the draws
-/// after [`Extension::shade`], one copy of each light, binned into clusters of their own: tiles
-/// of the picture by slices of the view depth of the game.
+/// draws of the game are lit ([`FrameParameters::lights`]), binned into clusters of their own:
+/// tiles of the picture by slices of the view depth of the game. One copy of each light, with
+/// the values after the extension's shade:
+///
+/// - the point and spot lights of the set of the world's lights (`WORLD_LIGHTS`: the lights that
+///   are on in the active cells) whose sphere meets the view: the near plane and the side
+///   planes, no far plane (the post chain draws over the distant land). The nearest to the eye
+///   first, at most 64 (`EXTENSION_WORLD_CAP` of the crate's module `lights`; W788);
+/// - the directional lights of the draws;
+/// - in a frame with no set of the world's lights (no light events of MWSE): the lights of the
+///   draws.
 ///
 /// - `lights`: an array of [`LightData`] (storage). A position is relative to `origin`.
 /// - `clusters` (uniform, 64 bytes): `grid: vec4u` (tiles across, tiles down, slices; w 2),

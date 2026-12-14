@@ -428,6 +428,17 @@ impl Player {
             "lights for the extension: {:.1} for each frame",
             c.extension_lights as f64 / c.frames.max(1) as f64
         );
+        let world = &c.extension_world;
+        let per_build = |n: u64| n as f64 / world.frames.max(1) as f64;
+        println!(
+            "point lights of the world for the extension: {:.1} kept for each build (at most {}), {:.1} outside the view, {:.1} past the cap of {}; {} builds with no set of the world's lights kept the draws' lights",
+            per_build(world.kept),
+            world.most,
+            per_build(world.outside),
+            per_build(world.over_cap),
+            crate::lights::EXTENSION_WORLD_CAP,
+            c.extension_without_set
+        );
         println!(
             "copies for the extension: {:.2} of the picture and {:.2} of the depth for each frame",
             c.picture_copies as f64 / c.frames.max(1) as f64,

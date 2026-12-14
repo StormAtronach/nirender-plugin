@@ -161,18 +161,10 @@ pub(crate) fn bin_lights(
         match centre {
             None => (x0, x1, y0, y1, z0, z1) = (0, gx - 1, 0, gy - 1, 0, gz - 1),
             Some(c) => {
-                if c[2] + reach < near || c[2] - reach > far {
-                    continue;
-                }
-                // A light whose sphere is outside a side plane of the view is in no cluster: the
+                // A light whose sphere is outside a plane of the view is in no cluster: the
                 // clamps below would put it into the clusters at the edge, or into all of them
-                // when it reaches the near plane. A side plane of the view is `x * sx = z`.
-                let (across, down) = ((sx * sx + 1.0).sqrt(), (sy * sy + 1.0).sqrt());
-                if (sx * c[0] - c[2]) / across > reach
-                    || (-sx * c[0] - c[2]) / across > reach
-                    || (sy * c[1] - c[2]) / down > reach
-                    || (-sy * c[1] - c[2]) / down > reach
-                {
+                // when it reaches the near plane.
+                if c[2] - reach > far || !sphere_in_view(c, reach, projection, near) {
                     continue;
                 }
                 z0 = slice_of(c[2] - reach);
@@ -532,6 +524,136 @@ pub(crate) fn world_bin_reach(light: &LightData) -> Option<f32> {
     (light.position[3] == 3.0 || light.cone[3] > 0.0).then(|| crate::extension::cluster_reach(light))
 }
 
+/// Whether a sphere in the space of a view (`centre`, `reach`) meets the view: it is not outside
+/// the near plane (`z = near`) or a side plane of the projection (`x * sx = z`, `y * sy = z`).
+/// There is no test of a far plane: the post chain draws over the distant land, past the far
+/// plane of the game's camera.
+pub(crate) fn sphere_in_view(centre: [f32; 3], reach: f32, projection: &[f32; 16], near: f32) -> bool {
+    let (sx, sy) = (projection[0], projection[5]);
+    let (across, down) = ((sx * sx + 1.0).sqrt(), (sy * sy + 1.0).sqrt());
+    let c = centre;
+    c[2] + reach >= near
+        && (sx * c[0] - c[2]) / across <= reach
+        && (-sx * c[0] - c[2]) / across <= reach
+        && (sy * c[1] - c[2]) / down <= reach
+        && (-sy * c[1] - c[2]) / down <= reach
+}
+
+/// The most point lights of the world in the lights for the extension (W788): the post chain
+/// reads each of them for each pixel.
+pub(crate) const EXTENSION_WORLD_CAP: usize = 64;
+
+/// What [`world_lights_in_view`] did with the point lights of the world of one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ViewCull {
+    pub(crate) kept: u32,
+    /// The lights whose sphere is outside the view.
+    pub(crate) outside: u32,
+    /// The lights in the view past the cap, the farthest ones.
+    pub(crate) over_cap: u32,
+}
+
+/// The sums of [`ViewCull`] over the frames ([`crate::Counts::extension_world`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ViewCullSums {
+    pub(crate) frames: u32,
+    pub(crate) kept: u64,
+    pub(crate) outside: u64,
+    pub(crate) over_cap: u64,
+    /// The most lights kept in one frame.
+    pub(crate) most: u32,
+}
+
+impl ViewCullSums {
+    pub(crate) fn add(&mut self, cull: ViewCull) {
+        self.frames += 1;
+        self.kept += u64::from(cull.kept);
+        self.outside += u64::from(cull.outside);
+        self.over_cap += u64::from(cull.over_cap);
+        self.most = self.most.max(cull.kept);
+    }
+}
+
+/// The point lights of the world for [`ExtensionLights::build`]: their positions are relative
+/// to `origin`, the origin of the extension's scene (absolute without one).
+pub(crate) struct WorldPointLights {
+    pub(crate) lights: Vec<LightData>,
+    pub(crate) origin: Option<[f64; 3]>,
+}
+
+/// The point lights of the world for the extension (W788, the owner's option A): each light
+/// whose sphere (its centre in the space of `view`, [`light_reach`]) meets the view
+/// ([`sphere_in_view`]), the nearest to the eye first, at most `cap`.
+pub(crate) fn world_lights_in_view(
+    lights: impl Iterator<Item = LightData>,
+    view: &[f32; 16],
+    projection: &[f32; 16],
+    near: f32,
+    cap: usize,
+) -> (Vec<LightData>, ViewCull) {
+    let mut cull = ViewCull::default();
+    let mut in_view: Vec<(f32, LightData)> = Vec::new();
+    for light in lights {
+        let centre = view_point(view, light.position);
+        if sphere_in_view(centre, light_reach(&light), projection, near) {
+            let distance = (centre[0] * centre[0] + centre[1] * centre[1] + centre[2] * centre[2]).sqrt();
+            in_view.push((distance, light));
+        } else {
+            cull.outside += 1;
+        }
+    }
+    in_view.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cull.over_cap = in_view.len().saturating_sub(cap) as u32;
+    in_view.truncate(cap);
+    cull.kept = in_view.len() as u32;
+    (in_view.into_iter().map(|(_, light)| light).collect(), cull)
+}
+
+/// The lights for the extension in the order of their list ([`ExtensionLights::build`]): the noted
+/// lights (`first`, by their index in `frame_lights`, and whether the position is relative to the
+/// origin of the scene), their positions relative to `origin`. With `world`, its point lights in
+/// the view of `view` and `projection` ([`world_lights_in_view`]) take the place of the noted
+/// point and spot lights; the noted directional lights stay.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn extension_light_list(
+    first: &[(u32, bool)],
+    frame_lights: &[LightData],
+    world: Option<WorldPointLights>,
+    origin: Option<[f64; 3]>,
+    view: &[f32; 16],
+    projection: &[f32; 16],
+    near: f32,
+    counts: &mut Counts,
+) -> Vec<LightData> {
+    let mut lights: Vec<LightData> = Vec::with_capacity(first.len());
+    for &(index, relative) in first {
+        let Some(&light) = frame_lights.get(index as usize) else {
+            continue;
+        };
+        let directional = light.position[3] == 3.0;
+        if world.is_some() && !directional {
+            continue;
+        }
+        let mut light = light;
+        if let (Some(o), false, false) = (origin, relative, directional) {
+            for axis in 0..3 {
+                light.position[axis] = (light.position[axis] as f64 - o[axis]) as f32;
+            }
+        }
+        lights.push(light);
+    }
+    match world {
+        Some(world) => {
+            let (in_view, cull) =
+                world_lights_in_view(world.lights.into_iter(), view, projection, near, EXTENSION_WORLD_CAP);
+            counts.extension_world.add(cull);
+            lights.extend(in_view);
+        }
+        None => counts.extension_without_set += 1,
+    }
+    lights
+}
+
 /// A point in the space of a view (the layout of Direct3D).
 pub(crate) fn view_point(view: &[f32; 16], p: [f32; 4]) -> [f32; 3] {
     [
@@ -645,11 +767,18 @@ impl ExtensionLights {
     /// Makes the lights of the frame for the extension, one copy of each relative to the
     /// origin of the scene, and bins them for the view and the projection that the extension
     /// gets (`SceneView`).
+    ///
+    /// With `world` (the set of the world's lights has a point light), its point lights in
+    /// the view ([`world_lights_in_view`]) take the place of the noted point lights; the
+    /// noted directional lights stay. Without it, the noted lights, as the draws keep their
+    /// own lights in a frame with no set.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame_lights: &[LightData],
+        world: Option<WorldPointLights>,
         view: [f32; 16],
         projection: [f32; 16],
         depth_range: [f32; 2],
@@ -658,10 +787,10 @@ impl ExtensionLights {
     ) {
         self.built = false;
         let noted = core::mem::take(&mut self.noted);
-        if noted.is_empty() {
+        if noted.is_empty() && world.is_none() {
             return;
         }
-        let origin = self.scene_origin;
+        let origin = world.as_ref().map_or(self.scene_origin, |world| world.origin);
         let mut view = view;
         // Relative to the origin of the scene, the camera: the view without its move.
         if origin.is_some() {
@@ -669,28 +798,24 @@ impl ExtensionLights {
             view[13] = 0.0;
             view[14] = 0.0;
         }
-        let first = noted_in_order(noted);
-        let mut lights: Vec<LightData> = Vec::with_capacity(first.len());
-        let mut items = Vec::with_capacity(first.len());
-        for (index, relative) in first {
-            let Some(&light) = frame_lights.get(index as usize) else {
-                continue;
-            };
-            let mut light = light;
-            let centre = (light.position[3] != 3.0).then(|| {
-                if let (Some(o), false) = (origin, relative) {
-                    for axis in 0..3 {
-                        light.position[axis] = (light.position[axis] as f64 - o[axis]) as f32;
-                    }
-                }
-                view_point(&view, light.position)
-            });
-            items.push((lights.len() as u32, centre, light_reach(&light), LightPower::of(&light)));
-            lights.push(light);
-        }
+        let near = depth_range[0].max(f32::MIN_POSITIVE);
+        let lights = extension_light_list(
+            &noted_in_order(noted),
+            frame_lights,
+            world,
+            origin,
+            &view,
+            &projection,
+            near,
+            counts,
+        );
+        let items = lights.iter().enumerate().map(|(index, light)| {
+            let centre = (light.position[3] != 3.0).then(|| view_point(&view, light.position));
+            (index as u32, centre, light_reach(light), LightPower::of(light))
+        });
         let (table, indexes, data) = bin_lights(
             &mut self.lists,
-            items.into_iter(),
+            items,
             &projection,
             depth_range,
             size,
@@ -1370,5 +1495,120 @@ mod tests {
         let mut blind = OwnLights::default();
         world.tally_own([1, 2].into_iter(), CENTRE, 50.0, &mut blind);
         assert_eq!(blind.not_in_set, 2);
+    }
+
+    /// A Direct3D projection with a field of 75 degrees down, 16:9, near 1, far 7000.
+    fn wide_projection() -> [f32; 16] {
+        let (near, far) = (1.0f32, 7000.0f32);
+        let sy = 1.0 / (37.5f32.to_radians()).tan();
+        let mut p = [0.0f32; 16];
+        p[0] = sy / (16.0 / 9.0);
+        p[5] = sy;
+        p[10] = far / (far - near);
+        p[11] = 1.0;
+        p[14] = -near * far / (far - near);
+        p
+    }
+
+    /// A point light at `position` in the space of the view, with the game's radius `radius`.
+    fn point_light(position: [f32; 3], radius: f32) -> LightData {
+        let mut light = LightData::zeroed();
+        light.position = [position[0], position[1], position[2], 1.0];
+        light.cone[2] = radius;
+        light
+    }
+
+    /// The centre of a sphere `out` units outside a side plane of the view, at depth 1000:
+    /// `plane` is the plane's outward normal before the scale (`(-sx, 0)` left, `(0, sy)` top).
+    fn outside_side_plane(plane: [f32; 2], out: f32) -> [f32; 3] {
+        let length = (plane[0] * plane[0] + plane[1] * plane[1] + 1.0).sqrt();
+        let normal = [plane[0] / length, plane[1] / length, -1.0 / length];
+        // A point of the plane `a x + b y = z` at depth 1000.
+        let scale = plane[0] * plane[0] + plane[1] * plane[1];
+        let on_plane = [plane[0] * 1000.0 / scale, plane[1] * 1000.0 / scale, 1000.0];
+        [0, 1, 2].map(|axis| on_plane[axis] + normal[axis] * out)
+    }
+
+    #[test]
+    fn a_sphere_outside_the_view_by_less_than_its_reach_stays() {
+        let p = wide_projection();
+        let (sx, sy) = (p[0], p[5]);
+        for plane in [[-sx, 0.0], [sx, 0.0], [0.0, sy], [0.0, -sy]] {
+            assert!(
+                sphere_in_view(outside_side_plane(plane, 60.0), 100.0, &p, 1.0),
+                "{plane:?} at 60"
+            );
+            assert!(
+                !sphere_in_view(outside_side_plane(plane, 140.0), 100.0, &p, 1.0),
+                "{plane:?} at 140"
+            );
+        }
+        // The near plane: 50 units behind it the sphere reaches into the view, 150 units not.
+        assert!(sphere_in_view([0.0, 0.0, 1.0 - 50.0], 100.0, &p, 1.0));
+        assert!(!sphere_in_view([0.0, 0.0, 1.0 - 150.0], 100.0, &p, 1.0));
+        // No far plane: a lamp past the far plane of the game's camera stays.
+        assert!(sphere_in_view([0.0, 0.0, 20000.0], 100.0, &p, 1.0));
+    }
+
+    #[test]
+    fn the_nearest_lights_in_the_view_stay_up_to_the_cap() {
+        let p = wide_projection();
+        let view = crate::IDENTITY;
+        // 70 lights ahead, given far to near, and 3 behind the eye past their reach.
+        let ahead = (0..70).rev().map(|i| point_light([0.0, 0.0, 100.0 + 10.0 * i as f32], 50.0));
+        let behind = (0..3).map(|i| point_light([0.0, 0.0, -500.0 - i as f32], 50.0));
+        let (kept, cull) = world_lights_in_view(ahead.chain(behind), &view, &p, 1.0, EXTENSION_WORLD_CAP);
+        assert_eq!(
+            cull,
+            ViewCull {
+                kept: 64,
+                outside: 3,
+                over_cap: 6,
+            }
+        );
+        let depths: Vec<f32> = kept.iter().map(|light| light.position[2]).collect();
+        let expected: Vec<f32> = (0..64).map(|i| 100.0 + 10.0 * i as f32).collect();
+        assert_eq!(depths, expected);
+        // The sums of the frames keep the most lights of one frame.
+        let mut sums = ViewCullSums::default();
+        sums.add(cull);
+        sums.add(ViewCull {
+            kept: 2,
+            outside: 0,
+            over_cap: 0,
+        });
+        assert_eq!((sums.frames, sums.kept, sums.most), (2, 66, 64));
+    }
+
+    #[test]
+    fn the_worlds_lights_take_the_place_of_the_noted_point_lights() {
+        let p = wide_projection();
+        let view = crate::IDENTITY;
+        let mut sun = LightData::zeroed();
+        sun.position[3] = 3.0;
+        // The noted lights: a point light (the lamp of a draw) and the sun.
+        let frame_lights = [point_light([0.0, 0.0, 300.0], 100.0), sun];
+        let first = [(0, true), (1, true)];
+        // The world's lights: a lamp that lights no draw, in the view, and one behind the eye.
+        let lamp = point_light([0.0, 0.0, 2000.0], 100.0);
+        let behind = point_light([0.0, 0.0, -2000.0], 100.0);
+        let world = || {
+            Some(WorldPointLights {
+                lights: vec![lamp, behind],
+                origin: None,
+            })
+        };
+        let mut counts = Counts::default();
+        let lights = extension_light_list(&first, &frame_lights, world(), None, &view, &p, 1.0, &mut counts);
+        let kinds_and_depths: Vec<(f32, f32)> = lights.iter().map(|l| (l.position[3], l.position[2])).collect();
+        assert_eq!(kinds_and_depths, vec![(3.0, 0.0), (1.0, 2000.0)]);
+        assert_eq!((counts.extension_world.kept, counts.extension_world.outside), (1, 1));
+        assert_eq!(counts.extension_without_set, 0);
+        // No set of the world's lights: the noted lights, as before W788.
+        let mut counts = Counts::default();
+        let lights = extension_light_list(&first, &frame_lights, None, None, &view, &p, 1.0, &mut counts);
+        let kinds_and_depths: Vec<(f32, f32)> = lights.iter().map(|l| (l.position[3], l.position[2])).collect();
+        assert_eq!(kinds_and_depths, vec![(1.0, 300.0), (3.0, 0.0)]);
+        assert_eq!(counts.extension_without_set, 1);
     }
 }
