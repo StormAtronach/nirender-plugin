@@ -815,6 +815,16 @@ impl Viewport {
         let Viewport([x, y, w, h], [near, far]) = *self;
         pass.set_viewport(x, y, w, h, near, far);
     }
+
+    /// The pixels that the viewport covers in a target of `size`, as `[left, top, right,
+    /// bottom]` with the right and the bottom outside.
+    pub(crate) fn pixels(&self, size: (u32, u32)) -> [u32; 4] {
+        let Viewport([x, y, w, h], _) = *self;
+        let (left, top) = (x.floor() as u32, y.floor() as u32);
+        let right = ((x + w).ceil() as u32).min(size.0);
+        let bottom = ((y + h).ceil() as u32).min(size.1);
+        [left.min(right), top.min(bottom), right, bottom]
+    }
 }
 
 /// The entries that waited for a flush of the sorted queue and found none in their picture: the

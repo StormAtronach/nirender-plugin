@@ -718,6 +718,7 @@ impl Player {
         let scene = facts.view(&device, &queue, &commands);
         let part = self.part_begin("before the world (extension: terrain, distant statics, glows)");
         self.begin_pass();
+        let t4_parts = self.t4_parts();
         let clear_depth = match self.pass.as_mut() {
             Some(pass) => {
                 let world = std::mem::take(&mut self.world_draws);
@@ -726,11 +727,19 @@ impl Player {
                     target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
+                    t4: t4_parts
+                        .zip(self.t4.as_mut())
+                        .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
                 };
+                let groups = replayer.t4.is_none();
                 let clock = ticks::Clock::now();
-                pass.push_debug_group("extension: before the world");
+                if groups {
+                    pass.push_debug_group("extension: before the world");
+                }
                 let clear_depth = extension.before_world(&scene, pass, &mut replayer);
-                pass.pop_debug_group();
+                if groups {
+                    pass.pop_debug_group();
+                }
                 self.renderer.counts.times[TIME_EXT_BEFORE] += clock.elapsed();
                 self.world_draws = world;
                 clear_depth
@@ -790,6 +799,7 @@ impl Player {
                     target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
+                    t4: None,
                 };
                 let clock = ticks::Clock::now();
                 pass.push_debug_group("extension: before the world of a view of its own");
@@ -838,6 +848,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                t4: None,
             };
             let clock = ticks::Clock::now();
             pass.push_debug_group("extension: after the world of a view of its own");
@@ -1048,6 +1059,7 @@ impl Player {
         let mut scene = facts.view(&device, &queue, &commands);
         let part = self.part_begin("after the world (extension: grass)");
         self.begin_pass();
+        let t4_parts = self.t4_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
@@ -1055,11 +1067,19 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                t4: t4_parts
+                    .zip(self.t4.as_mut())
+                    .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
             };
+            let groups = replayer.t4.is_none();
             let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: after the world");
+            if groups {
+                pass.push_debug_group("extension: after the world");
+            }
             extension.after_world(&scene, pass, &mut replayer);
-            pass.pop_debug_group();
+            if groups {
+                pass.pop_debug_group();
+            }
             self.renderer.counts.times[TIME_EXT_AFTER] += clock.elapsed();
             self.world_draws = world;
         }
@@ -1109,6 +1129,9 @@ impl Player {
             && self.encoder.is_some()
         {
             self.close_pass();
+            // The count of T4 (a test switch of a replay): the blend pass blends with SrcAlpha
+            // and OneMinusSrcAlpha (blend.rs of render-link).
+            self.t4_before_closed_pass("the blend pass", [1, 5, 6]);
         }
         if let (true, Some(before), Some(color), Some(depth), Some(encoder)) = (
             self.before_kept,
@@ -1191,6 +1214,7 @@ impl Player {
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         let part = self.part_begin("held draws (extension: caustics, water volumes, far water)");
         self.begin_pass();
+        let t4_parts = self.t4_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
@@ -1198,11 +1222,19 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                t4: t4_parts
+                    .zip(self.t4.as_mut())
+                    .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
             };
+            let groups = replayer.t4.is_none();
             let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: held draws");
+            if groups {
+                pass.push_debug_group("extension: held draws");
+            }
             extension.draw_held(&scene, pass, &self.taken, &mut replayer);
-            pass.pop_debug_group();
+            if groups {
+                pass.pop_debug_group();
+            }
             self.renderer.counts.times[TIME_EXT_CLASS] += clock.elapsed();
             self.world_draws = world;
         }
@@ -1234,6 +1266,7 @@ impl Player {
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         self.begin_pass();
+        let t4_parts = self.t4_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
@@ -1241,11 +1274,19 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                t4: t4_parts
+                    .zip(self.t4.as_mut())
+                    .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
             };
+            let groups = replayer.t4.is_none();
             let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: a held draw in its place");
+            if groups {
+                pass.push_debug_group("extension: a held draw in its place");
+            }
             extension.draw_held_in_place(&scene, pass, held, &mut replayer);
-            pass.pop_debug_group();
+            if groups {
+                pass.pop_debug_group();
+            }
             self.renderer.counts.times[TIME_EXT_CLASS] += clock.elapsed();
             self.world_draws = world;
         }
@@ -1695,6 +1736,7 @@ impl Player {
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
         self.begin_pass();
+        let t4_parts = self.t4_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
@@ -1702,11 +1744,19 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                t4: t4_parts
+                    .zip(self.t4.as_mut())
+                    .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
             };
+            let groups = replayer.t4.is_none();
             let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: a class of draws");
+            if groups {
+                pass.push_debug_group("extension: a class of draws");
+            }
             extension.draw_class(class, &scene, pass, &mut replayer);
-            pass.pop_debug_group();
+            if groups {
+                pass.pop_debug_group();
+            }
             self.renderer.counts.times[TIME_EXT_CLASS] += clock.elapsed();
             self.world_draws = world;
         }
@@ -1736,6 +1786,7 @@ impl Player {
             target: pass_target(self.pass_target.is_some()),
             kept: &world[range],
             instances: &self.frame_instances,
+            t4: None,
         };
         replayer.replay(
             pass,

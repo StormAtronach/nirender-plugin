@@ -453,12 +453,7 @@ impl crate::Player {
         }
         // The run of the engine's path that is open draws before the hook can end the pass.
         self.end_run();
-        let (Some(scene), Some(color), Some(depth)) = (self.back_buffer.clone(), self.color.clone(), self.depth.clone())
-        else {
-            return;
-        };
-        let resolve = self.back_view.clone().filter(|_| self.pass_samples > 1);
-        let viewport = self.viewport_now();
+        let Some(parts) = self.t4_parts() else { return };
         let encoder = &mut self.encoder;
         let counter = self.t4.as_mut().expect("the counter");
         let mut hook = |slot: &mut Option<wgpu::RenderPass<'static>>,
@@ -468,6 +463,7 @@ impl crate::Player {
             if !bucket.reads {
                 return;
             }
+            let scene = &parts.scene;
             let size = (scene.width(), scene.height());
             let (pixels, source) = match (bucket.sphere.as_ref(), counter.view.as_ref()) {
                 (Some(sphere), Some((view, projection))) => match pixel_box(sphere, view, projection, size) {
@@ -489,39 +485,8 @@ impl crate::Player {
                 pixels,
                 source,
             };
-            counter.count(&renderer.device, &renderer.queue, encoder, &scene, counted);
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("game pass after a t4 count"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &color,
-                        depth_slice: None,
-                        resolve_target: resolve.as_deref(),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-            if let Some(viewport) = viewport {
-                viewport.apply(&mut pass);
-            }
-            *slot = Some(pass);
+            counter.count(&renderer.device, &renderer.queue, encoder, scene, counted);
+            *slot = Some(parts.load_pass(encoder));
         };
         crate::retained::draw_retained(
             &mut self.pass,
@@ -531,6 +496,196 @@ impl crate::Player {
             view,
             Some(&mut hook),
         );
+    }
+
+    /// Before a pass of the extension `name` with `blend` (a pipeline key's) that the player
+    /// begins itself, with the pass on the game's targets closed: notes the blend, and counts
+    /// over the whole viewport when it reads the destination.
+    pub(crate) fn t4_before_closed_pass(&mut self, name: &'static str, blend: [u32; 3]) {
+        let Some(parts) = self.t4_parts() else { return };
+        let (Some(counter), Some(encoder)) = (self.t4.as_mut(), self.encoder.as_mut()) else {
+            return;
+        };
+        counter.note_draws(blend, 1);
+        if !reads_destination(blend) {
+            return;
+        }
+        let size = (parts.scene.width(), parts.scene.height());
+        let counted = Counted {
+            frame: self.renderer.counts.frames,
+            draw: self.renderer.counts.draws as u64,
+            kind: "extension",
+            blend,
+            texture: 0,
+            name: name.to_string(),
+            pixels: parts
+                .viewport
+                .map_or([0, 0, size.0, size.1], |viewport| viewport.pixels(size)),
+            source: "pass",
+        };
+        counter.count(&self.renderer.device, &self.renderer.queue, encoder, &parts.scene, counted);
+    }
+
+    /// The targets for a count of T4 in a pass on the game's targets: [`None`] without the
+    /// counter, in a pass into a texture of the game, or without the targets of the frame.
+    pub(crate) fn t4_parts(&self) -> Option<T4Parts> {
+        if self.t4.is_none() || self.pass_target.is_some() {
+            return None;
+        }
+        Some(T4Parts {
+            scene: self.back_buffer.clone()?,
+            color: self.color.clone()?,
+            depth: self.depth.clone()?,
+            resolve: self.back_view.clone().filter(|_| self.pass_samples > 1),
+            viewport: self.viewport_now(),
+        })
+    }
+}
+
+/// The targets of the pass on the game's targets, for a count of T4 and the pass after it.
+pub(crate) struct T4Parts {
+    /// The back buffer: the scene, which the pass resolves into with more than one sample.
+    scene: wgpu::Texture,
+    color: std::rc::Rc<wgpu::TextureView>,
+    depth: std::rc::Rc<wgpu::TextureView>,
+    resolve: Option<std::rc::Rc<wgpu::TextureView>>,
+    viewport: Option<crate::player::Viewport>,
+}
+
+impl T4Parts {
+    /// A pass on the targets that keeps what they hold, with the viewport of the stream. It has
+    /// no time stamps.
+    fn load_pass(&self, encoder: &mut wgpu::CommandEncoder) -> wgpu::RenderPass<'static> {
+        let keep = wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        };
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("game pass after a t4 count"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.color,
+                    depth_slice: None,
+                    resolve_target: self.resolve.as_deref(),
+                    ops: keep,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        if let Some(viewport) = self.viewport {
+            viewport.apply(&mut pass);
+        }
+        pass
+    }
+}
+
+/// The count of T4 inside an extension's call: the counter, the frame's encoder and the
+/// targets ([`crate::Player::t4_split`]).
+pub(crate) struct T4Split<'a> {
+    counter: &'a mut T4Counter,
+    encoder: &'a mut Option<wgpu::CommandEncoder>,
+    parts: T4Parts,
+}
+
+impl<'a> T4Split<'a> {
+    /// The part of a [`crate::replay::Replayer`] for the count of T4 before an extension's
+    /// pass that reads the destination ([`crate::Replay::t4_count`]), with `parts` from
+    /// [`crate::Player::t4_parts`], taken before the pass is borrowed.
+    pub(crate) fn new(
+        counter: &'a mut T4Counter,
+        encoder: &'a mut Option<wgpu::CommandEncoder>,
+        parts: T4Parts,
+    ) -> T4Split<'a> {
+        T4Split { counter, encoder, parts }
+    }
+
+    /// Before an extension's pass `name` with `blend` (a pipeline key's) that draws into the
+    /// open `pass`: notes the blend; when it reads the destination, ends `pass`, counts over
+    /// the whole viewport, and puts a new pass on the same targets in its place. The pass is
+    /// owned by the player and only borrowed here: a pass of a scratch encoder holds its place
+    /// while the encoder of the frame ends it and begins the next.
+    pub(crate) fn count(
+        &mut self,
+        renderer: &crate::Renderer,
+        pass: &mut wgpu::RenderPass<'static>,
+        name: &'static str,
+        blend: [u32; 3],
+    ) {
+        self.counter.note_draws(blend, 1);
+        if !reads_destination(blend) {
+            return;
+        }
+        let Some(encoder) = self.encoder.as_mut() else { return };
+        let device = &renderer.device;
+        let size = (self.parts.scene.width(), self.parts.scene.height());
+        let pixels = match self.parts.viewport {
+            Some(viewport) => viewport.pixels(size),
+            None => [0, 0, size.0, size.1],
+        };
+        let place = device.counted_texture(&wgpu::TextureDescriptor {
+            label: Some("t4 placeholder"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let place_view = place.counted_view(&Default::default());
+        let mut scratch = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("t4 placeholder"),
+        });
+        let placeholder = scratch
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("t4 placeholder"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &place_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime();
+        drop(std::mem::replace(pass, placeholder));
+        let counted = Counted {
+            frame: renderer.counts.frames,
+            draw: renderer.counts.draws as u64,
+            kind: "extension",
+            blend,
+            texture: 0,
+            name: name.to_string(),
+            pixels,
+            source: "pass",
+        };
+        self.counter
+            .count(device, &renderer.queue, encoder, &self.parts.scene, counted);
+        drop(std::mem::replace(pass, self.parts.load_pass(encoder)));
     }
 }
 

@@ -51,6 +51,14 @@ pub trait Replay {
     fn replay(&mut self, pass: &mut wgpu::RenderPass<'static>, view: &ReplayView);
     /// The number of kept draws.
     fn count(&self) -> usize;
+    /// The count of T4 (W766, a test switch of a replay; W766's commit 10 removes it): call it
+    /// before each draw of the extension into the scene whose blend can read the destination,
+    /// with the draw's name and its blend as a pipeline key has it (on, source factor,
+    /// destination factor, Direct3D's values). With the count on, the player may end `pass` and
+    /// put a new pass on the same targets in its place: the caller then sets its pipeline, its
+    /// groups, its stencil reference and its scissor again. The viewport is the stream's.
+    /// Nothing without the count.
+    fn t4_count(&mut self, _pass: &mut wgpu::RenderPass<'static>, _name: &'static str, _blend: [u32; 3]) {}
 }
 
 /// One draw of the game, ready for the pass.
@@ -136,6 +144,8 @@ pub(crate) struct Replayer<'a> {
     pub(crate) kept: &'a [Rc<Draw>],
     /// The instances of the frame: the world matrices of the kept draws' instances.
     pub(crate) instances: &'a [Instance],
+    /// The count of T4 in a pass on the game's targets ([`Replay::t4_count`]), else [`None`].
+    pub(crate) t4: Option<crate::t4_count::T4Split<'a>>,
 }
 
 /// A plane in the space of the world of the game, in the space of a draw whose world is
@@ -154,6 +164,12 @@ pub(crate) fn multiply64(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 impl Replay for Replayer<'_> {
     fn count(&self) -> usize {
         self.kept.len()
+    }
+
+    fn t4_count(&mut self, pass: &mut wgpu::RenderPass<'static>, name: &'static str, blend: [u32; 3]) {
+        if let Some(split) = self.t4.as_mut() {
+            split.count(self.renderer, pass, name, blend);
+        }
     }
 
     fn replay(&mut self, pass: &mut wgpu::RenderPass<'static>, view: &ReplayView) {

@@ -12,5 +12,6 @@ mod tiles;
 mod world_starts;
 
 pub(crate) use draws::ParticleAnswers;
+pub(crate) use frame::Viewport;
 pub(crate) use tiles::{TileLoss, TileRead};
 pub(crate) use world_starts::FirstWorldFrames;
