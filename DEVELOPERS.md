@@ -439,8 +439,8 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
   softness test of the made levels (W755 test 8): a replay at anisotropy 1 with and without it
   shows the share of the linear filter between levels. A test switch only.
-- `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its colour to 1/255 after its store
-  clamp (W766, test T1: it shows how much of the difference of the float scene the blends make).
+- `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha, the blend
+  factor) to 1/255 after its store clamp (W766, test T1: it shows how much of the difference of the float scene the blends make).
   The shader rounds before the blend; the store of an 8-bit scene rounds after it, so a blended
   draw can still differ. A test switch only; W766's commit 9 removes it.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full

@@ -66,10 +66,10 @@ pub(crate) struct Switches {
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
     /// test 8). A test switch only.
     pub(crate) mip_nearest: bool,
-    /// `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its colour to 1/255 after its
-    /// store clamp (`request::store_wgsl`), for T1 of W766. The shader rounds before the blend;
-    /// the store of an 8-bit scene rounds after it, so a blended draw can still differ. A test
-    /// switch only; W766's commit 9 removes it.
+    /// `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha) to 1/255
+    /// after its store clamp (`request::store_wgsl`), for T1 of W766. The shader rounds before
+    /// the blend; the store of an 8-bit scene rounds after it, so a blended draw can still
+    /// differ. A test switch only; W766's commit 9 removes it.
     pub(crate) round_draws: bool,
     /// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
     pub(crate) draw_dump: u32,
