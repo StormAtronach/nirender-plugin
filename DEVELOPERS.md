@@ -447,6 +447,14 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
 - `MGE_XE_NO_DITHER=1`: the output pass and the 8-bit point convert the float scene to 8 bits
   with no dither (W766, tests T1, T3 and T8: the difference of the float scene without the noise
   of the dither). A test switch only; W766's commit 9 removes it.
+- `MGE_XE_DITHER=A0|A1|A2|A3|A4|A5`: the form of the dither of the output pass and the 8-bit
+  point, for stage 2 of the W766 dither study: A0 (the default) interleaved gradient noise with
+  the triangular remap; A1 A0 with a noise for each channel; A2 Peters' blue noise
+  (third_party/blue_noise_peters); A3 the blue noise with a channel for each channel; A4 the R2
+  sequence; A5 the ordered 4 x 4 Bayer cell. A test switch only; W766's commit 9 removes it.
+- `MGE_XE_DITHER_SHIFT=<sx>,<sy>`: whole numbers added to the pixel coordinates of the dither's
+  noise (the tile of the blue noise, the phase of the Bayer cell), for the same study. A test
+  switch only; W766's commit 9 removes it.
 - `MGE_XE_T4_COUNTS=<file>`: a replay counts, before each draw whose blend reads the
   destination, the pixels of the scene above 1 in the draw's screen box, and writes a line to
   the file for each draw with a count above 0, a line for each frame with its draws by blend,

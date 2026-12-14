@@ -24,7 +24,8 @@ The sources that are no crate are fixed entries (`shader_sources`): the WGSL of
 block_compression, which numidium.exe holds as text (the submodule
 third_party/block_compression of this repository, W755), and the WGSL port of Khronos PBR
 Neutral, the tone curve `khronos_pbr_neutral` (the folder third_party/khronos_pbr_neutral of
-the MGE XE repository, W765). Their license files go into the file the same way; an entry
+the MGE XE repository, W765), and Peters' blue noise of the dither forms A2 and A3 (the folder
+third_party/blue_noise_peters of this repository, W766). Their license files go into the file the same way; an entry
 without a license file stops the run.
 """
 import argparse
@@ -230,6 +231,7 @@ express Statement of Purpose.
 STANDARD = {"MIT": MIT, "Zlib": ZLIB, "BSL-1.0": BSL, "CC0-1.0": CC0}
 BLOCK_COMPRESSION = os.path.join("third_party", "block_compression")
 KHRONOS_PBR_NEUTRAL = os.path.join("third_party", "khronos_pbr_neutral")
+BLUE_NOISE = os.path.join("third_party", "blue_noise_peters")
 
 
 def shader_sources(plugin=PLUGIN, mge=MGE):
@@ -254,6 +256,14 @@ def shader_sources(plugin=PLUGIN, mge=MGE):
         "from": "https://github.com/KhronosGroup/ToneMapping",
         "folder": os.path.join(mge, KHRONOS_PBR_NEUTRAL),
         "in": "numidium.exe: the tone curve khronos_pbr_neutral",
+    }, {
+        "name": "Blue noise 64 x 64 of Christoph Peters (CC0-1.0)",
+        "version": "LDR_RGBA_0.png md5 b494b9aa, mirror commit a64e300d",
+        "license": "CC0-1.0",
+        "authors": "Christoph Peters",
+        "from": "https://github.com/Calinou/free-blue-noise-textures",
+        "folder": os.path.join(plugin, BLUE_NOISE),
+        "in": "numidium.exe: the noise of the dither forms A2 and A3 (a test switch, W766)",
     }]
 
 

@@ -46,7 +46,7 @@ pub(crate) struct Gamma {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     /// The ramp as 768 floats from 0 to 1 (192 vectors of 4): the identity until the game sets a
-    /// ramp that is not.
+    /// ramp that is not. After it, the blue noise of the dither study ([`table_bytes`]).
     table: wgpu::Buffer,
     /// The view of the back buffer and the group of the draw, kept while the back buffer stays
     /// the same. A cell: the callers hold the gamma pass as shared.
@@ -76,14 +76,54 @@ pub(crate) fn dither_on() -> bool {
 ///   Architect's ruling in the brief f8ba15af). Below 1 level and above L - 1 it is uniform, less
 ///   than half a level each way: a TPDF there would move a black of 0 to level 1 on 12.5 % of
 ///   the pixels. Both have the mean 0 and keep the value in 0..1. Alpha keeps its value.
+/// - The dither study of W766 (the Architect's plan md5 99d3c092) adds the forms A1 to A5 behind
+///   the test switch `MGE_XE_DITHER` (the override constant `dither_form`, [`DITHER_FORMS`]) and
+///   moves the noise's pixel coordinates by `MGE_XE_DITHER_SHIFT` (`dither_shift_x` and `_y`).
+///   With both unset the form is A0, the dither above, with the same arithmetic. W766's commit 9
+///   removes the switches.
 pub(crate) const SDR_WGSL: &str = "
-@group(0) @binding(1) var<uniform> ramp: array<vec4f, 192>;
+struct SdrTable {
+    ramp: array<vec4f, 192>,
+    // Peters' 64 x 64 blue noise (CC0, third_party/blue_noise_peters): a texel in each u32,
+    // r g b a from the low byte.
+    blue: array<vec4u, 1024>,
+}
+@group(0) @binding(1) var<uniform> table: SdrTable;
 override dither_on: bool = false;
 override levels: f32 = 0.0;
 override dither_step: f32 = 0.0;
+override dither_form: u32 = 0u;
+override dither_shift_x: f32 = 0.0;
+override dither_shift_y: f32 = 0.0;
+var<private> BAYER: array<u32, 16> = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
 fn ramp_entry(channel: u32, at: u32) -> f32 {
     let index = channel * 256u + at;
-    return ramp[index / 4u][index % 4u];
+    return table.ramp[index / 4u][index % 4u];
+}
+fn interleaved_gradient(p: vec2f) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
+}
+// The noise u in [0, 1) of the form at the pixel `p` (the shifted whole-number coordinates) for
+// `channel`: A0 and A1 (with a step of 5.588238 for each channel) interleaved gradient noise;
+// A2 and A3 (a texture channel for each channel) the blue noise, (texel + 0.5) / 256; A4 R2.
+fn dither_noise(p: vec2f, channel: u32) -> f32 {
+    switch dither_form {
+        case 1u: {
+            return interleaved_gradient(p + vec2f(5.588238 * f32(channel)));
+        }
+        case 2u, 3u: {
+            let shift = select(0u, 8u * channel, dither_form == 3u);
+            let at = (u32(p.y) % 64u) * 64u + u32(p.x) % 64u;
+            let texel = (table.blue[at / 4u][at % 4u] >> shift) & 255u;
+            return (f32(texel) + 0.5) / 256.0;
+        }
+        case 4u: {
+            return fract(0.7548776662 * p.x + 0.5698402910 * p.y);
+        }
+        default: {
+            return interleaved_gradient(p);
+        }
+    }
 }
 fn ramp_of(channel: u32, value: f32) -> f32 {
     let x = clamp(value, 0.0, 1.0) * 255.0;
@@ -98,13 +138,24 @@ fn mge_xe_dither(color: vec4f, position: vec4f) -> vec4f {
     if dither_step <= 0.0 {
         return color;
     }
-    let noise = fract(52.9829189 * fract(dot(floor(position.xy), vec2f(0.06711056, 0.00583715))));
+    let p = floor(position.xy) + vec2f(dither_shift_x, dither_shift_y);
+    if dither_form == 5u {
+        // A5: the ordered 4 x 4 Bayer cell, one level wide at every value.
+        let cell = (u32(p.y) % 4u) * 4u + u32(p.x) % 4u;
+        let ordered = (f32(BAYER[cell]) + 0.5) / 16.0 - 0.5;
+        return vec4f(color.rgb + vec3f(ordered * dither_step), color.a);
+    }
+    let first = dither_noise(p, 0u);
+    var noise = vec3f(first);
+    if dither_form == 1u || dither_form == 3u {
+        noise = vec3f(first, dither_noise(p, 1u), dither_noise(p, 2u));
+    }
     let uniform = (noise - 0.5) * 0.99;
     let r = 2.0 * noise - 1.0;
     let triangular = sign(r) * (1.0 - sqrt(1.0 - abs(r)));
     let x = color.rgb / dither_step;
     let inner = (x >= vec3f(1.0)) & (x <= vec3f(1.0 / dither_step - 1.0));
-    let offset = select(vec3f(uniform), vec3f(triangular), inner);
+    let offset = select(uniform, triangular, inner);
     return vec4f(color.rgb + offset * dither_step, color.a);
 }
 fn sdr_rounded(colour: vec4f) -> vec4f {
@@ -158,13 +209,34 @@ pub(crate) fn dither_step(format: wgpu::TextureFormat) -> f64 {
     }
 }
 
-/// The pipeline constants of a module with [`SDR_WGSL`], for a target of `format`.
-pub(crate) fn sdr_constants(dither: bool, format: wgpu::TextureFormat) -> [(&'static str, f64); 3] {
+/// The forms of the dither study (`MGE_XE_DITHER`), in the order of `dither_form` of
+/// [`SDR_WGSL`]: A0 the dither of 9888e07, A1 A0 with a noise for each channel, A2 the blue
+/// noise, A3 the blue noise with a channel for each channel, A4 R2, A5 the 4 x 4 Bayer cell.
+pub(crate) const DITHER_FORMS: [&str; 6] = ["A0", "A1", "A2", "A3", "A4", "A5"];
+
+/// The pipeline constants of a module with [`SDR_WGSL`], for a target of `format`: also the
+/// form and the shift of the dither study (`MGE_XE_DITHER`, `MGE_XE_DITHER_SHIFT`).
+pub(crate) fn sdr_constants(dither: bool, format: wgpu::TextureFormat) -> [(&'static str, f64); 6] {
+    let switches = crate::switches::switches();
     [
         ("dither_on", f64::from(u8::from(dither))),
         ("levels", sdr_levels(format)),
         ("dither_step", dither_step(format)),
+        ("dither_form", f64::from(switches.dither_form)),
+        ("dither_shift_x", f64::from(switches.dither_shift[0])),
+        ("dither_shift_y", f64::from(switches.dither_shift[1])),
     ]
+}
+
+/// Peters' 64 x 64 blue noise as raw bytes (third_party/blue_noise_peters/README.md): r g b a for
+/// each texel. The table of the pass holds it after the ramp.
+const BLUE_NOISE: &[u8; 16384] = include_bytes!("../../third_party/blue_noise_peters/LDR_RGBA_0.bin");
+
+/// The bytes of the table of the pass: the identity ramp, then the blue noise.
+fn table_bytes() -> Vec<u8> {
+    let mut bytes = floats_of(&identity_ramp());
+    bytes.extend_from_slice(BLUE_NOISE);
+    bytes
 }
 
 /// The output pass: a triangle over the whole target, from the index of the vertex, and the SDR
@@ -255,7 +327,7 @@ impl Gamma {
         });
         let table = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("output pass"),
-            contents: &floats_of(&identity_ramp()),
+            contents: &table_bytes(),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         Gamma {
@@ -452,7 +524,14 @@ mod tests {
         }
         assert_eq!(
             sdr_constants(true, Bgra8Unorm),
-            [("dither_on", 1.0), ("levels", 255.0), ("dither_step", 1.0 / 255.0)]
+            [
+                ("dither_on", 1.0),
+                ("levels", 255.0),
+                ("dither_step", 1.0 / 255.0),
+                ("dither_form", 0.0),
+                ("dither_shift_x", 0.0),
+                ("dither_shift_y", 0.0)
+            ]
         );
     }
 
@@ -753,7 +832,9 @@ mod tests {
                     [v, v, v, half::f16::ONE]
                 };
                 let pixels = draw_scene(&device, &queue, (side, side), texel, None, true, format);
-                let mut sums = vec![0u64; 256];
+                // The sums of the blocks for red, green and blue: the forms A1 and A3 of the dither
+                // study have a noise of their own in each channel.
+                let mut sums = vec![[0u64; 3]; 256];
                 let mut moved = 0usize;
                 let mut wrong = Vec::new();
                 for (at, pixel) in pixels.iter().enumerate() {
@@ -772,7 +853,9 @@ mod tests {
                         wrong.push(format!("({x}, {y}) of {wanted:.3}: {pixel:?}"));
                     }
                     moved += usize::from(f64::from(pixel[0]) != wanted.round());
-                    sums[block_value(x, y) as usize] += u64::from(pixel[0]);
+                    for (sum, &c) in sums[block_value(x, y) as usize].iter_mut().zip(&pixel[..3]) {
+                        *sum += u64::from(c);
+                    }
                 }
                 let what = format!("{format:?}, offset {offset}");
                 assert!(
@@ -782,13 +865,14 @@ mod tests {
                     &wrong[..wrong.len().min(8)]
                 );
                 let count = f64::from(BLOCK * BLOCK);
+                let sums = &sums;
                 let far: Vec<String> = (0..256u32)
-                    .map(|v| {
+                    .flat_map(|v| {
                         let wanted = wanted_of(v % BLOCKS_A_ROW * BLOCK, v / BLOCKS_A_ROW * BLOCK);
-                        (v, sums[v as usize] as f64 / count - wanted)
+                        (0..3).map(move |c| (v, c, sums[v as usize][c] as f64 / count - wanted))
                     })
-                    .filter(|(_, off)| off.abs() > 0.05)
-                    .map(|(v, off)| format!("{v}: {off:+.3}"))
+                    .filter(|(_, _, off)| off.abs() > 0.05)
+                    .map(|(v, c, off)| format!("{v} {}: {off:+.3}", ["r", "g", "b"][c]))
                     .collect();
                 println!(
                     "{what}: the dither moved {moved} of {} pixels off the nearest level",
