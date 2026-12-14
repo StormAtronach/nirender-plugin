@@ -69,8 +69,13 @@ pub(crate) fn dither_on() -> bool {
 ///   the entry: an f16 scene keeps v/255 within 0.0623 of a level of v (half of its step of 2^-11
 ///   near 1, times 255), so each 8-bit value gives its own entry, as the look-up of Direct3D does.
 /// - The dither is W660's (moved from render-link's post chain): interleaved gradient noise of the
-///   pixel (Jimenez 2014), less than half a level of the target each way ([`dither_step`]), the
-///   same in every frame, so that a replay of a capture stays exact. Alpha keeps its value.
+///   pixel (Jimenez 2014), the same in every frame, so that a replay of a capture stays exact.
+///   From 1 to L - 1 levels of the target (L = 1 / [`dither_step`]) the noise is remapped to a
+///   triangular distribution (TPDF) on (-1, 1) levels (Gjoel, GDC 2016): it moves the pixels at
+///   every value, so a gradient that crosses a level makes no flat run (W766 T8 (b), the
+///   Architect's ruling in the brief f8ba15af). Below 1 level and above L - 1 it is uniform, less
+///   than half a level each way: a TPDF there would move a black of 0 to level 1 on 12.5 % of
+///   the pixels. Both have the mean 0 and keep the value in 0..1. Alpha keeps its value.
 pub(crate) const SDR_WGSL: &str = "
 @group(0) @binding(1) var<uniform> ramp: array<vec4f, 192>;
 override dither_on: bool = false;
@@ -90,8 +95,17 @@ fn ramp_of(channel: u32, value: f32) -> f32 {
     return mix(ramp_entry(channel, low), ramp_entry(channel, low + 1u), x - f32(low));
 }
 fn mge_xe_dither(color: vec4f, position: vec4f) -> vec4f {
+    if dither_step <= 0.0 {
+        return color;
+    }
     let noise = fract(52.9829189 * fract(dot(floor(position.xy), vec2f(0.06711056, 0.00583715))));
-    return vec4f(color.rgb + (noise - 0.5) * 0.99 * dither_step, color.a);
+    let uniform = (noise - 0.5) * 0.99;
+    let r = 2.0 * noise - 1.0;
+    let triangular = sign(r) * (1.0 - sqrt(1.0 - abs(r)));
+    let x = color.rgb / dither_step;
+    let inner = (x >= vec3f(1.0)) & (x <= vec3f(1.0 / dither_step - 1.0));
+    let offset = select(vec3f(uniform), vec3f(triangular), inner);
+    return vec4f(color.rgb + offset * dither_step, color.a);
 }
 fn sdr_rounded(colour: vec4f) -> vec4f {
     if levels <= 0.0 {
@@ -126,8 +140,8 @@ pub(crate) fn sdr_levels(format: wgpu::TextureFormat) -> f64 {
     }
 }
 
-/// The step of a level that the dither moves a value by for a target of `format`, before its
-/// factor of 0.99 (the brief's section 2a: less than half a level each way): one level of the
+/// The step of a level of the dither for a target of `format` (the triangular form moves a value
+/// by less than one step, the uniform form at the ends by less than half a step): one level of the
 /// rounding ([`sdr_levels`]), 1/255 for an 8-bit sRGB target, and 0 (no dither) for a float
 /// target, which keeps the value as it is.
 pub(crate) fn dither_step(format: wgpu::TextureFormat) -> f64 {
@@ -443,15 +457,33 @@ mod tests {
     }
 
     #[test]
-    fn the_dither_moves_less_than_half_a_level_of_the_target_and_not_a_float_target() {
+    fn the_dither_moves_a_value_by_less_than_one_level_of_the_target_and_not_a_float_target() {
         use wgpu::TextureFormat::*;
         assert_eq!(dither_step(Rgba8Unorm), 1.0 / 255.0);
         assert_eq!(dither_step(Rgb10a2Unorm), 1.0 / 1023.0);
         assert_eq!(dither_step(Bgra8UnormSrgb), 1.0 / 255.0);
         assert_eq!(dither_step(Rgba16Float), 0.0);
         for format in [Rgba8Unorm, Bgra8Unorm, Rgb10a2Unorm] {
-            assert!(0.99 * dither_step(format) * sdr_levels(format) / 2.0 < 0.5, "{format:?}");
+            assert_eq!(dither_step(format) * sdr_levels(format), 1.0, "{format:?}");
         }
+        // The two forms of the shader on the noise values 0 to 1: the triangular one within
+        // (-1, 1] levels, the uniform one within half a level; the means about 0.
+        let steps = 4096;
+        let (mut triangular_sum, mut uniform_sum) = (0.0f64, 0.0f64);
+        for at in 0..steps {
+            let noise = (f64::from(at) + 0.5) / f64::from(steps);
+            let r = 2.0 * noise - 1.0;
+            let triangular = r.signum() * (1.0 - (1.0 - r.abs()).sqrt());
+            let uniform = (noise - 0.5) * 0.99;
+            assert!(triangular.abs() < 1.0 && uniform.abs() < 0.5, "noise {noise}");
+            triangular_sum += triangular;
+            uniform_sum += uniform;
+        }
+        assert!((triangular_sum / f64::from(steps)).abs() < 1e-9 && (uniform_sum / f64::from(steps)).abs() < 1e-9);
+        assert!(
+            SDR_WGSL.contains("sign(r) * (1.0 - sqrt(1.0 - abs(r)))"),
+            "the shader's remap"
+        );
     }
 
     #[test]
@@ -676,8 +708,9 @@ mod tests {
     }
 
     /// T3 (b) of W766, with the dither on (the lasting test), into an 8-bit and a 10-bit target:
-    /// each pixel comes out as one of the two levels next to the value after the ramp (an exact
-    /// level as that level), the mean of its 64 x 64 block is that value within 0.05 of a level,
+    /// each pixel of an exact level v after the ramp comes out as v - 1, v or v + 1, and each pixel
+    /// of a value between levels as a level within 1.5 levels of it (the triangular dither, brief
+    /// f8ba15af), the mean of its 64 x 64 block is that value within 0.05 of a level,
     /// and the pattern is the same at each run. The identity ramp. The first scene has the 256
     /// values v/255; the second puts each value 3/8 of a level of the target above v/255.
     #[test]
@@ -714,7 +747,15 @@ mod tests {
                 for (at, pixel) in pixels.iter().enumerate() {
                     let (x, y) = (at as u32 % side, at as u32 / side);
                     let wanted = wanted_of(x, y);
-                    let far = |c: u32| (f64::from(c) - wanted).abs() >= 1.0 - 1e-6;
+                    let exact = (wanted - wanted.round()).abs() < 1e-6;
+                    let far = |c: u32| {
+                        let off = (f64::from(c) - wanted).abs();
+                        if exact {
+                            off > 1.0 + 1e-6
+                        } else {
+                            off >= 1.5 - 1e-6
+                        }
+                    };
                     if pixel[..3].iter().any(|&c| far(c)) || pixel[3] != opaque {
                         wrong.push(format!("({x}, {y}) of {wanted:.3}: {pixel:?}"));
                     }
@@ -724,7 +765,7 @@ mod tests {
                 let what = format!("{format:?}, offset {offset}");
                 assert!(
                     wrong.is_empty(),
-                    "{what}: {} pixels a level or more away: {:?}",
+                    "{what}: {} pixels past the bound (1 level at an exact level, else 1.5): {:?}",
                     wrong.len(),
                     &wrong[..wrong.len().min(8)]
                 );
