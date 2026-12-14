@@ -76,8 +76,9 @@ pub(crate) struct Switches {
     /// commit 9 removes it.
     pub(crate) no_dither: bool,
     /// `MGE_XE_DITHER=A0|A1|A2|A3|A4|A5`: the form of the dither of the SDR function, as its index
-    /// in [`crate::gamma::DITHER_FORMS`], for the dither study of W766 (stage 2); unset: A0. A
-    /// test switch only; W766's commit 9 removes it.
+    /// in [`crate::gamma::DITHER_FORMS`], for the dither study of W766 (stage 2); unset: A4 (R2,
+    /// the study's winner, the brief's entry of 19:25). A test switch only; W766's commit 9
+    /// removes it.
     pub(crate) dither_form: u32,
     /// `MGE_XE_DITHER_SHIFT=<sx>,<sy>`: whole numbers added to the pixel coordinates of the
     /// dither's noise (the blue noise: its tile; the Bayer cell: its phase), for the dither
@@ -213,7 +214,7 @@ impl Switches {
             dither_form: read
                 .choice("MGE_XE_DITHER", &crate::gamma::DITHER_FORMS)
                 .and_then(|form| crate::gamma::DITHER_FORMS.iter().position(|&name| name == form))
-                .map_or(0, |index| index as u32),
+                .map_or(crate::gamma::DITHER_DEFAULT, |index| index as u32),
             dither_shift: read
                 .parsed("MGE_XE_DITHER_SHIFT", "two whole numbers <sx>,<sy>", dither_shift_of)
                 .unwrap_or([0, 0]),

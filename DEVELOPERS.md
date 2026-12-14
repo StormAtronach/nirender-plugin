@@ -448,10 +448,11 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   with no dither (W766, tests T1, T3 and T8: the difference of the float scene without the noise
   of the dither). A test switch only; W766's commit 9 removes it.
 - `MGE_XE_DITHER=A0|A1|A2|A3|A4|A5`: the form of the dither of the output pass and the 8-bit
-  point, for stage 2 of the W766 dither study: A0 (the default) interleaved gradient noise with
-  the triangular remap; A1 A0 with a noise for each channel; A2 Peters' blue noise
-  (third_party/blue_noise_peters); A3 the blue noise with a channel for each channel; A4 the R2
-  sequence; A5 the ordered 4 x 4 Bayer cell. A test switch only; W766's commit 9 removes it.
+  point, for stage 2 of the W766 dither study: A0 interleaved gradient noise with the triangular
+  remap (the dither of 9888e07); A1 A0 with a noise for each channel; A2 Peters' blue noise
+  (third_party/blue_noise_peters); A3 the blue noise with a channel for each channel; A4 (the
+  default, the study's winner) the R2 sequence with the same remap; A5 the ordered 4 x 4 Bayer
+  cell. A test switch only; W766's commit 9 removes it.
 - `MGE_XE_DITHER_SHIFT=<sx>,<sy>`: whole numbers added to the pixel coordinates of the dither's
   noise (the tile of the blue noise, the phase of the Bayer cell), for the same study. A test
   switch only; W766's commit 9 removes it.

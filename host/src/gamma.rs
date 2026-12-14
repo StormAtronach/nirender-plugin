@@ -68,19 +68,21 @@ pub(crate) fn dither_on() -> bool {
 /// - The ramp is linear between its 256 entries. A value within 1/16 of a level of an entry takes
 ///   the entry: an f16 scene keeps v/255 within 0.0623 of a level of v (half of its step of 2^-11
 ///   near 1, times 255), so each 8-bit value gives its own entry, as the look-up of Direct3D does.
-/// - The dither is W660's (moved from render-link's post chain): interleaved gradient noise of the
-///   pixel (Jimenez 2014), the same in every frame, so that a replay of a capture stays exact.
+/// - The dither's noise is the R2 sequence of the pixel (Roberts 2018), fract(0.7548776662 x +
+///   0.5698402910 y), the same in every frame, so that a replay of a capture stays exact. It
+///   replaced W660's interleaved gradient noise (Jimenez 2014) after the W766 dither study: 2
+///   band channels of 84 on the T8 (b) lines against 9 (the brief's entry of 19:25).
 ///   From 1 to L - 1 levels of the target (L = 1 / [`dither_step`]) the noise is remapped to a
 ///   triangular distribution (TPDF) on (-1, 1) levels (Gjoel, GDC 2016): it moves the pixels at
 ///   every value, so a gradient that crosses a level makes no flat run (W766 T8 (b), the
 ///   Architect's ruling in the brief f8ba15af). Below 1 level and above L - 1 it is uniform, less
 ///   than half a level each way: a TPDF there would move a black of 0 to level 1 on 12.5 % of
 ///   the pixels. Both have the mean 0 and keep the value in 0..1. Alpha keeps its value.
-/// - The dither study of W766 (the Architect's plan md5 99d3c092) adds the forms A1 to A5 behind
+/// - The dither study of W766 (the Architect's plan md5 99d3c092) keeps its forms A0 to A5 behind
 ///   the test switch `MGE_XE_DITHER` (the override constant `dither_form`, [`DITHER_FORMS`]) and
 ///   moves the noise's pixel coordinates by `MGE_XE_DITHER_SHIFT` (`dither_shift_x` and `_y`).
-///   With both unset the form is A0, the dither above, with the same arithmetic. W766's commit 9
-///   removes the switches.
+///   With both unset the form is A4, the dither above ([`DITHER_DEFAULT`]); A0 is the dither of
+///   9888e07. W766's commit 9 removes the switches and the other forms.
 pub(crate) const SDR_WGSL: &str = "
 struct SdrTable {
     ramp: array<vec4f, 192>,
@@ -92,7 +94,7 @@ struct SdrTable {
 override dither_on: bool = false;
 override levels: f32 = 0.0;
 override dither_step: f32 = 0.0;
-override dither_form: u32 = 0u;
+override dither_form: u32 = 4u;
 override dither_shift_x: f32 = 0.0;
 override dither_shift_y: f32 = 0.0;
 var<private> BAYER: array<u32, 16> = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
@@ -213,6 +215,10 @@ pub(crate) fn dither_step(format: wgpu::TextureFormat) -> f64 {
 /// [`SDR_WGSL`]: A0 the dither of 9888e07, A1 A0 with a noise for each channel, A2 the blue
 /// noise, A3 the blue noise with a channel for each channel, A4 R2, A5 the 4 x 4 Bayer cell.
 pub(crate) const DITHER_FORMS: [&str; 6] = ["A0", "A1", "A2", "A3", "A4", "A5"];
+
+/// The form of the dither with `MGE_XE_DITHER` unset: A4, R2, the winner of the W766 dither study
+/// (the brief's entry of 19:25).
+pub(crate) const DITHER_DEFAULT: u32 = 4;
 
 /// The pipeline constants of a module with [`SDR_WGSL`], for a target of `format`: also the
 /// form and the shift of the dither study (`MGE_XE_DITHER`, `MGE_XE_DITHER_SHIFT`).
@@ -528,7 +534,7 @@ mod tests {
                 ("dither_on", 1.0),
                 ("levels", 255.0),
                 ("dither_step", 1.0 / 255.0),
-                ("dither_form", 0.0),
+                ("dither_form", f64::from(DITHER_DEFAULT)),
                 ("dither_shift_x", 0.0),
                 ("dither_shift_y", 0.0)
             ]
@@ -1069,8 +1075,8 @@ struct Quad { @builtin(position) position: vec4f }
     /// off; arm C the same with the dither on. With the identity ramp, and once with the ramp of
     /// gamma 0.5 (the Architect's note 1: does the snap of 1/16 level leave steps; arm A then takes
     /// the ramp's entry of its 8-bit level, as the device's look-up does). The rules, identity
-    /// ramp (the brief's section 6): C has no band and its 9-pixel average is within 0.5 level of
-    /// the true ramp (0.6 for the blue noise forms A2 and A3 of the dither study); B's largest
+    /// ramp (the brief's section 6): C has no band and its 9-pixel average is within 0.6 level of
+    /// the true ramp for R2 (A4) and the blue noise forms (A2, A3), 0.5 for the others; B's largest
     /// distance after the average is not more than A's in the 8-draw
     /// form. The null part: B has a band longer than 16 pixels, so the measure can show one.
     #[test]
@@ -1130,11 +1136,12 @@ struct Quad { @builtin(position) position: vec4f }
                 let what = format!("{layers} draw(s)");
                 assert!(b.longest_band > 16, "{what}: no band in B, the measure would not show one");
                 assert!(c.longest_band == 0, "{what}: C has a band of {} pixels", c.longest_band);
-                // The blue noise of the forms A2 and A3 has a bound of 0.6 level: a row of 2-D
-                // blue noise moves a 1-D 9-pixel average more (0.525 at 8 draws; the
-                // Architect's ruling of 17:52 in the brief's section 6, set before the study's
-                // result). The dither study judges "no band" only.
-                let average_bound = if matches!(crate::switches::switches().dither_form, 2 | 3) {
+                // R2 (A4) and the blue noise (A2, A3) have a bound of 0.6 level: a row of their
+                // 2-D pattern moves a 1-D 9-pixel average more than interleaved gradient noise
+                // (A4 0.494, A2 and A3 0.525 at 8 draws). The brief's section 6: 17:52 for A2
+                // and A3, 19:26 for A4 (set after the study's numbers; a guard against
+                // regressions, which move the average by far more than 0.1).
+                let average_bound = if matches!(crate::switches::switches().dither_form, 2..=4) {
                     0.6
                 } else {
                     0.5
