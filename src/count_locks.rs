@@ -1,5 +1,5 @@
-//! MWSE's reference count locks (W329, D314): the 40 count sites of the engine that MWSE locks,
-//! as the census meets them.
+//! MWSE's reference count locks (W329, D314; the 41st site W719): the 41 count sites of the
+//! engine that MWSE locks, as the census meets them.
 //!
 //! MWSE's `NI::RefCountLocks` (MWSE `NIRefCountLocks.cpp`) writes a jump to a locked stub over the
 //! first 5 bytes of each site and fills the rest of the site with `nop`. The plugin locks no count
@@ -25,7 +25,7 @@ struct Site {
 }
 
 /// The sites of MWSE's `NI::RefCountLocks::sites`, in its order.
-const SITES: [Site; 40] = [
+const SITES: [Site; 41] = [
     Site { at: 0x6FE39F, len: 5 },
     Site { at: 0x6FE3BF, len: 5 },
     Site { at: 0x6FE3DF, len: 5 },
@@ -66,6 +66,7 @@ const SITES: [Site; 40] = [
     Site { at: 0x6F53CA, len: 10 },
     Site { at: 0x6A9EEB, len: 7 },
     Site { at: 0x6EAC1A, len: 7 },
+    Site { at: 0x430F83, len: 5 },
 ];
 
 /// The sites, as bits by their index, whose other bytes the log named.
@@ -204,9 +205,10 @@ mod tests {
     }
 
     #[test]
-    fn the_sites_are_mwses_forty_and_do_not_overlap() {
-        assert_eq!(SITES.len(), 40);
+    fn the_sites_are_mwses_forty_one_and_do_not_overlap() {
+        assert_eq!(SITES.len(), 41);
         assert!(SITES.iter().any(|s| s.at == 0x6EAC1A && s.len == 7));
+        assert!(SITES.iter().any(|s| s.at == 0x430F83 && s.len == 5));
         assert!(SITES.iter().all(|s| s.len >= 5 && s.len < 16));
         let mut sites: Vec<(usize, usize)> = SITES.iter().map(|s| (s.at, s.len)).collect();
         sites.sort_unstable();

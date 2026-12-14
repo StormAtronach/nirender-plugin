@@ -1599,23 +1599,23 @@ mod tests {
     #[test]
     fn count_locks_are_present_when_every_site_is_data() {
         let sites = count_lock_values();
-        assert_eq!(sites.len(), 40);
+        assert_eq!(sites.len(), 41);
         let probe = count_locks_of(&made_up_pe(&[0xC3], &data_of(&sites), &[]));
         assert!(probe.present() && !probe.blocks(), "{probe:?}");
         assert_eq!(
             probe.line(),
-            "feature: count locks: present (40 of 40 count lock sites in the data of MWSE.dll)"
+            "feature: count locks: present (41 of 41 count lock sites in the data of MWSE.dll)"
         );
     }
 
     #[test]
     fn count_locks_are_missing_with_no_site() {
         let probe = count_locks_of(&made_up_pe(&[0xC3], &data_of(&[0x6A9D83]), &[]));
-        assert!(probe.blocks() && probe.missing.len() == 40, "{probe:?}");
+        assert!(probe.blocks() && probe.missing.len() == 41, "{probe:?}");
         assert!(
             probe
                 .line()
-                .starts_with("MISSING: count locks: 0 of 40 count lock sites in the data of MWSE.dll, missing 0x6fe39f, ")
+                .starts_with("MISSING: count locks: 0 of 41 count lock sites in the data of MWSE.dll, missing 0x6fe39f, ")
                 && probe.line().ends_with(", ...: the plugin needs it"),
             "{}",
             probe.line()
@@ -1630,7 +1630,7 @@ mod tests {
         assert!(probe.blocks() && probe.missing == vec![gone], "{probe:?}");
         assert!(
             probe.line().contains(&format!(
-                "39 of 40 count lock sites in the data of MWSE.dll, missing {gone:#x}:"
+                "40 of 41 count lock sites in the data of MWSE.dll, missing {gone:#x}:"
             )),
             "{}",
             probe.line()
@@ -1645,7 +1645,7 @@ mod tests {
             .chain([0xC3])
             .collect();
         let probe = count_locks_of(&made_up_pe(&pushes, &[], &[]));
-        assert!(probe.blocks() && probe.missing.len() == 40, "{probe:?}");
+        assert!(probe.blocks() && probe.missing.len() == 41, "{probe:?}");
     }
 
     #[test]
