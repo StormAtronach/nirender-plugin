@@ -343,6 +343,21 @@ impl T4Counter {
     }
 }
 
+/// The blend of a count line, as a pipeline key has it: on, and Direct3D's factors of the colour
+/// when it adds with two of them (the smoke's alpha blend gives 5 and 6); else 0 for each factor.
+fn key_of(blend: wgpu::BlendState) -> [u32; 3] {
+    let value = |factor: wgpu::BlendFactor| (1..=11).find(|&value| crate::d3d::blend_factor(value) == factor);
+    let c = blend.color;
+    match (
+        c.operation == wgpu::BlendOperation::Add,
+        value(c.src_factor),
+        value(c.dst_factor),
+    ) {
+        (true, Some(src), Some(dst)) => [1, src, dst],
+        _ => [1, 0, 0],
+    }
+}
+
 /// The source of a bucket's box in the counts file.
 fn bucket_source(source: &'static str) -> &'static str {
     match source {
@@ -399,7 +414,7 @@ impl crate::Player {
         }
         let Some(counter) = self.t4.as_mut() else { return };
         counter.note_draws(key.blend, 1);
-        if !reads_destination(key.blend) {
+        if !reads_destination(crate::d3d::blend_state(key.blend)) {
             return;
         }
         let Some(scene) = self.back_buffer.clone() else { return };
@@ -444,7 +459,7 @@ impl crate::Player {
             return;
         };
         counter.note_draws(blend, 1);
-        if !reads_destination(blend) {
+        if !reads_destination(crate::d3d::blend_state(blend)) {
             return;
         }
         let size = (parts.scene.width(), parts.scene.height());
@@ -559,10 +574,10 @@ impl<'a> T4Split<'a> {
         renderer: &crate::Renderer,
         pass: &mut wgpu::RenderPass<'static>,
         name: &'static str,
-        blend: [u32; 3],
+        blend: wgpu::BlendState,
     ) {
-        self.counter.note_draws(blend, 1);
-        if !reads_destination(blend) {
+        self.counter.note_draws(key_of(blend), 1);
+        if !reads_destination(Some(blend)) {
             return;
         }
         let Some(encoder) = self.encoder.as_mut() else { return };
@@ -614,7 +629,7 @@ impl<'a> T4Split<'a> {
             frame: renderer.counts.frames,
             draw: renderer.counts.draws as u64,
             kind: "extension",
-            blend,
+            blend: key_of(blend),
             texture: 0,
             name: name.to_string(),
             pixels,

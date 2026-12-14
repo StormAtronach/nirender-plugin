@@ -3261,17 +3261,7 @@ impl PipelineMaker {
                 attributes: &from_instances,
             }),
         ];
-        let blend = (key.blend[0] != 0).then(|| {
-            let component = wgpu::BlendComponent {
-                src_factor: blend_factor(key.blend[1]),
-                dst_factor: blend_factor(key.blend[2]),
-                operation: wgpu::BlendOperation::Add,
-            };
-            wgpu::BlendState {
-                color: component,
-                alpha: component,
-            }
-        });
+        let blend = crate::d3d::blend_state(key.blend);
         // Direct3D culls the faces with this winding. A front face of the game is clockwise
         // [I: the cull values come from the cull table of the render state, ctor 0x6B7D70,
         // by transcription].

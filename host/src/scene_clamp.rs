@@ -17,46 +17,105 @@
 use crate::bound::Sphere;
 use crate::objects::Create;
 
-/// The blend of a pipeline key (`PipelineKey::blend`: on, the source factor, the destination
-/// factor, as Direct3D's values) reads the destination: a destination factor other than Zero
-/// (the common alpha blend too), or a source factor of DestAlpha, InvDestAlpha, DestColor,
+/// The blend of a draw into the scene: [`None`] when the draw does not blend (the store is the
+/// source). A pipeline key's blend gives it through [`crate::d3d::blend_state`].
+pub(crate) type Blend = Option<wgpu::BlendState>;
+
+/// A blend reads the destination: in a component, a destination factor other than Zero (the
+/// common alpha blend too), or a source factor of DestAlpha, InvDestAlpha, DestColor,
 /// InvDestColor or SrcAlphaSat, which takes the destination's alpha (the brief's T4 (a); the
-/// Reviewer's N1 of verdict 1118). Colour and alpha share the factors.
-pub(crate) fn reads_destination(blend: [u32; 3]) -> bool {
-    blend[0] != 0 && (factor_of(blend[2]) != wgpu::BlendFactor::Zero || SOURCE_READS.contains(&blend[1]))
-}
-
-/// The source factors of Direct3D that read the destination: DestAlpha, InvDestAlpha, DestColor,
-/// InvDestColor and SrcAlphaSat.
-const SOURCE_READS: std::ops::RangeInclusive<u32> = 7..=11;
-
-/// The factor of Direct3D's value `value` in wgpu's terms.
-fn factor_of(value: u32) -> wgpu::BlendFactor {
-    crate::d3d::blend_factor(value)
+/// Reviewer's N1 of verdict 1118). A blend that [`known_components`] cannot judge reads it.
+pub(crate) fn reads_destination(blend: Blend) -> bool {
+    let Some(state) = blend else { return false };
+    match known_components(state) {
+        Some(components) => components
+            .iter()
+            .any(|&(src, dst)| FACTORS[dst] != wgpu::BlendFactor::Zero || source_reads(src)),
+        None => true,
+    }
 }
 
 /// The blend can store more than 1 in a channel when its source, its destination and both alphas
-/// are in 0..1 (the store of "mge" keeps the source there). The blend operation is Add: the keys
-/// of the stream have no other.
-pub(crate) fn produces_above_1(blend: [u32; 3]) -> bool {
-    static TABLE: std::sync::OnceLock<[[bool; 12]; 12]> = std::sync::OnceLock::new();
-    if blend[0] == 0 {
-        return false;
-    }
+/// are in 0..1 (the store of "mge" keeps the source there): a table for each component, made on
+/// a grid. A blend that [`known_components`] cannot judge is a producer (the Architect's
+/// addition of 2026-12-14 to the T4 ruling: the safe side).
+pub(crate) fn produces_above_1(blend: Blend) -> bool {
+    static TABLE: std::sync::OnceLock<[[[bool; FACTOR_COUNT]; FACTOR_COUNT]; 2]> = std::sync::OnceLock::new();
+    let Some(state) = blend else { return false };
+    let Some(components) = known_components(state) else {
+        return true;
+    };
     let table = TABLE.get_or_init(|| {
-        core::array::from_fn(|src| core::array::from_fn(|dst| most_stored(src as u32, dst as u32, 4) > 1.0 + 1e-6))
+        core::array::from_fn(|channel| {
+            core::array::from_fn(|src| {
+                core::array::from_fn(|dst| most_stored(FACTORS[src], FACTORS[dst], channel == 0, 4) > 1.0 + 1e-6)
+            })
+        })
     });
-    let index = |value: u32| if value < 12 { value as usize } else { 2 };
-    table[index(blend[1])][index(blend[2])]
+    components
+        .iter()
+        .enumerate()
+        .any(|(channel, &(src, dst))| table[channel][src][dst])
 }
 
 /// A reader of the destination that must see no value above 1 under it: every reader but those
-/// with the destination factor One and a source factor that reads no destination. For those,
-/// saturate(F * S + min(D, 1)) = saturate(F * S + D), because F * S >= 0: the clamp changes
-/// nothing of their result. They are producers.
-pub(crate) fn needs_clamp(blend: [u32; 3]) -> bool {
-    let adds_destination = factor_of(blend[2]) == wgpu::BlendFactor::One && !SOURCE_READS.contains(&blend[1]);
-    reads_destination(blend) && !adds_destination
+/// whose components each have the destination factor One and a source factor that reads no
+/// destination, or read no destination at all. For those, saturate(F * S + min(D, 1)) =
+/// saturate(F * S + D), because F * S >= 0: the clamp changes nothing of their result. They are
+/// producers. A blend that [`known_components`] cannot judge needs the clamp.
+pub(crate) fn needs_clamp(blend: Blend) -> bool {
+    let Some(state) = blend else { return false };
+    let Some(components) = known_components(state) else {
+        return true;
+    };
+    components.iter().any(|&(src, dst)| {
+        let reads = FACTORS[dst] != wgpu::BlendFactor::Zero || source_reads(src);
+        let adds_destination = FACTORS[dst] == wgpu::BlendFactor::One && !source_reads(src);
+        reads && !adds_destination
+    })
+}
+
+/// The factors of Direct3D 8's blend, in the order of its values 1 to 11 (Zero to SrcAlphaSat).
+const FACTOR_COUNT: usize = 11;
+const FACTORS: [wgpu::BlendFactor; FACTOR_COUNT] = {
+    use wgpu::BlendFactor::*;
+    [
+        Zero,
+        One,
+        Src,
+        OneMinusSrc,
+        SrcAlpha,
+        OneMinusSrcAlpha,
+        DstAlpha,
+        OneMinusDstAlpha,
+        Dst,
+        OneMinusDst,
+        SrcAlphaSaturated,
+    ]
+};
+
+/// The source factor at `index` of [`FACTORS`] reads the destination: DestAlpha, InvDestAlpha,
+/// DestColor, InvDestColor and SrcAlphaSat.
+fn source_reads(index: usize) -> bool {
+    (6..=10).contains(&index)
+}
+
+/// The factors of the colour and of the alpha of `state`, as indices of [`FACTORS`]: [`None`]
+/// when a component's operation is not Add or a factor is not one of Direct3D 8's (a constant, a
+/// second source). The analysis judges those as a producer and as a reader that needs the clamp.
+fn known_components(state: wgpu::BlendState) -> Option<[(usize, usize); 2]> {
+    let index = |factor: wgpu::BlendFactor| FACTORS.iter().position(|&known| known == factor);
+    let component = |c: wgpu::BlendComponent| {
+        (c.operation == wgpu::BlendOperation::Add).then_some(())?;
+        Some((index(c.src_factor)?, index(c.dst_factor)?))
+    };
+    Some([component(state.color)?, component(state.alpha)?])
+}
+
+/// The factor of Direct3D's value `value` in wgpu's terms.
+#[cfg(test)]
+fn factor_of(value: u32) -> wgpu::BlendFactor {
+    crate::d3d::blend_factor(value)
 }
 
 /// The value of `factor` in a channel: `colour` for red, green and blue, else the alpha; `s` and
@@ -81,23 +140,19 @@ fn factor_value(factor: wgpu::BlendFactor, colour: bool, s: f32, sa: f32, d: f32
     }
 }
 
-/// The most that the blend of Direct3D's factors `src` and `dst` stores in a channel, over a grid
-/// of `steps` + 1 values from 0 to 1 for the source, the destination and their alphas, on the
-/// colour and on the alpha channel.
-fn most_stored(src: u32, dst: u32, steps: u32) -> f32 {
-    let (src, dst) = (factor_of(src), factor_of(dst));
+/// The most that a component with the factors `src` and `dst` stores in its channel (`colour`:
+/// red, green and blue, else the alpha), over a grid of `steps` + 1 values from 0 to 1 for the
+/// source, the destination and their alphas.
+fn most_stored(src: wgpu::BlendFactor, dst: wgpu::BlendFactor, colour: bool, steps: u32) -> f32 {
     let value = |at: u32| at as f32 / steps as f32;
     let mut most = 0.0f32;
     for s in (0..=steps).map(value) {
         for sa in (0..=steps).map(value) {
             for d in (0..=steps).map(value) {
                 for da in (0..=steps).map(value) {
-                    for colour in [true, false] {
-                        let (x, y) = if colour { (s, d) } else { (sa, da) };
-                        let stored =
-                            x * factor_value(src, colour, s, sa, d, da) + y * factor_value(dst, colour, s, sa, d, da);
-                        most = most.max(stored);
-                    }
+                    let (x, y) = if colour { (s, d) } else { (sa, da) };
+                    let stored = x * factor_value(src, colour, s, sa, d, da) + y * factor_value(dst, colour, s, sa, d, da);
+                    most = most.max(stored);
                 }
             }
         }
@@ -215,7 +270,7 @@ struct Dirty {
 
 impl Dirty {
     /// See [`SceneClamp::before`].
-    fn before(&mut self, blend: [u32; 3], pixels: [u32; 4]) -> Option<[u32; 4]> {
+    fn before(&mut self, blend: Blend, pixels: [u32; 4]) -> Option<[u32; 4]> {
         let clamp = self.rectangle.filter(|&dirty| needs_clamp(blend) && meet(dirty, pixels));
         if let Some(rectangle) = clamp {
             self.rectangle = None;
@@ -256,10 +311,10 @@ impl SceneClamp {
         }
     }
 
-    /// Before a draw into the scene with `blend` (a pipeline key's) over `pixels`: the rectangle
+    /// Before a draw into the scene with `blend` over `pixels`: the rectangle
     /// to clamp before the draw, when the draw reads the destination there and the rectangle holds
     /// a producer's box. The draw's box joins the rectangle when the draw is a producer.
-    pub(crate) fn before(&mut self, blend: [u32; 3], pixels: [u32; 4]) -> Option<[u32; 4]> {
+    pub(crate) fn before(&mut self, blend: Blend, pixels: [u32; 4]) -> Option<[u32; 4]> {
         self.dirty.before(blend, pixels)
     }
 
@@ -374,7 +429,7 @@ impl crate::Player {
             },
             None => [0, 0, size.0, size.1],
         };
-        if let Some(rectangle) = self.scene_clamp.before(key.blend, pixels) {
+        if let Some(rectangle) = self.scene_clamp.before(crate::d3d::blend_state(key.blend), pixels) {
             self.clamp_scene(rectangle, size);
         }
     }
@@ -426,7 +481,9 @@ impl crate::Player {
                 (_, None) => Some(([0, 0, size.0, size.1], "no view of the frame: the whole target")),
             };
             let mut changed = false;
-            if let Some(rectangle) = pixels.and_then(|(pixels, _)| clamp.before(bucket.key.blend, pixels)) {
+            if let Some(rectangle) =
+                pixels.and_then(|(pixels, _)| clamp.before(crate::d3d::blend_state(bucket.key.blend), pixels))
+            {
                 if let Some(pass) = slot.as_mut() {
                     flush(pass, renderer);
                     clamp.draw(&renderer.device, pass, rectangle, size, samples);
@@ -461,7 +518,7 @@ impl crate::Player {
 
     /// Before the blend pass of the extension, with `blend`, over the viewport: clamps the scene
     /// in the pass that is open when the blend pass reads values above 1.
-    pub(crate) fn clamp_before_blend_pass(&mut self, blend: [u32; 3]) {
+    pub(crate) fn clamp_before_blend_pass(&mut self, blend: Blend) {
         let Some(parts) = self.clamp_parts() else { return };
         if let Some(rectangle) = self.scene_clamp.before(blend, parts.pixels(None)) {
             self.clamp_scene(rectangle, parts.size);
@@ -536,7 +593,7 @@ impl<'a> ClampSplit<'a> {
         &mut self,
         renderer: &crate::Renderer,
         pass: &mut wgpu::RenderPass<'static>,
-        blend: [u32; 3],
+        blend: Blend,
         pixels: Option<[u32; 4]>,
     ) {
         let Some(rectangle) = self.clamp.before(blend, self.parts.pixels(pixels)) else {
@@ -562,6 +619,11 @@ mod tests {
     use super::*;
     use crate::objects::CreateView;
 
+    /// The blend of a pipeline key.
+    fn key(blend: [u32; 3]) -> Blend {
+        crate::d3d::blend_state(blend)
+    }
+
     #[test]
     fn the_clamp_shader_is_valid_wgsl() {
         crate::assert_wgsl("scene clamp", &format!("{}{SHADER}", crate::request::store_wgsl()));
@@ -574,8 +636,10 @@ mod tests {
     fn the_producers_are_those_of_the_grid_check() {
         for src in 1..=11 {
             for dst in 1..=11 {
-                let fine = most_stored(src, dst, 20) > 1.0 + 1e-6;
-                assert_eq!(produces_above_1([1, src, dst]), fine, "src {src} dst {dst}");
+                let fine = [true, false]
+                    .iter()
+                    .any(|&colour| most_stored(factor_of(src), factor_of(dst), colour, 20) > 1.0 + 1e-6);
+                assert_eq!(produces_above_1(key([1, src, dst])), fine, "src {src} dst {dst}");
                 // Destination One adds the destination: a producer, unless the source term is 0
                 // (Zero) or at most 1 - D (InvDestColor).
                 if dst == 2 {
@@ -597,7 +661,7 @@ mod tests {
             [9, 6],
             [9, 7],
         ] {
-            assert!(produces_above_1([1, src, dst]), "a producer: src {src} dst {dst}");
+            assert!(produces_above_1(key([1, src, dst])), "a producer: src {src} dst {dst}");
         }
         for [src, dst] in [
             [1, 3],
@@ -615,10 +679,10 @@ mod tests {
             [10, 10],
             [11, 6],
         ] {
-            assert!(!produces_above_1([1, src, dst]), "not a producer: src {src} dst {dst}");
+            assert!(!produces_above_1(key([1, src, dst])), "not a producer: src {src} dst {dst}");
         }
         // No blend stores the source clamped.
-        assert!(!produces_above_1([0, 2, 2]));
+        assert!(!produces_above_1(key([0, 2, 2])));
     }
 
     /// The readers that need no clamp: destination One with a source factor that reads no
@@ -630,8 +694,8 @@ mod tests {
         let value = |at: u32| at as f32 / steps as f32;
         for src in 1..=6 {
             let blend = [1, src, 2];
-            assert!(reads_destination(blend) && !needs_clamp(blend), "src {src}");
-            assert_eq!(produces_above_1(blend), src != 1, "src {src}");
+            assert!(reads_destination(key(blend)) && !needs_clamp(key(blend)), "src {src}");
+            assert_eq!(produces_above_1(key(blend)), src != 1, "src {src}");
             let factor = factor_of(src);
             for s in (0..=steps).map(value) {
                 for sa in (0..=steps).map(value) {
@@ -646,10 +710,88 @@ mod tests {
         }
         // The readers of the destination through the source factor, and the alpha blend.
         for blend in [[1, 7, 2], [1, 9, 3], [1, 11, 2], [1, 5, 6], [1, 2, 6]] {
-            assert!(needs_clamp(blend), "{blend:?}");
+            assert!(needs_clamp(key(blend)), "{blend:?}");
         }
         // A replace reads nothing.
-        assert!(!needs_clamp([1, 5, 1]));
+        assert!(!needs_clamp(key([1, 5, 1])));
+    }
+
+    /// The blends of the extension's draws, which no key gives (the Architect's addition of
+    /// 2026-12-14 to the T4 ruling): an operation other than Add, or a factor that Direct3D 8 does
+    /// not have, is a producer and a reader that needs the clamp; a component's own factors decide
+    /// when the alpha differs from the colour.
+    #[test]
+    fn a_blend_of_another_form_is_judged_by_its_components() {
+        use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O, BlendState as S};
+        let component = |src_factor, dst_factor, operation| C {
+            src_factor,
+            dst_factor,
+            operation,
+        };
+        let judge = |state: S| {
+            (
+                reads_destination(Some(state)),
+                needs_clamp(Some(state)),
+                produces_above_1(Some(state)),
+            )
+        };
+        // Unknown forms: the safe side.
+        for operation in [O::Subtract, O::ReverseSubtract, O::Min, O::Max] {
+            let c = component(F::SrcAlpha, F::OneMinusSrcAlpha, operation);
+            assert_eq!(judge(S { color: c, alpha: c }), (true, true, true), "{operation:?}");
+        }
+        let constant = component(F::Constant, F::Zero, O::Add);
+        assert_eq!(
+            judge(S {
+                color: constant,
+                alpha: constant
+            }),
+            (true, true, true),
+            "a constant"
+        );
+        let alpha_subtract = S {
+            color: component(F::One, F::Zero, O::Add),
+            alpha: component(F::One, F::One, O::Subtract),
+        };
+        assert_eq!(judge(alpha_subtract), (true, true, true), "an alpha of another operation");
+        // The smoke of the distant lights (wgpu's alpha blend: the alpha One with
+        // OneMinusSrcAlpha): it reads, needs the clamp, and stores at most 1.
+        assert_eq!(judge(S::ALPHA_BLENDING), (true, true, false), "the alpha blend");
+        // The sea caustics: DestColor with SrcColor, the alpha a replace.
+        let caustics = S {
+            color: component(F::Dst, F::Src, O::Add),
+            alpha: C::REPLACE,
+        };
+        assert_eq!(judge(caustics), (true, true, true), "the caustics");
+        // An alpha that adds under a colour that blends: the alpha produces.
+        let adds_alpha = S {
+            color: component(F::SrcAlpha, F::OneMinusSrcAlpha, O::Add),
+            alpha: component(F::One, F::One, O::Add),
+        };
+        assert_eq!(judge(adds_alpha), (true, true, true), "an alpha that adds");
+        // A colour that adds, the alpha a replace: a producer that needs no clamp.
+        let adds_colour = S {
+            color: component(F::One, F::One, O::Add),
+            alpha: C::REPLACE,
+        };
+        assert_eq!(judge(adds_colour), (true, false, true), "a colour that adds");
+        // The colour in the exception (SrcAlpha with One), the alpha a reader outside it (One
+        // with OneMinusSrcAlpha): the alpha decides, the clamp is needed (the Architect, brief
+        // f6f01325).
+        let reads_alpha = S {
+            color: component(F::SrcAlpha, F::One, O::Add),
+            alpha: component(F::One, F::OneMinusSrcAlpha, O::Add),
+        };
+        assert_eq!(judge(reads_alpha), (true, true, true), "an alpha that reads");
+        // The key's blend: its two components are the same.
+        assert_eq!(
+            key([1, 2, 2]),
+            Some(S {
+                color: component(F::One, F::One, O::Add),
+                alpha: component(F::One, F::One, O::Add)
+            })
+        );
+        assert_eq!(key([0, 2, 2]), None);
     }
 
     /// The clamp on the GPU (the brief's section 6, the tests): a scene of 0.8 gets One with One of
@@ -785,7 +927,7 @@ mod tests {
                     multiview_mask: None,
                 });
                 for (&(_, src, dst), pipeline) in draws.iter().zip(&pipelines) {
-                    if let Some(rectangle) = clamp.before([1, src, dst], [0, 0, size.0, size.1]) {
+                    if let Some(rectangle) = clamp.before(key([1, src, dst]), [0, 0, size.0, size.1]) {
                         if with_clamp {
                             clamp.draw(&device, &mut pass, rectangle, size, 1);
                         }
@@ -842,18 +984,18 @@ mod tests {
     fn the_rectangle_clamps_once_before_a_reader_that_meets_it() {
         let mut dirty = Dirty::default();
         // Two additive draws: no clamp between them; the rectangle is their union.
-        assert_eq!(dirty.before([1, 2, 2], [0, 0, 10, 10]), None);
-        assert_eq!(dirty.before([1, 5, 2], [20, 20, 30, 30]), None);
+        assert_eq!(dirty.before(key([1, 2, 2]), [0, 0, 10, 10]), None);
+        assert_eq!(dirty.before(key([1, 5, 2]), [20, 20, 30, 30]), None);
         // An alpha blend elsewhere: no clamp.
-        assert_eq!(dirty.before([1, 5, 6], [40, 40, 50, 50]), None);
+        assert_eq!(dirty.before(key([1, 5, 6]), [40, 40, 50, 50]), None);
         // An alpha blend inside the union, not inside either box: the whole union.
-        assert_eq!(dirty.before([1, 5, 6], [12, 12, 14, 14]), Some([0, 0, 30, 30]));
+        assert_eq!(dirty.before(key([1, 5, 6]), [12, 12, 14, 14]), Some([0, 0, 30, 30]));
         assert_eq!((dirty.clamps, dirty.clamped_pixels), (1, 900));
         // The rectangle is empty now.
-        assert_eq!(dirty.before([1, 5, 6], [0, 0, 30, 30]), None);
+        assert_eq!(dirty.before(key([1, 5, 6]), [0, 0, 30, 30]), None);
         // A reader that is a producer too: the clamp first, then its own box.
-        assert_eq!(dirty.before([1, 2, 2], [0, 0, 4, 4]), None);
-        assert_eq!(dirty.before([1, 2, 6], [2, 2, 8, 8]), Some([0, 0, 4, 4]));
+        assert_eq!(dirty.before(key([1, 2, 2]), [0, 0, 4, 4]), None);
+        assert_eq!(dirty.before(key([1, 2, 6]), [2, 2, 8, 8]), Some([0, 0, 4, 4]));
         assert_eq!(dirty.rectangle, Some([2, 2, 8, 8]));
     }
 
@@ -862,7 +1004,7 @@ mod tests {
     #[test]
     fn a_blend_reads_the_destination_by_its_factors() {
         // Off: no read, whatever the factors.
-        assert!(!reads_destination([0, 5, 6]));
+        assert!(!reads_destination(key([0, 5, 6])));
         // The alpha blend, the additive blends and the source factors of the destination.
         for blend in [
             [1, 5, 6],
@@ -875,11 +1017,11 @@ mod tests {
             [1, 9, 3],
             [1, 11, 1],
         ] {
-            assert!(reads_destination(blend), "{blend:?}");
+            assert!(reads_destination(key(blend)), "{blend:?}");
         }
         // A destination of Zero with a source that does not read it: a replace.
         for blend in [[1, 2, 1], [1, 5, 1], [1, 1, 1]] {
-            assert!(!reads_destination(blend), "{blend:?}");
+            assert!(!reads_destination(key(blend)), "{blend:?}");
         }
     }
 

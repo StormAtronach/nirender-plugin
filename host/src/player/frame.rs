@@ -626,7 +626,9 @@ impl Player {
         result
     }
 
-    /// The commands that copy the back buffer into `last_picture`.
+    /// The commands that copy the back buffer into `last_picture`. Its reader, the gamma pass of
+    /// the window, clamps each channel to 0..1 before the ramp (`gamma::Gamma::draw`), so values
+    /// above 1 of the float scene need no clamp before the copy (W766).
     pub(crate) fn keep_picture(&mut self) -> Option<wgpu::CommandBuffer> {
         let source = self.back_buffer.as_ref()?;
         let (width, height) = (source.width(), source.height());

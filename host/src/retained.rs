@@ -2783,7 +2783,7 @@ pub(crate) fn draw_retained(
         let mut blend_sphere: Option<crate::bound::Sphere> = None;
         let wants_box = scene_hook.is_some()
             && set.buckets.get(b).is_some_and(|bucket| {
-                let blend = bucket.key.blend;
+                let blend = crate::d3d::blend_state(bucket.key.blend);
                 crate::scene_clamp::reads_destination(blend) || crate::scene_clamp::produces_above_1(blend)
             });
         while at < order.len() && order[at].1 as usize == b {
@@ -2872,7 +2872,7 @@ pub(crate) fn draw_retained(
                 renderer,
                 SceneBucket {
                     key,
-                    reads: crate::scene_clamp::reads_destination(key.blend),
+                    reads: crate::scene_clamp::reads_destination(crate::d3d::blend_state(key.blend)),
                     draws: count as u64,
                     sphere: blend_sphere,
                     texture: bucket.textures[0],

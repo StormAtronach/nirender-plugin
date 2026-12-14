@@ -822,7 +822,7 @@ impl Player {
         });
         // The draw's sphere for its box: for the clamp of the scene when its blend reads the
         // destination or can store more than 1, and for each draw with the count of T4.
-        let blend = key.blend;
+        let blend = crate::d3d::blend_state(key.blend);
         let wants_box = self.t4.is_some() || scene_clamp::produces_above_1(blend) || scene_clamp::needs_clamp(blend);
         let blend_sphere = model_bound.filter(|_| wants_box).and_then(|model| {
             let palette = self

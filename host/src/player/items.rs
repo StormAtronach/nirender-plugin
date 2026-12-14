@@ -912,9 +912,10 @@ impl Player {
     }
 
     /// Copies the colour and the depth of the rendered texture that the open scene draws into,
-    /// outside of the pass, for what the post chain of a picture reads (`reads`). Returns the
-    /// views of the copies and the picture's own view with one sample, or `None` when the scene
-    /// has no texture or no encoder. The pass stays closed.
+    /// outside of the pass, for what the post chain of a picture reads (`reads`). A rendered
+    /// texture has the 8-bit format of the game's textures: it holds no value above 1 (W766).
+    /// Returns the views of the copies and the picture's own view with one sample, or `None`
+    /// when the scene has no texture or no encoder. The pass stays closed.
     fn copy_target_for_post(
         &mut self,
         reads: Reads,
@@ -1134,10 +1135,10 @@ impl Player {
             && self.depth.is_some()
             && self.encoder.is_some()
         {
-            // The blend pass blends with SrcAlpha and OneMinusSrcAlpha (blend.rs of render-link):
-            // the clamp of the scene before it, in the pass that is open, and the count of T4 (a
-            // test switch of a replay) with the pass closed.
-            self.clamp_before_blend_pass([1, 5, 6]);
+            // The blend pass blends with wgpu's alpha blend (blend.rs of render-link): the clamp
+            // of the scene before it, in the pass that is open, and the count of T4 (a test switch
+            // of a replay) with the pass closed, as SrcAlpha with OneMinusSrcAlpha.
+            self.clamp_before_blend_pass(Some(wgpu::BlendState::ALPHA_BLENDING));
             self.close_pass();
             self.t4_before_closed_pass("the blend pass", [1, 5, 6]);
         }
@@ -1345,7 +1346,9 @@ impl Player {
         );
     }
 
-    /// Keeps the picture of the frame as it is now, for [`Extension::blend`].
+    /// Keeps the picture of the frame as it is now, for [`Extension::blend`]. The copy of the
+    /// float scene can hold values above 1: the blend reads it through the store of "mge", which
+    /// clamps (blend.rs of render-link), so no clamp of the scene comes before the copy (W766).
     pub(crate) fn keep_before(&mut self) {
         let Some(source) = self.back_buffer.clone().filter(|_| self.encoder.is_some()) else {
             return;

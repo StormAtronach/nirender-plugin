@@ -52,9 +52,9 @@ pub trait Replay {
     /// The number of kept draws.
     fn count(&self) -> usize;
     /// Call it before each draw of the extension into the scene that blends, with the draw's
-    /// name, its blend as a pipeline key has it (on, source factor, destination factor,
-    /// Direct3D's values) and its box in the pixels of the scene (`[left, top, right, bottom]`;
-    /// [`None`]: the viewport). The player clamps the scene there when the draw reads values
+    /// name, the blend state of its pipeline (the whole state: the clamp judges its operation and
+    /// the factors of the colour and of the alpha) and its box in the pixels of the scene
+    /// (`[left, top, right, bottom]`; [`None`]: the viewport). The player clamps the scene there when the draw reads values
     /// above 1 ([`crate::scene_clamp`], W766), and with the count of T4 (a test switch of a
     /// replay) it counts. It can draw into `pass`, and the count can end `pass` and put a new
     /// pass on the same targets in its place: the caller then sets its pipeline, its groups, its
@@ -63,7 +63,7 @@ pub trait Replay {
         &mut self,
         _pass: &mut wgpu::RenderPass<'static>,
         _name: &'static str,
-        _blend: [u32; 3],
+        _blend: wgpu::BlendState,
         _pixels: Option<[u32; 4]>,
     ) {
     }
@@ -182,12 +182,12 @@ impl Replay for Replayer<'_> {
         &mut self,
         pass: &mut wgpu::RenderPass<'static>,
         name: &'static str,
-        blend: [u32; 3],
+        blend: wgpu::BlendState,
         pixels: Option<[u32; 4]>,
     ) {
         // The clamp first: the count sees what the draw reads.
         if let Some(clamp) = self.clamp.as_mut() {
-            clamp.before(self.renderer, pass, blend, pixels);
+            clamp.before(self.renderer, pass, Some(blend), pixels);
         }
         if let Some(split) = self.t4.as_mut() {
             split.count(self.renderer, pass, name, blend);

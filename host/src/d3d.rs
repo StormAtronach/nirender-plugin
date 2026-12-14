@@ -23,6 +23,23 @@ pub(crate) fn known(value: u32, default: u32) -> u32 {
     }
 }
 
+/// The blend of a pipeline key (`PipelineKey::blend`: on, the source factor, the destination
+/// factor, as Direct3D's values): the operation Add, the same factors for the colour and the
+/// alpha. [`None`] when the blend is off.
+pub(crate) fn blend_state(blend: [u32; 3]) -> Option<wgpu::BlendState> {
+    (blend[0] != 0).then(|| {
+        let component = wgpu::BlendComponent {
+            src_factor: blend_factor(blend[1]),
+            dst_factor: blend_factor(blend[2]),
+            operation: wgpu::BlendOperation::Add,
+        };
+        wgpu::BlendState {
+            color: component,
+            alpha: component,
+        }
+    })
+}
+
 pub(crate) fn blend_factor(value: u32) -> wgpu::BlendFactor {
     use wgpu::BlendFactor::*;
     match value {
