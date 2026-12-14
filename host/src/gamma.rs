@@ -1070,7 +1070,8 @@ struct Quad { @builtin(position) position: vec4f }
     /// gamma 0.5 (the Architect's note 1: does the snap of 1/16 level leave steps; arm A then takes
     /// the ramp's entry of its 8-bit level, as the device's look-up does). The rules, identity
     /// ramp (the brief's section 6): C has no band and its 9-pixel average is within 0.5 level of
-    /// the true ramp; B's largest distance after the average is not more than A's in the 8-draw
+    /// the true ramp (0.6 for the blue noise forms A2 and A3 of the dither study); B's largest
+    /// distance after the average is not more than A's in the 8-draw
     /// form. The null part: B has a band longer than 16 pixels, so the measure can show one.
     #[test]
     #[ignore = "needs a GPU"]
@@ -1129,9 +1130,18 @@ struct Quad { @builtin(position) position: vec4f }
                 let what = format!("{layers} draw(s)");
                 assert!(b.longest_band > 16, "{what}: no band in B, the measure would not show one");
                 assert!(c.longest_band == 0, "{what}: C has a band of {} pixels", c.longest_band);
+                // The blue noise of the forms A2 and A3 has a bound of 0.6 level: a row of 2-D
+                // blue noise moves a 1-D 9-pixel average more (0.525 at 8 draws; the
+                // Architect's ruling of 17:52 in the brief's section 6, set before the study's
+                // result). The dither study judges "no band" only.
+                let average_bound = if matches!(crate::switches::switches().dither_form, 2 | 3) {
+                    0.6
+                } else {
+                    0.5
+                };
                 assert!(
-                    c.average_distance <= 0.5,
-                    "{what}: C's 9-pixel average is {:.3} levels from the true ramp",
+                    c.average_distance <= average_bound,
+                    "{what}: C's 9-pixel average is {:.3} levels from the true ramp (bound {average_bound})",
                     c.average_distance
                 );
                 if layers == 8 {
