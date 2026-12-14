@@ -819,6 +819,11 @@ impl Viewport {
         pass.set_viewport(x, y, w, h, near, far);
     }
 
+    /// x, y, width and height in pixels.
+    pub(crate) fn area(&self) -> [f32; 4] {
+        self.0
+    }
+
     /// The pixels that the viewport covers in a target of `size`, as `[left, top, right,
     /// bottom]` with the right and the bottom outside.
     pub(crate) fn pixels(&self, size: (u32, u32)) -> [u32; 4] {

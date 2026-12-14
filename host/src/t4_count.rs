@@ -405,7 +405,13 @@ impl crate::Player {
         let Some(scene) = self.back_buffer.clone() else { return };
         let size = (scene.width(), scene.height());
         let (pixels, source) = match draw.blend_sphere.as_ref() {
-            Some(sphere) => match pixel_box(sphere, &draw.data.view, &draw.data.projection, size) {
+            Some(sphere) => match pixel_box(
+                sphere,
+                &draw.data.view,
+                &draw.data.projection,
+                crate::scene_clamp::area_of(self.viewport_now(), size),
+                size,
+            ) {
                 Some(found) => found,
                 // The box misses the target: the draw covers no pixel of the scene.
                 None => return,

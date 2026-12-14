@@ -106,20 +106,33 @@ fn most_stored(src: u32, dst: u32, steps: u32) -> f32 {
 }
 
 /// The pixels of a target of `size` that `sphere` can cover, seen through `view` and
-/// `projection` (Direct3D's layout, a place times the matrix): the box of the eight corners of
-/// the sphere's cube, one pixel wider on each side, as `[left, top, right, bottom]` with the
-/// right and the bottom outside, and the source of the box for the counts file of T4. The whole
-/// target when a corner is not in front of the camera. [`None`] when the box misses the target.
+/// `projection` (Direct3D's layout, a place times the matrix) into the viewport `area` (x, y,
+/// width and height in pixels; the verdict 1126 C1): the box of the eight corners of the
+/// sphere's cube, one pixel wider on each side, cut to the viewport and the target, as
+/// `[left, top, right, bottom]` with the right and the bottom outside, and the source of the box
+/// for the counts file of T4. The whole viewport when a corner is not in front of the camera.
+/// [`None`] when the box misses the viewport.
 pub(crate) fn pixel_box(
     sphere: &Sphere,
     view: &[f32; 16],
     projection: &[f32; 16],
+    area: [f32; 4],
     size: (u32, u32),
 ) -> Option<([u32; 4], &'static str)> {
     let times = |m: &[f32; 16], p: [f32; 4]| -> [f32; 4] {
         core::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r] * p[3])
     };
-    let (width, height) = (size.0 as f32, size.1 as f32);
+    let [x0, y0, width, height] = area;
+    let limit = [
+        x0.floor().max(0.0),
+        y0.floor().max(0.0),
+        (x0 + width).ceil().min(size.0 as f32),
+        (y0 + height).ceil().min(size.1 as f32),
+    ];
+    let pixels = |b: [f32; 4]| [b[0] as u32, b[1] as u32, b[2] as u32, b[3] as u32];
+    if limit[0] >= limit[2] || limit[1] >= limit[3] {
+        return None;
+    }
     let mut least = [f32::INFINITY; 2];
     let mut most = [f32::NEG_INFINITY; 2];
     for corner in 0..8 {
@@ -129,22 +142,28 @@ pub(crate) fn pixel_box(
         let place = [x + sign(1) * r, y + sign(2) * r, z + sign(4) * r, 1.0];
         let clip = times(projection, times(view, place));
         if clip[3] <= 1e-4 {
-            return Some(([0, 0, size.0, size.1], "sphere behind the camera: the whole target"));
+            return Some((pixels(limit), "sphere behind the camera: the whole viewport"));
         }
         let pixel = [
-            (clip[0] / clip[3] * 0.5 + 0.5) * width,
-            (0.5 - clip[1] / clip[3] * 0.5) * height,
+            x0 + (clip[0] / clip[3] * 0.5 + 0.5) * width,
+            y0 + (0.5 - clip[1] / clip[3] * 0.5) * height,
         ];
         for axis in 0..2 {
             least[axis] = least[axis].min(pixel[axis]);
             most[axis] = most[axis].max(pixel[axis]);
         }
     }
-    let left = (least[0] - 1.0).floor().max(0.0);
-    let top = (least[1] - 1.0).floor().max(0.0);
-    let right = (most[0] + 1.0).ceil().min(width);
-    let bottom = (most[1] + 1.0).ceil().min(height);
-    (left < right && top < bottom).then_some(([left as u32, top as u32, right as u32, bottom as u32], "sphere"))
+    let left = (least[0] - 1.0).floor().max(limit[0]);
+    let top = (least[1] - 1.0).floor().max(limit[1]);
+    let right = (most[0] + 1.0).ceil().min(limit[2]);
+    let bottom = (most[1] + 1.0).ceil().min(limit[3]);
+    (left < right && top < bottom).then_some((pixels([left, top, right, bottom]), "sphere"))
+}
+
+/// The area of `viewport` (x, y, width and height in pixels) for [`pixel_box`]: the whole target
+/// of `size` without a viewport.
+pub(crate) fn area_of(viewport: Option<crate::player::Viewport>, size: (u32, u32)) -> [f32; 4] {
+    viewport.map_or([0.0, 0.0, size.0 as f32, size.1 as f32], |viewport| viewport.area())
 }
 
 /// The union of two boxes `[left, top, right, bottom]`.
@@ -342,7 +361,13 @@ impl crate::Player {
         let Some(scene) = self.back_buffer.as_ref() else { return };
         let size = (scene.width(), scene.height());
         let pixels = match draw.blend_sphere.as_ref() {
-            Some(sphere) => match pixel_box(sphere, &draw.data.view, &draw.data.projection, size) {
+            Some(sphere) => match pixel_box(
+                sphere,
+                &draw.data.view,
+                &draw.data.projection,
+                area_of(self.viewport_now(), size),
+                size,
+            ) {
                 Some((pixels, _)) => pixels,
                 // The box misses the target: the draw covers no pixel of the scene.
                 None => return,
@@ -384,6 +409,7 @@ impl crate::Player {
         self.end_run();
         let samples = self.pass_samples;
         let viewport = self.viewport_now();
+        let area = area_of(viewport, size);
         let parts = self.t4_parts();
         let mut t4 = self.t4.as_mut().zip(parts);
         let groups = t4.is_none();
@@ -395,7 +421,7 @@ impl crate::Player {
                         flush: &mut dyn FnMut(&mut wgpu::RenderPass<'static>, &mut crate::Renderer)|
          -> bool {
             let pixels = match (bucket.sphere.as_ref(), clamp.view.as_ref()) {
-                (Some(sphere), Some((view, projection))) => pixel_box(sphere, view, projection, size),
+                (Some(sphere), Some((view, projection))) => pixel_box(sphere, view, projection, area, size),
                 (None, _) => Some(([0, 0, size.0, size.1], "no sphere: the whole target")),
                 (_, None) => Some(([0, 0, size.0, size.1], "no view of the frame: the whole target")),
             };
@@ -871,7 +897,8 @@ mod tests {
             centre: [0.0, 0.0, 2.0],
             radius: 0.5,
         };
-        let (pixels, source) = pixel_box(&sphere, &identity, &projection, (100, 100)).unwrap();
+        let whole = [0.0, 0.0, 100.0, 100.0];
+        let (pixels, source) = pixel_box(&sphere, &identity, &projection, whole, (100, 100)).unwrap();
         // NDC from -1/3 to 1/3: pixels 33.3 to 66.7, one wider on each side.
         assert_eq!((pixels, source), ([32, 32, 68, 68], "sphere"));
         // Behind the camera: the whole target.
@@ -880,7 +907,7 @@ mod tests {
             radius: 0.5,
         };
         assert_eq!(
-            pixel_box(&behind, &identity, &projection, (100, 100)).unwrap().0,
+            pixel_box(&behind, &identity, &projection, whole, (100, 100)).unwrap().0,
             [0, 0, 100, 100]
         );
         // Off to the side: no box.
@@ -888,6 +915,17 @@ mod tests {
             centre: [10.0, 0.0, 2.0],
             radius: 0.5,
         };
-        assert_eq!(pixel_box(&aside, &identity, &projection, (100, 100)), None);
+        assert_eq!(pixel_box(&aside, &identity, &projection, whole, (100, 100)), None);
+        // A viewport of the right half of the target (the verdict 1126 C1): x from 50 + 50/3 to
+        // 50 + 100/3, y as before.
+        let right_half = [50.0, 0.0, 50.0, 100.0];
+        assert_eq!(
+            pixel_box(&sphere, &identity, &projection, right_half, (100, 100)),
+            Some(([65, 32, 85, 68], "sphere"))
+        );
+        assert_eq!(
+            pixel_box(&behind, &identity, &projection, right_half, (100, 100)).unwrap().0,
+            [50, 0, 100, 100]
+        );
     }
 }
