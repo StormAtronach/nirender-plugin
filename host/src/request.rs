@@ -914,10 +914,11 @@ fn lacks_text(backend: wgpu::Backends, lacks: &[String]) -> String {
 /// The lacks that a refusal names before their count ([`lacks_text`]).
 const LACKS_NAMED: usize = 3;
 
-/// The format of the scene for an output format. The scene is drawn in it, and the output pass
-/// (`crate::gamma`) writes the output format from it.
-pub(crate) fn scene_format_of(output_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
-    output_format
+/// The format of the scene: 16-bit floats in every mode, whatever the output format (W766 commit
+/// 5). The scene is drawn in it, and the output pass (`crate::gamma`) writes the output format
+/// from it.
+pub(crate) fn scene_format_of(_output_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    wgpu::TextureFormat::Rgba16Float
 }
 
 /// The format of the window's picture: `wanted` when the surface offers it, else the first

@@ -55,12 +55,10 @@ pub(crate) struct Gamma {
     dither: bool,
 }
 
-/// The dither of the SDR function: off until the scene is a float scene (W766 commit 5, the
-/// brief's section 2a), so that the gate of the 8-bit scene stays exactly equal. Without the
-/// rounding of [`sdr_levels`], the store moved exact 8-bit values with the dither by one level on
-/// a few pixels (W660's GPU test: 174 of 4096; T3 (b): 27924 of 1048576).
+/// The dither of the SDR function: on, since the scene is a float scene (W766 commit 5, the
+/// brief's section 2a). `MGE_XE_NO_DITHER=1` turns it off, for the tests T1, T3 and T8.
 pub(crate) fn dither_on() -> bool {
-    false
+    !crate::switches::switches().no_dither
 }
 
 /// The SDR function of the output pass and of the scaled draw (`window_pass`), as WGSL, with the

@@ -440,9 +440,13 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   softness test of the made levels (W755 test 8): a replay at anisotropy 1 with and without it
   shows the share of the linear filter between levels. A test switch only.
 - `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha, the blend
-  factor) to 1/255 after its store clamp (W766, test T1: it shows how much of the difference of the float scene the blends make).
-  The shader rounds before the blend; the store of an 8-bit scene rounds after it, so a blended
-  draw can still differ. A test switch only; W766's commit 9 removes it.
+  factor) to 1/255 after its store clamp (W766, test T1: it shows how much of the difference of
+  the float scene the blends make). The shader rounds before the blend; the store of an 8-bit
+  scene rounds after it, so a blended draw can still differ. A test switch only; W766's commit 9
+  removes it.
+- `MGE_XE_NO_DITHER=1`: the output pass and the 8-bit point convert the float scene to 8 bits
+  with no dither (W766, tests T1, T3 and T8: the difference of the float scene without the noise
+  of the dither). A test switch only; W766's commit 9 removes it.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit
