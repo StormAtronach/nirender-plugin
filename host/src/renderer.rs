@@ -864,6 +864,7 @@ impl Renderer {
             present_modes,
             anisotropy: 1,
             sky_map_filter: SkyMapFilter::Engine,
+            tone_at_end: false,
             samples,
             depth_format,
             multisample,
@@ -3656,6 +3657,7 @@ mod world_fallback_tests {
             sky: Some(format!("{CORE_MOD_FAULT_PLANT}\n{PLAIN_SKY}")),
             draw: Some(PLAIN_DRAW.to_string()),
             label: label.to_string(),
+            tone_at_end: false,
         }
     }
 
@@ -3837,7 +3839,12 @@ mod world_fallback_tests {
 
     #[test]
     fn the_text_of_an_extension_without_functions_is_the_plain_text() {
-        assert_eq!(ShaderText::default().extension_text(), format!("{PLAIN_SKY}\n{PLAIN_DRAW}\n"));
+        // The plain text has the line of the mode "mge" (W766 commit 6) before the functions.
+        let mge = crate::extension::tone_at_end_wgsl(false);
+        assert_eq!(
+            ShaderText::default().extension_text(),
+            format!("{mge}{PLAIN_SKY}\n{PLAIN_DRAW}\n")
+        );
         assert_eq!(
             crate::extension::extension_shaders(None),
             ShaderText::default().extension_text()

@@ -206,6 +206,7 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
         .or(extension.as_ref().map(|extension| extension.anisotropy()))
         .unwrap_or(1);
     player.renderer.sky_map_filter = sky_map_filter;
+    player.renderer.tone_at_end = extension.as_ref().is_some_and(|extension| extension.tone_at_end());
     // The order of the extension's settings (the mgeXE.toml beside this program), as in the
     // live mode; `MGE_XE_TABLE_ORDER` goes over it.
     player.take_table_order(extension.as_ref().and_then(|extension| extension.table_order()));

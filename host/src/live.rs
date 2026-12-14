@@ -1137,6 +1137,7 @@ impl App {
             .extension
             .as_ref()
             .map_or(crate::SkyMapFilter::Engine, |extension| extension.sky_map_filter());
+        player.renderer.tone_at_end = player.extension.as_ref().is_some_and(|extension| extension.tone_at_end());
         let setting = player.extension.as_ref().and_then(|extension| extension.table_order());
         player.take_table_order(setting);
         if switches().made_levels_ms.is_none() {

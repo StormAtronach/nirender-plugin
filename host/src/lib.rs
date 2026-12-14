@@ -120,8 +120,9 @@ mod stage_shaders;
 /// The request of the GPU and what a check of a shader without a GPU takes from it (the
 /// helper of MGE XE, `shader_check` of mgeHost64), and the exit code of a refusal.
 pub use request::{
-    fixed_limits, required_features, required_features_of, store_wgsl, tier_c_shader_source, world_shader_source,
-    world_variant_source, Refusal, TextureTier, ARRAY_SAMPLERS, ARRAY_TEXTURES, SAMPLED_TEXTURES,
+    fixed_limits, keeps_above_1_constant, required_features, required_features_of, store_keeping_wgsl, store_wgsl,
+    tier_c_shader_source, world_shader_source, world_variant_source, Refusal, TextureTier, ARRAY_SAMPLERS, ARRAY_TEXTURES,
+    KEEPS_ABOVE_1, SAMPLED_TEXTURES,
 };
 use stage_groups::{StageGroups, StageKey};
 pub use stage_shaders::stage_rewrite_refusals;
@@ -172,6 +173,8 @@ struct WorldFacts {
     depth_format: wgpu::TextureFormat,
     /// The number of the frame ([`SceneView::frame`]).
     frame: u64,
+    /// The session's tone mode ([`SceneView::tone_at_end`]; [`Renderer`]'s `tone_at_end`).
+    tone_at_end: bool,
     /// The view of the call ([`SceneView::view_key`]).
     view_key: ViewKey,
     /// The main view has a root of its own (a mod's subject on the world camera): the shapes of
@@ -214,6 +217,7 @@ impl WorldFacts {
             frame: self.frame,
             view_key: self.view_key,
             samples: self.samples,
+            tone_at_end: self.tone_at_end,
             view: self.view,
             projection: self.projection,
             eye: self.eye(),
@@ -824,6 +828,10 @@ struct Renderer {
     /// How the draws of the sky read their BILERP maps ([`Renderer::sky_filter`]; W632), from the
     /// extension's settings (`graphics.sky_map_filter`) or the replay's `--sky-map-filter`.
     sky_map_filter: SkyMapFilter,
+    /// The extension tones the scene at the end of the frame ([`Extension::tone_at_end`], W766
+    /// commit 6): a constant of the session, set once where the extension joins the player. Every
+    /// [`SceneView`] carries it, and the clamp of the scene is off with it.
+    tone_at_end: bool,
     /// The samples for each pixel of the targets of the frame ([`Extension::samples`], cut to
     /// what the adapter has), and the pipelines of the resolves with more than one.
     samples: u32,

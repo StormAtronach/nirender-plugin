@@ -75,6 +75,11 @@ pub struct SceneView<'a> {
     /// what the adapter has): a pipeline that draws into the pass of the game takes
     /// `multisample`. A pass on a texture of the extension has 1.
     pub samples: u32,
+    /// [`Extension::tone_at_end`] of the session (W766 commit 6), the same in every view: a
+    /// pipeline whose store keeps its values above 1 in a global tone mode sets the override
+    /// constant `mge_xe_keeps_above_1` of [`crate::request::store_keeping_wgsl`] from it when it
+    /// is made.
+    pub tone_at_end: bool,
     /// From the world space of the game to the camera, and the projection of the game.
     pub view: [f32; 16],
     pub projection: [f32; 16],
@@ -667,6 +672,16 @@ pub trait Extension {
         1
     }
 
+    /// True when the extension tones the scene at the end of the frame (a global tone mode of
+    /// W766): the draws lit for each pixel, the sky and the clouds keep their values above 1 in
+    /// the scene (their store keeps only the lower bound 0), and no clamp of the scene runs
+    /// before a draw that reads it. False ("mge"): every draw stores 0..1. The renderer asks
+    /// one time, for the world shader's text ([`ShaderText::tone_at_end`]), and at each frame
+    /// for the clamp of the scene.
+    fn tone_at_end(&self) -> bool {
+        false
+    }
+
     /// Data that the part of this program in the game process put into the stream, with the
     /// number that names its kind.
     fn data(&mut self, _id: u32, _bytes: &[u8]) {}
@@ -1101,6 +1116,8 @@ pub struct ShaderText {
     pub draw: Option<String>,
     /// Names the text in the log, for example "without XE Mod Sky.wgsl".
     pub label: String,
+    /// [`Extension::tone_at_end`] of the extension: the world shader's `MGE_XE_TONE_AT_END`.
+    pub tone_at_end: bool,
 }
 
 /// The sky functions of a world shader whose extension has none: they change nothing.
@@ -1111,13 +1128,22 @@ pub(crate) const PLAIN_DRAW: &str = "fn extension_shade(in: VertexOut) -> vec4f 
 
 impl ShaderText {
     /// The WGSL at the end of the world shader: the sky functions and the draw functions of this
-    /// text, or those that change nothing.
+    /// text, or those that change nothing, and the constant of [`ShaderText::tone_at_end`].
     pub(crate) fn extension_text(&self) -> String {
         let sky = self.sky.as_deref().unwrap_or(PLAIN_SKY);
         let draw = self.draw.as_deref().unwrap_or(PLAIN_DRAW);
-        format!("{sky}\n{draw}\n")
+        format!("{}{sky}\n{draw}\n", tone_at_end_wgsl(self.tone_at_end))
     }
 }
+
+/// The line of the world shader's `MGE_XE_TONE_AT_END` (W766 commit 6): see
+/// [`Extension::tone_at_end`].
+pub(crate) fn tone_at_end_wgsl(tone_at_end: bool) -> String {
+    format!("{TONE_AT_END_CONST}{tone_at_end};\n")
+}
+
+/// The start of the line of [`tone_at_end_wgsl`]; a text without it gets the line of "mge".
+pub(crate) const TONE_AT_END_CONST: &str = "const MGE_XE_TONE_AT_END: bool = ";
 
 /// The WGSL of the extension at the end of the shader: its sky functions and its draw
 /// functions, or those that change nothing.
@@ -1126,6 +1152,7 @@ pub(crate) fn extension_shaders(extension: Option<&dyn Extension>) -> String {
         sky: extension.and_then(|extension| extension.sky_shader()),
         draw: extension.and_then(|extension| extension.draw_shader()),
         label: String::new(),
+        tone_at_end: extension.is_some_and(|extension| extension.tone_at_end()),
     }
     .extension_text()
 }

@@ -256,6 +256,9 @@ pub(crate) struct SceneClamp {
     /// The view and the projection of the main view's table draws in this frame (the facts of the
     /// frame), for the boxes of the table's buckets.
     pub(crate) view: Option<([f32; 16], [f32; 16])>,
+    /// The clamp runs: false when the extension tones the scene at the end of the frame
+    /// ([`crate::Extension::tone_at_end`]), where the scene keeps its values above 1.
+    pub(crate) on: bool,
 }
 
 /// The dirty rectangle of a frame and the frame's clamps.
@@ -308,13 +311,18 @@ impl SceneClamp {
             depth_format,
             dirty: Dirty::default(),
             view: None,
+            on: true,
         }
     }
 
     /// Before a draw into the scene with `blend` over `pixels`: the rectangle
     /// to clamp before the draw, when the draw reads the destination there and the rectangle holds
     /// a producer's box. The draw's box joins the rectangle when the draw is a producer.
+    /// [`None`] at all times when the clamp is off ([`SceneClamp::on`]).
     pub(crate) fn before(&mut self, blend: Blend, pixels: [u32; 4]) -> Option<[u32; 4]> {
+        if !self.on {
+            return None;
+        }
         self.dirty.before(blend, pixels)
     }
 
@@ -796,7 +804,8 @@ mod tests {
 
     /// The clamp on the GPU (the brief's section 6, the tests): a scene of 0.8 gets One with One of
     /// 0.5 (a stored 1.3), then SrcAlpha with OneMinusSrcAlpha of (0, alpha 0.5). With the clamp
-    /// the result is 0.5; the null, the same draws without the clamp, gives 0.65. Two One with One
+    /// the result is 0.5; the null, the same draws without the clamp, gives 0.65, and so does the
+    /// clamp when it is off (a global tone mode, W766 commit 6). Two One with One
     /// draws in a row get no clamp between them: 1.8 is stored, and the SDR function gives 1.
     #[test]
     #[ignore = "needs a GPU"]
@@ -881,9 +890,9 @@ mod tests {
                 texture_binding_view_dimension: None,
             })
         };
-        // Runs the draws (`with_clamp`: through the clamp's rectangle) and returns the red of a
-        // pixel, and the clamps.
-        let run = |draws: &[([f32; 4], u32, u32)], with_clamp: bool| -> (f32, u32) {
+        // Runs the draws (`with_clamp`: through the clamp's rectangle; `on`: the clamp's switch,
+        // false in a global tone mode) and returns the red of a pixel, and the clamps.
+        let run = |draws: &[([f32; 4], u32, u32)], with_clamp: bool, on: bool| -> (f32, u32) {
             use wgpu::TextureUsages as U;
             let scene = texture(scene_format, U::RENDER_ATTACHMENT | U::COPY_SRC);
             let depth = texture(depth_format, U::RENDER_ATTACHMENT);
@@ -892,6 +901,7 @@ mod tests {
                 depth.counted_view(&Default::default()),
             );
             let mut clamp = SceneClamp::new(&device, scene_format, depth_format);
+            clamp.on = on;
             let pipelines: Vec<_> = draws
                 .iter()
                 .map(|&(colour, src, dst)| draw_pipeline(colour, src, dst))
@@ -966,11 +976,17 @@ mod tests {
         let add = ([0.5, 0.5, 0.5, 0.0], 2, 2);
         let blend = ([0.0, 0.0, 0.0, 0.5], 5, 6);
         let near = |value: f32, want: f32| (value - want).abs() < 0.002;
-        let (fixed, clamps) = run(&[add, blend], true);
+        let (fixed, clamps) = run(&[add, blend], true, true);
         assert!(near(fixed, 0.5) && clamps == 1, "with the clamp: {fixed}, {clamps} clamps");
-        let (null, _) = run(&[add, blend], false);
+        let (null, _) = run(&[add, blend], false, true);
         assert!(near(null, 0.65), "the null, without the clamp: {null}");
-        let (twice, clamps) = run(&[add, add], true);
+        // A global tone mode (W766 commit 6): the clamp is off, the reader sees 1.3.
+        let (global, clamps) = run(&[add, blend], true, false);
+        assert!(
+            near(global, 0.65) && clamps == 0,
+            "a global tone mode: {global}, {clamps} clamps"
+        );
+        let (twice, clamps) = run(&[add, add], true, true);
         assert!(
             near(twice, 1.8) && clamps == 0,
             "two additive draws: {twice}, {clamps} clamps"

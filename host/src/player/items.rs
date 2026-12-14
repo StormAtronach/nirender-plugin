@@ -654,6 +654,7 @@ impl Player {
             target_size: self.size_of_target(),
             frame: self.renderer.counts.frames as u64,
             samples: self.renderer.samples,
+            tone_at_end: self.renderer.tone_at_end,
             target: TARGET_SCENE,
             target_format: self.renderer.scene_format,
             depth_format: self.renderer.depth_format,
@@ -688,6 +689,7 @@ impl Player {
         pass_report::main_view();
         let clock = ticks::Clock::now();
         let parameters = extension.frame(&scene);
+        self.scene_clamp.on = !self.renderer.tone_at_end;
         let clusters = &mut self.renderer.clusters;
         clusters.on = clusters.forced.unwrap_or(parameters.clustered_lights);
         clusters.world = switches().world_lights || parameters.world_lights;
