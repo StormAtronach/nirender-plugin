@@ -6,14 +6,20 @@
 //! instructions and jumps back. Thus the Rust code can still call the engine function.
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::gen::funcs::{Func, FUNCS};
 use crate::win;
 
 const ARENA_SIZE: usize = 0x20000;
-static ARENA: AtomicUsize = AtomicUsize::new(0);
-static ARENA_USED: AtomicUsize = AtomicUsize::new(0);
+
+/// The executable arena of the plugin: its base (0 until the first allocation) and the bytes
+/// in use. One lock covers both, so allocations of parallel threads (the unit tests, and the
+/// lazy install of view_options) cannot get the same place.
+static ARENA: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
+
+fn arena() -> std::sync::MutexGuard<'static, (usize, usize)> {
+    ARENA.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// What a hook wrote at the entry of a function: the jump to its thunk with the fill of NOPs up
 /// to the stolen length, and the bytes that were there before it. The census of a recheck
@@ -48,28 +54,27 @@ pub fn find(ea: usize) -> Option<&'static Func> {
 ///
 /// # Safety
 ///
-/// One thread at a time calls it (the install).
+/// Any thread may call it: the lock of the arena covers the reservation and the copy.
 pub(crate) unsafe fn arena_alloc(bytes: &[u8]) -> Option<usize> {
-    let mut base = ARENA.load(Ordering::Relaxed);
-    if base == 0 {
-        base = win::VirtualAlloc(
+    let mut state = arena();
+    let (base, used) = &mut *state;
+    if *base == 0 {
+        *base = win::VirtualAlloc(
             core::ptr::null_mut(),
             ARENA_SIZE,
             win::MEM_COMMIT_RESERVE,
             win::PAGE_EXECUTE_READWRITE,
         ) as usize;
-        if base == 0 {
+        if *base == 0 {
             return None;
         }
-        ARENA.store(base, Ordering::Relaxed);
     }
-    let used = ARENA_USED.load(Ordering::Relaxed);
     let aligned = (bytes.len() + 15) & !15;
-    if used + aligned > ARENA_SIZE {
+    if *used + aligned > ARENA_SIZE {
         return None;
     }
-    ARENA_USED.store(used + aligned, Ordering::Relaxed);
-    let addr = base + used;
+    let addr = *base + *used;
+    *used += aligned;
     core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len());
     Some(addr)
 }
@@ -212,11 +217,11 @@ unsafe fn finish(
     let thunk = arena_alloc(&vec![0xCC; size]).ok_or("no memory for a thunk")?;
     let code = entry_thunk_code(thunk, detour, stack_args, cleanup);
     core::ptr::copy_nonoverlapping(code.as_ptr(), thunk as *mut u8, code.len());
-    win::FlushInstructionCache(
-        win::GetCurrentProcess(),
-        ARENA.load(Ordering::Relaxed) as *const c_void,
-        ARENA_SIZE,
-    );
+    // The new code: the trampoline (the displaced head and the jump back, at most `steal` + 5
+    // bytes) and the thunk.
+    for (at, len) in [(trampoline, steal + 5), (thunk, code.len())] {
+        win::FlushInstructionCache(win::GetCurrentProcess(), at as *const c_void, len);
+    }
 
     let mut jump = vec![0xE9];
     jump.extend_from_slice(&rel32(ea + 5, thunk));
