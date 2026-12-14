@@ -1509,11 +1509,13 @@ mod tests {
     #[test]
     fn the_count_lock_site_at_mge_xes_upload_patch_passes() {
         // 0x6BFD3B: an exact count lock site of MWSE (W791), and the place of MGE XE's texture
-        // upload patch, which a port follows. MWSE's table holds the address as an aligned value.
+        // upload patch, which `texture_link` follows. MWSE's table holds the address as an aligned
+        // value. The function has no port at its entry, so rule 1 lists the place and never fails
+        // it; the BODY rule would pass it too.
         const SITE: u32 = 0x6BFD3B;
         let func = function_of(SITE).unwrap();
         assert_eq!(func.name, "NiDX8SourceTextureData_static::Create");
-        assert_eq!(place(func, SITE).0, Place::Body);
+        assert_eq!(place(func, SITE).0, Place::CensusOnly);
         assert!(count_lock_site(SITE, Form::Data) && followed(SITE));
 
         let table = made_up_pe(&[0xC3], &le(SITE), &[]);
