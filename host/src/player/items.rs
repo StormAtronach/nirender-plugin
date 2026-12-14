@@ -1375,9 +1375,10 @@ impl Player {
             .map(|copy| copy.depth.clone())
     }
 
-    /// Copies the picture of the frame, outside of the pass. The pass stays closed. `name`:
-    /// the copy's name for the GPU time and for the pass report, which notes the copy or why
-    /// it was not made.
+    /// Copies the picture of the frame, outside of the pass, through the store of "mge"
+    /// ([`picture::StoredCopy`]: a value above 1 of the float scene reads as 1). The pass stays
+    /// closed. `name`: the copy's name for the GPU time and for the pass report, which notes the
+    /// copy or why it was not made.
     pub(crate) fn copy_picture(&mut self, name: &'static str) -> Option<wgpu::TextureView> {
         let copy = self.copy_picture_or_skip(name);
         pass_report::note_result(name, copy)
@@ -1388,17 +1389,21 @@ impl Player {
         if self.encoder.is_none() {
             return Err("no encoder (no frame in progress)");
         }
-        if !source.usage().contains(wgpu::TextureUsages::COPY_SRC) {
-            return Err("the back buffer cannot be copied");
+        if !source.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
+            return Err("the back buffer cannot be read as a texture");
         }
         let size = source.size();
-        if self.picture_copy.as_ref().is_none_or(|(copy, _)| copy.size() != size) {
+        if self
+            .picture_copy
+            .as_ref()
+            .is_none_or(|(copy, _)| copy.size() != size || copy.format() != source.format())
+        {
             let copy = target_texture(
                 &self.renderer.device,
                 size.width,
                 size.height,
                 source.format(),
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
             );
             let view = copy.counted_view(&Default::default());
             self.picture_copy = Some((copy, view));
@@ -1407,7 +1412,7 @@ impl Player {
         let encoder = self.encoder.as_mut().ok_or("no encoder (no frame in progress)")?;
         let at = stamp(&self.renderer.stamps, encoder, StampKind::Outside, name);
         let (copy, view) = self.picture_copy.as_ref().unwrap();
-        encoder.copy_texture_to_texture(source.as_image_copy(), copy.as_image_copy(), size);
+        self.stored_copy.draw(&self.renderer.device, encoder, &source, copy, view);
         stamp_end(&self.renderer.stamps, encoder, at);
         self.renderer.counts.picture_copies += 1;
         Ok(view.clone())

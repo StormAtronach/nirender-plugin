@@ -72,9 +72,14 @@ struct Out {
             discard;
         }
     }
-    return in.color;
+    return mge_xe_store(in.color);
 }
 ";
+
+/// The full text of the pass, with the store of "mge": the pass draws on the scene (W766).
+fn source() -> String {
+    format!("{}{SHADER}{}", depth::wgsl(), crate::request::store_wgsl())
+}
 
 /// The depths that the pass tests against, with the depth terms of their projections.
 pub(crate) struct LineDepths<'a> {
@@ -128,7 +133,7 @@ impl LinePass {
         });
         let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(NAME),
-            source: wgpu::ShaderSource::Wgsl(format!("{}{}", depth::wgsl(), SHADER).into()),
+            source: wgpu::ShaderSource::Wgsl(source().into()),
         });
         let pipeline_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(NAME),
@@ -348,7 +353,8 @@ mod tests {
 
     #[test]
     fn the_line_shader_is_valid_wgsl() {
-        crate::assert_wgsl("debug lines", &format!("{}{}", crate::depth::wgsl(), SHADER));
+        crate::assert_wgsl("debug lines", &source());
+        crate::assert_entry_returns_through_the_store("debug lines", &source(), "fs");
     }
 
     /// A place relative to the camera goes through the view's turn as a place of the world

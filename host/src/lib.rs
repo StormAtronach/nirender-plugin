@@ -1151,6 +1151,9 @@ struct Player {
     /// The 8-bit point: each read of the back buffer's pixels reads it through this pass
     /// ([`gamma::EightBitPoint`]). Shared with the readers of the live mode and of a replay.
     point: Rc<gamma::EightBitPoint>,
+    /// The copy of the picture for the reading calls, through the store of "mge"
+    /// ([`picture::StoredCopy`], `Player::copy_picture`).
+    stored_copy: picture::StoredCopy,
     /// With more than one sample: the view of the back buffer, which the pass resolves its
     /// colour into, and the multisampled colour and depth targets that `color` and `depth`
     /// view. [`None`] with one sample. See `multisample.rs`.
@@ -1413,9 +1416,90 @@ pub(crate) fn parse_wgsl(label: &str, source: &str) -> wgpu::naga::Module {
     wgpu::naga::front::wgsl::parse_str(source).unwrap_or_else(|error| panic!("{label}: {}", error.emit_to_string(source)))
 }
 
+/// Fails unless each return of the fragment entry `entry` of `source` returns the result of a
+/// call to `mge_xe_store`, the store of "mge" ([`request::store_wgsl`], W766). The test reads
+/// naga's module, not the text, so a comment or a second copy of the call in the text does not
+/// pass it.
+#[cfg(test)]
+pub(crate) fn assert_entry_returns_through_the_store(label: &str, source: &str, entry: &str) {
+    use wgpu::naga::{Block, Expression, Function, Module, ShaderStage, Statement};
+
+    /// Counts the returns in `block` and its inner blocks, and the returns of a stored colour.
+    fn count_returns(module: &Module, function: &Function, block: &Block, counts: &mut (usize, usize)) {
+        for statement in block.iter() {
+            match statement {
+                Statement::Return { value } => {
+                    counts.0 += 1;
+                    let stored = value.is_some_and(|value| match function.expressions[value] {
+                        Expression::CallResult(called) => module.functions[called].name.as_deref() == Some("mge_xe_store"),
+                        _ => false,
+                    });
+                    if stored {
+                        counts.1 += 1;
+                    }
+                }
+                Statement::Block(inner) => count_returns(module, function, inner, counts),
+                Statement::If { accept, reject, .. } => {
+                    count_returns(module, function, accept, counts);
+                    count_returns(module, function, reject, counts);
+                }
+                Statement::Switch { cases, .. } => {
+                    for case in cases {
+                        count_returns(module, function, &case.body, counts);
+                    }
+                }
+                Statement::Loop { body, continuing, .. } => {
+                    count_returns(module, function, body, counts);
+                    count_returns(module, function, continuing, counts);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let module = parse_wgsl(label, source);
+    let point = module
+        .entry_points
+        .iter()
+        .find(|point| point.name == entry && point.stage == ShaderStage::Fragment)
+        .unwrap_or_else(|| panic!("{label}: the module has no fragment entry {entry}"));
+    let mut counts = (0, 0);
+    count_returns(&module, &point.function, &point.function.body, &mut counts);
+    assert!(counts.0 > 0, "{label}: the entry {entry} has no return");
+    assert_eq!(
+        counts.1, counts.0,
+        "{label}: {} of the {} returns of {entry} go through mge_xe_store",
+        counts.1, counts.0
+    );
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{adds_bit, adds_to_picture, VertexLayout, ADDS_BIT};
+    use super::{adds_bit, adds_to_picture, assert_entry_returns_through_the_store, VertexLayout, ADDS_BIT};
+
+    /// A fragment entry `fs` with `body`, and the store of "mge".
+    fn colour_entry(body: &str) -> String {
+        format!(
+            "fn plain() -> vec4f {{ return vec4f(2.0); }}\n@fragment fn fs() -> @location(0) vec4f {{ {body} }}\n{}",
+            crate::request::store_wgsl()
+        )
+    }
+
+    /// An entry whose returns all go through the store passes the check, also a return in a
+    /// branch.
+    #[test]
+    fn an_entry_through_the_store_passes_the_check_of_the_store() {
+        let body = "if plain().x > 1.0 { return mge_xe_store(vec4f(1.0)); } return mge_xe_store(plain());";
+        assert_entry_returns_through_the_store("stored", &colour_entry(body), "fs");
+    }
+
+    /// The null test of the check: one plain return in a branch fails it.
+    #[test]
+    #[should_panic(expected = "1 of the 2 returns of fs go through mge_xe_store")]
+    fn a_plain_return_fails_the_check_of_the_store() {
+        let body = "if plain().x > 1.0 { return plain(); } return mge_xe_store(plain());";
+        assert_entry_returns_through_the_store("plain", &colour_entry(body), "fs");
+    }
 
     #[test]
     fn a_blend_with_a_factor_of_one_adds_to_the_picture() {

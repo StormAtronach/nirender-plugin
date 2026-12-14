@@ -1116,7 +1116,9 @@ mod tests {
 
     #[test]
     fn the_screen_shader_is_valid_wgsl() {
-        crate::assert_wgsl("screen draw", &format!("{SCREEN_SHADER}{}", crate::request::store_wgsl()));
+        let source = format!("{SCREEN_SHADER}{}", crate::request::store_wgsl());
+        crate::assert_wgsl("screen draw", &source);
+        crate::assert_entry_returns_through_the_store("screen draw", &source, "fs");
     }
 
     /// [`IndirectArgs`] has the fields of wgpu's indexed indirect arguments in their order: five

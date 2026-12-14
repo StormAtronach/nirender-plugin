@@ -1944,6 +1944,22 @@ mod tests {
         );
     }
 
+    /// The fragment entry of every game draw, `fs`, returns its colour through the store of
+    /// "mge" (W766): in the world shader, in its text of tier C, and in the fragment module of the
+    /// stage keys, each with the extension's text.
+    #[test]
+    fn the_world_entry_returns_through_the_store() {
+        let world = world_shader_source(&crate::extension::extension_shaders(None));
+        let stages = crate::stage_shaders::fragment_source(&world).expect("the stage rewrite");
+        for (label, source) in [
+            ("world shader", world.clone()),
+            ("world shader, tier C", tier_c_shader_source(&world)),
+            ("world shader, the stage keys", stages),
+        ] {
+            crate::assert_entry_returns_through_the_store(label, &source, "fs");
+        }
+    }
+
     /// A variant's text is the world shader's text with the variant's id on the one
     /// `DEBUG_VIEW` line, and it validates; a text without the line, or with it twice, has no
     /// variant (a missed line would give a variant equal to normal play).

@@ -99,6 +99,150 @@ pub(crate) fn multisampled_texture(
     })
 }
 
+/// The shader of [`StoredCopy`]: each pixel of the source through the store of "mge"
+/// (`request::store_wgsl`, which follows it).
+const STORED_COPY_SHADER: &str = "
+@group(0) @binding(0) var source: texture_2d<f32>;
+
+@vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i32(index & 1u) * 4 - 1), f32(i32(index >> 1u) * 4 - 1), 0.0, 1.0);
+}
+
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return mge_xe_store(textureLoad(source, vec2i(position.xy), 0));
+}
+";
+
+/// The copy of the picture that the reading calls of an extension get (`Player::copy_picture`:
+/// the water's refraction, the blend): a draw that gives each pixel through the store of "mge",
+/// so that a value above 1 of the float scene reads as 1, as the 8-bit copy of the old build
+/// gave it (W766, the Architect's ruling after T1). A texture copy cannot clamp.
+pub(crate) struct StoredCopy {
+    layout: wgpu::BindGroupLayout,
+    /// The pipeline of each target format, made at its first use: the back buffer is the scene
+    /// or a render texture of the game, which stays 8-bit.
+    pipelines: std::cell::RefCell<HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>>,
+    kept: std::cell::RefCell<(crate::gpu::KeptView, crate::gpu::KeptGroup)>,
+}
+
+impl StoredCopy {
+    pub(crate) fn new(device: &wgpu::Device) -> StoredCopy {
+        let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("stored copy"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        StoredCopy {
+            layout,
+            pipelines: Default::default(),
+            kept: Default::default(),
+        }
+    }
+
+    /// The full text of the shader, with the store.
+    pub(crate) fn source() -> String {
+        format!("{STORED_COPY_SHADER}{}", crate::request::store_wgsl())
+    }
+
+    fn pipeline(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        if let Some(pipeline) = self.pipelines.borrow().get(&format) {
+            return pipeline.clone();
+        }
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("stored copy"),
+            source: wgpu::ShaderSource::Wgsl(StoredCopy::source().into()),
+        });
+        let layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("stored copy"),
+            bind_group_layouts: &[Some(&self.layout)],
+            immediate_size: 0,
+        });
+        let _long = crate::LongStep::begin();
+        let pipeline = device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("stored copy"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.pipelines.borrow_mut().insert(format, pipeline.clone());
+        pipeline
+    }
+
+    /// Draws `source` through the store into `target` (of the same size and format), with its
+    /// view `target_view`.
+    pub(crate) fn draw(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        target: &wgpu::Texture,
+        target_view: &wgpu::TextureView,
+    ) {
+        let pipeline = self.pipeline(device, target.format());
+        let mut kept = self.kept.borrow_mut();
+        let (source_view, kept_group) = &mut *kept;
+        let source_view = source_view.get(source);
+        let group = kept_group.get(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("stored copy"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source_view),
+                }],
+            },
+        );
+        crate::gpu::note_other_pass("stored copy");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("stored copy"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// Adds the copy of a picture into a new buffer to the commands. Returns the buffer and the
 /// length of a row in it.
 pub(crate) fn copy_picture(
@@ -506,6 +650,13 @@ pub(crate) fn write_picture(path: &str, pixels: &[u8], width: u32, height: u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stored_copy_is_valid_wgsl_and_returns_through_the_store() {
+        let source = StoredCopy::source();
+        crate::assert_wgsl("stored copy", &source);
+        crate::assert_entry_returns_through_the_store("stored copy", &source, "fs");
+    }
 
     fn job(path: &str, bytes: usize) -> PictureJob {
         PictureJob {

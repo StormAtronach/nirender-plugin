@@ -7,9 +7,11 @@ use crate::*;
 impl Player {
     pub(crate) fn new(renderer: Renderer) -> Player {
         let point = Rc::new(gamma::EightBitPoint::new(&renderer.device, renderer.texture_format));
+        let stored_copy = picture::StoredCopy::new(&renderer.device);
         Player {
             renderer,
             point,
+            stored_copy,
             instances: HashMap::new(),
             instance_made: FxHashMap::default(),
             by_geometry: FxHashMap::default(),
