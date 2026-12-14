@@ -895,22 +895,43 @@ TESTS_NEED_INPUTS = "NIRENDER_TESTS_NEED_INPUTS"
 # The inputs of those tests: the switch and the key of local.json that names each.
 TESTS_INPUT_KEYS = (("NIRENDER_MCPATCH", "mcpatch_root"), ("NIRENDER_VANILLA_EXE", "vanilla_exe"))
 TESTS_MWSE_DLL = "NIRENDER_MWSE_DLL"
+# The folder of the round's set when --mwse names its MWSE commit (W791): the plugin's tests then read that set's
+# MWSE.dll, not the installs' one, and the set is made before them (set_before_tests). Empty without --mwse.
+TESTS_MWSE_SET = []
 
 
-def tests_inputs(read=None, deploys=None):
+def tests_inputs(read=None, deploys=None, mwse_set=None):
     """The variables of the plugin's tests in a round: the switch on, the places of local.json (the tree's, else the main
-    checkout's), and the MWSE.dll of the first test install (the installs hold one MWSE, D107; the MWSE stages check that).
-    A key that local.json does not have stays unset, and its test fails "NOT RUN in a round"."""
+    checkout's), and an MWSE.dll. With --mwse (`mwse_set`, by default TESTS_MWSE_SET) it is the MWSE.dll of the round's set,
+    of the MWSE commit that --mwse names (W791). Without it, it is the MWSE.dll of the first test install (the installs
+    hold one MWSE, D107; the MWSE stages check that). A key that local.json does not have stays unset, and its test fails
+    "NOT RUN in a round"."""
     read = read or (lambda key: local(key, None))
     deploys = MWSE_DEPLOYS if deploys is None else deploys
+    if mwse_set is None and TESTS_MWSE_SET:
+        mwse_set = TESTS_MWSE_SET[0]
     env = {TESTS_NEED_INPUTS: "1"}
     for switch, key in TESTS_INPUT_KEYS:
         place = read(key)
         if place:
             env[switch] = place
-    if deploys:
+    if mwse_set:
+        env[TESTS_MWSE_DLL] = os.path.join(mwse_set, "MWSE.dll")
+    elif deploys:
         env[TESTS_MWSE_DLL] = next(iter(deploys.values()))
     return env
+
+
+def set_before_tests(stages, planned_set):
+    """The stages with the round's set before the plugin's tests (W791). With --mwse the tests read the set's MWSE.dll
+    (tests_inputs), so the set is made first. `planned_set` is the set stage to add when the plan has none. A round
+    without the plugin's tests keeps its order. The set stays in phase A: every stage before the tests is build work."""
+    if not any(name == TESTS_STAGE for name, _, _ in stages):
+        return stages
+    the_set = next((stage for stage in stages if stage[0] == SET_STAGE), planned_set)
+    rest = [stage for stage in stages if stage[0] != SET_STAGE]
+    at = next(index for index, stage in enumerate(rest) if stage[0] == TESTS_STAGE)
+    return rest[:at] + [the_set] + rest[at:]
 
 
 def verdict(log, text):
@@ -4326,6 +4347,24 @@ def self_test():
         inputs = tests_inputs(keys.get, {"first": "D:/a/MWSE.dll", "second": "D:/b/MWSE.dll"})
         assert inputs == {TESTS_NEED_INPUTS: "1", "NIRENDER_MCPATCH": "D:/m", "NIRENDER_VANILLA_EXE": "D:/v.exe", TESTS_MWSE_DLL: "D:/a/MWSE.dll"}, inputs
         assert tests_inputs({}.get, {}) == {TESTS_NEED_INPUTS: "1"}, "a missing key stays unset, and its test fails"
+        # With --mwse the tests read the MWSE.dll of the round's set, never the installs' one (W791; the null).
+        installs = {"first": "D:/a/MWSE.dll"}
+        with_set = tests_inputs(keys.get, installs, "E:/sets/s-1-2-3")
+        assert with_set[TESTS_MWSE_DLL] == os.path.join("E:/sets/s-1-2-3", "MWSE.dll"), with_set
+        assert "D:/a/MWSE.dll" not in with_set.values(), with_set
+        TESTS_MWSE_SET[:] = ["E:/sets/s-4-5-6"]
+        try:
+            assert tests_inputs(keys.get, installs)[TESTS_MWSE_DLL] == os.path.join("E:/sets/s-4-5-6", "MWSE.dll")
+        finally:
+            del TESTS_MWSE_SET[:]
+        assert tests_inputs(keys.get, installs)[TESTS_MWSE_DLL] == "D:/a/MWSE.dll", "without --mwse: the installs' DLL as before"
+        # The set comes before the plugin's tests: moved when planned, added when not; a round without the tests keeps its order.
+        made = (SET_STAGE, "p", ["build_set"])
+        planned = [(TESTS_STAGE, "p", []), ("host tests", "h", []), ("docs", "p", []), made, (DEPLOY_STAGE, "p", [])]
+        assert [name for name, _, _ in set_before_tests(planned, None)] == [SET_STAGE, TESTS_STAGE, "host tests", "docs", DEPLOY_STAGE]
+        assert [name for name, _, _ in set_before_tests(planned[:3], made)] == [SET_STAGE, TESTS_STAGE, "host tests", "docs"]
+        assert set_before_tests([("checks", "m", [])], made) == [("checks", "m", [])]
+        assert split_phases(set_before_tests(planned, None))[0][0][0] == SET_STAGE, "the set stays in phase A"
         assert stage_env({"PATH": "p"}, TESTS_STAGE, inputs)[TESTS_NEED_INPUTS] == "1"
         assert TESTS_NEED_INPUTS not in stage_env({"PATH": "p"}, "host tests", inputs)
         assert stages_for("plugin", plugin, ["src/lib.rs"])[0][0] == TESTS_STAGE
@@ -5852,6 +5891,16 @@ def main():
     if why:
         say("FAIL the tree: %s" % why)
         return 1
+    del TESTS_MWSE_SET[:]
+    if args.mwse and any(name == TESTS_STAGE for name, _, _ in stages):
+        the_set = round_set(commits, mwse_commit)
+        if the_set is None:
+            say("FAIL the tree: --mwse: the round's set has no name (the sibling's commit is not known), and the plugin's tests need its MWSE.dll")
+            return 1
+        plugin = repo if kind == "plugin" else sibling_of(kind, repo)
+        stages = set_before_tests(stages, set_stage(SET_STAGE, plugin, the_set, what))
+        TESTS_MWSE_SET[:] = [set_folder_of(the_set)]
+        say("the plugin's tests read %s, of the MWSE commit of --mwse; the set is made before them" % os.path.join(TESTS_MWSE_SET[0], "MWSE.dll"))
     sibling = sibling_of(kind, repo) if kind else ""
     has_sibling = os.path.isdir(sibling)
     sibling_changed = has_sibling and bool(git(sibling, "status", "--porcelain", "--untracked-files=no"))
