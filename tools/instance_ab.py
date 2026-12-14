@@ -19,7 +19,11 @@ only. So a stage pins the pack files of its chain that the set does not hold (`p
 the form of gate-packs.txt), and the stage replays with a game folder of tools/gate_game.py: links of the stage's game
 folder, and the pinned files, read from the render-link commit of the set under test in the --render-link tree with the
 list's md5. Without --render-link such a stage is NOT RUN; a pin with another md5, or a fault of the folder, is a FAIL.
-The folder is `<out>/gate-game-instance-<stage>`, and the stage removes it at its end.
+The folder is `<out>/gate-game-instance-<stage>`, and the stage removes it at its end. The same folder holds the
+placed textures of the stage (`textures`; grass: tools/instance-textures.txt, W800): the grass textures of the
+instance's mods, which the Stock Game Folder does not hold either, each at its path under `Textures` from its keep copy
+on E: with the list's md5. Without them the helper draws the grass white. Each replay's line prints the helper's line of
+white textures ("distant statics: N textures are white"), or says that it printed none.
 
 `run` replays the capture with the base, with the build under test and with the base again, in that order, each with
 `--frames-at`. The second replay of the base is the null test: the base must equal itself, or the stage says "noise" and
@@ -97,6 +101,9 @@ class InstanceStage:
     # The pinned post files of the replays' game folder (the form of gate-packs.txt), for the chain shaders of its
     # mgeXE.toml that the game folder does not hold: run_stage makes the folder with tools/gate_game.py. "" for none.
     packs: str = ""
+    # The placed textures of that folder (the form of tools/instance-textures.txt, `gate_game.read_placed`), for the
+    # textures that the distant land asks for and that the game folder does not hold. "" for none; needs `packs`.
+    textures: str = ""
 
     def land(self):
         """The distant land of the replays: `distant_land` when the stage names one (a test), else the distantland folder
@@ -119,7 +126,8 @@ GRASS = InstanceStage(name="grass", capture="outlander-pelagiad.nircap", config=
                       game_dir=local("outlander_game_dir", OUTLANDER + "/Stock Game Folder"),
                       frames="1,15,29", guard=("generation_report.toml", "generation_state.bin"),
                       env={"MGE_XE_GRASS_HASH": "1"}, instance="Outlander-test", instance_dir=local("outlander_dir", OUTLANDER),
-                      profile="Outlander", packs=os.path.join(HERE, "instance-packs.txt"))
+                      profile="Outlander", packs=os.path.join(HERE, "instance-packs.txt"),
+                      textures=os.path.join(HERE, "instance-textures.txt"))
 STAGES = {stage.name: stage for stage in (GRASS,)}
 
 
@@ -489,9 +497,10 @@ def pack_folder(stage, args, out):
     folder = os.path.join(args.out, gate_game.NAME_START + "instance-" + stage.name)
     try:
         entries = gate_game.read_list(stage.packs)
+        placed = gate_game.read_placed(stage.textures) if stage.textures else []
         files = gate_game.pinned_files(entries, tree, gate_game.render_link_commit(args.now_build))
-        gate_game.make(folder, stage.game_dir, files, gate_game.pinned_textures(entries))
-        problems = gate_game.check(folder, stage.game_dir, entries, [args.now_build, args.base_build])
+        gate_game.make(folder, stage.game_dir, files, gate_game.pinned_textures(entries), gate_game.placed_textures(placed))
+        problems = gate_game.check(folder, stage.game_dir, entries, [args.now_build, args.base_build], placed)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, gate_game.GateGameError) as error:
         return None, (FAIL, "the game folder with the packs of %s: %s" % (os.path.basename(stage.packs), error))
     if problems:
@@ -499,7 +508,17 @@ def pack_folder(stage, args, out):
         return None, (FAIL, "the game folder with the packs of %s: %s" % (os.path.basename(stage.packs), "; ".join(problems)))
     out("game folder: %s, links to %s, with the pinned files of %s: %s" % (
         folder, stage.game_dir, os.path.basename(stage.packs), ", ".join(name for name, _, _ in gate_game.posts_of(entries))))
+    if placed:
+        out("game folder: %d placed textures of %s" % (len(placed), os.path.basename(stage.textures)))
     return folder, None
+
+
+WHITE_LINE = "textures are white"
+
+
+def white_lines(output):
+    """The helper's lines of the textures that it draws white (statics.rs: "distant statics: N textures are white")."""
+    return [line.strip() for line in output.splitlines() if WHITE_LINE in line]
 
 
 def replays_and_judge(stage, folder, args, out, compare):
@@ -511,6 +530,8 @@ def replays_and_judge(stage, folder, args, out, compare):
         began = time.time()
         code, output, pictures = replay(stage, folder, build, args.out, tag)
         out("replay %s: exit code %d, %d s, %d hash lines" % (tag, code, time.time() - began, len(hash_lines(output))))
+        for line in white_lines(output) or ["the helper printed no line of white textures"]:
+            out("       %s: %s" % (tag, line))
         if tag == "base" and code in REFUSED_FORMAT_EXITS:
             return base_refused(stage, folder, args, out, code, output)
         other_format = capture_format_in(output)
@@ -665,6 +686,8 @@ def self_test():
         two = "grass hash frame 2 view: 0 records, cut false, ordered 00000000000000cc, unordered 0000000000000000"
         output = "other line\n[host] " + one + "\nmore\n" + two + "\n"
         assert hash_lines(output) == [one, two] and hash_lines("nothing") == []
+        white = "distant statics: 97 textures are white: grass\\az\\a.dds: no file"
+        assert white_lines("x\n  " + white + "\ny\n") == [white] and white_lines(output) == []
         assert hash_summary([one, two]) == "2 calls, 3 records, 2 different ordered hashes" and hash_summary([]) == "0 calls, 0 records, 0 different ordered hashes"
         assert hash_records([one, two]) == 3 and hash_records([two]) == 0 and hash_records([]) == 0
         assert line_differences([one], [one]) == [] and "2 hash lines against 1" in line_differences([one, two], [one])[0]
