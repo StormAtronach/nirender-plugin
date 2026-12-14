@@ -40,6 +40,7 @@
 0x6bd000 data 1 NiDX8IndexBufferManager::getOrBuildQuadIndexBuffer+0x20: a round constant (a multiple of 0x1000) in data, not a site list
 0x6be000 data 1 NiDX8VertexBufferManager::PackUntransformedVB+0x1b0: a round constant (a multiple of 0x1000) in data, not a site list
 0x6bf000 data 1 NiD3DShaderInterface::compileVertexShader+0x200: a round constant (a multiple of 0x1000) in data, not a site list
+0x6bfd3b push 1 NiDX8SourceTextureData_static::Create+0x2eb: MWSE reads the constant TEXTURE_UPLOAD_SITE (NIRefCountLocks.cpp:264 compare, :372 log line), no patch (W795, verdict 1120 f1)
 0x6c0000 data 1 NiDX8SourceTextureData::CopyDataToSurface+0xc0: a round constant (a multiple of 0x1000) in data, not a site list
 0x6c002d data 21 NiDX8SourceTextureData::CopyDataToSurface+0xed: text in data (bytes "-.l."), not a site list
 0x6c0061 data 13 NiDX8SourceTextureData::Update+0x11: text in data (bytes "a.l."), not a site list
