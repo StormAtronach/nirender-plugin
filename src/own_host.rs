@@ -1721,14 +1721,19 @@ mod tests {
             let (base, normal, spec) = (made(Kind::Texture), made(Kind::Texture), made(Kind::Texture));
             assert!(super::set_companions(base as u32, [normal as u32, spec as u32]));
             assert_eq!(super::companions_of(base as u32), [normal as u32, spec as u32]);
-            let live = |object: *mut Object| {
+            // Other tests make objects at the same time, and a freed address can come back at once
+            // for one of them (W789). So an object is alive only when its address is in the table
+            // and the object there has its serial. The serial is read only from a live object.
+            let objects = [base, normal, spec];
+            let serials = objects.map(|object| (*object).serial);
+            let alive = || {
                 let lock = crate::sync::device_lock();
-                let found = super::LIVE.get(&lock).contains(&(object as usize));
-                found
+                let live = super::LIVE.get(&lock);
+                [0, 1, 2].map(|i| live.contains(&(objects[i] as usize)) && (*objects[i]).serial == serials[i])
             };
-            assert!(live(base) && live(normal) && live(spec));
+            assert_eq!(alive(), [true; 3]);
             assert_eq!(super::release(base), 0);
-            assert!(!live(base) && !live(normal) && !live(spec));
+            assert_eq!(alive(), [false; 3]);
         }
     }
 
