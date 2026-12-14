@@ -259,7 +259,9 @@ fn world_store_wgsl() -> String {
 fn store_wgsl_keeping(declaration: &str, keeps: Option<&str>) -> String {
     let round = crate::switches::switches().round_draws;
     let keeping = keeps.map_or(String::new(), |keeps| {
-        format!("    if {keeps} {{\n        return max(colour, vec4f(0.0));\n    }}\n")
+        // The alpha stays in 0..1: a blend with OneMinusSrcAlpha of an alpha above 1 would give
+        // the destination a factor below 0.
+        format!("    if {keeps} {{\n        return vec4f(max(colour.rgb, vec3f(0.0)), clamp(colour.a, 0.0, 1.0));\n    }}\n")
     });
     format!(
         "
@@ -1209,9 +1211,9 @@ mod tests {
     }
 
     /// W766 commit 6, the lower bound: the store of [`store_keeping_wgsl`] with its constant
-    /// `mge_xe_keeps_above_1` true at the pipeline's making stores max(colour, 0): -0.5 gives 0, 2
-    /// gives 2. The null: the constant false (and unset, its default) gives 0 and 1, the store of
-    /// "mge".
+    /// `mge_xe_keeps_above_1` true at the pipeline's making stores max(colour, 0) with the alpha in
+    /// 0..1: -0.5 gives 0, 2 gives 2, an alpha of 2 gives 1. The null: the constant false (and
+    /// unset, its default) gives 0 and 1, the store of "mge".
     #[test]
     #[ignore = "needs a GPU"]
     fn the_store_that_keeps_values_above_1_keeps_the_lower_bound() {
@@ -1226,15 +1228,15 @@ mod tests {
             height: 4,
             depth_or_array_layers: 1,
         };
-        // The red that one draw of `value` through the store stores; `keeps_above_1` is the
-        // constant at the pipeline's making (None: not set).
-        let stored = |value: f32, keeps_above_1: Option<bool>| -> f32 {
+        // The red and the alpha that one draw of (`red`, 0, 0, `alpha`) through the store stores;
+        // `keeps_above_1` is the constant at the pipeline's making (None: not set).
+        let stored = |red: f32, alpha: f32, keeps_above_1: Option<bool>| -> (f32, f32) {
             let source = format!(
                 "@vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {{
                     let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
                     return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
                 }}
-                @fragment fn fs() -> @location(0) vec4f {{ return mge_xe_store(vec4f({value:?}, 0.0, 0.0, 1.0)); }}
+                @fragment fn fs() -> @location(0) vec4f {{ return mge_xe_store(vec4f({red:?}, 0.0, 0.0, {alpha:?})); }}
                 {}",
                 store_keeping_wgsl()
             );
@@ -1326,21 +1328,27 @@ mod tests {
             slice.map_async(wgpu::MapMode::Read, |result| result.expect("the map"));
             device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
             let bytes = slice.get_mapped_range().expect("the pixels");
-            half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32()
+            let channel = |at: usize| half::f16::from_le_bytes([bytes[at], bytes[at + 1]]).to_f32();
+            (channel(0), channel(6))
         };
-        for (value, keeps, want) in [
-            (-0.5, Some(true), 0.0),
-            (0.5, Some(true), 0.5),
-            (2.0, Some(true), 2.0),
-            (-0.5, Some(false), 0.0),
-            (0.5, Some(false), 0.5),
-            (2.0, Some(false), 1.0),
-            (2.0, None, 1.0),
+        // The alpha stays in 0..1 in both modes (the Reviewer's C2, verdict 1154): an alpha of 2
+        // with OneMinusSrcAlpha would give the destination a factor of -1.
+        for (red, alpha, keeps, want) in [
+            (-0.5, 1.0, Some(true), (0.0, 1.0)),
+            (0.5, 1.0, Some(true), (0.5, 1.0)),
+            (2.0, 1.0, Some(true), (2.0, 1.0)),
+            (0.5, 2.0, Some(true), (0.5, 1.0)),
+            (0.5, -0.5, Some(true), (0.5, 0.0)),
+            (-0.5, 1.0, Some(false), (0.0, 1.0)),
+            (0.5, 1.0, Some(false), (0.5, 1.0)),
+            (2.0, 1.0, Some(false), (1.0, 1.0)),
+            (0.5, 2.0, Some(false), (0.5, 1.0)),
+            (2.0, 1.0, None, (1.0, 1.0)),
         ] {
-            let got = stored(value, keeps);
+            let got = stored(red, alpha, keeps);
             assert!(
-                (got - want).abs() < 0.002,
-                "{value} through the store (keeps values above 1: {keeps:?}): {got}, want {want}"
+                (got.0 - want.0).abs() < 0.002 && (got.1 - want.1).abs() < 0.002,
+                "({red}, alpha {alpha}) through the store (keeps values above 1: {keeps:?}): {got:?}, want {want:?}"
             );
         }
     }
