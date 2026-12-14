@@ -187,9 +187,11 @@ says which file to edit.
 Open the mod configuration menu, select "MGE XE", then "Open settings window".
 
 - The Rendering page has the shader list. Click a shader's name to switch it on or off.
-- "Parameters" opens a shader's settings. A change shows at once, and it is not saved. The "Save" button does not
-  save it either. The "(renderer)" rows open
-  the renderer's own settings for water, lights, statics, shadow and grass.
+- "Parameters" opens a shader's values. A change shows at once. Some shaders, such as Eternal Shine and Point Glow,
+  keep their settings in the file `<shader name>.values.toml` beside the shader, and the settings come back at the
+  next start. Under Mod Organizer 2, the file is in its overwrite folder. The other values are not saved, and the
+  "Save" button does not save them either. The "(renderer)" rows open the renderer's own settings for water, lights,
+  statics, shadow and grass. These are not saved either.
 - "Save" writes the menu's settings into `mgeXE.toml`.
 
 ## Where your files are
