@@ -467,9 +467,12 @@ mod tests {
             assert_eq!(dither_step(format) * sdr_levels(format), 1.0, "{format:?}");
         }
         // The two forms of the shader on the noise values 0 to 1: the triangular one within
-        // (-1, 1] levels, the uniform one within half a level; the means about 0.
+        // (-1, 1] levels, the uniform one within half a level; the means about 0. The shape of
+        // the triangular one: P(|t| < a) = 1 - (1 - a)^2, so 0.75 below a half and 0.4375 below a
+        // quarter (a uniform remap on (-1, 1) would give 0.5 and 0.25).
         let steps = 4096;
         let (mut triangular_sum, mut uniform_sum) = (0.0f64, 0.0f64);
+        let (mut below_half, mut below_quarter) = (0u32, 0u32);
         for at in 0..steps {
             let noise = (f64::from(at) + 0.5) / f64::from(steps);
             let r = 2.0 * noise - 1.0;
@@ -478,7 +481,16 @@ mod tests {
             assert!(triangular.abs() < 1.0 && uniform.abs() < 0.5, "noise {noise}");
             triangular_sum += triangular;
             uniform_sum += uniform;
+            below_half += u32::from(triangular.abs() < 0.5);
+            below_quarter += u32::from(triangular.abs() < 0.25);
         }
+        let share = |count: u32| f64::from(count) / f64::from(steps);
+        assert!((share(below_half) - 0.75).abs() < 0.01, "|t| < 0.5: {}", share(below_half));
+        assert!(
+            (share(below_quarter) - 0.4375).abs() < 0.01,
+            "|t| < 0.25: {}",
+            share(below_quarter)
+        );
         assert!((triangular_sum / f64::from(steps)).abs() < 1e-9 && (uniform_sum / f64::from(steps)).abs() < 1e-9);
         assert!(
             SDR_WGSL.contains("sign(r) * (1.0 - sqrt(1.0 - abs(r)))"),
