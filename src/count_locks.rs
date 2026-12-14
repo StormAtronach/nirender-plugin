@@ -1,5 +1,5 @@
-//! MWSE's reference count locks (W329, D314; the 41st site W719): the 41 count sites of the
-//! engine that MWSE locks, as the census meets them.
+//! MWSE's reference count locks (W329, D314; the 41st site W719; the 16 exact sites W791): the 57
+//! count sites of the engine that MWSE locks, as the census meets them.
 //!
 //! MWSE's `NI::RefCountLocks` (MWSE `NIRefCountLocks.cpp`) writes a jump to a locked stub over the
 //! first 5 bytes of each site and fills the rest of the site with `nop`. The plugin locks no count
@@ -13,8 +13,12 @@
 //! The list `SITES` is a copy of the addresses and lengths of MWSE's table. MWSE's install line in
 //! MWSE.log names every address it locked; a test compares that line with this list in both
 //! directions. The rule does not check where the jump goes: another mod's jump at a site reads as
-//! MWSE's. MWSE's own check refuses all sites when one does not hold the game's bytes, and its
-//! log says so.
+//! MWSE's. MWSE locks its sites in two groups: the 41 sites that it matches by their forms
+//! (`sites`), and the 16 sites that it matches by their exact bytes (`exactSites`). Its check
+//! refuses all sites of a group when one does not hold the game's bytes, and its log says so. The
+//! one exception: when MGE XE's texture upload patch holds 0x6BFD3B, MWSE locks the other 15
+//! exact sites and leaves that one as it is. The plugin does not run with MGE XE's Direct3D 9
+//! renderer, so the census does not meet that case.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,8 +28,9 @@ struct Site {
     len: usize,
 }
 
-/// The sites of MWSE's `NI::RefCountLocks::sites`, in its order.
-const SITES: [Site; 41] = [
+/// The sites of MWSE's `NI::RefCountLocks::sites`, then those of `NI::RefCountLocks::exactSites`,
+/// in their order.
+const SITES: [Site; 57] = [
     Site { at: 0x6FE39F, len: 5 },
     Site { at: 0x6FE3BF, len: 5 },
     Site { at: 0x6FE3DF, len: 5 },
@@ -67,6 +72,23 @@ const SITES: [Site; 41] = [
     Site { at: 0x6A9EEB, len: 7 },
     Site { at: 0x6EAC1A, len: 7 },
     Site { at: 0x430F83, len: 5 },
+    // The exact sites.
+    Site { at: 0x6EBC40, len: 5 },
+    Site { at: 0x4058CE, len: 5 },
+    Site { at: 0x405924, len: 7 },
+    Site { at: 0x6EADD1, len: 7 },
+    Site { at: 0x6EAED7, len: 7 },
+    Site { at: 0x6EAFB2, len: 7 },
+    Site { at: 0x47BE9C, len: 19 },
+    Site { at: 0x6F3F31, len: 7 },
+    Site { at: 0x6BFD3B, len: 13 },
+    Site { at: 0x474281, len: 13 },
+    Site { at: 0x4742FA, len: 13 },
+    Site { at: 0x47658B, len: 9 },
+    Site { at: 0x6D29BA, len: 8 },
+    Site { at: 0x6D2A70, len: 9 },
+    Site { at: 0x6F4316, len: 8 },
+    Site { at: 0x6EB29B, len: 13 },
 ];
 
 /// The sites, as bits by their index, whose other bytes the log named.
@@ -205,11 +227,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sites_are_mwses_forty_one_and_do_not_overlap() {
-        assert_eq!(SITES.len(), 41);
+    fn the_sites_are_mwses_fifty_seven_and_do_not_overlap() {
+        assert_eq!(SITES.len(), 57);
         assert!(SITES.iter().any(|s| s.at == 0x6EAC1A && s.len == 7));
         assert!(SITES.iter().any(|s| s.at == 0x430F83 && s.len == 5));
-        assert!(SITES.iter().all(|s| s.len >= 5 && s.len < 16));
+        // The longest exact site, and the site that MGE XE's texture upload patch can hold.
+        assert!(SITES.iter().any(|s| s.at == 0x47BE9C && s.len == 19));
+        assert!(SITES.iter().any(|s| s.at == 0x6BFD3B && s.len == 13));
+        assert!(SITES.iter().all(|s| s.len >= 5 && s.len <= 19));
         let mut sites: Vec<(usize, usize)> = SITES.iter().map(|s| (s.at, s.len)).collect();
         sites.sort_unstable();
         assert!(sites.windows(2).all(|w| w[1].0 >= w[0].0 + w[0].1));

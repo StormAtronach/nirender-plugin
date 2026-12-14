@@ -1507,6 +1507,21 @@ mod tests {
     }
 
     #[test]
+    fn the_count_lock_site_at_mge_xes_upload_patch_passes() {
+        // 0x6BFD3B: an exact count lock site of MWSE (W791), and the place of MGE XE's texture
+        // upload patch, which a port follows. MWSE's table holds the address as an aligned value.
+        const SITE: u32 = 0x6BFD3B;
+        let func = function_of(SITE).unwrap();
+        assert_eq!(func.name, "NiDX8SourceTextureData_static::Create");
+        assert_eq!(place(func, SITE).0, Place::Body);
+        assert!(count_lock_site(SITE, Form::Data) && followed(SITE));
+
+        let table = made_up_pe(&[0xC3], &le(SITE), &[]);
+        let report = check(&table, &[], followed);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
     fn a_baseline_line_needs_a_reason_and_a_missing_value_is_stale() {
         assert!(parse_baseline("0x6a9e10 push 2").is_err());
         let lines = parse_baseline("# a comment\n0x6a9e10 push 2 the expected callee of the call at 0x6A9D83\n").unwrap();
@@ -1599,23 +1614,23 @@ mod tests {
     #[test]
     fn count_locks_are_present_when_every_site_is_data() {
         let sites = count_lock_values();
-        assert_eq!(sites.len(), 41);
+        assert_eq!(sites.len(), 57);
         let probe = count_locks_of(&made_up_pe(&[0xC3], &data_of(&sites), &[]));
         assert!(probe.present() && !probe.blocks(), "{probe:?}");
         assert_eq!(
             probe.line(),
-            "feature: count locks: present (41 of 41 count lock sites in the data of MWSE.dll)"
+            "feature: count locks: present (57 of 57 count lock sites in the data of MWSE.dll)"
         );
     }
 
     #[test]
     fn count_locks_are_missing_with_no_site() {
         let probe = count_locks_of(&made_up_pe(&[0xC3], &data_of(&[0x6A9D83]), &[]));
-        assert!(probe.blocks() && probe.missing.len() == 41, "{probe:?}");
+        assert!(probe.blocks() && probe.missing.len() == 57, "{probe:?}");
         assert!(
             probe
                 .line()
-                .starts_with("MISSING: count locks: 0 of 41 count lock sites in the data of MWSE.dll, missing 0x6fe39f, ")
+                .starts_with("MISSING: count locks: 0 of 57 count lock sites in the data of MWSE.dll, missing 0x6fe39f, ")
                 && probe.line().ends_with(", ...: the plugin needs it"),
             "{}",
             probe.line()
@@ -1630,7 +1645,7 @@ mod tests {
         assert!(probe.blocks() && probe.missing == vec![gone], "{probe:?}");
         assert!(
             probe.line().contains(&format!(
-                "40 of 41 count lock sites in the data of MWSE.dll, missing {gone:#x}:"
+                "56 of 57 count lock sites in the data of MWSE.dll, missing {gone:#x}:"
             )),
             "{}",
             probe.line()
@@ -1645,7 +1660,7 @@ mod tests {
             .chain([0xC3])
             .collect();
         let probe = count_locks_of(&made_up_pe(&pushes, &[], &[]));
-        assert!(probe.blocks() && probe.missing.len() == 41, "{probe:?}");
+        assert!(probe.blocks() && probe.missing.len() == 57, "{probe:?}");
     }
 
     #[test]
