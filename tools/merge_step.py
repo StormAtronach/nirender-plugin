@@ -275,6 +275,17 @@ line to E:\\nirender-keep\\merge-step\\closes.tsv. The columns are time (ISO, wi
 adds no line for an item that the file has for it. A reader that holds the file makes the append try again, then give up
 with a line: a missing close never fails the check.
 
+The build clean (W792, D1257): after a close write that wrote at least one line (the full round, the text lane and a
+hand pass), `cargo clean --target-dir <tree>/target` runs in each worktree (`git worktree list --porcelain`) whose HEAD
+is exactly the second parent of a merge of the close. A tree that went on after the merge keeps its build. A locked tree
+is cleaned too: a lock stops a removal (D98), and build output is disposable (D71); `.keep-worktree` keeps it. Skipped,
+with a line: a main or standing checkout, a tree with `.keep-worktree`, under E:\\nirender-keep, the tool's own tree, a
+play set, a tree with no Cargo.toml (MWSE), a tree that a process uses, a running game or helper, and a timing hold
+(`slot.py e-ok`, read before each tree, as the round's slots are released by then). The variables that move a build
+(BUILD_MOVERS) and git's are left out of cargo's environment. Each tree gives a line with cargo's "Removed" text, and a
+last line gives the sum, in the round's log and on the console. A failure is one line, and it never changes the round's
+result.
+
 The gate needs what a diff cannot give:
 
 - the two repos as siblings under their own names, as the helper's Cargo.toml names ../../nirender-plugin/host. A
@@ -1454,6 +1465,300 @@ def close_after(results, baseline, merges, write, words=None, extra=()):
     return write(merges, "; ".join([column] + FORMAT_CHANGES + list(extra)))
 
 
+# The build clean at a close (W792, D1257): after a close line is written, `cargo clean` in the worktree of each merged
+# branch. Build output is disposable (D71); a lock of a worktree stops its removal (D98), not this clean.
+BUILD_CLEAN = "build clean"
+BUILD_CLEAN_SECONDS = 900
+KEEP_WORKTREE = ".keep-worktree"
+# cargo's last line of a clean: "Removed 5 files, 1.2MiB total", or "Removed 0 files" for an empty target folder.
+CARGO_REMOVED = re.compile(r"\bRemoved (\d+) files?(?:, ([0-9.]+)\s*(B|KiB|MiB|GiB|TiB) total)?")
+SIZE_UNITS = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}
+
+
+def removed_size(text):
+    """(files, bytes) of the last "Removed" line of cargo clean's output `text`, or None when it has none."""
+    found = CARGO_REMOVED.findall(text)
+    if not found:
+        return None
+    files, number, unit = found[-1]
+    return int(files), int(float(number) * SIZE_UNITS[unit]) if number else 0
+
+
+def gibibytes(size):
+    return "%.2f GiB" % (size / (1 << 30))
+
+
+def merged_heads(repo, merges, parents=None):
+    """{merged commit: merge commit}: the second parent of each commit of a close's `merges` ((commit, subject, values))
+    that has two parents. A checked commit that is no merge names no branch."""
+    parents = parents or (lambda commit: git(repo, "rev-list", "--parents", "-n", "1", commit).split()[1:])
+    heads = {}
+    for commit, _, _ in merges:
+        found = parents(commit)
+        if len(found) >= 2:
+            heads[found[1]] = commit
+    return heads
+
+
+def clean_choice(tree, heads, here=None):
+    """Whether the worktree `tree` gets the build clean: None when its HEAD is no merged commit of `heads` (no line),
+    else (True, what it is) or (False, why not). `tree` is a dict of clean_common.worktrees_of with the facts `standing`,
+    `marker`, `play_set` and `cargo`. The first refusal in this order is the reason. A locked tree is cleaned."""
+    from clean_common import KEEP_ROOT, same_or_under
+    if tree["head"] not in heads:
+        return None
+    path = tree["path"]
+    here = here or os.path.dirname(os.path.abspath(__file__))
+    if tree["main"] or tree.get("standing"):
+        return False, "a main or standing checkout"
+    if tree.get("marker"):
+        return False, "it has %s" % KEEP_WORKTREE
+    if same_or_under(path, KEEP_ROOT):
+        return False, "under %s" % KEEP_ROOT
+    if same_or_under(here, path):
+        return False, "the tool runs from it"
+    if tree.get("play_set"):
+        return False, "a play set"
+    if not tree.get("cargo"):
+        return False, "no Cargo.toml"
+    return True, "branch %s, merge %s%s" % (tree["branch"] or "none (detached)", heads[tree["head"]][:10], ", locked" if tree["locked"] else "")
+
+
+def cargo_clean(tree, run=subprocess.run, timeout=BUILD_CLEAN_SECONDS):
+    """(freed bytes or None, the text of the line): cargo clean of the tree's own target folder. The variables that move
+    a build out of its tree (BUILD_MOVERS, verdict 1103 C1) and git's are left out, and --target-dir names the folder."""
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_") and name not in BUILD_MOVERS}
+    try:
+        done = run(["cargo", "clean", "--target-dir", os.path.join(tree, "target")], cwd=tree, capture_output=True, text=True,
+                   encoding="utf-8", errors="replace", env=environment, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None, "cargo clean passed its limit of %d s" % timeout
+    except OSError as error:
+        return None, "cargo clean did not start: %s" % error
+    output = "%s\n%s" % (done.stdout or "", done.stderr or "")
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    last = lines[-1] if lines else "no output"
+    if done.returncode != 0:
+        # cargo's reason is its error line; a note follows it (a target folder with no CACHEDIR.TAG is refused).
+        reason = next((line for line in lines if line.startswith("error:")), last)
+        return None, "cargo clean ended with exit code %d: %s" % (done.returncode, reason)
+    size = removed_size(output)
+    if size is None:
+        return None, "cargo clean printed no Removed line: %s" % last
+    return size[1], list(CARGO_REMOVED.finditer(output))[-1].group(0)
+
+
+def tree_facts(tree):
+    """The facts of clean_choice for a worktree dict, read from the disk and clean_merged_worktrees's lists."""
+    import clean_merged_worktrees
+    path = tree["path"]
+    return dict(tree, standing=any(clean_merged_worktrees.same_path(path, os.path.join(clean_merged_worktrees.REPOS_ROOT, name))
+                                   for name in clean_merged_worktrees.SHARED_CHECKOUTS),
+                marker=os.path.exists(os.path.join(path, KEEP_WORKTREE)), play_set=clean_merged_worktrees.is_play_set(path),
+                cargo=os.path.isfile(os.path.join(path, "Cargo.toml")))
+
+
+def build_clean_lines(repo, merges, worktrees=None, facts=tree_facts, gate=None, running=None, clean=cargo_clean, heads=None):
+    """The lines of the build clean of a close (W792). Each outside action is a parameter for the self-test: the
+    worktrees, their facts, the E: gate (a timing hold, verdict 1103 C2), the process list and the clean."""
+    import clean_common
+    heads = merged_heads(repo, merges) if heads is None else heads
+    if not heads:
+        return ["%s: no merge of the close names a branch" % BUILD_CLEAN]
+    worktrees = clean_common.worktrees_of(repo) if worktrees is None else worktrees
+    gate = gate or sets.e_gate
+    running = running or (lambda: clean_common.processes()[0])
+    lines, freed, cleaned = [], 0, 0
+    trees = [facts(tree) for tree in worktrees if tree["head"] in heads]
+    if not trees:
+        return ["%s: no worktree is at the commit of a merged branch (%d merge(s))" % (BUILD_CLEAN, len(heads))]
+    for tree in trees:
+        path = tree["path"]
+        allowed, why = clean_choice(tree, heads)
+        if not allowed:
+            lines.append("%s: %s: skipped: %s" % (BUILD_CLEAN, path, why))
+            continue
+        # Read again before each tree: the round's slots are released, and a timing game can start (verdict 1103 C2).
+        open_now, gate_line = gate()
+        if not open_now:
+            lines.append("%s: %s: skipped: a timing hold (%s)" % (BUILD_CLEAN, path, gate_line))
+            continue
+        processes = running()
+        users = clean_common.users_of(path, processes)
+        if users:
+            lines.append("%s: %s: skipped: in use by %s" % (BUILD_CLEAN, path, ", ".join(users)))
+            continue
+        games = clean_common.games_in(processes)
+        if games:
+            lines.append("%s: %s: skipped: a game or a helper runs (%s)" % (BUILD_CLEAN, path, ", ".join(games)))
+            continue
+        size, text = clean(path)
+        if size is None:
+            lines.append("%s: %s: FAILED: %s; the round stands" % (BUILD_CLEAN, path, text))
+            continue
+        freed, cleaned = freed + size, cleaned + 1
+        lines.append("%s: %s (%s): %s" % (BUILD_CLEAN, path, why, text))
+    lines.append("%s: freed %s in %d tree(s)" % (BUILD_CLEAN, gibibytes(freed), cleaned))
+    return lines
+
+
+def build_clean(repo, merges, log_path, lines_of=build_clean_lines):
+    """The build clean of a close: its lines go to the console and the round's log. A fault of the clean is one line,
+    and it never changes the round's result."""
+    try:
+        lines = lines_of(repo, merges)
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - the clean must not fail the round
+        lines = ["%s: FAILED: %s: %s; the round stands" % (BUILD_CLEAN, type(error).__name__, error)]
+    for line in lines:
+        try:
+            ref_say(log_path, line)
+        except OSError:
+            say(line)
+    return lines
+
+
+# The step that after_close runs: build_clean, or a recorder in the self-test, whose scratch repos clean nothing.
+CLEAN_STEP = build_clean
+
+
+def after_close(written, repo, merges, log_path, clean=None):
+    """The build clean after a close write (`clean`, else CLEAN_STEP): only when the write recorded at least one close line."""
+    if written:
+        return (clean or CLEAN_STEP)(repo, merges, log_path)
+    return None
+
+
+# The calls of CLEAN_STEP in the self-test: (repo, the merges' commits).
+SELF_TEST_CLEANS = []
+
+
+def self_test_clean_recorder(repo, merges, log_path):
+    SELF_TEST_CLEANS.append((repo, [commit for commit, _, _ in merges]))
+    return []
+
+
+def self_test_build_clean(root):
+    """W792 (verdict 1103): the tree choice, cargo's line, the clean's own variables and folder, the skips, the failures,
+    and the call only after a written close."""
+    # cargo's line.
+    assert removed_size("     Removed 0 files\n") == (0, 0)
+    assert removed_size("Removed 5 files, 1.2MiB total") == (5, int(1.2 * (1 << 20)))
+    assert removed_size("Removed 1 file, 1.0KiB total") == (1, 1024)
+    assert removed_size("warning: x\n     Removed 12345 files, 14.5GiB total\n") == (12345, int(14.5 * (1 << 30)))
+    assert removed_size("error: could not find Cargo.toml") is None
+
+    # The merged commits: the second parent of each commit with two parents.
+    parents = {"m1": ["p1", "b1"], "t": ["m1"]}.get
+    assert merged_heads(None, [("m1", "Merge b1 (W1)", ["W1"]), ("t", "x", [])], parents) == {"b1": "m1"}
+
+    # The tree choice. The facts are given: no disk, no git.
+    here = os.path.join(root, "tools-home")
+    heads = {"b" * 40: "m" * 40}
+
+    def tree(name, head="b" * 40, **facts):
+        given = {"path": os.path.join(root, name), "main": False, "branch": name, "head": head, "locked": False, "cargo": True}
+        given.update(facts)
+        return given
+
+    assert clean_choice(tree("other", head="c" * 40), heads, here) is None, "a tree of no merged branch has no line"
+    assert clean_choice(tree("w1"), heads, here) == (True, "branch w1, merge mmmmmmmmmm")
+    assert clean_choice(tree("w1", locked=True), heads, here) == (True, "branch w1, merge mmmmmmmmmm, locked"), "a locked tree is cleaned"
+    assert clean_choice(tree("w1", branch=None), heads, here)[0], "a detached tree at the merged commit is cleaned"
+    assert clean_choice(tree("main", main=True), heads, here) == (False, "a main or standing checkout")
+    assert clean_choice(tree("train", standing=True), heads, here) == (False, "a main or standing checkout")
+    assert clean_choice(tree("kept", marker=True), heads, here) == (False, "it has .keep-worktree")
+    assert clean_choice(dict(tree("e"), path="E:\\nirender-keep\\trees\\x"), heads, here) == (False, "under E:\\nirender-keep")
+    assert clean_choice(tree("tools-home"), heads, here) == (False, "the tool runs from it")
+    assert clean_choice(tree("play9", play_set=True), heads, here) == (False, "a play set")
+    assert clean_choice(tree("mwse", cargo=False), heads, here) == (False, "no Cargo.toml")
+
+    # The clean's command: the tree's own target folder, with no variable that moves a build (C1).
+    seen = {}
+
+    def run(command, **options):
+        seen.update(command=command, **options)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="     Removed 3 files, 2.0MiB total\n")
+
+    saved = os.environ.get("CARGO_TARGET_DIR")
+    os.environ["CARGO_TARGET_DIR"] = os.path.join(root, "elsewhere")
+    try:
+        size, text = cargo_clean(os.path.join(root, "w1"), run=run)
+    finally:
+        if saved is None:
+            del os.environ["CARGO_TARGET_DIR"]
+        else:
+            os.environ["CARGO_TARGET_DIR"] = saved
+    assert seen["command"] == ["cargo", "clean", "--target-dir", os.path.join(root, "w1", "target")], seen["command"]
+    assert seen["cwd"] == os.path.join(root, "w1") and not any(name in seen["env"] for name in BUILD_MOVERS), "a build mover reached cargo"
+    assert not any(name.startswith("GIT_") for name in seen["env"])
+    assert size == 2 << 20 and text == "Removed 3 files, 2.0MiB total", (size, text)
+
+    # A failed clean and a clean past its limit: a line each, no exception.
+    refused = ("error: cannot clean `x/target`: missing or invalid `CACHEDIR.TAG` file\n  |\n"
+               "  = note: cleaning has been aborted to prevent accidental deletion of unrelated files\n")
+    failed = cargo_clean(root, run=lambda command, **options: types.SimpleNamespace(returncode=101, stdout="", stderr=refused))
+    assert failed == (None, "cargo clean ended with exit code 101: error: cannot clean `x/target`: missing or invalid `CACHEDIR.TAG` file"), failed
+
+    def slow(command, **options):
+        raise subprocess.TimeoutExpired(command, options["timeout"])
+
+    assert cargo_clean(root, run=slow, timeout=1) == (None, "cargo clean passed its limit of 1 s")
+    garbled = cargo_clean(root, run=lambda command, **options: types.SimpleNamespace(returncode=0, stdout="done", stderr=""))
+    assert garbled == (None, "cargo clean printed no Removed line: done"), garbled
+
+    # The lines of a close: the skips, a timing hold (C2), a process in the tree, a failure, and the sum.
+    trees = [tree("w1"), tree("w2"), tree("main", main=True), tree("w3"), tree("w4"), tree("other", head="c" * 40)]
+    answers = {"w1": (True, "yes"), "w2": (False, "no: a timing run holds the game"), "w3": (True, "yes"), "w4": (True, "yes")}
+    asked = []
+
+    def gate():
+        name = ["w1", "w2", "w3", "w4"][len(asked)]
+        asked.append(name)
+        return answers[name]
+
+    shell = {"pid": 1, "parent": 0, "created": 0, "name": "cargo.exe", "exe": "", "command": "", "cwd": os.path.join(root, "w3")}
+    cleans = {os.path.join(root, "w1"): (5 << 30, "Removed 9 files, 5.00 GiB"), os.path.join(root, "w4"): (None, "cargo clean ended with exit code 101: x")}
+    lines = build_clean_lines(None, [], worktrees=trees, facts=lambda t: t, gate=gate, running=lambda: [shell],
+                              clean=lambda path: cleans[path], heads=heads)
+    w = lambda name: os.path.join(root, name)  # noqa: E731
+    assert lines == [
+        "build clean: %s (branch w1, merge mmmmmmmmmm): Removed 9 files, 5.00 GiB" % w("w1"),
+        "build clean: %s: skipped: a timing hold (no: a timing run holds the game)" % w("w2"),
+        "build clean: %s: skipped: a main or standing checkout" % w("main"),
+        "build clean: %s: skipped: in use by cargo.exe 1" % w("w3"),
+        "build clean: %s: FAILED: cargo clean ended with exit code 101: x; the round stands" % w("w4"),
+        "build clean: freed 5.00 GiB in 1 tree(s)",
+    ], "\n".join(lines)
+    game = {"pid": 2, "parent": 0, "created": 0, "name": "Morrowind.exe", "exe": "", "command": "", "cwd": ""}
+    lines = build_clean_lines(None, [], worktrees=[tree("w1")], facts=lambda t: t, gate=lambda: (True, "yes"), running=lambda: [game],
+                              clean=lambda path: (0, "x"), heads=heads)
+    assert lines[0] == "build clean: %s: skipped: a game or a helper runs (Morrowind.exe 2)" % w("w1"), lines
+    assert build_clean_lines(None, [], heads={}) == ["build clean: no merge of the close names a branch"]
+    assert build_clean_lines(None, [], worktrees=[tree("other", head="c" * 40)], heads=heads) == [
+        "build clean: no worktree is at the commit of a merged branch (1 merge(s))"]
+
+    # A fault of the step is one line in the round's log, and it does not raise.
+    log_path = os.path.join(root, "clean-round.log")
+
+    def broken(repo, merges):
+        raise SystemExit("git rev-list in x: fatal")
+
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        lines = build_clean(None, [], log_path, lines_of=broken)
+    assert lines == ["build clean: FAILED: SystemExit: git rev-list in x: fatal; the round stands"], lines
+    with open(log_path, encoding="utf-8") as log:
+        assert log.read() == lines[0] + "\n" and lines[0] in said.getvalue()
+
+    # The call only after a written close.
+    calls = []
+    record = lambda repo, merges, log_path: calls.append(repo)  # noqa: E731
+    after_close(None, "r", [], "log", clean=record)
+    after_close([], "r", [], "log", clean=record)
+    assert calls == [], "a close write that wrote nothing cleaned"
+    after_close(["line"], "r", [], "log", clean=record)
+    assert calls == ["r"], calls
+
+
 def deploys_open(plugin_repo, mge_repo, path=DEPLOYS_FILE):
     """The open deploys of the deploys file (common.open_deploys): a commit is newer when it is the same or a descendant
     in its repo. No file: none open."""
@@ -2124,7 +2429,8 @@ HAND_PASS = "--hand-pass"
 ROUND_NOT_PASSED = re.compile(r"^== (FAIL|NOT RUN) ", re.MULTILINE)
 
 
-def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, closes=CLOSES_FILE, log_folder=LOG_FOLDER):
+def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, closes=CLOSES_FILE, log_folder=LOG_FOLDER,
+              clean=None):
     """A pass that a person gives by hand (W644), when a round failed by the tool only (D673): refs/merge-step/<branch>
     moves to `commit` (keep_pass), and the pair keeps the sibling's commit that the person states (keep_pair), which must
     be in the sibling's HEAD. `round_log` is the log of the round that failed: a file with a verdict line of a stage
@@ -2203,6 +2509,7 @@ def hand_pass(repo, commit, base, sibling_named, why, round_log, dry_run=False, 
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), closes))
     elif written == []:
         say(nothing_closed_line(merges))
+    after_close(written, repo, merges, log_path, clean=clean)
     return 0
 
 
@@ -2313,7 +2620,7 @@ def e_gate_opens(gate, no_wait, sleep=time.sleep):
 
 
 def text_round(kind, repo, branch, base, commit, paths, sibling_commit, no_wait=False, dry_run=False, stages=None, gate=sets.e_gate,
-               sleep=time.sleep, closes=CLOSES_FILE, log_folder=LOG_FOLDER):
+               sleep=time.sleep, closes=CLOSES_FILE, log_folder=LOG_FOLDER, clean=None):
     """The text lane's check of base..commit (see the module's text), after text_lane_stop. `sibling_commit` is the
     sibling's commit that passed with the base. The exit code: 0 a pass, 1 a failure, 3 when --no-wait finds the E: gate
     closed (nothing is then written)."""
@@ -2372,6 +2679,7 @@ def text_round(kind, repo, branch, base, commit, paths, sibling_commit, no_wait=
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), closes))
     elif written == []:
         say(nothing_closed_line(merges))
+    after_close(written, repo, merges, log_path, clean=clean)
     return 0
 
 
@@ -2611,6 +2919,7 @@ def run_mwse_round(args, repo):
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), CLOSES_FILE))
     elif written == []:
         say(nothing_closed_line(merges))
+    after_close(written, repo, merges, log_path)
     if not all(results):
         ref_say(log_path, "%s: %s stays at %s: a stage did not pass" % (os.path.basename(repo), passed_ref, last_passed[:10] if last_passed else "nothing"))
         return 1
@@ -3080,12 +3389,16 @@ def self_test_mwse(root):
         verdict(log, "FAIL mwse start (90 s): exit code 1")
     closes, logs = os.path.join(folder, "closes.tsv"), os.path.join(folder, "logs")
     m_next = commit(mwse, "Merge bob/w732 (W732)\n\nCloses: W732")
+    cleans_before = len(SELF_TEST_CLEANS)
     with contextlib.redirect_stdout(io.StringIO()) as said:
         code = hand_pass(mwse, m_next, m_merge, r1, "Coordinator: test", round_log, closes=closes, log_folder=logs)
     assert code == 1 and "no --sibling-head" in said.getvalue(), said.getvalue()
+    assert len(SELF_TEST_CLEANS) == cleans_before, "a refused hand pass ran the build clean"
     with contextlib.redirect_stdout(io.StringIO()) as said:
         code = hand_pass(mwse, m_next, m_merge, None, "Coordinator: a chance kind", round_log, closes=closes, log_folder=logs)
     assert code == 0 and resolve(mwse, "refs/merge-step/master") == m_next, said.getvalue()
+    # W792: the hand pass wrote its close, so the build clean ran once, for the merges of the pass.
+    assert SELF_TEST_CLEANS[cleans_before:] == [(mwse, [m_next])], SELF_TEST_CLEANS[cleans_before:]
     with open(closes, encoding="ascii") as file:
         rows = [line.split("\t") for line in file.read().splitlines()]
     assert rows[1][1:3] == ["W732", "MWSE"] and rows[1][4] == "hand pass, round log %s: Coordinator: a chance kind" % round_log, rows
@@ -3740,9 +4053,11 @@ def self_test_quick(root, plugin, mge, base):
 
 
 def self_test():
-    global HELPER_SOURCES_FILE
+    global HELPER_SOURCES_FILE, CLEAN_STEP
     HELPER_SOURCES_FILE = None
+    CLEAN_STEP = self_test_clean_recorder
     with tempfile.TemporaryDirectory() as root:
+        self_test_build_clean(root)
         plugin = os.path.join(root, PLUGIN_NAME)
         mge = os.path.join(root, MGE_NAME)
         os.makedirs(os.path.join(plugin, "host", "src"))
