@@ -215,7 +215,7 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
     }
     // The count of T4 (W766; commit 10 removes it).
     if let Some(path) = crate::switches::switches().t4_counts.as_deref() {
-        match crate::t4_count::T4Counter::new(&player.renderer.device, path) {
+        match crate::t4_count::T4Counter::new(&player.renderer.device, path, player.renderer.samples) {
             Ok(counter) => player.t4 = Some(counter),
             Err(error) => {
                 eprintln!("t4 counts: cannot write {path}: {error}");

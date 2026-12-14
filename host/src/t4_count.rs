@@ -17,11 +17,12 @@ use crate::objects::{Create, CreateView};
 
 /// The blend of a pipeline key (`PipelineKey::blend`: on, the source factor, the destination
 /// factor, as Direct3D's values) reads the destination: a destination factor other than Zero
-/// (the common alpha blend too), or a source factor of DestAlpha, InvDestAlpha, DestColor or
-/// InvDestColor (the brief's T4 (a)). Colour and alpha share the factors.
+/// (the common alpha blend too), or a source factor of DestAlpha, InvDestAlpha, DestColor,
+/// InvDestColor or SrcAlphaSat, which takes the destination's alpha (the brief's T4 (a); the
+/// Reviewer's N1 of verdict 1118). Colour and alpha share the factors.
 pub(crate) fn reads_destination(blend: [u32; 3]) -> bool {
     const ZERO: u32 = 1;
-    const READS: std::ops::RangeInclusive<u32> = 7..=10;
+    const READS: std::ops::RangeInclusive<u32> = 7..=11;
     blend[0] != 0 && (crate::d3d::blend_factor(blend[2]) != crate::d3d::blend_factor(ZERO) || READS.contains(&blend[1]))
 }
 
@@ -140,8 +141,18 @@ pub(crate) struct T4Counter {
 
 impl T4Counter {
     /// The counter that writes `path`, or the reason it cannot.
-    pub(crate) fn new(device: &wgpu::Device, path: &str) -> std::io::Result<T4Counter> {
-        let file = std::fs::File::create(path)?;
+    /// The first line names `samples`, the samples for each pixel of the scene: with more than
+    /// one, the count reads the resolved value (an average), and a sample above 1 under a
+    /// resolved value of 1 or less is missed.
+    pub(crate) fn new(device: &wgpu::Device, path: &str, samples: u32) -> std::io::Result<T4Counter> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(path)?;
+        let resolve = if samples > 1 {
+            ": the count reads the resolved value, and misses a sample above 1 under a resolved value of 1 or less"
+        } else {
+            ""
+        };
+        writeln!(file, "t4 counts: {samples} samples for each pixel{resolve}")?;
         let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("t4 count"),
             entries: &[
@@ -532,6 +543,120 @@ mod tests {
         crate::assert_wgsl("t4 count", SHADER);
     }
 
+    /// The count on the GPU (the Reviewer's C1 of verdict 1118): an Rgba16Float scene of 64 x 48
+    /// with known values, three counts in one frame. Box a (17 x 12, not a multiple of 8) and box
+    /// b (at the right and bottom edges) have different numbers of pixels above 1; box c has
+    /// only an alpha above 1, which is not counted. The file must give each draw's number, in
+    /// its slot's order, and the frame's line. A pixel is above 1 when r is 2 (every third
+    /// pixel), or g is 1.5 (x times y a multiple of 5); in the corner of box c, rgb is 0.5 and
+    /// alpha 4.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_count_gives_the_pixels_above_1_in_each_box() {
+        use crate::objects::Create;
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let (width, height) = (64u32, 48u32);
+        let value = |x: u32, y: u32| -> [f32; 4] {
+            if x < 8 && y >= 40 {
+                return [0.5, 0.5, 0.5, 4.0];
+            }
+            let r = if (x + y) % 3 == 0 { 2.0 } else { 0.25 };
+            let g = if (x * y) % 5 == 0 { 1.5 } else { 1.0 };
+            [r, g, 0.75, 1.0]
+        };
+        let above = |pixels: [u32; 4]| -> u32 {
+            let [left, top, right, bottom] = pixels;
+            (top..bottom)
+                .flat_map(|y| (left..right).map(move |x| (x, y)))
+                .filter(|&(x, y)| value(x, y)[..3].iter().any(|&v| v > 1.0))
+                .count() as u32
+        };
+        let scene = device.counted_texture(&wgpu::TextureDescriptor {
+            label: Some("t4 test scene"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let texels: Vec<u8> = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| value(x, y))
+            .flat_map(|v| half::f16::from_f32(v).to_le_bytes())
+            .collect();
+        queue.write_texture(
+            scene.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 8),
+                rows_per_image: Some(height),
+            },
+            scene.size(),
+        );
+        let path = std::env::temp_dir().join(format!("t4-count-test-{}.txt", std::process::id()));
+        let mut counter = T4Counter::new(&device, path.to_str().unwrap(), 1).expect("the counts file");
+        let boxes = [("a", [3, 5, 20, 17]), ("b", [40, 30, 64, 48]), ("c", [0, 40, 8, 48])];
+        let expected: Vec<u32> = boxes.iter().map(|&(_, pixels)| above(pixels)).collect();
+        // The null part: the two boxes with counts differ, and the third has none.
+        assert!(
+            expected[0] > 0 && expected[1] > 0 && expected[0] != expected[1],
+            "{expected:?}"
+        );
+        assert_eq!(expected[2], 0);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for (draw, &(name, pixels)) in boxes.iter().enumerate() {
+            let counted = Counted {
+                frame: 7,
+                draw: draw as u64,
+                kind: "engine",
+                blend: [1, 5, 6],
+                texture: 0,
+                name: name.to_string(),
+                pixels,
+                source: "test",
+            };
+            counter.count(&device, &queue, &mut encoder, &scene, counted);
+        }
+        counter.before_submit(&mut encoder);
+        queue.submit([encoder.finish()]);
+        counter.after_submit(&device, 7);
+        counter.finish();
+        drop(counter);
+        let text = std::fs::read_to_string(&path).expect("the counts file");
+        let _ = std::fs::remove_file(&path);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "t4 counts: 1 samples for each pixel", "{text}");
+        for (at, (name, pixels)) in [boxes[0], boxes[1]].into_iter().enumerate() {
+            let want = format!(
+                "frame 7 draw {at} engine blend src 5 dst 6 texture 0 name {name} box {pixels:?} from test above 1: {}",
+                expected[at]
+            );
+            assert_eq!(lines[1 + at], want, "{text}");
+        }
+        assert!(
+            lines[3].starts_with("frame 7: 3 draws counted, 2 above 0, 0 not counted (no slot)"),
+            "{text}"
+        );
+        let pixels = expected[0] + expected[1];
+        assert_eq!(
+            lines[4],
+            format!("total blend src 5 dst 6: 3 draws counted, 2 above 0, {pixels} pixels above 1"),
+            "{text}"
+        );
+    }
+
     /// The blends that read the destination (the brief's T4 (a)): every destination factor but
     /// Zero, and the source factors of the destination.
     #[test]
@@ -548,6 +673,7 @@ mod tests {
             [1, 7, 1],
             [1, 8, 1],
             [1, 9, 3],
+            [1, 11, 1],
         ] {
             assert!(reads_destination(blend), "{blend:?}");
         }

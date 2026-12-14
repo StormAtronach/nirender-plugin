@@ -74,7 +74,8 @@ pub(crate) struct Draw {
     /// The sampler state of each stage with a texture (0 for the others): tier C makes the
     /// group of the draw from the handles and these (`Renderer::stage_group`).
     pub(crate) sampler_values: [[u32; 5]; STAGES],
-    /// The draw's sphere in the space of its view, for the box of the count of T4
+    /// The draw's sphere in the space where the shader sums its vertices (the space of its
+    /// `data.view`, which the box applies), for the box of the count of T4
     /// ([`crate::t4_count`]): made only while that test switch is on, else [`None`].
     pub(crate) t4_sphere: Option<crate::bound::Sphere>,
     /// The handle of the draw's geometry, for the lines of the count of T4.
