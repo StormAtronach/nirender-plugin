@@ -213,6 +213,16 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
         extension.offline();
         player.extension = Some(extension);
     }
+    // The count of T4 (W766; commit 10 removes it).
+    if let Some(path) = crate::switches::switches().t4_counts.as_deref() {
+        match crate::t4_count::T4Counter::new(&player.renderer.device, path) {
+            Ok(counter) => player.t4 = Some(counter),
+            Err(error) => {
+                eprintln!("t4 counts: cannot write {path}: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     let device = player.renderer.device.clone();
     // The back buffer of the replay has the scene's format; its pictures come from the 8-bit
     // point.
@@ -287,6 +297,9 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
         }
     }
     player.print_counts();
+    if let Some(counter) = player.t4.as_mut() {
+        counter.finish();
+    }
     for line in &order_digests {
         println!("{line}");
     }

@@ -447,6 +447,11 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
 - `MGE_XE_NO_DITHER=1`: the output pass and the 8-bit point convert the float scene to 8 bits
   with no dither (W766, tests T1, T3 and T8: the difference of the float scene without the noise
   of the dither). A test switch only; W766's commit 9 removes it.
+- `MGE_XE_T4_COUNTS=<file>`: a replay counts, before each draw whose blend reads the
+  destination, the pixels of the scene above 1 in the draw's screen box, and writes a line to
+  the file for each draw with a count above 0, a line for each frame with its draws by blend,
+  and the totals for each blend pair at the end (W766, test T4). A replay only; the live mode
+  does not read it. A test switch only; W766's commit 10 removes it.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit

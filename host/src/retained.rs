@@ -2709,17 +2709,38 @@ fn slot_instance(i: usize, slot: &Slot) -> Instance {
     }
 }
 
+/// A bucket of the table in the scene, for the count of T4 ([`crate::t4_count`]): its key,
+/// whether its blend reads the destination, its draws (ranges), the sphere of its slots in the
+/// view (in the world), the handle of its first stage's texture, and its name in the counts
+/// file.
+pub(crate) struct T4Bucket {
+    pub(crate) key: PipelineKey,
+    pub(crate) reads: bool,
+    pub(crate) draws: u64,
+    pub(crate) sphere: Option<crate::bound::Sphere>,
+    pub(crate) texture: u32,
+    pub(crate) name: String,
+}
+
+/// The count of T4 before a bucket ([`T4Bucket`]): it notes the bucket's draws, and for a bucket
+/// that reads the destination it ends the pass in the slot, counts, and puts a new pass on the
+/// same targets into the slot.
+pub(crate) type T4Hook<'a> = dyn FnMut(&mut Option<wgpu::RenderPass<'static>>, &mut Renderer, T4Bucket) + 'a;
+
 /// Draws the instances of the set in view, one indirect call for each run of draws of one
-/// bucket. The pass state is not known after it: the caller forgets its bound groups. With
-/// [`Sorted::Only`] the view draws the sorted blends kept by the main view and nothing else.
-pub fn draw_retained(
-    pass: &mut wgpu::RenderPass<'static>,
+/// bucket, into the pass in `pass_slot`. The pass state is not known after it: the caller
+/// forgets its bound groups. With [`Sorted::Only`] the view draws the sorted blends kept by the
+/// main view and nothing else. With `t4` (the count of T4, a test switch of a replay), a bucket
+/// of the scene whose blend reads the destination draws in a call of its own, after the hook.
+pub(crate) fn draw_retained(
+    pass_slot: &mut Option<wgpu::RenderPass<'static>>,
     renderer: &mut Renderer,
     set: &mut RetainedSet,
     args: &mut Vec<IndirectArgs>,
     view: &RetainedView,
+    mut t4: Option<&mut T4Hook>,
 ) {
-    if set.by_id.is_empty() {
+    if set.by_id.is_empty() || pass_slot.is_none() {
         return;
     }
     set.counts.views += 1;
@@ -2749,6 +2770,8 @@ pub fn draw_retained(
         }
         // A slot of the bucket that draws: the record of the stage key with the split's plane.
         let mut bucket_slot = None;
+        // The sphere of the bucket's slots that draw, for the count of T4.
+        let mut t4_sphere: Option<crate::bound::Sphere> = None;
         while at < order.len() && order[at].1 as usize == b {
             let slot = order[at].3;
             at += 1;
@@ -2767,6 +2790,13 @@ pub fn draw_retained(
                 continue;
             }
             bucket_slot.get_or_insert(slot);
+            if t4.is_some() {
+                let sphere = crate::bound::Sphere {
+                    centre: [s.bound[0], s.bound[1], s.bound[2]],
+                    radius: s.bound[3],
+                };
+                t4_sphere = Some(t4_sphere.map_or(sphere, |all| crate::bound::union(&all, &sphere)));
+            }
             let first_instance = set.first_instance_of(slot);
             for &(first, count) in &s.ranges {
                 args.push(IndirectArgs {
@@ -2814,6 +2844,39 @@ pub fn draw_retained(
             crate::gpu::BindOrigin::Replay
         };
         let (vertices, indexes) = (Rc::as_ptr(&bucket.vertices) as usize, Rc::as_ptr(&bucket.indexes) as usize);
+        // The count of T4, for each bucket of the scene. Before a bucket whose blend reads the
+        // destination, the run so far draws, the hook counts and opens a new pass, and the bucket
+        // sets all of its state in it.
+        if let Some(hook) = t4.as_mut().filter(|_| view.target.is_none()) {
+            let reads = crate::t4_count::reads_destination(key.blend);
+            if reads {
+                if let Some(call) = run.take() {
+                    renderer.draw_run(pass_slot.as_mut().expect("the pass"), call);
+                }
+            }
+            hook(
+                pass_slot,
+                renderer,
+                T4Bucket {
+                    key,
+                    reads,
+                    draws: count as u64,
+                    sphere: t4_sphere,
+                    texture: bucket.textures[0],
+                    name: format!("bucket {b}, {count} ranges"),
+                },
+            );
+            if pass_slot.is_none() {
+                args.truncate(start);
+                break;
+            }
+            if reads {
+                bound = BoundDraw::default();
+                arrays_bound = false;
+                stages_bound = None;
+                shared_bound = false;
+            }
+        }
         let stages = (renderer.tier == crate::request::TextureTier::C)
             .then(|| renderer.stage_group(bucket.textures, bucket.samplers, view.target));
         let stages_same = match &stages {
@@ -2821,6 +2884,7 @@ pub fn draw_retained(
             None => arrays_bound,
         };
         let direct = renderer.indirect && args.len() <= renderer.indirect_capacity;
+        let pass = pass_slot.as_mut().expect("the pass");
         // A bucket that would set nothing that the bucket before did not set draws with the same state: its
         // arguments follow those of the bucket before in `args`, so one call draws both (D109 4B).
         let repeats = bound.key == Some(key)
@@ -2924,7 +2988,7 @@ pub fn draw_retained(
         }
         set.counts.calls += 1;
     }
-    if let Some(call) = run.take() {
+    if let (Some(call), Some(pass)) = (run.take(), pass_slot.as_mut()) {
         renderer.draw_run(pass, call);
     }
     probe.end(&mut set.counts.joins);
@@ -3847,7 +3911,12 @@ impl Player {
         // engine's order of display: with the split, as the engine path's blends of this place.
         let split = self.split_now(false);
         self.begin_pass();
-        let Some(pass) = self.pass.as_mut() else { return };
+        if self.pass.is_none() {
+            return;
+        }
+        if let Some(counter) = self.t4.as_mut() {
+            counter.view = Some((facts.view, facts.projection));
+        }
         let view = RetainedView {
             scene_slot: 0,
             classes: !0,
@@ -3859,9 +3928,7 @@ impl Player {
             samples: self.pass_samples,
             split: split.map(|(_, split)| split),
         };
-        pass.push_debug_group("retained instances");
-        draw_retained(pass, &mut self.renderer, &mut self.retained, &mut self.frame_args, &view);
-        pass.pop_debug_group();
+        self.draw_retained_view(&view, "retained instances");
         self.forget_bound();
         if let Some((SPLIT_FAR, _)) = split {
             let drawn = core::mem::take(&mut self.retained.order);
@@ -4177,11 +4244,7 @@ impl Player {
         v.target = self.pass_target;
         self.end_run();
         self.retained.kept_sorted = entries;
-        self.begin_pass();
-        let Some(pass) = self.pass.as_mut() else { return };
-        pass.push_debug_group("retained sorted blends");
-        draw_retained(pass, &mut self.renderer, &mut self.retained, &mut self.frame_args, &v);
-        pass.pop_debug_group();
+        self.draw_retained_view(&v, "retained sorted blends");
         self.forget_bound();
     }
 

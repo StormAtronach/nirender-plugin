@@ -75,6 +75,10 @@ pub(crate) struct Switches {
     /// dither (`crate::gamma::dither_on`), for T1, T3 and T8 of W766. A test switch only; W766's
     /// commit 9 removes it.
     pub(crate) no_dither: bool,
+    /// `MGE_XE_T4_COUNTS=<file>`: a replay counts, before each draw whose blend reads the
+    /// destination, the pixels of the scene above 1 in the draw's box, into that file
+    /// ([`crate::t4_count`], T4 of W766). A test switch only; W766's commit 10 removes it.
+    pub(crate) t4_counts: Option<String>,
     /// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
     pub(crate) draw_dump: u32,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
@@ -198,6 +202,7 @@ impl Switches {
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
             no_dither: read.on("MGE_XE_NO_DITHER") == Some(true),
+            t4_counts: read.text("MGE_XE_T4_COUNTS"),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {
                     u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()

@@ -932,7 +932,7 @@ struct Quad { @builtin(position) position: vec4f }
     /// off; arm C the same with the dither on. With the identity ramp, and once with the ramp of
     /// gamma 0.5 (the Architect's note 1: does the snap of 1/16 level leave steps; arm A then takes
     /// the ramp's entry of its 8-bit level, as the device's look-up does). The rules, identity
-    /// ramp: C has no band longer than 16 pixels and its 9-pixel average is within 0.5 level of
+    /// ramp (the brief's section 6): C has no band and its 9-pixel average is within 0.5 level of
     /// the true ramp; B's largest distance after the average is not more than A's in the 8-draw
     /// form. The null part: B has a band longer than 16 pixels, so the measure can show one.
     #[test]
@@ -991,7 +991,7 @@ struct Quad { @builtin(position) position: vec4f }
                 }
                 let what = format!("{layers} draw(s)");
                 assert!(b.longest_band > 16, "{what}: no band in B, the measure would not show one");
-                assert!(c.longest_band <= 16, "{what}: C has a band of {} pixels", c.longest_band);
+                assert!(c.longest_band == 0, "{what}: C has a band of {} pixels", c.longest_band);
                 assert!(
                     c.average_distance <= 0.5,
                     "{what}: C's 9-pixel average is {:.3} levels from the true ramp",

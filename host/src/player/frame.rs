@@ -12,6 +12,7 @@ impl Player {
             renderer,
             point,
             stored_copy,
+            t4: None,
             instances: HashMap::new(),
             instance_made: FxHashMap::default(),
             by_geometry: FxHashMap::default(),
@@ -361,9 +362,17 @@ impl Player {
     /// stream's viewport is in the size that the game asked for; a texture made smaller takes it
     /// scaled.
     pub(crate) fn apply_viewport(&mut self) {
-        let (Some(pass), Some((rectangle, range))) = (self.pass.as_mut(), self.viewport) else {
-            return;
-        };
+        let viewport = self.viewport_now();
+        if let (Some(pass), Some(viewport)) = (self.pass.as_mut(), viewport) {
+            viewport.apply(pass);
+        }
+    }
+
+    /// The viewport of the stream for the pass, cut to the size of the targets: x, y, width,
+    /// height and the depth range. [`None`] without a viewport or when the cut leaves less than
+    /// a pixel.
+    pub(crate) fn viewport_now(&self) -> Option<Viewport> {
+        let (rectangle, range) = self.viewport?;
         let (sx, sy) = self.target_scale;
         let rectangle = [rectangle[0] * sx, rectangle[1] * sy, rectangle[2] * sx, rectangle[3] * sy];
         let (width, height) = (self.target_size.0 as f32, self.target_size.1 as f32);
@@ -372,9 +381,7 @@ impl Player {
             rectangle[1].min(height - 1.0).max(0.0),
         );
         let (w, h) = (rectangle[2].min(width - x), rectangle[3].min(height - y));
-        if w >= 1.0 && h >= 1.0 {
-            pass.set_viewport(x, y, w, h, range[0], range[1]);
-        }
+        (w >= 1.0 && h >= 1.0).then_some(Viewport([x, y, w, h], range))
     }
 
     /// Starts a frame that draws into these targets. Until the next start, the records
@@ -758,6 +765,9 @@ impl Player {
         self.back_view = None;
         if let Some(mut encoder) = self.encoder.take() {
             before_submit(&mut encoder);
+            if let Some(counter) = self.t4.as_ref() {
+                counter.before_submit(&mut encoder);
+            }
             let renderer = &mut self.renderer;
             let slot = renderer
                 .timing
@@ -773,6 +783,9 @@ impl Player {
                 timing.map(slot);
             }
             renderer.made_levels.after_submit();
+            if let Some(counter) = self.t4.as_mut() {
+                counter.after_submit(&renderer.device, renderer.counts.frames);
+            }
         }
         // The early pictures come from the 8-bit point.
         let blue_first = crate::picture::blue_first(self.point.format());
@@ -790,6 +803,17 @@ impl Player {
         }
         crate::pass_report::end_frame();
         self.renderer.counts.times[TIME_END] += clock.elapsed();
+    }
+}
+
+/// A viewport of a pass: x, y, width and height in pixels, and the depth range.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Viewport([f32; 4], [f32; 2]);
+
+impl Viewport {
+    pub(crate) fn apply(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Viewport([x, y, w, h], [near, far]) = *self;
+        pass.set_viewport(x, y, w, h, near, far);
     }
 }
 
@@ -993,6 +1017,8 @@ mod tests {
             indexes: buffer(),
             texture_handles: [0; crate::STAGES],
             sampler_values: [[0; 5]; crate::STAGES],
+            t4_sphere: None,
+            t4_geometry: 0,
             range: (0, 0),
             base_vertex: 0,
             instances: (0, 0),

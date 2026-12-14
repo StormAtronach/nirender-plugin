@@ -81,6 +81,9 @@ impl Player {
             return;
         };
         renderer.counts.times[TIME_DRAW_GROUPS] += clock.elapsed();
+        if self.t4.is_some() {
+            self.t4_before_draw(draw, key);
+        }
         self.begin_pass();
         let renderer = &mut self.renderer;
         let clock = ticks::Clock::now();
@@ -814,6 +817,14 @@ impl Player {
             world: IDENTITY,
             record: [record, 0, 0, 0],
         });
+        // The count of T4 (a test switch of a replay): the draw's sphere for its box.
+        let t4_sphere = self.t4.as_ref().and(model_bound).and_then(|model| {
+            let palette = self
+                .stream
+                .shape_bones
+                .and_then(|(first, count)| self.frame_bones.get(first as usize..(first + count) as usize));
+            crate::bound::draw_sphere(&model, draw_data.flags[3], &draw_data.world, palette)
+        });
         let draw = Rc::new(Draw {
             class,
             // The world scene of the game is 1, with the sky at its start; its sorted draws
@@ -829,6 +840,8 @@ impl Player {
             indexes: index_buffer,
             texture_handles: handles,
             sampler_values,
+            t4_sphere,
+            t4_geometry: self.stream.shape.geometry,
             range: (geometry_first + first_index, indexes),
             base_vertex,
             instances: (instance, 1),
