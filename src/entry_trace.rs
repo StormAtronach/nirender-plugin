@@ -79,40 +79,56 @@ fn push(is_entry: bool, here: Place) -> Mark {
 mod tests {
     use super::*;
 
-    fn logged() -> usize {
-        LOGGED.lock().unwrap().len()
+    /// True if `key`, a place of a logged triple, is the line `line` of this file.
+    fn is_here(key: usize, line: u32) -> bool {
+        if key == 0 {
+            return false;
+        }
+        // SAFETY: a nonzero key is the address of a `&'static Location` (see `note`).
+        let place = unsafe { &*(key as *const Location) };
+        place.file() == file!() && place.line() == line
     }
 
+    // Other tests run on parallel threads, and once ON is true they log their own nestings
+    // (the device lock, the main-thread proof). So each check looks for the triples at this
+    // test's own places, never at the length of LOGGED.
     #[test]
     fn a_nested_entry_is_noted_with_the_call_out_between() {
         READ.call_once(|| {});
         ON.store(true, Ordering::Relaxed);
-        let before = logged();
         let (outer, outer_line) = (entry(), line!());
-        {
-            let _call = call_out();
-            let _inner = entry();
-        }
-        let after_first = logged();
-        // The same triple again is not noted again.
-        {
-            let _call = call_out();
-            let _inner = entry();
+        let mut loop_lines = (0, 0);
+        // The same triple twice.
+        for _ in 0..2 {
+            let (_call, call_line) = (call_out(), line!());
+            let (_inner, inner_line) = (entry(), line!());
+            loop_lines = (call_line, inner_line);
         }
         drop(outer);
-        assert!(after_first > before);
-        // The places are those of this test, not of the module's closures.
-        let line = LOGGED.lock().unwrap().iter().any(|&(outer, _, _)| {
-            unsafe { &*(outer as *const Location) }.file().ends_with("entry_trace.rs")
-                && unsafe { &*(outer as *const Location) }.line() == outer_line
-        });
-        assert!(line, "the outer entry is the test's own line");
         assert_eq!(STACK.with(|stack| stack.borrow().len()), 0);
+        // Noted once, at the places of this test, not of the module's closures.
+        let (call_line, inner_line) = loop_lines;
+        let own = LOGGED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&(outer, call, inner)| {
+                is_here(outer, outer_line) && is_here(call, call_line) && is_here(inner, inner_line)
+            })
+            .count();
+        assert_eq!(own, 1, "the test's own triple is noted once");
+
         // Entries one after the other are no nesting.
-        let count = logged();
-        drop(entry());
-        drop(entry());
-        assert_eq!(logged(), count);
+        let (first, first_line) = (entry(), line!());
+        drop(first);
+        let (second, second_line) = (entry(), line!());
+        drop(second);
+        let nested = LOGGED
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|&(_, _, inner)| is_here(inner, first_line) || is_here(inner, second_line));
+        assert!(!nested, "an entry after another one is noted as a nesting");
     }
 }
 
