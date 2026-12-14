@@ -658,6 +658,105 @@ mod tests {
         crate::assert_entry_returns_through_the_store("stored copy", &source, "fs");
     }
 
+    /// Copies `texels` (a texture of 256 x 1 in `format`, `bytes` a pixel) through a
+    /// [`StoredCopy`] into a texture of the same format, and gives the bytes of the copy.
+    fn stored_copy_of(format: wgpu::TextureFormat, bytes: u32, texels: &[u8]) -> Vec<u8> {
+        use crate::objects::CreateView;
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let source = target_texture(
+            &device,
+            256,
+            1,
+            format,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            source.as_image_copy(),
+            texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256 * bytes),
+                rows_per_image: Some(1),
+            },
+            source.size(),
+        );
+        let copy = target_texture(
+            &device,
+            256,
+            1,
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let view = copy.counted_view(&Default::default());
+        let readback = device.counted_buffer(&wgpu::BufferDescriptor {
+            label: Some("stored copy read"),
+            size: u64::from(256 * bytes),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        StoredCopy::new(&device).draw(&device, &mut encoder, &source, &copy, &view);
+        encoder.copy_texture_to_buffer(
+            copy.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256 * bytes),
+                    rows_per_image: Some(1),
+                },
+            },
+            copy.size(),
+        );
+        queue.submit([encoder.finish()]);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.expect("the readback maps"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
+        readback.slice(..).get_mapped_range().expect("the readback").to_vec()
+    }
+
+    /// The stored copy gives each 8-bit value back exactly, in each channel, for the two formats
+    /// of the game's render textures; and from a float source it gives a value above 1 as 1 and
+    /// keeps the others (the Reviewer, verdict 1113 N3).
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_stored_copy_keeps_each_8_bit_value_and_reads_a_float_above_1_as_1() {
+        let texels: Vec<u8> = (0..=255u8).flat_map(|v| [v, 255 - v, v ^ 0x55, v.rotate_left(3)]).collect();
+        for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Bgra8Unorm] {
+            assert!(stored_copy_of(format, 4, &texels) == texels, "{format:?}: a value changed");
+        }
+        // The values v / 128 for v in 0..256: 0 to 2 in steps that f16 holds exactly.
+        let value = |v: u16, channel: u16| half::f16::from_f32(f32::from((v + 37 * channel) % 256) / 128.0);
+        let floats: Vec<u8> = (0..256u16)
+            .flat_map(|v| (0..4).map(move |channel| value(v, channel)))
+            .flat_map(half::f16::to_le_bytes)
+            .collect();
+        let copied = stored_copy_of(wgpu::TextureFormat::Rgba16Float, 8, &floats);
+        let wrong: Vec<String> = copied
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(at, pair)| {
+                let (v, channel) = ((at / 4) as u16, (at % 4) as u16);
+                let wanted = value(v, channel).to_f32().min(1.0);
+                let got = half::f16::from_le_bytes(*pair).to_f32();
+                (got != wanted).then(|| format!("{v}/{channel}: {got}, wanted {wanted}"))
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "{} float values wrong: {:?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(8)]
+        );
+    }
+
     fn job(path: &str, bytes: usize) -> PictureJob {
         PictureJob {
             path: path.to_string(),
