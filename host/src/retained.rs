@@ -2785,6 +2785,7 @@ pub fn draw_retained(
         let bucket = &set.buckets[b];
         let mut key = bucket.key;
         key.samples = view.samples;
+        key.target = pass_target(view.target.is_some());
         if view.force_depth_test {
             key.depth = [1, key.depth[1], 4];
         }
@@ -3375,6 +3376,7 @@ impl Player {
                 // A draw of the table goes into the pass of the game; a view in another pass
                 // sets the samples of that pass (`RetainedView::samples`).
                 samples: self.renderer.samples,
+                target: TARGET_SCENE,
                 stages: 0,
                 debug: 0,
             };
@@ -4595,6 +4597,7 @@ mod list_tests {
             stencil: [0; 7],
             color_write: 0,
             samples: 1,
+            target: TARGET_SCENE,
             stages: 0,
             debug: 0,
         };
@@ -6341,6 +6344,7 @@ mod join_tests {
             stencil: [0; 7],
             color_write: 0,
             samples: 1,
+            target: TARGET_SCENE,
             stages: 0,
             debug: 0,
         }

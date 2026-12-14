@@ -1251,8 +1251,14 @@ fn stage_step(color: vec4u, alpha: vec3u, texel: vec4f, diffuse: vec4f, current:
     return next;
 }
 
+// The entry of every draw of the world: the colour of `fs_body` through the store of "mge"
+// (`mge_xe_store`, W766), after every hook of an extension or a mod.
 @fragment
 fn fs(stage_in: StageOut) -> @location(0) vec4f {
+    return mge_xe_store(fs_body(stage_in));
+}
+
+fn fs_body(stage_in: StageOut) -> vec4f {
     let in = vertex_out(stage_in);
     record = in.record;
     var inp = in;

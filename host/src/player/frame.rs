@@ -6,8 +6,10 @@ use crate::*;
 
 impl Player {
     pub(crate) fn new(renderer: Renderer) -> Player {
+        let point = Rc::new(gamma::EightBitPoint::new(&renderer.device, renderer.texture_format));
         Player {
             renderer,
+            point,
             instances: HashMap::new(),
             instance_made: FxHashMap::default(),
             by_geometry: FxHashMap::default(),
@@ -649,7 +651,8 @@ impl Player {
         }
     }
 
-    /// The pixels of a rendered texture, or of the back buffer with the handle 0: the width,
+    /// The pixels of a rendered texture, or of the back buffer through the 8-bit point
+    /// ([`gamma::EightBitPoint`]) with the handle 0: the width,
     /// the height and 4 bytes for each pixel, blue first. A rendered texture gives them at the
     /// size that the game asked for, also when the texture is smaller ([`target_size`]).
     pub(crate) fn read_pixels(&mut self, handle: u32) -> Option<(u32, u32, Vec<u8>)> {
@@ -663,14 +666,20 @@ impl Player {
                 )
             }
         };
-        if !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+        // The back buffer is read through the 8-bit point, which samples it; a rendered texture
+        // has the texture format already and is copied.
+        let through_point = handle == 0;
+        let needs = if through_point {
+            wgpu::TextureUsages::TEXTURE_BINDING
+        } else {
+            wgpu::TextureUsages::COPY_SRC
+        };
+        if !texture.usage().contains(needs) {
             return None;
         }
         let (width, height) = (texture.width(), texture.height());
-        let blue_first = matches!(
-            texture.format(),
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
+        let point = Rc::clone(&self.point);
+        let blue_first = crate::picture::blue_first(if through_point { point.format() } else { texture.format() });
         // A read of the back buffer runs every item, and ends the picture: the game can draw
         // another one before its Present (`plan::Step::NewPicture`). A read of a rendered
         // texture can leave the back buffer's items queued.
@@ -684,7 +693,12 @@ impl Player {
         self.flush_split(touch, |player| {
             let device = player.renderer.device.clone();
             let mut encoder = device.create_command_encoder(&Default::default());
-            let (buffer, row) = copy_picture(&device, &mut encoder, &texture, width, height);
+            let source = if through_point {
+                point.through(&device, &mut encoder, &texture)
+            } else {
+                texture.clone()
+            };
+            let (buffer, row) = copy_picture(&device, &mut encoder, &source, width, height);
             player.renderer.upload_indirect(&player.frame_args);
             crate::gpu::submit(
                 &player.renderer.queue,
@@ -758,10 +772,8 @@ impl Player {
             }
             renderer.made_levels.after_submit();
         }
-        let blue_first = matches!(
-            self.renderer.target_format,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
+        // The early pictures come from the 8-bit point.
+        let blue_first = crate::picture::blue_first(self.point.format());
         for (buffer, row, width, height, path) in std::mem::take(&mut self.early_pictures) {
             save_picture(&self.renderer.device, &buffer, row, width, height, blue_first, &path);
         }
@@ -968,6 +980,7 @@ mod tests {
                 stencil: [0; 7],
                 color_write: 0,
                 samples: 1,
+                target: crate::TARGET_SCENE,
                 stages: 0,
                 debug: 0,
             },

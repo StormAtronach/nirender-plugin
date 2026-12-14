@@ -499,19 +499,20 @@ impl Renderer {
     pub(crate) fn new(
         backends: wgpu::Backends,
         window: Option<WindowTarget>,
-        target_format: wgpu::TextureFormat,
+        wanted_format: wgpu::TextureFormat,
         extension_shader: String,
         texture_slots: u32,
         samples: u32,
     ) -> Result<(Renderer, Option<wgpu::Surface<'static>>), Vec<request::Refusal>> {
-        let request = request::request(backends, window, target_format, texture_slots, samples)?;
+        let request = request::request(backends, window, wanted_format, texture_slots, samples)?;
         request.report();
         let request::Request {
             info,
             surface,
             device,
             queue,
-            target_format,
+            output_format,
+            scene_format,
             present_modes,
             depth_format,
             samples,
@@ -522,8 +523,11 @@ impl Renderer {
         } = request;
         gpu::watch(&device, &info);
 
-        let multisample =
-            (samples > 1).then(|| multisample::Multisample::new(&device, target_format, depth_format, samples));
+        let multisample = (samples > 1).then(|| multisample::Multisample::new(&device, scene_format, depth_format, samples));
+        // The game reads its render textures and its pixel reads as bytes: they keep the 8-bit
+        // format that the caller wants (Bgra8Unorm live, Rgba8Unorm in a replay), whatever the
+        // window takes and whatever the scene is drawn in.
+        let texture_format = wanted_format;
         let wireframe = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let source = world_source_of(&extension_shader, tier);
         let (shader, world_fault) = world_module(&device, &source);
@@ -818,7 +822,8 @@ impl Renderer {
             device: device.clone(),
             layout: pipeline_layout.clone(),
             vertex: shader.clone(),
-            target_format,
+            scene_format,
+            texture_format,
             depth_format,
             wireframe,
             planted: source.contains(crate::CORE_MOD_FAULT_PLANT),
@@ -853,7 +858,9 @@ impl Renderer {
             effect_entry_capacity: EFFECT_ENTRIES_AT_FIRST,
             retained_bone_capacity: RETAINED_BONES_AT_FIRST,
             device: Rc::new(device),
-            target_format,
+            scene_format,
+            output_format,
+            texture_format,
             present_modes,
             anisotropy: 1,
             sky_map_filter: SkyMapFilter::Engine,
@@ -1777,12 +1784,17 @@ impl Renderer {
         }
     }
 
+    /// The format of the colour target of a pass ([`PipelineKey::target`]).
+    pub(crate) fn pass_format(&self, target: u32) -> wgpu::TextureFormat {
+        target_format_of(target, self.scene_format, self.texture_format)
+    }
+
     /// The pipeline for a draw in screen coordinates: a frame of a film. It does not blend:
     /// the film player of the game is the only caller of `DrawPrimitiveUP`
     /// (`CutscenePlayer_static::drawRect`), and it sets `D3DRS_ALPHABLENDENABLE` to 0 before
-    /// its draws (`CutscenePlayer_static::setupD3DState` 0x64ECD0). `samples` is that of the
-    /// pass that the draw goes into.
-    pub(crate) fn screen_pipeline(&mut self, samples: u32) -> wgpu::RenderPipeline {
+    /// its draws (`CutscenePlayer_static::setupD3DState` 0x64ECD0). `samples` and `target`
+    /// ([`PipelineKey::target`]) are those of the pass that the draw goes into.
+    pub(crate) fn screen_pipeline(&mut self, samples: u32, target: u32) -> wgpu::RenderPipeline {
         if self.screen_layout.is_none() {
             self.screen_layout = Some(self.device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("screen draw"),
@@ -1811,12 +1823,12 @@ impl Renderer {
                 ..Default::default()
             }));
         }
-        if let Some(pipeline) = self.screen_pipelines.get(&samples) {
+        if let Some(pipeline) = self.screen_pipelines.get(&(samples, target)) {
             return pipeline.clone();
         }
         let module = self.device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("screen draw"),
-            source: wgpu::ShaderSource::Wgsl(SCREEN_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{SCREEN_SHADER}{}", crate::request::store_wgsl()).into()),
         });
         let layout = self.device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("screen draw"),
@@ -1855,7 +1867,7 @@ impl Renderer {
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: self.target_format,
+                    format: self.pass_format(target),
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -1863,7 +1875,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        self.screen_pipelines.insert(samples, pipeline.clone());
+        self.screen_pipelines.insert((samples, target), pipeline.clone());
         pipeline
     }
 
@@ -1934,7 +1946,7 @@ impl Renderer {
             &self.device,
             width,
             height,
-            self.target_format,
+            self.texture_format,
             wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
@@ -1980,7 +1992,7 @@ impl Renderer {
             resample_nearest(game_pixels, target.asked, target.size)
         };
         if !matches!(
-            self.target_format,
+            self.texture_format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         ) {
             for pixel in bytes.chunks_exact_mut(4) {
@@ -3072,6 +3084,20 @@ pub(crate) struct WorldShader {
     stages_running: bool,
 }
 
+/// The colour format of a [`PipelineKey::target`]: the texture format for a texture of the
+/// game, else the scene format.
+fn target_format_of(
+    target: u32,
+    scene_format: wgpu::TextureFormat,
+    texture_format: wgpu::TextureFormat,
+) -> wgpu::TextureFormat {
+    if target == TARGET_TEXTURE {
+        texture_format
+    } else {
+        scene_format
+    }
+}
+
 /// What a pipeline of the world needs besides its key: the device, the layout, the vertex
 /// module and the formats of the targets. A clone goes to the thread of the stage shaders
 /// (`crate::stage_shaders`).
@@ -3080,7 +3106,9 @@ pub(crate) struct PipelineMaker {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
     vertex: wgpu::ShaderModule,
-    target_format: wgpu::TextureFormat,
+    /// The colour formats of [`TARGET_SCENE`] and [`TARGET_TEXTURE`] ([`Renderer::pass_format`]).
+    scene_format: wgpu::TextureFormat,
+    texture_format: wgpu::TextureFormat,
     depth_format: wgpu::TextureFormat,
     wireframe: bool,
     /// The world shader's text has [`crate::CORE_MOD_FAULT_PLANT`]: each pipeline names a fragment
@@ -3316,7 +3344,7 @@ impl PipelineMaker {
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: self.target_format,
+                    format: target_format_of(key.target, self.scene_format, self.texture_format),
                     blend,
                     write_mask: wgpu::ColorWrites::from_bits_truncate(key.color_write),
                 })],

@@ -118,8 +118,8 @@ mod stage_shaders;
 /// The request of the GPU and what a check of a shader without a GPU takes from it (the
 /// helper of MGE XE, `shader_check` of mgeHost64), and the exit code of a refusal.
 pub use request::{
-    fixed_limits, required_features, required_features_of, tier_c_shader_source, world_shader_source, world_variant_source,
-    Refusal, TextureTier, ARRAY_SAMPLERS, ARRAY_TEXTURES, SAMPLED_TEXTURES,
+    fixed_limits, required_features, required_features_of, store_wgsl, tier_c_shader_source, world_shader_source,
+    world_variant_source, Refusal, TextureTier, ARRAY_SAMPLERS, ARRAY_TEXTURES, SAMPLED_TEXTURES,
 };
 use stage_groups::{StageGroups, StageKey};
 pub use stage_shaders::stage_rewrite_refusals;
@@ -162,6 +162,10 @@ struct WorldFacts {
     values: Option<(u32, Option<[u32; 4]>)>,
     /// The samples for each pixel of the targets of the frame ([`Renderer::samples`]).
     samples: u32,
+    /// The colour target of the scene's pass ([`PipelineKey::target`]) and its format
+    /// ([`Renderer::pass_format`]).
+    target: u32,
+    target_format: wgpu::TextureFormat,
     /// The format of the depth of the frame ([`Renderer::depth_format`]).
     depth_format: wgpu::TextureFormat,
     /// The number of the frame ([`SceneView::frame`]).
@@ -197,18 +201,12 @@ impl WorldFacts {
         [self.frustum[4], self.frustum[5]]
     }
 
-    fn view<'a>(
-        &self,
-        device: &'a wgpu::Device,
-        queue: &'a wgpu::Queue,
-        commands: &'a FrameCommands,
-        target_format: wgpu::TextureFormat,
-    ) -> SceneView<'a> {
+    fn view<'a>(&self, device: &'a wgpu::Device, queue: &'a wgpu::Queue, commands: &'a FrameCommands) -> SceneView<'a> {
         SceneView {
             device,
             queue,
             commands,
-            target_format,
+            target_format: self.target_format,
             depth_format: self.depth_format,
             target_size: self.target_size,
             frame: self.frame,
@@ -808,8 +806,14 @@ type SmallArrays = (Rc<wgpu::BindGroup>, Rc<FxHashMap<u32, u32>>);
 
 struct Renderer {
     device: Rc<wgpu::Device>,
-    /// The format of the picture that the pipelines draw into.
-    target_format: wgpu::TextureFormat,
+    /// The format of the scene: the back buffer, the targets of the frame and the picture
+    /// copies. The game and extension pipelines draw into it.
+    scene_format: wgpu::TextureFormat,
+    /// The format of the output: the window's picture and the replay's pictures.
+    output_format: wgpu::TextureFormat,
+    /// The 8-bit format of what the game reads as bytes: the game's render textures and its
+    /// pixel copies and reads.
+    texture_format: wgpu::TextureFormat,
     /// The present modes of the window.
     present_modes: Vec<wgpu::PresentMode>,
     /// The anisotropic filter that MGE XE forces, for a comparison with its picture. 1 for the
@@ -1045,7 +1049,7 @@ struct Renderer {
     instance_capacity: usize,
     /// For a draw in screen coordinates: the pipeline for each sample count, the layout of
     /// its group, and its sampler.
-    screen_pipelines: HashMap<u32, wgpu::RenderPipeline>,
+    screen_pipelines: HashMap<(u32, u32), wgpu::RenderPipeline>,
     screen_layout: Option<wgpu::BindGroupLayout>,
     screen_sampler: Option<wgpu::Sampler>,
     counts: Counts,
@@ -1144,6 +1148,9 @@ struct Player {
     depth: Option<Rc<wgpu::TextureView>>,
     /// The texture of `color`, for a read of its pixels. It stays after the frame.
     back_buffer: Option<wgpu::Texture>,
+    /// The 8-bit point: each read of the back buffer's pixels reads it through this pass
+    /// ([`gamma::EightBitPoint`]). Shared with the readers of the live mode and of a replay.
+    point: Rc<gamma::EightBitPoint>,
     /// With more than one sample: the view of the back buffer, which the pass resolves its
     /// colour into, and the multisampled colour and depth targets that `color` and `depth`
     /// view. [`None`] with one sample. See `multisample.rs`.

@@ -200,10 +200,35 @@ pub fn world_shader_source(extension_text: &str) -> String {
         PLAIN_PARTICLE_COLOR
     };
     format!(
-        "{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
+        "{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
         include_str!("shader.wgsl"),
+        store_wgsl(),
         depth::wgsl(),
         crate::spot::WGSL
+    )
+}
+
+/// The store of "mge" as WGSL (W766, the brief's item 4): `mge_xe_store(colour)` clamps a draw's
+/// colour to 0..1. Each host entry of a draw into the scene returns its colour through it, after
+/// the hooks of an extension or a mod, so that their text cannot drop it.
+/// - An 8-bit target clamps the colour of the shader to 0..1 before its blend. With the clamp in
+///   the shader, a float scene gets the same colour into the blend.
+/// - `MGE_XE_ROUND_DRAWS=1` (a test switch of T1, `crate::switches`) also rounds the rgb to
+///   1/255. It rounds before the blend; the store of an 8-bit target rounds after it. The alpha
+///   stays unrounded: an 8-bit target uses the source alpha unrounded as the blend factor.
+pub fn store_wgsl() -> String {
+    let round = crate::switches::switches().round_draws;
+    format!(
+        "
+const MGE_XE_ROUND_DRAWS: bool = {round};
+fn mge_xe_store(colour: vec4f) -> vec4f {{
+    let stored = clamp(colour, vec4f(0.0), vec4f(1.0));
+    if MGE_XE_ROUND_DRAWS {{
+        return vec4f(floor(stored.rgb * 255.0 + 0.5) / 255.0, stored.a);
+    }}
+    return stored;
+}}
+"
     )
 }
 
@@ -255,8 +280,12 @@ pub(crate) struct Request {
     pub surface: Option<wgpu::Surface<'static>>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    /// The format of the target: the wanted one, or a format of the surface without sRGB.
-    pub target_format: wgpu::TextureFormat,
+    /// The format of the output: the wanted one, or a format of the surface without sRGB. The
+    /// window's picture has it, and so do the replay's pictures.
+    pub output_format: wgpu::TextureFormat,
+    /// The format of the scene: the back buffer and every pipeline that draws into it
+    /// ([`scene_format_of`]).
+    pub scene_format: wgpu::TextureFormat,
     pub present_modes: Vec<wgpu::PresentMode>,
     pub depth_format: wgpu::TextureFormat,
     /// The samples of each pixel of the frame: the largest count up to the wanted one that
@@ -292,6 +321,7 @@ impl Request {
             if switches().depth24 { "; MGE_XE_DEPTH_FORMAT=24" } else { "" }
         );
         println!("multisampling: {} samples for each pixel of the frame", self.samples);
+        println!("formats: scene {:?}, output {:?}", self.scene_format, self.output_format);
         if let Some(old) = switches().old_gpu {
             println!(
                 "old graphics card: MGE_XE_OLD_GPU={}: the features the BC compression and the line mode; textures up to {}, {} sampled textures in a stage, {} storage buffers in a stage, storage bindings of {} MiB",
@@ -709,15 +739,16 @@ fn try_backend(
         }
     });
     // The needs of the window. Its lacks join the adapter's, so that the other backend is tried.
-    let mut target_format = wanted_format;
+    let mut output_format = wanted_format;
     let mut present_modes = Vec::new();
     if let Some(surface) = surface.as_ref() {
         let capabilities = surface.get_capabilities(&adapter);
         let format = window_format(wanted_format, &capabilities.formats);
         lacks.extend(window_lacks(format, capabilities.usages));
-        target_format = format.unwrap_or(wanted_format);
+        output_format = format.unwrap_or(wanted_format);
         present_modes = capabilities.present_modes;
     }
+    let scene_format = scene_format_of(output_format);
     if !lacks.is_empty() {
         return Err(refuse(name, lacks_text(backend, &lacks)));
     }
@@ -740,7 +771,7 @@ fn try_backend(
         if !adapter_formats {
             return GUARANTEED_SAMPLES.contains(&count);
         }
-        let color = adapter.get_texture_format_features(target_format).flags;
+        let color = adapter.get_texture_format_features(scene_format).flags;
         let depth = adapter.get_texture_format_features(depth_format).flags;
         color.sample_count_supported(count)
             && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
@@ -801,7 +832,8 @@ fn try_backend(
         surface,
         device,
         queue,
-        target_format,
+        output_format,
+        scene_format,
         present_modes,
         depth_format,
         samples,
@@ -882,6 +914,12 @@ fn lacks_text(backend: wgpu::Backends, lacks: &[String]) -> String {
 /// The lacks that a refusal names before their count ([`lacks_text`]).
 const LACKS_NAMED: usize = 3;
 
+/// The format of the scene for an output format. The scene is drawn in it, and the output pass
+/// (`crate::gamma`) writes the output format from it.
+pub(crate) fn scene_format_of(output_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    output_format
+}
+
 /// The format of the window's picture: `wanted` when the surface offers it, else the first
 /// offered format that is not sRGB (the game gives colours that are ready for the screen),
 /// else the first offered. `None` when the surface offers no format.
@@ -896,15 +934,16 @@ fn window_format(wanted: wgpu::TextureFormat, offered: &[wgpu::TextureFormat]) -
         .or_else(|| offered.first().copied())
 }
 
-/// What the window lacks: a format for its picture ([`window_format`]), and the copy into its
-/// picture, which the live frame needs (`COPY_DST` in the configuration of the surface).
+/// What the window lacks: a format for its picture ([`window_format`]), and the draw into its
+/// picture, which the output pass of the live frame needs (`RENDER_ATTACHMENT` in the
+/// configuration of the surface).
 fn window_lacks(format: Option<wgpu::TextureFormat>, usages: wgpu::TextureUsages) -> Vec<String> {
     let mut lacks = Vec::new();
     if format.is_none() {
         lacks.push("a format for the picture of the window (the surface offers none)".to_string());
     }
-    if !usages.contains(wgpu::TextureUsages::COPY_DST) {
-        lacks.push("a copy into the picture of the window (COPY_DST)".to_string());
+    if !usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
+        lacks.push("a draw into the picture of the window (RENDER_ATTACHMENT)".to_string());
     }
     lacks
 }
@@ -1414,13 +1453,13 @@ mod tests {
     }
 
     #[test]
-    fn a_window_without_a_format_or_a_copy_is_a_lack_of_its_backend() {
-        let all = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
-        assert!(window_lacks(Some(wgpu::TextureFormat::Bgra8Unorm), all).is_empty());
-        let lacks = window_lacks(None, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    fn a_window_without_a_format_or_a_draw_is_a_lack_of_its_backend() {
+        let draw = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        assert!(window_lacks(Some(wgpu::TextureFormat::Bgra8Unorm), draw).is_empty());
+        let lacks = window_lacks(None, wgpu::TextureUsages::COPY_DST);
         assert_eq!(lacks.len(), 2);
         assert!(lacks[0].contains("the surface offers none"));
-        assert!(lacks[1].contains("COPY_DST"));
+        assert!(lacks[1].contains("RENDER_ATTACHMENT"));
     }
 
     #[test]

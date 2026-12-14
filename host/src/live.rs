@@ -523,7 +523,8 @@ struct App {
     player: Option<Player>,
     /// The debug overlay: a panel on the picture of the window, when the game asks.
     overlay: Option<super::overlay::Overlay>,
-    /// The pass of the gamma ramp, made at the first ramp that is not the identity.
+    /// The output pass (`gamma.rs`): the back buffer into the window, through the gamma ramp of
+    /// the device. Made with the player.
     gamma: Option<super::gamma::Gamma>,
     /// The back buffer into the window: exact at the window's size, else scaled with its aspect.
     to_window: super::window_pass::ToWindow,
@@ -919,14 +920,12 @@ fn acquire(
     }
 }
 
-/// Makes the pass of the gamma ramp at the first ramp that is not the identity, and writes a
-/// new ramp into its table.
+/// Writes the game's new ramp into the table of the output pass: the ramp, or the identity when
+/// the game's ramp is the identity.
 fn take_gamma_ramp(gamma: &mut Option<super::gamma::Gamma>, player: &Player) {
-    let Some(ramp) = player.gamma_ramp.as_ref() else { return };
-    let renderer = &player.renderer;
-    gamma
-        .get_or_insert_with(|| super::gamma::Gamma::new(&renderer.device, renderer.target_format))
-        .set(&renderer.queue, ramp);
+    if let Some(gamma) = gamma.as_ref() {
+        gamma.set(&player.renderer.queue, player.gamma_ramp.as_deref());
+    }
 }
 
 impl App {
@@ -957,7 +956,7 @@ impl App {
             &player.renderer.device,
             width,
             height,
-            player.renderer.target_format,
+            player.renderer.scene_format,
             usage,
         ));
         // An extension can read the depth in a pass that does not have it as a target.
@@ -981,9 +980,12 @@ impl App {
             player.gamma_new = false;
             take_gamma_ramp(&mut self.gamma, player);
         }
-        let (Some(surface), Some(player), Some(overlay)) =
-            (self.surface.as_ref(), self.player.as_ref(), self.overlay.as_mut())
-        else {
+        let (Some(surface), Some(player), Some(overlay), Some(output)) = (
+            self.surface.as_ref(),
+            self.player.as_ref(),
+            self.overlay.as_mut(),
+            self.gamma.as_ref(),
+        ) else {
             return;
         };
         let Some(back_buffer) = player.shown_picture() else { return };
@@ -1002,14 +1004,8 @@ impl App {
         // counts in no frame of the game: a frame of the game can be in progress.
         let window_view = frame.sign_view();
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.to_window.draw(
-            device,
-            &mut encoder,
-            self.gamma.as_ref().filter(|_| player.gamma_ramp.is_some()),
-            back_buffer,
-            &frame.texture,
-            &window_view,
-        );
+        self.to_window
+            .draw(device, &mut encoder, output, back_buffer, &frame.texture, &window_view);
         overlay.draw(
             device,
             queue,
@@ -1115,8 +1111,8 @@ impl App {
             chosen_present_mode(present_mode, &renderer.present_modes)
         );
         self.configuration = Some(wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
-            format: renderer.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: renderer.output_format,
             width: 0,
             height: 0,
             present_mode,
@@ -1125,8 +1121,13 @@ impl App {
             view_formats: vec![],
             color_space: Default::default(),
         });
-        // The request refused a window without COPY_DST (`request::window_lacks`).
-        self.overlay = Some(super::overlay::Overlay::new(&renderer.device, renderer.target_format));
+        // The request refused a window without RENDER_ATTACHMENT (`request::window_lacks`).
+        self.overlay = Some(super::overlay::Overlay::new(&renderer.device, renderer.output_format));
+        self.gamma = Some(super::gamma::Gamma::new(
+            &renderer.device,
+            renderer.output_format,
+            super::gamma::dither_on(),
+        ));
         let mut player = Player::new(renderer);
         // The abilities of the stream are in its head: the player reads them as a replay does.
         player.feed(super::tag::HEADER, &self.header);
@@ -1466,10 +1467,9 @@ impl ApplicationHandler for App {
             player.renderer.counts.times[super::TIME_ACQUIRE] += clock.elapsed();
             self.not_shown += frame.is_none() as u32;
             let in_window = frame.is_some();
-            let blue_first = matches!(
-                player.renderer.target_format,
-                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-            );
+            // The shots read the back buffer through the 8-bit point.
+            let point = std::rc::Rc::clone(&player.point);
+            let blue_first = super::picture::blue_first(point.format());
             let take_shot = self.shot.is_some() && !self.shot_done && self.frames + 1 >= self.shot_frame;
             let back_buffer = self.back_buffer.as_ref().unwrap();
             let (width, height) = (back_buffer.width(), back_buffer.height());
@@ -1512,18 +1512,18 @@ impl ApplicationHandler for App {
                 player.gamma_new = false;
                 take_gamma_ramp(&mut self.gamma, player);
             }
-            let gamma = self.gamma.as_ref().filter(|_| player.gamma_ramp.is_some());
+            let output = self.gamma.as_ref();
             let overlay = self.overlay.as_mut();
             let window_draw = &mut self.to_window;
             let mut read = None;
             player.end_frame(|encoder| {
-                // The picture goes into the window, through the gamma ramp of the device:
-                // exact at the window's size, else scaled with its aspect kept.
-                if let Some(frame) = frame.as_ref() {
+                // The picture goes into the window, through the output pass: exact at the
+                // window's size, else scaled with its aspect kept.
+                if let (Some(frame), Some(output)) = (frame.as_ref(), output) {
                     // The one view of the surface's picture (D310), for the window draw and
                     // the overlay.
                     let window_view = frame.surface_view();
-                    window_draw.draw(&device, encoder, gamma, back_buffer, &frame.texture, &window_view);
+                    window_draw.draw(&device, encoder, output, back_buffer, &frame.texture, &window_view);
                     // The debug overlay goes on the picture of the window, not into the
                     // back buffer: a picture file and a pixel read do not have it.
                     if let Some(overlay) = overlay {
@@ -1540,7 +1540,8 @@ impl ApplicationHandler for App {
                     }
                 }
                 if take_shot {
-                    read = Some(copy_picture(&device, encoder, back_buffer, width, height));
+                    let picture = point.through(&device, encoder, back_buffer);
+                    read = Some(copy_picture(&device, encoder, &picture, width, height));
                 }
             });
             super::watchdog::phase(super::watchdog::Phase::Pictures);
@@ -1556,7 +1557,8 @@ impl ApplicationHandler for App {
             }
             if !shots.is_empty() {
                 let mut encoder = device.create_command_encoder(&Default::default());
-                let (buffer, row) = copy_picture(&device, &mut encoder, back_buffer, width, height);
+                let picture = point.through(&device, &mut encoder, back_buffer);
+                let (buffer, row) = copy_picture(&device, &mut encoder, &picture, width, height);
                 player.renderer.upload_indirect(&player.frame_args);
                 crate::gpu::submit(
                     &player.renderer.queue,
@@ -1566,9 +1568,9 @@ impl ApplicationHandler for App {
                     save_picture(&device, &buffer, row, width, height, blue_first, path);
                     buffer.unmap();
                 }
-                // The same pictures as the window shows them: the gamma ramp and the overlay
+                // The same pictures as the window shows them: the output pass and the overlay
                 // are on a copy of the back buffer, as on the picture of the window.
-                if let (true, Some(overlay)) = (self.window_shots, self.overlay.as_mut()) {
+                if let (true, Some(overlay), Some(output)) = (self.window_shots, self.overlay.as_mut(), output) {
                     let copy = device.counted_texture(&wgpu::TextureDescriptor {
                         label: Some("window picture"),
                         size: wgpu::Extent3d {
@@ -1579,16 +1581,14 @@ impl ApplicationHandler for App {
                         mip_level_count: 1,
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
-                        format: back_buffer.format(),
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::COPY_SRC
-                            | wgpu::TextureUsages::COPY_DST,
+                        format: player.renderer.output_format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
                         texture_binding_view_dimension: None,
                     });
                     let copy_view = copy.counted_view(&Default::default());
                     let mut encoder = device.create_command_encoder(&Default::default());
-                    super::window_pass::exact(&device, &mut encoder, gamma, back_buffer, &copy, &copy_view);
+                    super::window_pass::exact(&device, &mut encoder, output, back_buffer, &copy, &copy_view);
                     overlay.draw(
                         &device,
                         &queue,
@@ -1606,6 +1606,7 @@ impl ApplicationHandler for App {
                             Some(stem) => format!("{stem}-window.png"),
                             None => format!("{path}-window.png"),
                         };
+                        let blue_first = super::picture::blue_first(copy.format());
                         save_picture(&device, &buffer, row, width, height, blue_first, &window);
                         buffer.unmap();
                     }
@@ -1616,7 +1617,7 @@ impl ApplicationHandler for App {
             if player.extension.is_some() {
                 let facts = player.world_facts(false);
                 let commands = player.renderer.commands.clone();
-                let scene = facts.view(&device, &queue, &commands, player.renderer.target_format);
+                let scene = facts.view(&device, &queue, &commands);
                 let readiness = player.renderer.stage_shaders.readiness();
                 if let Some(extension) = player.extension.as_mut() {
                     extension.host_readiness(&readiness);
