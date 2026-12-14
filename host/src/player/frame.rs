@@ -8,11 +8,13 @@ impl Player {
     pub(crate) fn new(renderer: Renderer) -> Player {
         let point = Rc::new(gamma::EightBitPoint::new(&renderer.device, renderer.texture_format));
         let stored_copy = picture::StoredCopy::new(&renderer.device);
+        let scene_clamp = scene_clamp::SceneClamp::new(&renderer.device, renderer.scene_format, renderer.depth_format);
         Player {
             renderer,
             point,
             stored_copy,
             t4: None,
+            scene_clamp,
             instances: HashMap::new(),
             instance_made: FxHashMap::default(),
             by_geometry: FxHashMap::default(),
@@ -763,6 +765,7 @@ impl Player {
         self.color = None;
         self.depth = None;
         self.back_view = None;
+        let clamps = self.scene_clamp.end_frame();
         if let Some(mut encoder) = self.encoder.take() {
             before_submit(&mut encoder);
             if let Some(counter) = self.t4.as_ref() {
@@ -784,7 +787,7 @@ impl Player {
             }
             renderer.made_levels.after_submit();
             if let Some(counter) = self.t4.as_mut() {
-                counter.after_submit(&renderer.device, renderer.counts.frames);
+                counter.after_submit(&renderer.device, renderer.counts.frames, clamps);
             }
         }
         // The early pictures come from the 8-bit point.
@@ -1027,7 +1030,7 @@ mod tests {
             indexes: buffer(),
             texture_handles: [0; crate::STAGES],
             sampler_values: [[0; 5]; crate::STAGES],
-            t4_sphere: None,
+            blend_sphere: None,
             t4_geometry: 0,
             range: (0, 0),
             base_vertex: 0,

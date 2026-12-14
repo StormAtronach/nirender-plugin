@@ -81,6 +81,9 @@ impl Player {
             return;
         };
         renderer.counts.times[TIME_DRAW_GROUPS] += clock.elapsed();
+        if self.pass_target.is_none() && key.blend[0] != 0 {
+            self.clamp_before_draw(draw, key);
+        }
         if self.t4.is_some() {
             self.t4_before_draw(draw, key);
         }
@@ -817,8 +820,11 @@ impl Player {
             world: IDENTITY,
             record: [record, 0, 0, 0],
         });
-        // The count of T4 (a test switch of a replay): the draw's sphere for its box.
-        let t4_sphere = self.t4.as_ref().and(model_bound).and_then(|model| {
+        // The draw's sphere for its box: for the clamp of the scene when its blend reads the
+        // destination or can store more than 1, and for each draw with the count of T4.
+        let blend = key.blend;
+        let wants_box = self.t4.is_some() || scene_clamp::produces_above_1(blend) || scene_clamp::needs_clamp(blend);
+        let blend_sphere = model_bound.filter(|_| wants_box).and_then(|model| {
             let palette = self
                 .stream
                 .shape_bones
@@ -840,7 +846,7 @@ impl Player {
             indexes: index_buffer,
             texture_handles: handles,
             sampler_values,
-            t4_sphere,
+            blend_sphere,
             t4_geometry: self.stream.shape.geometry,
             range: (geometry_first + first_index, indexes),
             base_vertex,

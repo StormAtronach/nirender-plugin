@@ -7,66 +7,13 @@
 //! A test switch of a replay only (`MGE_XE_T4_COUNTS=<file>`, [`crate::switches`]); commit 10 of
 //! W766 removes it with this file. Before each such draw the player closes the pass, so the back
 //! buffer holds the scene (with more than one sample, the resolve of the pass is the back
-//! buffer); a compute pass counts the pixels with a red, green or blue above 1 in the box, into
+//! buffer); a compute pass counts the pixels with any channel above 1 in the box, into
 //! one slot of a storage buffer for each counted draw; the pass opens again with the scene kept.
 //! At the end of a frame the slots are read, and the file gets one line for each draw with a
 //! count above 0.
 
-use crate::bound::Sphere;
 use crate::objects::{Create, CreateView};
-
-/// The blend of a pipeline key (`PipelineKey::blend`: on, the source factor, the destination
-/// factor, as Direct3D's values) reads the destination: a destination factor other than Zero
-/// (the common alpha blend too), or a source factor of DestAlpha, InvDestAlpha, DestColor,
-/// InvDestColor or SrcAlphaSat, which takes the destination's alpha (the brief's T4 (a); the
-/// Reviewer's N1 of verdict 1118). Colour and alpha share the factors.
-pub(crate) fn reads_destination(blend: [u32; 3]) -> bool {
-    const ZERO: u32 = 1;
-    const READS: std::ops::RangeInclusive<u32> = 7..=11;
-    blend[0] != 0 && (crate::d3d::blend_factor(blend[2]) != crate::d3d::blend_factor(ZERO) || READS.contains(&blend[1]))
-}
-
-/// The pixels of a target of `size` that `sphere` can cover, seen through `view` and
-/// `projection` (Direct3D's layout, a place times the matrix): the box of the eight corners of
-/// the sphere's cube, one pixel wider on each side, as `[left, top, right, bottom]` with the
-/// right and the bottom outside, and the source of the box for the counts file. The whole target
-/// when a corner is not in front of the camera. [`None`] when the box misses the target.
-pub(crate) fn pixel_box(
-    sphere: &Sphere,
-    view: &[f32; 16],
-    projection: &[f32; 16],
-    size: (u32, u32),
-) -> Option<([u32; 4], &'static str)> {
-    let times = |m: &[f32; 16], p: [f32; 4]| -> [f32; 4] {
-        core::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r] * p[3])
-    };
-    let (width, height) = (size.0 as f32, size.1 as f32);
-    let mut least = [f32::INFINITY; 2];
-    let mut most = [f32::NEG_INFINITY; 2];
-    for corner in 0..8 {
-        let sign = |bit: u32| if corner & bit != 0 { 1.0 } else { -1.0 };
-        let [x, y, z] = sphere.centre;
-        let r = sphere.radius;
-        let place = [x + sign(1) * r, y + sign(2) * r, z + sign(4) * r, 1.0];
-        let clip = times(projection, times(view, place));
-        if clip[3] <= 1e-4 {
-            return Some(([0, 0, size.0, size.1], "sphere behind the camera: the whole target"));
-        }
-        let pixel = [
-            (clip[0] / clip[3] * 0.5 + 0.5) * width,
-            (0.5 - clip[1] / clip[3] * 0.5) * height,
-        ];
-        for axis in 0..2 {
-            least[axis] = least[axis].min(pixel[axis]);
-            most[axis] = most[axis].max(pixel[axis]);
-        }
-    }
-    let left = (least[0] - 1.0).floor().max(0.0);
-    let top = (least[1] - 1.0).floor().max(0.0);
-    let right = (most[0] + 1.0).ceil().min(width);
-    let bottom = (most[1] + 1.0).ceil().min(height);
-    (left < right && top < bottom).then_some(([left as u32, top as u32, right as u32, bottom as u32], "sphere"))
-}
+use crate::scene_clamp::{pixel_box, reads_destination};
 
 /// What the counts file says of a counted draw, besides its count.
 #[derive(Clone, Debug)]
@@ -110,7 +57,7 @@ fn count(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     let colour = textureLoad(scene, pixel, 0);
-    if any(colour.rgb > vec3f(1.0)) {
+    if any(colour > vec4f(1.0)) {
         atomicAdd(&counts[box.slot], 1u);
     }
 }
@@ -134,9 +81,9 @@ pub(crate) struct T4Counter {
     /// The file and the totals for each blend pair: draws counted, draws above 0, pixels.
     file: std::fs::File,
     totals: std::collections::BTreeMap<[u32; 2], (u64, u64, u64)>,
-    /// The view and the projection of the main view's retained draws in this frame (the facts of
-    /// the frame), for the boxes of the buckets.
-    pub(crate) view: Option<([f32; 16], [f32; 16])>,
+    /// The clamps of the scene ([`crate::scene_clamp`]) over the frames: the frames, the clamps
+    /// and their most in a frame, the clamped pixels and their most in a frame.
+    clamp_totals: (u64, u64, u32, u64, u64),
 }
 
 impl T4Counter {
@@ -225,7 +172,7 @@ impl T4Counter {
             frame_blends: Default::default(),
             file,
             totals: Default::default(),
-            view: None,
+            clamp_totals: (0, 0, 0, 0, 0),
         })
     }
 
@@ -305,11 +252,11 @@ impl T4Counter {
     }
 
     /// After the submit: reads the counts, writes a line for each draw above 0 and the frame's
-    /// line, and makes ready for the next frame.
-    pub(crate) fn after_submit(&mut self, device: &wgpu::Device, frame: u32) {
+    /// line with the frame's `clamps` (the clamps of the scene and their pixels), and makes ready
+    /// for the next frame.
+    pub(crate) fn after_submit(&mut self, device: &wgpu::Device, frame: u32, clamps: (u32, u64)) {
         use std::io::Write;
         let counted = std::mem::take(&mut self.counted);
-        self.view = None;
         let over = std::mem::take(&mut self.over);
         let mut counts = vec![0u32; counted.len()];
         if !counted.is_empty() {
@@ -361,13 +308,21 @@ impl T4Counter {
             .collect();
         let _ = writeln!(
             self.file,
-            "frame {frame}: {} draws counted, {above} above 0, {over} not counted (no slot); draws by blend: {}",
+            "frame {frame}: {} draws counted, {above} above 0, {over} not counted (no slot); clamps {}, clamped pixels {}; draws by blend: {}",
             counted.len(),
+            clamps.0,
+            clamps.1,
             blends.join(", ")
         );
+        let totals = &mut self.clamp_totals;
+        totals.0 += 1;
+        totals.1 += u64::from(clamps.0);
+        totals.2 = totals.2.max(clamps.0);
+        totals.3 += clamps.1;
+        totals.4 = totals.4.max(clamps.1);
     }
 
-    /// The totals for each blend pair, at the end of the replay.
+    /// The totals for each blend pair and of the clamps, at the end of the replay.
     pub(crate) fn finish(&mut self) {
         use std::io::Write;
         for ([src, dst], (draws, above, pixels)) in &self.totals {
@@ -376,6 +331,14 @@ impl T4Counter {
                 "total blend src {src} dst {dst}: {draws} draws counted, {above} above 0, {pixels} pixels above 1"
             );
         }
+        let (frames, clamps, most_clamps, pixels, most_pixels) = self.clamp_totals;
+        let per_frame = |total: u64| total as f64 / frames.max(1) as f64;
+        let _ = writeln!(
+            self.file,
+            "clamps a frame: mean {:.2}, max {most_clamps}; clamped pixels a frame: mean {:.1}, max {most_pixels}; over {frames} frames",
+            per_frame(clamps),
+            per_frame(pixels)
+        );
         let _ = self.file.flush();
     }
 }
@@ -386,6 +349,45 @@ fn bucket_source(source: &'static str) -> &'static str {
         "sphere" => "the union of the bucket's spheres",
         other => other,
     }
+}
+
+/// The count of T4 before a bucket of the table ([`crate::Player::draw_retained_view`]): notes
+/// its draws; for a bucket that reads the destination, draws the run before it (`flush`), ends
+/// the pass in `slot`, counts over `pixels` (from `source`; [`None`]: the box misses the target),
+/// and puts a new pass on the same targets into the slot. Returns true when it replaced the pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn count_bucket(
+    counter: &mut T4Counter,
+    parts: &T4Parts,
+    encoder: &mut Option<wgpu::CommandEncoder>,
+    slot: &mut Option<wgpu::RenderPass<'static>>,
+    renderer: &mut crate::Renderer,
+    bucket: &crate::retained::SceneBucket,
+    pixels: Option<([u32; 4], &'static str)>,
+    flush: &mut dyn FnMut(&mut wgpu::RenderPass<'static>, &mut crate::Renderer),
+) -> bool {
+    counter.note_draws(bucket.key.blend, bucket.draws);
+    let (Some((pixels, source)), true) = (pixels, bucket.reads) else {
+        return false;
+    };
+    let (Some(encoder), Some(pass)) = (encoder.as_mut(), slot.as_mut()) else {
+        return false;
+    };
+    flush(pass, renderer);
+    drop(slot.take());
+    let counted = Counted {
+        frame: renderer.counts.frames,
+        draw: renderer.counts.draws as u64,
+        kind: "retained",
+        blend: bucket.key.blend,
+        texture: bucket.texture,
+        name: bucket.name.clone(),
+        pixels,
+        source: bucket_source(source),
+    };
+    counter.count(&renderer.device, &renderer.queue, encoder, &parts.scene, counted);
+    *slot = Some(parts.load_pass(encoder));
+    true
 }
 
 impl crate::Player {
@@ -402,7 +404,7 @@ impl crate::Player {
         }
         let Some(scene) = self.back_buffer.clone() else { return };
         let size = (scene.width(), scene.height());
-        let (pixels, source) = match draw.t4_sphere.as_ref() {
+        let (pixels, source) = match draw.blend_sphere.as_ref() {
             Some(sphere) => match pixel_box(sphere, &draw.data.view, &draw.data.projection, size) {
                 Some(found) => found,
                 // The box misses the target: the draw covers no pixel of the scene.
@@ -425,77 +427,6 @@ impl crate::Player {
         let counter = self.t4.as_mut().expect("the counter");
         counter.count(&self.renderer.device, &self.renderer.queue, encoder, &scene, counted);
         self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
-    }
-
-    /// Draws the table's instances of `view` into the pass on the game's targets, in the debug
-    /// group `group`. With the count of T4, the buckets of the scene go through its hook, and
-    /// the pass has no debug group (the hook ends the pass in the middle of the table).
-    pub(crate) fn draw_retained_view(&mut self, view: &crate::retained::RetainedView, group: &str) {
-        self.begin_pass();
-        if self.pass.is_none() {
-            return;
-        }
-        if self.t4.is_none() || view.target.is_some() {
-            let pass = self.pass.as_mut().expect("the pass");
-            pass.push_debug_group(group);
-            crate::retained::draw_retained(
-                &mut self.pass,
-                &mut self.renderer,
-                &mut self.retained,
-                &mut self.frame_args,
-                view,
-                None,
-            );
-            if let Some(pass) = self.pass.as_mut() {
-                pass.pop_debug_group();
-            }
-            return;
-        }
-        // The run of the engine's path that is open draws before the hook can end the pass.
-        self.end_run();
-        let Some(parts) = self.t4_parts() else { return };
-        let encoder = &mut self.encoder;
-        let counter = self.t4.as_mut().expect("the counter");
-        let mut hook = |slot: &mut Option<wgpu::RenderPass<'static>>,
-                        renderer: &mut crate::Renderer,
-                        bucket: crate::retained::T4Bucket| {
-            counter.note_draws(bucket.key.blend, bucket.draws);
-            if !bucket.reads {
-                return;
-            }
-            let scene = &parts.scene;
-            let size = (scene.width(), scene.height());
-            let (pixels, source) = match (bucket.sphere.as_ref(), counter.view.as_ref()) {
-                (Some(sphere), Some((view, projection))) => match pixel_box(sphere, view, projection, size) {
-                    Some((pixels, source)) => (pixels, bucket_source(source)),
-                    None => return,
-                },
-                (None, _) => ([0, 0, size.0, size.1], "no sphere: the whole target"),
-                (_, None) => ([0, 0, size.0, size.1], "no view of the frame: the whole target"),
-            };
-            let Some(encoder) = encoder.as_mut() else { return };
-            drop(slot.take());
-            let counted = Counted {
-                frame: renderer.counts.frames,
-                draw: renderer.counts.draws as u64,
-                kind: "retained",
-                blend: bucket.key.blend,
-                texture: bucket.texture,
-                name: bucket.name,
-                pixels,
-                source,
-            };
-            counter.count(&renderer.device, &renderer.queue, encoder, scene, counted);
-            *slot = Some(parts.load_pass(encoder));
-        };
-        crate::retained::draw_retained(
-            &mut self.pass,
-            &mut self.renderer,
-            &mut self.retained,
-            &mut self.frame_args,
-            view,
-            Some(&mut hook),
-        );
     }
 
     /// Before a pass of the extension `name` with `blend` (a pipeline key's) that the player
@@ -701,10 +632,10 @@ mod tests {
     /// The count on the GPU (the Reviewer's C1 of verdict 1118): an Rgba16Float scene of 64 x 48
     /// with known values, three counts in one frame. Box a (17 x 12, not a multiple of 8) and box
     /// b (at the right and bottom edges) have different numbers of pixels above 1; box c has
-    /// only an alpha above 1, which is not counted. The file must give each draw's number, in
-    /// its slot's order, and the frame's line. A pixel is above 1 when r is 2 (every third
-    /// pixel), or g is 1.5 (x times y a multiple of 5); in the corner of box c, rgb is 0.5 and
-    /// alpha 4.
+    /// only an alpha above 1, which counts too (the four channels, the Architect's T4 ruling).
+    /// The file must give each draw's number, in its slot's order, and the frame's line with the
+    /// frame's clamps. A pixel is above 1 when r is 2 (every third pixel), or g is 1.5 (x times y
+    /// a multiple of 5); in the corner of box c, rgb is 0.5 and alpha 4.
     #[test]
     #[ignore = "needs a GPU"]
     fn the_count_gives_the_pixels_above_1_in_each_box() {
@@ -727,7 +658,7 @@ mod tests {
             let [left, top, right, bottom] = pixels;
             (top..bottom)
                 .flat_map(|y| (left..right).map(move |x| (x, y)))
-                .filter(|&(x, y)| value(x, y)[..3].iter().any(|&v| v > 1.0))
+                .filter(|&(x, y)| value(x, y).iter().any(|&v| v > 1.0))
                 .count() as u32
         };
         let scene = device.counted_texture(&wgpu::TextureDescriptor {
@@ -764,12 +695,12 @@ mod tests {
         let mut counter = T4Counter::new(&device, path.to_str().unwrap(), 1).expect("the counts file");
         let boxes = [("a", [3, 5, 20, 17]), ("b", [40, 30, 64, 48]), ("c", [0, 40, 8, 48])];
         let expected: Vec<u32> = boxes.iter().map(|&(_, pixels)| above(pixels)).collect();
-        // The null part: the two boxes with counts differ, and the third has none.
+        // The null part: the two boxes with counts differ, and the third counts by its alpha only.
         assert!(
             expected[0] > 0 && expected[1] > 0 && expected[0] != expected[1],
             "{expected:?}"
         );
-        assert_eq!(expected[2], 0);
+        assert_eq!(expected[2], 64);
         let mut encoder = device.create_command_encoder(&Default::default());
         for (draw, &(name, pixels)) in boxes.iter().enumerate() {
             let counted = Counted {
@@ -786,14 +717,14 @@ mod tests {
         }
         counter.before_submit(&mut encoder);
         queue.submit([encoder.finish()]);
-        counter.after_submit(&device, 7);
+        counter.after_submit(&device, 7, (2, 900));
         counter.finish();
         drop(counter);
         let text = std::fs::read_to_string(&path).expect("the counts file");
         let _ = std::fs::remove_file(&path);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "t4 counts: 1 samples for each pixel", "{text}");
-        for (at, (name, pixels)) in [boxes[0], boxes[1]].into_iter().enumerate() {
+        for (at, (name, pixels)) in boxes.into_iter().enumerate() {
             let want = format!(
                 "frame 7 draw {at} engine blend src 5 dst 6 texture 0 name {name} box {pixels:?} from test above 1: {}",
                 expected[at]
@@ -801,74 +732,19 @@ mod tests {
             assert_eq!(lines[1 + at], want, "{text}");
         }
         assert!(
-            lines[3].starts_with("frame 7: 3 draws counted, 2 above 0, 0 not counted (no slot)"),
+            lines[4]
+                .starts_with("frame 7: 3 draws counted, 3 above 0, 0 not counted (no slot); clamps 2, clamped pixels 900;"),
             "{text}"
         );
-        let pixels = expected[0] + expected[1];
+        let pixels: u32 = expected.iter().sum();
         assert_eq!(
-            lines[4],
-            format!("total blend src 5 dst 6: 3 draws counted, 2 above 0, {pixels} pixels above 1"),
+            lines[5],
+            format!("total blend src 5 dst 6: 3 draws counted, 3 above 0, {pixels} pixels above 1"),
             "{text}"
         );
-    }
-
-    /// The blends that read the destination (the brief's T4 (a)): every destination factor but
-    /// Zero, and the source factors of the destination.
-    #[test]
-    fn a_blend_reads_the_destination_by_its_factors() {
-        // Off: no read, whatever the factors.
-        assert!(!reads_destination([0, 5, 6]));
-        // The alpha blend, the additive blends and the source factors of the destination.
-        for blend in [
-            [1, 5, 6],
-            [1, 2, 2],
-            [1, 5, 2],
-            [1, 9, 1],
-            [1, 10, 1],
-            [1, 7, 1],
-            [1, 8, 1],
-            [1, 9, 3],
-            [1, 11, 1],
-        ] {
-            assert!(reads_destination(blend), "{blend:?}");
-        }
-        // A destination of Zero with a source that does not read it: a replace.
-        for blend in [[1, 2, 1], [1, 5, 1], [1, 1, 1]] {
-            assert!(!reads_destination(blend), "{blend:?}");
-        }
-    }
-
-    /// The identity view and a projection that keeps x and y and puts w = z: a sphere at z = 2
-    /// of radius 0.5 covers x and y from -0.5/2.5 to 0.5/1.5 of the half target.
-    #[test]
-    fn the_pixel_box_holds_the_projected_sphere() {
-        let identity: [f32; 16] = core::array::from_fn(|at| if at % 5 == 0 { 1.0 } else { 0.0 });
-        let mut projection = [0.0f32; 16];
-        projection[0] = 1.0;
-        projection[5] = 1.0;
-        projection[10] = 1.0;
-        projection[11] = 1.0;
-        let sphere = Sphere {
-            centre: [0.0, 0.0, 2.0],
-            radius: 0.5,
-        };
-        let (pixels, source) = pixel_box(&sphere, &identity, &projection, (100, 100)).unwrap();
-        // NDC from -1/3 to 1/3: pixels 33.3 to 66.7, one wider on each side.
-        assert_eq!((pixels, source), ([32, 32, 68, 68], "sphere"));
-        // Behind the camera: the whole target.
-        let behind = Sphere {
-            centre: [0.0, 0.0, 0.2],
-            radius: 0.5,
-        };
         assert_eq!(
-            pixel_box(&behind, &identity, &projection, (100, 100)).unwrap().0,
-            [0, 0, 100, 100]
+            lines[6], "clamps a frame: mean 2.00, max 2; clamped pixels a frame: mean 900.0, max 900; over 1 frames",
+            "{text}"
         );
-        // Off to the side: no box.
-        let aside = Sphere {
-            centre: [10.0, 0.0, 2.0],
-            radius: 0.5,
-        };
-        assert_eq!(pixel_box(&aside, &identity, &projection, (100, 100)), None);
     }
 }

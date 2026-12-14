@@ -718,6 +718,7 @@ impl Player {
         let scene = facts.view(&device, &queue, &commands);
         let part = self.part_begin("before the world (extension: terrain, distant statics, glows)");
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         let t4_parts = self.t4_parts();
         let clear_depth = match self.pass.as_mut() {
             Some(pass) => {
@@ -727,6 +728,7 @@ impl Player {
                     target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
+                    clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                     t4: t4_parts
                         .zip(self.t4.as_mut())
                         .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
@@ -799,6 +801,7 @@ impl Player {
                     target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
+                    clamp: None,
                     t4: None,
                 };
                 let clock = ticks::Clock::now();
@@ -848,6 +851,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: None,
                 t4: None,
             };
             let clock = ticks::Clock::now();
@@ -1059,6 +1063,7 @@ impl Player {
         let mut scene = facts.view(&device, &queue, &commands);
         let part = self.part_begin("after the world (extension: grass)");
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         let t4_parts = self.t4_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
@@ -1067,6 +1072,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                 t4: t4_parts
                     .zip(self.t4.as_mut())
                     .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
@@ -1128,9 +1134,11 @@ impl Player {
             && self.depth.is_some()
             && self.encoder.is_some()
         {
+            // The blend pass blends with SrcAlpha and OneMinusSrcAlpha (blend.rs of render-link):
+            // the clamp of the scene before it, in the pass that is open, and the count of T4 (a
+            // test switch of a replay) with the pass closed.
+            self.clamp_before_blend_pass([1, 5, 6]);
             self.close_pass();
-            // The count of T4 (a test switch of a replay): the blend pass blends with SrcAlpha
-            // and OneMinusSrcAlpha (blend.rs of render-link).
             self.t4_before_closed_pass("the blend pass", [1, 5, 6]);
         }
         if let (true, Some(before), Some(color), Some(depth), Some(encoder)) = (
@@ -1214,6 +1222,7 @@ impl Player {
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         let part = self.part_begin("held draws (extension: caustics, water volumes, far water)");
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         let t4_parts = self.t4_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
@@ -1222,6 +1231,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                 t4: t4_parts
                     .zip(self.t4.as_mut())
                     .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
@@ -1266,6 +1276,7 @@ impl Player {
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         let t4_parts = self.t4_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
@@ -1274,6 +1285,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                 t4: t4_parts
                     .zip(self.t4.as_mut())
                     .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
@@ -1736,6 +1748,7 @@ impl Player {
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         let t4_parts = self.t4_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
@@ -1744,6 +1757,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                 t4: t4_parts
                     .zip(self.t4.as_mut())
                     .map(|(parts, counter)| crate::t4_count::T4Split::new(counter, &mut self.encoder, parts)),
@@ -1786,6 +1800,7 @@ impl Player {
             target: pass_target(self.pass_target.is_some()),
             kept: &world[range],
             instances: &self.frame_instances,
+            clamp: None,
             t4: None,
         };
         replayer.replay(

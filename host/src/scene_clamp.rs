@@ -1,0 +1,893 @@
+//! The clamp of the float scene under the draws that read it (W766, the Architect's T4 ruling in
+//! the brief's section 6). An 8-bit target stored each blend's result clamped to 0..1, so a draw
+//! that read the destination got at most 1 there. The float scene stores more than 1 where an
+//! additive blend sums over 1, and a later blend that reads the destination then gives another
+//! colour than the old build.
+//!
+//! The rule: the scene holds no value above 1 where a draw reads it. The form is a lazy clamp:
+//! - a producer (a blend that can store more than 1 from inputs in 0..1, [`produces_above_1`])
+//!   adds its screen box to the frame's dirty rectangle (one rectangle, the union);
+//! - before a reader whose box meets the dirty rectangle ([`needs_clamp`]), one quad over the whole
+//!   rectangle clamps the scene in the open pass, and the rectangle becomes empty.
+//!
+//! The clamp is the blend operation Min with a source of 1 on all four channels: it needs no copy
+//! of the scene, no pass break and no read of the scene in a shader. With more than one sample, it
+//! clamps each sample, as the 8-bit store did.
+
+use crate::bound::Sphere;
+use crate::objects::Create;
+
+/// The blend of a pipeline key (`PipelineKey::blend`: on, the source factor, the destination
+/// factor, as Direct3D's values) reads the destination: a destination factor other than Zero
+/// (the common alpha blend too), or a source factor of DestAlpha, InvDestAlpha, DestColor,
+/// InvDestColor or SrcAlphaSat, which takes the destination's alpha (the brief's T4 (a); the
+/// Reviewer's N1 of verdict 1118). Colour and alpha share the factors.
+pub(crate) fn reads_destination(blend: [u32; 3]) -> bool {
+    blend[0] != 0 && (factor_of(blend[2]) != wgpu::BlendFactor::Zero || SOURCE_READS.contains(&blend[1]))
+}
+
+/// The source factors of Direct3D that read the destination: DestAlpha, InvDestAlpha, DestColor,
+/// InvDestColor and SrcAlphaSat.
+const SOURCE_READS: std::ops::RangeInclusive<u32> = 7..=11;
+
+/// The factor of Direct3D's value `value` in wgpu's terms.
+fn factor_of(value: u32) -> wgpu::BlendFactor {
+    crate::d3d::blend_factor(value)
+}
+
+/// The blend can store more than 1 in a channel when its source, its destination and both alphas
+/// are in 0..1 (the store of "mge" keeps the source there). The blend operation is Add: the keys
+/// of the stream have no other.
+pub(crate) fn produces_above_1(blend: [u32; 3]) -> bool {
+    static TABLE: std::sync::OnceLock<[[bool; 12]; 12]> = std::sync::OnceLock::new();
+    if blend[0] == 0 {
+        return false;
+    }
+    let table = TABLE.get_or_init(|| {
+        core::array::from_fn(|src| core::array::from_fn(|dst| most_stored(src as u32, dst as u32, 4) > 1.0 + 1e-6))
+    });
+    let index = |value: u32| if value < 12 { value as usize } else { 2 };
+    table[index(blend[1])][index(blend[2])]
+}
+
+/// A reader of the destination that must see no value above 1 under it: every reader but those
+/// with the destination factor One and a source factor that reads no destination. For those,
+/// saturate(F * S + min(D, 1)) = saturate(F * S + D), because F * S >= 0: the clamp changes
+/// nothing of their result. They are producers.
+pub(crate) fn needs_clamp(blend: [u32; 3]) -> bool {
+    let adds_destination = factor_of(blend[2]) == wgpu::BlendFactor::One && !SOURCE_READS.contains(&blend[1]);
+    reads_destination(blend) && !adds_destination
+}
+
+/// The value of `factor` in a channel: `colour` for red, green and blue, else the alpha; `s` and
+/// `d` are the colour of the source and of the destination, `sa` and `da` their alphas.
+fn factor_value(factor: wgpu::BlendFactor, colour: bool, s: f32, sa: f32, d: f32, da: f32) -> f32 {
+    use wgpu::BlendFactor::*;
+    // On the alpha channel, the colour of the source and of the destination is their alpha.
+    let (s, d) = if colour { (s, d) } else { (sa, da) };
+    match factor {
+        Zero => 0.0,
+        Src => s,
+        OneMinusSrc => 1.0 - s,
+        SrcAlpha => sa,
+        OneMinusSrcAlpha => 1.0 - sa,
+        Dst => d,
+        OneMinusDst => 1.0 - d,
+        DstAlpha => da,
+        OneMinusDstAlpha => 1.0 - da,
+        // Direct3D's SrcAlphaSat: min(As, 1 - Ad) on red, green and blue, 1 on the alpha.
+        SrcAlphaSaturated if colour => sa.min(1.0 - da),
+        _ => 1.0,
+    }
+}
+
+/// The most that the blend of Direct3D's factors `src` and `dst` stores in a channel, over a grid
+/// of `steps` + 1 values from 0 to 1 for the source, the destination and their alphas, on the
+/// colour and on the alpha channel.
+fn most_stored(src: u32, dst: u32, steps: u32) -> f32 {
+    let (src, dst) = (factor_of(src), factor_of(dst));
+    let value = |at: u32| at as f32 / steps as f32;
+    let mut most = 0.0f32;
+    for s in (0..=steps).map(value) {
+        for sa in (0..=steps).map(value) {
+            for d in (0..=steps).map(value) {
+                for da in (0..=steps).map(value) {
+                    for colour in [true, false] {
+                        let (x, y) = if colour { (s, d) } else { (sa, da) };
+                        let stored =
+                            x * factor_value(src, colour, s, sa, d, da) + y * factor_value(dst, colour, s, sa, d, da);
+                        most = most.max(stored);
+                    }
+                }
+            }
+        }
+    }
+    most
+}
+
+/// The pixels of a target of `size` that `sphere` can cover, seen through `view` and
+/// `projection` (Direct3D's layout, a place times the matrix): the box of the eight corners of
+/// the sphere's cube, one pixel wider on each side, as `[left, top, right, bottom]` with the
+/// right and the bottom outside, and the source of the box for the counts file of T4. The whole
+/// target when a corner is not in front of the camera. [`None`] when the box misses the target.
+pub(crate) fn pixel_box(
+    sphere: &Sphere,
+    view: &[f32; 16],
+    projection: &[f32; 16],
+    size: (u32, u32),
+) -> Option<([u32; 4], &'static str)> {
+    let times = |m: &[f32; 16], p: [f32; 4]| -> [f32; 4] {
+        core::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r] * p[3])
+    };
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    let mut least = [f32::INFINITY; 2];
+    let mut most = [f32::NEG_INFINITY; 2];
+    for corner in 0..8 {
+        let sign = |bit: u32| if corner & bit != 0 { 1.0 } else { -1.0 };
+        let [x, y, z] = sphere.centre;
+        let r = sphere.radius;
+        let place = [x + sign(1) * r, y + sign(2) * r, z + sign(4) * r, 1.0];
+        let clip = times(projection, times(view, place));
+        if clip[3] <= 1e-4 {
+            return Some(([0, 0, size.0, size.1], "sphere behind the camera: the whole target"));
+        }
+        let pixel = [
+            (clip[0] / clip[3] * 0.5 + 0.5) * width,
+            (0.5 - clip[1] / clip[3] * 0.5) * height,
+        ];
+        for axis in 0..2 {
+            least[axis] = least[axis].min(pixel[axis]);
+            most[axis] = most[axis].max(pixel[axis]);
+        }
+    }
+    let left = (least[0] - 1.0).floor().max(0.0);
+    let top = (least[1] - 1.0).floor().max(0.0);
+    let right = (most[0] + 1.0).ceil().min(width);
+    let bottom = (most[1] + 1.0).ceil().min(height);
+    (left < right && top < bottom).then_some(([left as u32, top as u32, right as u32, bottom as u32], "sphere"))
+}
+
+/// The union of two boxes `[left, top, right, bottom]`.
+fn union(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// Two boxes share a pixel.
+fn meet(a: [u32; 4], b: [u32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+const SHADER: &str = "
+@vertex
+fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fs() -> @location(0) vec4f {
+    return mge_xe_store(vec4f(1.0));
+}
+";
+
+/// The lazy clamp of the scene for a player: the frame's dirty rectangle, the pipelines of the
+/// clamp, the facts of the frame for the boxes of the table, and the frame's counts.
+pub(crate) struct SceneClamp {
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    /// The pipelines of the clamp, made at their first use: one for each number of samples.
+    pipelines: Vec<(u32, wgpu::RenderPipeline)>,
+    scene_format: wgpu::TextureFormat,
+    depth_format: wgpu::TextureFormat,
+    dirty: Dirty,
+    /// The view and the projection of the main view's table draws in this frame (the facts of the
+    /// frame), for the boxes of the table's buckets.
+    pub(crate) view: Option<([f32; 16], [f32; 16])>,
+}
+
+/// The dirty rectangle of a frame and the frame's clamps.
+#[derive(Default)]
+struct Dirty {
+    /// The union of the producers' boxes since the last clamp.
+    rectangle: Option<[u32; 4]>,
+    /// The clamps of the frame and their pixels.
+    clamps: u32,
+    clamped_pixels: u64,
+}
+
+impl Dirty {
+    /// See [`SceneClamp::before`].
+    fn before(&mut self, blend: [u32; 3], pixels: [u32; 4]) -> Option<[u32; 4]> {
+        let clamp = self.rectangle.filter(|&dirty| needs_clamp(blend) && meet(dirty, pixels));
+        if let Some(rectangle) = clamp {
+            self.rectangle = None;
+            self.clamps += 1;
+            self.clamped_pixels += u64::from(rectangle[2] - rectangle[0]) * u64::from(rectangle[3] - rectangle[1]);
+        }
+        if produces_above_1(blend) {
+            self.rectangle = Some(self.rectangle.map_or(pixels, |dirty| union(dirty, pixels)));
+        }
+        clamp
+    }
+}
+
+impl SceneClamp {
+    /// The clamp of a scene of `scene_format` with depth of `depth_format`.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        scene_format: wgpu::TextureFormat,
+        depth_format: wgpu::TextureFormat,
+    ) -> SceneClamp {
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene clamp"),
+            source: wgpu::ShaderSource::Wgsl(format!("{}{SHADER}", crate::request::store_wgsl()).into()),
+        });
+        let layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene clamp"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        SceneClamp {
+            module,
+            layout,
+            pipelines: Vec::new(),
+            scene_format,
+            depth_format,
+            dirty: Dirty::default(),
+            view: None,
+        }
+    }
+
+    /// Before a draw into the scene with `blend` (a pipeline key's) over `pixels`: the rectangle
+    /// to clamp before the draw, when the draw reads the destination there and the rectangle holds
+    /// a producer's box. The draw's box joins the rectangle when the draw is a producer.
+    pub(crate) fn before(&mut self, blend: [u32; 3], pixels: [u32; 4]) -> Option<[u32; 4]> {
+        self.dirty.before(blend, pixels)
+    }
+
+    /// Draws the clamp of `rectangle` into `pass` on the scene of `size` with `samples` samples.
+    /// It sets its own pipeline, the whole target as the viewport and the rectangle as the
+    /// scissor, and puts the scissor back to the whole target. The caller gives the pass its
+    /// viewport again and forgets its bound state.
+    pub(crate) fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        pass: &mut wgpu::RenderPass<'_>,
+        rectangle: [u32; 4],
+        size: (u32, u32),
+        samples: u32,
+    ) {
+        let right = rectangle[2].min(size.0);
+        let bottom = rectangle[3].min(size.1);
+        if rectangle[0] >= right || rectangle[1] >= bottom {
+            return;
+        }
+        let pipeline = self.pipeline(device, samples);
+        pass.set_pipeline(pipeline);
+        pass.set_viewport(0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0);
+        pass.set_scissor_rect(rectangle[0], rectangle[1], right - rectangle[0], bottom - rectangle[1]);
+        pass.draw(0..3, 0..1);
+        pass.set_scissor_rect(0, 0, size.0, size.1);
+    }
+
+    /// The pipeline of the clamp for `samples` samples.
+    fn pipeline(&mut self, device: &wgpu::Device, samples: u32) -> &wgpu::RenderPipeline {
+        if let Some(at) = self.pipelines.iter().position(|(made_for, _)| *made_for == samples) {
+            return &self.pipelines[at].1;
+        }
+        let _long = crate::LongStep::begin();
+        let keep = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Always,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op: wgpu::StencilOperation::Keep,
+        };
+        let pipeline = device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("scene clamp"),
+            layout: Some(&self.layout),
+            vertex: wgpu::VertexState {
+                module: &self.module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: self.depth_format,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState {
+                    front: keep,
+                    back: keep,
+                    read_mask: 0,
+                    write_mask: 0,
+                },
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: self.scene_format,
+                    // Min takes the factors One (WebGPU's rule): min(1, destination).
+                    blend: Some(wgpu::BlendState { color: MIN, alpha: MIN }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.pipelines.push((samples, pipeline));
+        &self.pipelines.last().expect("the pipeline").1
+    }
+
+    /// The end of a frame: the rectangle and the facts go; returns the frame's clamps and their
+    /// pixels.
+    pub(crate) fn end_frame(&mut self) -> (u32, u64) {
+        self.view = None;
+        let dirty = std::mem::take(&mut self.dirty);
+        (dirty.clamps, dirty.clamped_pixels)
+    }
+}
+
+impl crate::Player {
+    /// Before a draw of the engine's path into the scene with the key `key`: its box joins the
+    /// dirty rectangle or clamps it ([`SceneClamp::before`]). A clamp draws after the run that is
+    /// open, in the same pass.
+    pub(crate) fn clamp_before_draw(&mut self, draw: &crate::replay::Draw, key: crate::PipelineKey) {
+        let Some(scene) = self.back_buffer.as_ref() else { return };
+        let size = (scene.width(), scene.height());
+        let pixels = match draw.blend_sphere.as_ref() {
+            Some(sphere) => match pixel_box(sphere, &draw.data.view, &draw.data.projection, size) {
+                Some((pixels, _)) => pixels,
+                // The box misses the target: the draw covers no pixel of the scene.
+                None => return,
+            },
+            None => [0, 0, size.0, size.1],
+        };
+        if let Some(rectangle) = self.scene_clamp.before(key.blend, pixels) {
+            self.clamp_scene(rectangle, size);
+        }
+    }
+
+    /// Draws the table's instances of `view` into the pass on the game's targets, in the debug
+    /// group `group`. In the scene, each bucket goes through the hook of the scene: the clamp,
+    /// and the count of T4 when it is on. With the count, the pass has no debug group (the count
+    /// ends the pass in the middle of the table).
+    pub(crate) fn draw_retained_view(&mut self, view: &crate::retained::RetainedView, group: &str) {
+        self.begin_pass();
+        if self.pass.is_none() {
+            return;
+        }
+        let size = self.back_buffer.as_ref().map(|scene| (scene.width(), scene.height()));
+        let (Some(size), None, None) = (size, view.target, self.pass_target) else {
+            let pass = self.pass.as_mut().expect("the pass");
+            pass.push_debug_group(group);
+            crate::retained::draw_retained(
+                &mut self.pass,
+                &mut self.renderer,
+                &mut self.retained,
+                &mut self.frame_args,
+                view,
+                None,
+            );
+            if let Some(pass) = self.pass.as_mut() {
+                pass.pop_debug_group();
+            }
+            return;
+        };
+        // The run of the engine's path that is open draws before the hook can draw.
+        self.end_run();
+        let samples = self.pass_samples;
+        let viewport = self.viewport_now();
+        let parts = self.t4_parts();
+        let mut t4 = self.t4.as_mut().zip(parts);
+        let groups = t4.is_none();
+        let clamp = &mut self.scene_clamp;
+        let encoder = &mut self.encoder;
+        let mut hook = |slot: &mut Option<wgpu::RenderPass<'static>>,
+                        renderer: &mut crate::Renderer,
+                        bucket: crate::retained::SceneBucket,
+                        flush: &mut dyn FnMut(&mut wgpu::RenderPass<'static>, &mut crate::Renderer)|
+         -> bool {
+            let pixels = match (bucket.sphere.as_ref(), clamp.view.as_ref()) {
+                (Some(sphere), Some((view, projection))) => pixel_box(sphere, view, projection, size),
+                (None, _) => Some(([0, 0, size.0, size.1], "no sphere: the whole target")),
+                (_, None) => Some(([0, 0, size.0, size.1], "no view of the frame: the whole target")),
+            };
+            let mut changed = false;
+            if let Some(rectangle) = pixels.and_then(|(pixels, _)| clamp.before(bucket.key.blend, pixels)) {
+                if let Some(pass) = slot.as_mut() {
+                    flush(pass, renderer);
+                    clamp.draw(&renderer.device, pass, rectangle, size, samples);
+                    if let Some(viewport) = viewport {
+                        viewport.apply(pass);
+                    }
+                    changed = true;
+                }
+            }
+            if let Some((counter, parts)) = t4.as_mut() {
+                changed |= crate::t4_count::count_bucket(counter, parts, encoder, slot, renderer, &bucket, pixels, flush);
+            }
+            changed
+        };
+        if groups {
+            self.pass.as_mut().expect("the pass").push_debug_group(group);
+        }
+        crate::retained::draw_retained(
+            &mut self.pass,
+            &mut self.renderer,
+            &mut self.retained,
+            &mut self.frame_args,
+            view,
+            Some(&mut hook),
+        );
+        if groups {
+            if let Some(pass) = self.pass.as_mut() {
+                pass.pop_debug_group();
+            }
+        }
+    }
+
+    /// Before the blend pass of the extension, with `blend`, over the viewport: clamps the scene
+    /// in the pass that is open when the blend pass reads values above 1.
+    pub(crate) fn clamp_before_blend_pass(&mut self, blend: [u32; 3]) {
+        let Some(parts) = self.clamp_parts() else { return };
+        if let Some(rectangle) = self.scene_clamp.before(blend, parts.pixels(None)) {
+            self.clamp_scene(rectangle, parts.size);
+        }
+    }
+
+    /// The parts of the clamp for a call of the extension in a pass on the game's targets:
+    /// [`None`] in a pass into a texture of the game, or without the back buffer.
+    pub(crate) fn clamp_parts(&self) -> Option<ClampParts> {
+        if self.pass_target.is_some() {
+            return None;
+        }
+        let scene = self.back_buffer.as_ref()?;
+        Some(ClampParts {
+            size: (scene.width(), scene.height()),
+            samples: self.pass_samples,
+            viewport: self.viewport_now(),
+        })
+    }
+
+    /// Clamps `rectangle` of the scene of `size` in the pass on the game's targets, after the run
+    /// that is open; a pass on them begins when none is open. The pass then has its viewport
+    /// again and no known bound state.
+    pub(crate) fn clamp_scene(&mut self, rectangle: [u32; 4], size: (u32, u32)) {
+        if !self.pass_wanted() {
+            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+        }
+        self.begin_pass();
+        self.end_run();
+        let samples = self.pass_samples;
+        let Some(pass) = self.pass.as_mut() else { return };
+        self.scene_clamp.draw(&self.renderer.device, pass, rectangle, size, samples);
+        self.forget_bound();
+        self.apply_viewport();
+    }
+}
+
+/// The facts of the pass on the game's targets for the clamp in a call of the extension: the
+/// size of the scene, the samples of the pass, and the stream's viewport.
+#[derive(Clone, Copy)]
+pub(crate) struct ClampParts {
+    size: (u32, u32),
+    samples: u32,
+    viewport: Option<crate::player::Viewport>,
+}
+
+impl ClampParts {
+    /// `pixels`, or the viewport, or the whole scene.
+    fn pixels(&self, pixels: Option<[u32; 4]>) -> [u32; 4] {
+        pixels.unwrap_or_else(|| match self.viewport {
+            Some(viewport) => viewport.pixels(self.size),
+            None => [0, 0, self.size.0, self.size.1],
+        })
+    }
+}
+
+/// The clamp inside an extension's call ([`crate::Replay::scene_blend`]): the player's clamp and
+/// the facts of the pass, taken before the pass is borrowed.
+pub(crate) struct ClampSplit<'a> {
+    clamp: &'a mut SceneClamp,
+    parts: ClampParts,
+}
+
+impl<'a> ClampSplit<'a> {
+    pub(crate) fn new(clamp: &'a mut SceneClamp, parts: ClampParts) -> ClampSplit<'a> {
+        ClampSplit { clamp, parts }
+    }
+
+    /// Before an extension's draw with `blend` over `pixels` ([`None`]: the viewport) in the open
+    /// `pass`: the clamp when the draw reads values above 1, then the stream's viewport again.
+    pub(crate) fn before(
+        &mut self,
+        renderer: &crate::Renderer,
+        pass: &mut wgpu::RenderPass<'static>,
+        blend: [u32; 3],
+        pixels: Option<[u32; 4]>,
+    ) {
+        let Some(rectangle) = self.clamp.before(blend, self.parts.pixels(pixels)) else {
+            return;
+        };
+        self.clamp
+            .draw(&renderer.device, pass, rectangle, self.parts.size, self.parts.samples);
+        if let Some(viewport) = self.parts.viewport {
+            viewport.apply(pass);
+        }
+    }
+}
+
+/// The blend of the clamp: min(source, destination), with the factors One.
+const MIN: wgpu::BlendComponent = wgpu::BlendComponent {
+    src_factor: wgpu::BlendFactor::One,
+    dst_factor: wgpu::BlendFactor::One,
+    operation: wgpu::BlendOperation::Min,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::objects::CreateView;
+
+    #[test]
+    fn the_clamp_shader_is_valid_wgsl() {
+        crate::assert_wgsl("scene clamp", &format!("{}{SHADER}", crate::request::store_wgsl()));
+    }
+
+    /// The producers of the Architect's grid check, and the pairs that cannot store more than 1
+    /// (the brief's section 6). The table of the function, made on a grid of 5 values, is the
+    /// table on a grid of 21 values, for each of the 11 x 11 pairs.
+    #[test]
+    fn the_producers_are_those_of_the_grid_check() {
+        for src in 1..=11 {
+            for dst in 1..=11 {
+                let fine = most_stored(src, dst, 20) > 1.0 + 1e-6;
+                assert_eq!(produces_above_1([1, src, dst]), fine, "src {src} dst {dst}");
+                // Destination One adds the destination: a producer, unless the source term is 0
+                // (Zero) or at most 1 - D (InvDestColor).
+                if dst == 2 {
+                    assert_eq!(fine, src != 1 && src != 10, "destination One: src {src}");
+                }
+            }
+        }
+        for [src, dst] in [
+            [9, 3],
+            [2, 6],
+            [3, 6],
+            [3, 7],
+            [4, 6],
+            [6, 6],
+            [6, 9],
+            [7, 6],
+            [8, 10],
+            [9, 5],
+            [9, 6],
+            [9, 7],
+        ] {
+            assert!(produces_above_1([1, src, dst]), "a producer: src {src} dst {dst}");
+        }
+        for [src, dst] in [
+            [1, 3],
+            [1, 4],
+            [1, 6],
+            [5, 6],
+            [3, 4],
+            [2, 4],
+            [5, 4],
+            [4, 4],
+            [8, 4],
+            [10, 1],
+            [10, 4],
+            [10, 6],
+            [10, 10],
+            [11, 6],
+        ] {
+            assert!(!produces_above_1([1, src, dst]), "not a producer: src {src} dst {dst}");
+        }
+        // No blend stores the source clamped.
+        assert!(!produces_above_1([0, 2, 2]));
+    }
+
+    /// The readers that need no clamp: destination One with a source factor that reads no
+    /// destination. Their result is the same with a clamped destination, for destinations up to
+    /// 2; they are producers, but for Zero with One.
+    #[test]
+    fn a_reader_with_destination_one_needs_no_clamp() {
+        let steps = 20;
+        let value = |at: u32| at as f32 / steps as f32;
+        for src in 1..=6 {
+            let blend = [1, src, 2];
+            assert!(reads_destination(blend) && !needs_clamp(blend), "src {src}");
+            assert_eq!(produces_above_1(blend), src != 1, "src {src}");
+            let factor = factor_of(src);
+            for s in (0..=steps).map(value) {
+                for sa in (0..=steps).map(value) {
+                    for d in (0..=2 * steps).map(value) {
+                        let f = factor_value(factor, true, s, sa, d, 1.0);
+                        let clamped = (f * s + d.min(1.0)).clamp(0.0, 1.0);
+                        let stored = (f * s + d).clamp(0.0, 1.0);
+                        assert_eq!(clamped, stored, "src {src}: s {s} sa {sa} d {d}");
+                    }
+                }
+            }
+        }
+        // The readers of the destination through the source factor, and the alpha blend.
+        for blend in [[1, 7, 2], [1, 9, 3], [1, 11, 2], [1, 5, 6], [1, 2, 6]] {
+            assert!(needs_clamp(blend), "{blend:?}");
+        }
+        // A replace reads nothing.
+        assert!(!needs_clamp([1, 5, 1]));
+    }
+
+    /// The clamp on the GPU (the brief's section 6, the tests): a scene of 0.8 gets One with One of
+    /// 0.5 (a stored 1.3), then SrcAlpha with OneMinusSrcAlpha of (0, alpha 0.5). With the clamp
+    /// the result is 0.5; the null, the same draws without the clamp, gives 0.65. Two One with One
+    /// draws in a row get no clamp between them: 1.8 is stored, and the SDR function gives 1.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_clamp_gives_a_reader_a_destination_of_1() {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let depth_format = crate::data::DEPTH_FORMAT;
+        let scene_format = wgpu::TextureFormat::Rgba16Float;
+        // One draw over the whole target: a colour and a blend of Direct3D's factors.
+        let draw_pipeline = |colour: [f32; 4], src: u32, dst: u32| {
+            let source = format!(
+                "@vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {{
+                    let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+                    return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+                }}
+                @fragment fn fs() -> @location(0) vec4f {{ return vec4f({:?}, {:?}, {:?}, {:?}); }}",
+                colour[0], colour[1], colour[2], colour[3]
+            );
+            let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("clamp test draw"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let component = wgpu::BlendComponent {
+                src_factor: factor_of(src),
+                dst_factor: factor_of(dst),
+                operation: wgpu::BlendOperation::Add,
+            };
+            device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("clamp test draw"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: scene_format,
+                        blend: Some(wgpu::BlendState {
+                            color: component,
+                            alpha: component,
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let size = (4u32, 4u32);
+        let extent = wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        };
+        let texture = |format, usage| {
+            device.counted_texture(&wgpu::TextureDescriptor {
+                label: Some("clamp test target"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        // Runs the draws (`with_clamp`: through the clamp's rectangle) and returns the red of a
+        // pixel, and the clamps.
+        let run = |draws: &[([f32; 4], u32, u32)], with_clamp: bool| -> (f32, u32) {
+            use wgpu::TextureUsages as U;
+            let scene = texture(scene_format, U::RENDER_ATTACHMENT | U::COPY_SRC);
+            let depth = texture(depth_format, U::RENDER_ATTACHMENT);
+            let (scene_view, depth_view) = (
+                scene.counted_view(&Default::default()),
+                depth.counted_view(&Default::default()),
+            );
+            let mut clamp = SceneClamp::new(&device, scene_format, depth_format);
+            let pipelines: Vec<_> = draws
+                .iter()
+                .map(|&(colour, src, dst)| draw_pipeline(colour, src, dst))
+                .collect();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clamp test"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &scene_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.8,
+                                g: 0.8,
+                                b: 0.8,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                for (&(_, src, dst), pipeline) in draws.iter().zip(&pipelines) {
+                    if let Some(rectangle) = clamp.before([1, src, dst], [0, 0, size.0, size.1]) {
+                        if with_clamp {
+                            clamp.draw(&device, &mut pass, rectangle, size, 1);
+                        }
+                    }
+                    pass.set_pipeline(pipeline);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            let read = device.counted_buffer(&wgpu::BufferDescriptor {
+                label: Some("clamp test read"),
+                size: 256 * u64::from(size.1),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                scene.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(size.1),
+                    },
+                },
+                extent,
+            );
+            queue.submit([encoder.finish()]);
+            let slice = read.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |result| result.expect("the map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
+            let bytes = slice.get_mapped_range().expect("the pixels");
+            let red = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
+            drop(bytes);
+            (red, clamp.end_frame().0)
+        };
+        let add = ([0.5, 0.5, 0.5, 0.0], 2, 2);
+        let blend = ([0.0, 0.0, 0.0, 0.5], 5, 6);
+        let near = |value: f32, want: f32| (value - want).abs() < 0.002;
+        let (fixed, clamps) = run(&[add, blend], true);
+        assert!(near(fixed, 0.5) && clamps == 1, "with the clamp: {fixed}, {clamps} clamps");
+        let (null, _) = run(&[add, blend], false);
+        assert!(near(null, 0.65), "the null, without the clamp: {null}");
+        let (twice, clamps) = run(&[add, add], true);
+        assert!(
+            near(twice, 1.8) && clamps == 0,
+            "two additive draws: {twice}, {clamps} clamps"
+        );
+        assert_eq!(twice.min(1.0), 1.0, "the SDR function's clamp");
+    }
+
+    /// The lazy rectangle: producers join it, a reader that meets it clamps it whole and empties
+    /// it, a reader elsewhere and a reader of the exception clamp nothing.
+    #[test]
+    fn the_rectangle_clamps_once_before_a_reader_that_meets_it() {
+        let mut dirty = Dirty::default();
+        // Two additive draws: no clamp between them; the rectangle is their union.
+        assert_eq!(dirty.before([1, 2, 2], [0, 0, 10, 10]), None);
+        assert_eq!(dirty.before([1, 5, 2], [20, 20, 30, 30]), None);
+        // An alpha blend elsewhere: no clamp.
+        assert_eq!(dirty.before([1, 5, 6], [40, 40, 50, 50]), None);
+        // An alpha blend inside the union, not inside either box: the whole union.
+        assert_eq!(dirty.before([1, 5, 6], [12, 12, 14, 14]), Some([0, 0, 30, 30]));
+        assert_eq!((dirty.clamps, dirty.clamped_pixels), (1, 900));
+        // The rectangle is empty now.
+        assert_eq!(dirty.before([1, 5, 6], [0, 0, 30, 30]), None);
+        // A reader that is a producer too: the clamp first, then its own box.
+        assert_eq!(dirty.before([1, 2, 2], [0, 0, 4, 4]), None);
+        assert_eq!(dirty.before([1, 2, 6], [2, 2, 8, 8]), Some([0, 0, 4, 4]));
+        assert_eq!(dirty.rectangle, Some([2, 2, 8, 8]));
+    }
+
+    /// The blends that read the destination (the brief's T4 (a)): every destination factor but
+    /// Zero, and the source factors of the destination.
+    #[test]
+    fn a_blend_reads_the_destination_by_its_factors() {
+        // Off: no read, whatever the factors.
+        assert!(!reads_destination([0, 5, 6]));
+        // The alpha blend, the additive blends and the source factors of the destination.
+        for blend in [
+            [1, 5, 6],
+            [1, 2, 2],
+            [1, 5, 2],
+            [1, 9, 1],
+            [1, 10, 1],
+            [1, 7, 1],
+            [1, 8, 1],
+            [1, 9, 3],
+            [1, 11, 1],
+        ] {
+            assert!(reads_destination(blend), "{blend:?}");
+        }
+        // A destination of Zero with a source that does not read it: a replace.
+        for blend in [[1, 2, 1], [1, 5, 1], [1, 1, 1]] {
+            assert!(!reads_destination(blend), "{blend:?}");
+        }
+    }
+
+    /// The identity view and a projection that keeps x and y and puts w = z: a sphere at z = 2
+    /// of radius 0.5 covers x and y from -0.5/2.5 to 0.5/1.5 of the half target.
+    #[test]
+    fn the_pixel_box_holds_the_projected_sphere() {
+        let identity: [f32; 16] = core::array::from_fn(|at| if at % 5 == 0 { 1.0 } else { 0.0 });
+        let mut projection = [0.0f32; 16];
+        projection[0] = 1.0;
+        projection[5] = 1.0;
+        projection[10] = 1.0;
+        projection[11] = 1.0;
+        let sphere = Sphere {
+            centre: [0.0, 0.0, 2.0],
+            radius: 0.5,
+        };
+        let (pixels, source) = pixel_box(&sphere, &identity, &projection, (100, 100)).unwrap();
+        // NDC from -1/3 to 1/3: pixels 33.3 to 66.7, one wider on each side.
+        assert_eq!((pixels, source), ([32, 32, 68, 68], "sphere"));
+        // Behind the camera: the whole target.
+        let behind = Sphere {
+            centre: [0.0, 0.0, 0.2],
+            radius: 0.5,
+        };
+        assert_eq!(
+            pixel_box(&behind, &identity, &projection, (100, 100)).unwrap().0,
+            [0, 0, 100, 100]
+        );
+        // Off to the side: no box.
+        let aside = Sphere {
+            centre: [10.0, 0.0, 2.0],
+            radius: 0.5,
+        };
+        assert_eq!(pixel_box(&aside, &identity, &projection, (100, 100)), None);
+    }
+}
