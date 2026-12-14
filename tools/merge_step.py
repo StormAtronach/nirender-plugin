@@ -1558,15 +1558,37 @@ def tree_facts(tree):
                 cargo=os.path.isfile(os.path.join(path, "Cargo.toml")))
 
 
-def build_clean_lines(repo, merges, worktrees=None, facts=tree_facts, gate=None, running=None, clean=cargo_clean, heads=None):
+def whole_build_holder(slots=None, now=None):
+    """The label of the holder of every place of the build side (a hold with --whole: the replay timing runs), or None.
+    The round's own holds are released by the time of the clean, so such a holder is another run (verdict 1105 C2). A
+    state that cannot be read counts as held. The records are read as places_held reads them, with no lock."""
+    slots = slots or load_slots()
+    now = time.time() if now is None else now
+    holders = []
+    for unit in slots.units_of("build"):
+        try:
+            holder = slots.read_record(slots.holder_path(unit), slots.Holder)
+        except slots.StateError as error:
+            return "the slot state cannot be read: %s" % error
+        if holder is None or not slots.in_force(holder, now):
+            return None
+        holders.append(holder)
+    if holders and len({(holder.session, holder.who) for holder in holders}) == 1:
+        return holders[0].who
+    return None
+
+
+def build_clean_lines(repo, merges, worktrees=None, facts=tree_facts, gate=None, whole_hold=None, running=None, clean=cargo_clean, heads=None):
     """The lines of the build clean of a close (W792). Each outside action is a parameter for the self-test: the
-    worktrees, their facts, the E: gate (a timing hold, verdict 1103 C2), the process list and the clean."""
+    worktrees, their facts, the E: gate (a timing hold, verdict 1103 C2), the holder of the whole build side (verdict
+    1105 C2), the process list and the clean."""
     import clean_common
     heads = merged_heads(repo, merges) if heads is None else heads
     if not heads:
         return ["%s: no merge of the close names a branch" % BUILD_CLEAN]
     worktrees = clean_common.worktrees_of(repo) if worktrees is None else worktrees
     gate = gate or sets.e_gate
+    whole_hold = whole_hold or whole_build_holder
     running = running or (lambda: clean_common.processes()[0])
     lines, freed, cleaned = [], 0, 0
     trees = [facts(tree) for tree in worktrees if tree["head"] in heads]
@@ -1582,6 +1604,10 @@ def build_clean_lines(repo, merges, worktrees=None, facts=tree_facts, gate=None,
         open_now, gate_line = gate()
         if not open_now:
             lines.append("%s: %s: skipped: a timing hold (%s)" % (BUILD_CLEAN, path, gate_line))
+            continue
+        holder = whole_hold()
+        if holder:
+            lines.append("%s: %s: skipped: the whole build side is held (%s)" % (BUILD_CLEAN, path, holder))
             continue
         processes = running()
         users = clean_common.users_of(path, processes)
@@ -1718,7 +1744,7 @@ def self_test_build_clean(root):
 
     shell = {"pid": 1, "parent": 0, "created": 0, "name": "cargo.exe", "exe": "", "command": "", "cwd": os.path.join(root, "w3")}
     cleans = {os.path.join(root, "w1"): (5 << 30, "Removed 9 files, 5.00 GiB"), os.path.join(root, "w4"): (None, "cargo clean ended with exit code 101: x")}
-    lines = build_clean_lines(None, [], worktrees=trees, facts=lambda t: t, gate=gate, running=lambda: [shell],
+    lines = build_clean_lines(None, [], worktrees=trees, facts=lambda t: t, gate=gate, whole_hold=lambda: None, running=lambda: [shell],
                               clean=lambda path: cleans[path], heads=heads)
     w = lambda name: os.path.join(root, name)  # noqa: E731
     assert lines == [
@@ -1730,9 +1756,46 @@ def self_test_build_clean(root):
         "build clean: freed 5.00 GiB in 1 tree(s)",
     ], "\n".join(lines)
     game = {"pid": 2, "parent": 0, "created": 0, "name": "Morrowind.exe", "exe": "", "command": "", "cwd": ""}
-    lines = build_clean_lines(None, [], worktrees=[tree("w1")], facts=lambda t: t, gate=lambda: (True, "yes"), running=lambda: [game],
-                              clean=lambda path: (0, "x"), heads=heads)
+    lines = build_clean_lines(None, [], worktrees=[tree("w1")], facts=lambda t: t, gate=lambda: (True, "yes"), whole_hold=lambda: None,
+                              running=lambda: [game], clean=lambda path: (0, "x"), heads=heads)
     assert lines[0] == "build clean: %s: skipped: a game or a helper runs (Morrowind.exe 2)" % w("w1"), lines
+
+    # Another run holds the whole build side (verdict 1105 C2): skipped, and nothing is cleaned.
+    lines = build_clean_lines(None, [], worktrees=[tree("w1")], facts=lambda t: t, gate=lambda: (True, "yes"),
+                              whole_hold=lambda: "replay: bench", running=lambda: [], clean=lambda path: 1 / 0, heads=heads)
+    assert lines == ["build clean: %s: skipped: the whole build side is held (replay: bench)" % w("w1"),
+                     "build clean: freed 0.00 GiB in 0 tree(s)"], lines
+
+    # The holder of the whole build side, from the records of the places.
+    class StateError(Exception):
+        pass
+
+    def holder(who, session="s1", expires=200.0):
+        return types.SimpleNamespace(who=who, session=session, expires=expires, timing=False)
+
+    def slots_of(records):
+        def read(path, kind):
+            found = records[path]
+            if isinstance(found, Exception):
+                raise found
+            return found
+        return types.SimpleNamespace(units_of=lambda slot: ("build-1", "build-2"), holder_path=lambda unit: unit, read_record=read,
+                                     Holder=object, StateError=StateError, in_force=lambda held, now: now < held.expires)
+
+    assert whole_build_holder(slots_of({"build-1": holder("replay: bench"), "build-2": holder("replay: bench")}), now=100) == "replay: bench"
+    assert whole_build_holder(slots_of({"build-1": holder("a"), "build-2": None}), now=100) is None, "one place is no whole hold"
+    assert whole_build_holder(slots_of({"build-1": holder("a"), "build-2": holder("b", "s2")}), now=100) is None, "two holders"
+    assert whole_build_holder(slots_of({"build-1": holder("a"), "build-2": holder("a")}), now=300) is None, "a lapsed hold"
+    unread = whole_build_holder(slots_of({"build-1": StateError("busy"), "build-2": None}), now=100)
+    assert unread == "the slot state cannot be read: busy", unread
+
+    # Each place that writes closes calls the clean after its write (verdict 1105 C1: main() lacked it).
+    import inspect
+    for function, write in ((main, "write_closes(CLOSES_FILE"), (run_mwse_round, "write_closes(CLOSES_FILE"),
+                            (text_round, "write_closes(closes"), (hand_pass, "write_closes(closes")):
+        source = inspect.getsource(function)
+        assert write in source and source.find("after_close(written", source.find(write)) > 0, \
+            "%s writes closes and has no after_close(written ...) after the write" % function.__name__
     assert build_clean_lines(None, [], heads={}) == ["build clean: no merge of the close names a branch"]
     assert build_clean_lines(None, [], worktrees=[tree("other", head="c" * 40)], heads=heads) == [
         "build clean: no worktree is at the commit of a merged branch (1 merge(s))"]
@@ -5886,6 +5949,7 @@ def main():
         say("closes: %s in %s" % (", ".join(line.split("\t")[1] for line in written), CLOSES_FILE))
     elif written == []:
         say(nothing_closed_line(merges))
+    after_close(written, repo, merges, log_path)
     return settle_refs(kind, repo, passed_ref, commit, sibling, sibling_head, stages, results, baseline, commits,
                        sibling_changed, log_path, mwse_commit)
 
