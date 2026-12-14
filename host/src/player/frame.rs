@@ -924,6 +924,12 @@ mod tests {
 
     /// A player on a device of this machine, in a frame of a 64 x 64 back buffer.
     fn player_in_a_frame() -> crate::Player {
+        player_in_a_frame_of(wgpu::TextureFormat::Rgba8Unorm, false)
+    }
+
+    /// A player as [`player_in_a_frame`], with a back buffer of `format` that a test can write.
+    /// `keep`: the frame keeps the back buffer (no clear at its start).
+    fn player_in_a_frame_of(format: wgpu::TextureFormat, keep: bool) -> crate::Player {
         let (renderer, _) = crate::Renderer::new(
             wgpu::Backends::all(),
             None,
@@ -954,10 +960,122 @@ mod tests {
         };
         let attachment =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
-        let color = texture(wgpu::TextureFormat::Rgba8Unorm, attachment);
+        let color = texture(format, attachment | wgpu::TextureUsages::COPY_DST);
         let depth = texture(player.renderer.depth_format, attachment);
-        player.begin_frame(&color, std::rc::Rc::new(depth.counted_view(&Default::default())), false);
+        player.begin_frame(&color, std::rc::Rc::new(depth.counted_view(&Default::default())), keep);
         player
+    }
+
+    /// The copy of the picture that the post chain reads (`Player::copy_picture`, the path of
+    /// `post_process`; the water's refraction and the other reading calls take it too) follows
+    /// the tone mode (W766, the Architect's ruling of 2026-12-14): a value of 2.0 in the float
+    /// scene reaches the copy in a global mode, where the tone step at the end reads it, and
+    /// reads as 1.0 in "mge". The null: the copy of 0dcabf5, through the store of "mge" in every
+    /// mode, fails the global case.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_copy_of_the_picture_keeps_2_in_a_global_mode_and_reads_1_in_mge() {
+        let (width, height) = (64u32, 64u32);
+        let pixel: Vec<u8> = [2.0f32, 0.5, 3.0, 1.0]
+            .into_iter()
+            .flat_map(|value| half::f16::from_f32(value).to_le_bytes())
+            .collect();
+        let texels = pixel.repeat((width * height) as usize);
+        for (tone_at_end, wanted) in [(false, [1.0f32, 0.5, 1.0, 1.0]), (true, [2.0, 0.5, 3.0, 1.0])] {
+            // The frame keeps the back buffer: a clear at its start would come after the write.
+            let mut player = player_in_a_frame_of(wgpu::TextureFormat::Rgba16Float, true);
+            player.renderer.tone_at_end = tone_at_end;
+            let back_buffer = player.back_buffer.clone().expect("the back buffer of the frame");
+            player.renderer.queue.write_texture(
+                back_buffer.as_image_copy(),
+                &texels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 8),
+                    rows_per_image: Some(height),
+                },
+                back_buffer.size(),
+            );
+            // The copy texture of the player's own usage and COPY_SRC, so that the test reads it
+            // back: copy_picture keeps a copy of the back buffer's size and format.
+            let readable = crate::picture::target_texture(
+                &player.renderer.device,
+                width,
+                height,
+                back_buffer.format(),
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
+            );
+            let readable_view = readable.counted_view(&Default::default());
+            player.picture_copy = Some((readable, readable_view));
+            player.copy_picture("picture: the test").expect("a copy of the picture");
+            let copy = player.picture_copy.as_ref().expect("the copy").0.clone();
+            let device = player.renderer.device.clone();
+            let mut encoder = player.encoder.take().expect("the encoder of the frame");
+            // The back buffer (the precondition: it holds the written values) and the copy.
+            let readbacks: Vec<wgpu::Buffer> = [&back_buffer, &copy]
+                .into_iter()
+                .map(|texture| {
+                    let readback = device.counted_buffer(&wgpu::BufferDescriptor {
+                        label: Some("picture copy read"),
+                        size: u64::from(width * height * 8),
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    });
+                    encoder.copy_texture_to_buffer(
+                        texture.as_image_copy(),
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &readback,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(width * 8),
+                                rows_per_image: Some(height),
+                            },
+                        },
+                        texture.size(),
+                    );
+                    readback
+                })
+                .collect();
+            player.renderer.queue.submit([encoder.finish()]);
+            for readback in &readbacks {
+                readback
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, |result| result.expect("the readback maps"));
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
+            let pixels_of = |readback: &wgpu::Buffer| -> Vec<Vec<f32>> {
+                let bytes = readback.slice(..).get_mapped_range().expect("the readback").to_vec();
+                bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|pixel| {
+                        pixel
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|pair| half::f16::from_le_bytes(*pair).to_f32())
+                            .collect()
+                    })
+                    .collect()
+            };
+            let (scene, copied) = (pixels_of(&readbacks[0]), pixels_of(&readbacks[1]));
+            let written = [2.0f32, 0.5, 3.0, 1.0];
+            assert!(
+                scene.iter().all(|got| *got == written),
+                "tone at the end {tone_at_end}: the back buffer does not hold the written values; the first {:?}",
+                scene[0]
+            );
+            let wrong = copied.iter().filter(|got| **got != wanted).count();
+            assert_eq!(
+                wrong, 0,
+                "tone at the end {tone_at_end}: pixels other than {wanted:?}; the first {:?}",
+                copied[0]
+            );
+        }
     }
 
     /// The start of a scene of the world camera into the back buffer, as the plugin sends it.

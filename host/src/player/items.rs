@@ -1349,8 +1349,9 @@ impl Player {
     }
 
     /// Keeps the picture of the frame as it is now, for [`Extension::blend`]. The copy of the
-    /// float scene can hold values above 1: the blend reads it through the store of "mge", which
-    /// clamps (blend.rs of render-link), so no clamp of the scene comes before the copy (W766).
+    /// float scene can hold values above 1: the blend's output goes through the store of the tone
+    /// mode (blend.rs of render-link), which clamps in "mge" and keeps the values in a global mode,
+    /// so no clamp of the scene comes before the copy (W766).
     pub(crate) fn keep_before(&mut self) {
         let Some(source) = self.back_buffer.clone().filter(|_| self.encoder.is_some()) else {
             return;
@@ -1433,9 +1434,9 @@ impl Player {
             .map(|copy| copy.depth.clone())
     }
 
-    /// Copies the picture of the frame, outside of the pass, through the store of "mge"
-    /// ([`picture::StoredCopy`]: a value above 1 of the float scene reads as 1). The pass stays
-    /// closed. `name`: the copy's name for the GPU time and for the pass report, which notes the
+    /// Copies the picture of the frame, outside of the pass, by the tone mode
+    /// ([`picture::StoredCopy::copy`]): in "mge" through its store, so that a value above 1 of the
+    /// float scene reads as 1; in a global mode with the values kept. The pass stays closed. `name`: the copy's name for the GPU time and for the pass report, which notes the
     /// copy or why it was not made.
     pub(crate) fn copy_picture(&mut self, name: &'static str) -> Option<wgpu::TextureView> {
         let copy = self.copy_picture_or_skip(name);
@@ -1461,7 +1462,9 @@ impl Player {
                 size.width,
                 size.height,
                 source.format(),
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_DST,
             );
             let view = copy.counted_view(&Default::default());
             self.picture_copy = Some((copy, view));
@@ -1470,7 +1473,8 @@ impl Player {
         let encoder = self.encoder.as_mut().ok_or("no encoder (no frame in progress)")?;
         let at = stamp(&self.renderer.stamps, encoder, StampKind::Outside, name);
         let (copy, view) = self.picture_copy.as_ref().unwrap();
-        self.stored_copy.draw(&self.renderer.device, encoder, &source, copy, view);
+        self.stored_copy
+            .copy(&self.renderer.device, encoder, &source, copy, view, self.renderer.tone_at_end);
         stamp_end(&self.renderer.stamps, encoder, at);
         self.renderer.counts.picture_copies += 1;
         Ok(view.clone())
