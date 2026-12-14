@@ -392,6 +392,10 @@ DEPLOY_STAGE = "deploy rest"
 # with the round's set (tools/mwse_start.py).
 MWSE_KIND = "mwse"
 MWSE_START_STAGE = "mwse start"
+# W791 C2: the base set of a plugin round's "mwse start" when --mwse names another MWSE than the installs' one: the last
+# pair that passed, with the installs' MWSE (mwse_start_added). Its own name, as a round with the replay gate has a
+# BASE_STAGE of its own.
+MWSE_BASE_STAGE = "mwse base set"
 # The exit code of deploy_rest.py when a game or Mod Organizer runs. That refusal does not fail the round: the stage counts as
 # passed (WITHHELD), and the round prints one line for it, in the log and again after the summary. Any other failure of
 # the stage (a fault of the copy, a missing source) is a FAIL.
@@ -478,7 +482,9 @@ DIST_PATHS = {"plugin": (), "mge": ("xtask/",)}
 # What a plugin change must touch for the check of MWSE's patch sites against the ports (check_mwse_sites.py, Brief 22):
 # a new port, hook or follow rule can meet an MWSE patch. A round with a set checks the set's MWSE.dll (SITES_SET_STAGE);
 # a change of the baseline alone deploys nothing, and its stages check each install's MWSE.dll.
-MWSE_SITES_PATHS = ("src/ports/", "src/hook.rs", "src/install.rs", "src/gen/", "src/site.rs", "tools/mwse_sites.baseline")
+MWSE_SITES_PATHS = ("src/ports/", "src/hook.rs", "src/install.rs", "src/gen/", "src/site.rs", "tools/mwse_sites.baseline",
+                    # The rules of the check and the census's count lock sites (W791 C1).
+                    "src/count_locks.rs", "src/mwse_sites.rs")
 # W528 item 1 (F-G-4): the helper's own source files plan the gate, beside GATE_PATHS. After the set of the gate, the
 # stage HELPER_SOURCES_STAGE reads the dep-info file that cargo wrote beside numidium.exe in the maker's render-link tree,
 # when the set's numidium.exe is that build (addendum 10 C5), and keeps the source files
@@ -934,6 +940,29 @@ def set_before_tests(stages, planned_set):
     return rest[:at] + [the_set] + rest[at:]
 
 
+def mwse_start_wanted(mwse_option, kind, installs_mwse, mwse_commit):
+    """True when a round starts the game before its deploy (W791 C2): a plugin round whose --mwse (`mwse_option`) names
+    another MWSE commit than the installs' one. Without --mwse the round's set has the installs' MWSE, and no start."""
+    return bool(mwse_option) and kind == "plugin" and installs_mwse != mwse_commit
+
+
+def mwse_start_added(stages, plugin, base_pair, now_set, installs_mwse, label, tag):
+    """The stages with a start of the game before the deploy (W791 C2): a plugin round whose --mwse is not the installs'
+    MWSE puts a new pair of plugin and MWSE into the installs, so it starts the game first, as an MWSE round does
+    (mwse_start.py). The base set is `base_pair` (the last pair that passed) with `installs_mwse`, made at the end of phase
+    A (MWSE_BASE_STAGE); the start comes just before the deploy, with the round's set `now_set` as the now build. A plan
+    with no deploy keeps its stages."""
+    if not any(name == DEPLOY_STAGE for name, _, _ in stages):
+        return stages
+    tool = lambda name, *args: [sys.executable, "-I", os.path.join("tools", name), *args]  # noqa: E731
+    base_set = round_set(base_pair, installs_mwse)
+    start = (MWSE_START_STAGE, plugin, tool("mwse_start.py", "run", "--base-build", set_folder_of(base_set), "--now-build", set_folder_of(now_set),
+                                            "--tag", tag[:10]))
+    phase_a, phase_b = split_phases(stages)
+    at = next(index for index, (name, _, _) in enumerate(phase_b) if name == DEPLOY_STAGE)
+    return phase_a + [set_stage(MWSE_BASE_STAGE, plugin, base_set, label)] + phase_b[:at] + [start] + phase_b[at:]
+
+
 def verdict(log, text):
     """One line of the round's verdict: on the console, and in the log, so that a kept log shows it."""
     say(text)
@@ -1128,7 +1157,7 @@ def run_stage(name, folder, command, log):
         return judged_verdict(name, time.time() - began, log)
     if code != 0:
         output = output_since(log, start)
-        if name in (SET_STAGE, BASE_STAGE) and code == MISSING_FEATURE_EXIT:
+        if name in (SET_STAGE, BASE_STAGE, MWSE_BASE_STAGE) and code == MISSING_FEATURE_EXIT:
             # The code under test may be right; the MWSE.dll of the round's MWSE commit is too old for it, and the maker made
             # no set (G1). The stages that take the set are NOT RUN (run_stages), so the round fails (Q10).
             reason = mwse_withheld_reason(maker_missing_in(output), command)
@@ -1211,6 +1240,10 @@ def run_stages(stages, log, note_stage=lambda name: None):
             results[name] = not_run(name, "the base set was not made")
             stopped_by = name
             continue
+        if name == MWSE_START_STAGE and not made.get(MWSE_BASE_STAGE, True):
+            results[name] = not_run(name, "the base set of the start was not made")
+            stopped_by = name
+            continue
         if name == LIGHT_STAGE and not made.get(BASE_STAGE, False):
             # W611: base against now, so a round with no base set never passes it.
             results[name] = not_run(name, "the base set was not made" if BASE_STAGE in made else "the round has no base set")
@@ -1224,7 +1257,7 @@ def run_stages(stages, log, note_stage=lambda name: None):
             stopped_by = name
             continue
         results[name] = run_stage(name, folder, command, log)
-        if name in (SET_STAGE, BASE_STAGE):
+        if name in (SET_STAGE, BASE_STAGE, MWSE_BASE_STAGE):
             made[name] = STAGE_WORDS[-1][1] == PASS_WORD
         if not results[name]:
             stopped_by = name
@@ -4365,6 +4398,25 @@ def self_test():
         assert [name for name, _, _ in set_before_tests(planned[:3], made)] == [SET_STAGE, TESTS_STAGE, "host tests", "docs"]
         assert set_before_tests([("checks", "m", [])], made) == [("checks", "m", [])]
         assert split_phases(set_before_tests(planned, None))[0][0][0] == SET_STAGE, "the set stays in phase A"
+        # W791 C2: the start before the deploy, with the last pair and the installs' MWSE as the base set.
+        pair = {"plugin": "a" * 40, "mge": "b" * 40}
+        now_set = round_set({"plugin": "c" * 40, "mge": "b" * 40}, "d" * 40)
+        started = mwse_start_added(planned, "p", pair, now_set, "e" * 40, "lab", "f" * 40)
+        names = [name for name, _, _ in started]
+        assert names == [TESTS_STAGE, "host tests", "docs", SET_STAGE, MWSE_BASE_STAGE, MWSE_START_STAGE, DEPLOY_STAGE], names
+        start = dict((name, command) for name, _, command in started)[MWSE_START_STAGE]
+        assert start[start.index("--base-build") + 1] == set_folder_of(round_set(pair, "e" * 40)), start
+        assert start[start.index("--now-build") + 1] == set_folder_of(now_set), start
+        assert MWSE_BASE_STAGE in [name for name, _, _ in split_phases(started)[0]], "the base set of the start is in phase A"
+        # The null: without --mwse, with the installs' MWSE commit, or in a round of render-link, the stage list stays.
+        assert mwse_start_wanted("d" * 10, "plugin", "e" * 40, "d" * 40)
+        assert not mwse_start_wanted(None, "plugin", "e" * 40, "d" * 40)
+        assert not mwse_start_wanted("d" * 10, "plugin", "d" * 40, "d" * 40)
+        assert not mwse_start_wanted("d" * 10, "mge", "e" * 40, "d" * 40)
+        assert phase_problem(started) is None, phase_problem(started)
+        assert mwse_start_added(planned[:3], "p", pair, now_set, "e" * 40, "lab", "f" * 40) == planned[:3], "no deploy, no start"
+        # C1: the census's sites and the check's rules plan the sites check of the set.
+        assert touches(["src/count_locks.rs"], MWSE_SITES_PATHS) and touches(["src/mwse_sites.rs"], MWSE_SITES_PATHS)
         assert stage_env({"PATH": "p"}, TESTS_STAGE, inputs)[TESTS_NEED_INPUTS] == "1"
         assert TESTS_NEED_INPUTS not in stage_env({"PATH": "p"}, "host tests", inputs)
         assert stages_for("plugin", plugin, ["src/lib.rs"])[0][0] == TESTS_STAGE
@@ -5901,6 +5953,20 @@ def main():
         stages = set_before_tests(stages, set_stage(SET_STAGE, plugin, the_set, what))
         TESTS_MWSE_SET[:] = [set_folder_of(the_set)]
         say("the plugin's tests read %s, of the MWSE commit of --mwse; the set is made before them" % os.path.join(TESTS_MWSE_SET[0], "MWSE.dll"))
+    if args.mwse and kind == "plugin" and any(name == DEPLOY_STAGE for name, _, _ in stages):
+        installs_mwse, installs_why = round_mwse(None)
+        if installs_mwse is None:
+            say("FAIL the tree: --mwse: the MWSE commit of the installs is not known (%s), and the start before the deploy needs it" % installs_why)
+            return 1
+        if mwse_start_wanted(args.mwse, kind, installs_mwse, mwse_commit):
+            base_pair, pair_why = tips_for(kind, repo, base)
+            if pair_why:
+                say("FAIL the tree: --mwse: no pair passed with the base for the start before the deploy: %s" % pair_why)
+                return 1
+            base_pair, _ = set_pair(base_pair, repo, sibling_of(kind, repo))
+            stages = mwse_start_added(stages, repo, base_pair, round_set(commits, mwse_commit), installs_mwse, what, commit)
+            say("--mwse %s is not the installs' MWSE %s: the round starts the game with the base set %s and the round's set before the deploy (W791)"
+                % (mwse_commit[:10], installs_mwse[:10], sets.set_name(round_set(base_pair, installs_mwse))))
     sibling = sibling_of(kind, repo) if kind else ""
     has_sibling = os.path.isdir(sibling)
     sibling_changed = has_sibling and bool(git(sibling, "status", "--porcelain", "--untracked-files=no"))
