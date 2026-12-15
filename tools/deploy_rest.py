@@ -26,6 +26,14 @@ A file that already equals its source is left as it is. A file it replaces is fi
 <install>/mge-backup-<tag>/<mod>/<path>, once for each tag: a second run with the same tag keeps the first backup. The tag
 is the set's name unless --tag names one. Each copy is compared with its source by MD5.
 
+The port shaders of the set (W821; ports/<pack>/shaders/... from render-link) go into each install's MGE XE mod below
+shaders/ by sets.port_plan, with the same backups and MD5 checks: an XEshaders/ file is added or replaced (the owner's
+D1348); a core-mods/ or water/ file is only replaced where the mod has it, never added (D1350, D1354); a path that the
+set's own shaders hold, that two packs hold with other bytes (D1349), or in a folder with no rule (verdict 1190 f3) is
+not copied. The output has one line for each install with the count of each outcome, a line for each file that is
+added, replaced or not added (a file not added names the install's other mods with its path, verdict 1190 C5), and one
+line for each file that no install gets. --check does not read the port files.
+
 A set with a patch or a kind is not a resting build (the commits name its code only without them): it is refused.
 --plugin-commit and --mge-commit (the merge step's) must be the set's nirender and render-link commits.
 
@@ -95,6 +103,8 @@ CORE_PATH = "misc/package/Data Files/MWSE/core"
 # The record of the MWSE commit of an install's MWSE.dll and core (D442), in the folder of the install: the deploy writes
 # it, and --check-mwse-core (a stage of the merge step) and mwse_tree.installed_commit read it.
 MWSE_NOTE = "mwse-deployed.json"
+# The names of the runner's own mods in an install (harness.RUN_MOD_PREFIX): other_mod_copies leaves them out.
+RUN_MOD_PREFIX = "Harness - "
 # The programs that stop a deploy, as a part of the name of the image (without the case).
 BUSY_PROGRAMS = ("morrowind", "numidium", "modorganizer")
 REFUSED_EXIT = 3
@@ -312,16 +322,174 @@ def would_copy(folder, installs, placed):
     return changes
 
 
+def port_have(install):
+    """`have` of sets.port_plan for the MGE XE mod of `install`: the md5 of its file at a path, or None."""
+    mod = mod_folder(install, "mge")
+
+    def have(dest):
+        path = os.path.join(mod, *dest.split("/"))
+        return md5_of(path) if os.path.isfile(path) else None
+    return have
+
+
+def other_mod_copies(install, dest):
+    """[(mod name, md5)] of the install's other mods that have a file at `dest`, a path in a mod (verdict 1190 C5): a
+    port file that the deploy does not add can be there, in a mod of its own, and stay old. Not the install's MGE XE
+    mod, and not the runner's own Harness mods (RUN_MOD_PREFIX), which a run fills and empties. One look at the path in
+    each mod folder, no walk."""
+    mods = os.path.join(install["root"], "mods")
+    found = []
+    for name in sorted(os.listdir(mods)) if os.path.isdir(mods) else []:
+        path = os.path.join(mods, name, *dest.split("/"))
+        if name != install["mge_mod"] and not name.startswith(RUN_MOD_PREFIX) and os.path.isfile(path):
+            found.append((name, md5_of(path)))
+    return found
+
+
+def port_digests(manifest):
+    """{(pack, path below shaders/ in lower case): md5} of the set's port files."""
+    files = manifest["files"]
+    return {(pack, below.lower()): files[path]["md5"] for path, (pack, below) in sets.port_files(manifest).items()}
+
+
+def port_set_lines(manifest):
+    """The lines of the port files that no install gets, whatever it holds (W821): the set's own shader wins, two packs
+    with other bytes, a folder with no rule. One line each, for the whole deploy."""
+    digests = port_digests(manifest)
+    lines = []
+    for dest, outcome, _, packs in sets.port_plan(manifest, lambda dest: None):
+        below = dest[len("shaders/"):].lower()
+        named = ", ".join("%s (md5 %s)" % (pack, digests[pack, below]) for pack in packs)
+        if outcome == sets.PORT_SETS_OWN:
+            lines.append("port %s: %s: the set's own Data Files/%s wins; packs: %s" % (outcome, dest, dest, named))
+        elif outcome == sets.PORT_CLASH:
+            lines.append("port %s: %s: the packs differ, and each install keeps its file (D1349); packs: %s" % (outcome, dest, named))
+        elif outcome == sets.PORT_NO_RULE:
+            lines.append("port %s: %s: no decision names its folder below shaders/ (verdict 1190 f3); packs: %s" % (outcome, dest, named))
+    return lines
+
+
+def mod_order(install):
+    """{mod name: (line number, on)} of the install's active profile modlist.txt (verdict 1190 C6a): the first line
+    wins over the lines below it. Separator lines ("..._separator") are no mods. {} for an install entry with no
+    profile, or a profile with no modlist.txt."""
+    path = os.path.join(install["root"], "profiles", install.get("profile") or "", "modlist.txt")
+    if not install.get("profile") or not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8", errors="replace") as file:
+        lines = file.read().splitlines()
+    return {line[1:]: (number, line[0] == "+") for number, line in enumerate(lines, 1)
+            if line[:1] in ("+", "-") and not line.endswith("_separator")}
+
+
+def other_mods(install, order, dest, ours):
+    """[(name, md5, wins)] of the install's other mods with a file at `dest` (other_mod_copies), and the line text of
+    each: its line in the mod list, "on" or "off", "wins" or "loses" against the MGE XE mod (verdict 1190 C6, C6a:
+    only a mod that is on and above it wins), and "same" or "differs" from the set's md5 `ours`."""
+    mge = order.get(install["mge_mod"])
+    found = []
+    for name, digest in other_mod_copies(install, dest):
+        number, on = order.get(name, (None, False))
+        wins = bool(on and mge and number < mge[0])
+        place = "line %d, %s, %s" % (number, "on" if on else "off", "wins" if wins else "loses") if number else "not in the mod list"
+        found.append((name, digest, wins, "%s (%s) %s (md5 %s)" % (name, place, "same" if digest == ours else "differs", digest)))
+    return found
+
+
+def winning_mod(order, others):
+    """The entry of `others` (other_mods) that the game takes: the winner highest in the mod list, or None."""
+    winners = [entry for entry in others if entry[2]]
+    return min(winners, key=lambda entry: order[entry[0]][0]) if winners else None
+
+
+def deploy_ports(folder, manifest, install_name, install, tag=None, copy=shutil.copyfile):
+    """The port shaders of the set (W821) into one install, by sets.port_plan. With a tag the files are copied (with the
+    backup of replace_file); with no tag it is a dry run and writes nothing. Returns (the paths in the MGE XE mod that
+    hold the set's bytes, the lines).
+
+    The MGE XE mod gets the files that the plan adds or replaces. A path with a set file (added, replaced, the same, or
+    not added) that another mod also holds gets a line that names those mods (verdicts 1190 C5, C6). When the copy that
+    the game takes is in a mod that wins over the MGE XE mod and has other bytes: in the pack's own mod (its name is
+    the folder below ports/ that gives the path) the deploy replaces it (D1356, verdict 1190 C7; that mod has the file,
+    so the replace-only rules hold); in any other mod, also the mod of another pack, it stays, and the path is
+    "masked". The lines: the count line, one line for each file that is added, replaced or not added, or that another
+    mod holds, and one line for each file of a pack's mod that is written (verdict 1190 C8)."""
+    have = port_have(install)
+    plan = sets.port_plan(manifest, have)
+    digests = port_digests(manifest)
+    set_paths = {(pack, below.lower()): path for path, (pack, below) in sets.port_files(manifest).items()}
+    order = mod_order(install)
+    counts = {outcome: 0 for outcome in sets.PORT_OUTCOMES}
+    masked = updated = 0
+    deployed, lines, pack_lines = [], [], []
+    would = "" if tag else "would be "
+    for dest, outcome, source, packs in plan:
+        counts[outcome] += 1
+        if outcome not in sets.PORT_COPIES + (sets.PORT_SAME, sets.PORT_NOT_ADDED):
+            continue
+        below = dest[len("shaders/"):].lower()
+        ours = digests[packs[0], below]
+        others = other_mods(install, order, dest, ours)
+        winner = winning_mod(order, others)
+        notes = []
+        pack_mods = {pack.casefold(): pack for pack in packs}
+        if winner and winner[1] != ours:
+            pack = pack_mods.get(winner[0].casefold())
+            if pack:
+                updated += 1
+                notes.append("the winning pack mod %s %supdated (D1356)" % (winner[0], would))
+                pack_lines.append("%s: port pack mod %supdated: %s/%s (line %d of the mod list), md5 %s to the set's %s" % (
+                    install_name, would, winner[0], dest, order[winner[0]][0], winner[1], ours))
+                if tag:
+                    source_path = set_paths[pack, below]
+                    target = os.path.join(install["root"], "mods", winner[0], *dest.split("/"))
+                    backup = os.path.join(install["root"], "mge-backup-" + tag, winner[0], *dest.split("/"))
+                    replace_file(os.path.join(folder, *source_path.split("/")), target, backup, copy, source_path)
+            else:
+                masked += 1
+                notes.append("MASKED: the winning mod %s has other bytes" % winner[0])
+        if others:
+            notes.append("other mods with this path: %s" % "; ".join(entry[3] for entry in others))
+        elif outcome == sets.PORT_NOT_ADDED:
+            notes.append("other mods with this path: none")
+        tail = "; " + "; ".join(notes) if notes else ""
+        if outcome == sets.PORT_REPLACED:
+            lines.append("%s: port %s%s %s: pack %s, md5 %s (the mod's was %s)%s" % (install_name, would, outcome, dest, ", ".join(packs), ours, have(dest), tail))
+        elif outcome == sets.PORT_ADDED:
+            lines.append("%s: port %s%s %s: pack %s, md5 %s%s" % (install_name, would, outcome, dest, ", ".join(packs), ours, tail))
+        elif outcome == sets.PORT_SAME and others:
+            lines.append("%s: port %s %s: pack %s, md5 %s%s" % (install_name, outcome, dest, ", ".join(packs), ours, tail))
+        elif outcome == sets.PORT_NOT_ADDED:
+            lines.append("%s: port %s %s: pack %s, md5 %s; the MGE XE mod has no such file, and its folder takes no new file "
+                         "(D1350, D1354)%s" % (install_name, outcome, dest, ", ".join(packs), ours, tail))
+        if outcome in sets.PORT_COPIES and tag:
+            target = os.path.join(mod_folder(install, "mge"), *dest.split("/"))
+            replace_file(os.path.join(folder, *source.split("/")), target, backup_of(install, "mge", dest, tag), copy, source)
+        if outcome != sets.PORT_NOT_ADDED:
+            deployed.append(dest)
+    summary = "%s: port files%s: %s, %d pack-mod copies %supdated, %d masked (differs)" % (
+        install_name, "" if tag else " (dry run)", ", ".join("%d %s" % (counts[outcome], outcome) for outcome in sets.PORT_OUTCOMES),
+        updated, would, masked)
+    if not order:
+        summary += "; no mod list read: no mod is known to win"
+    elif install["mge_mod"] not in order:
+        summary += "; the MGE XE mod %s is not in the mod list: no mod is known to win" % install["mge_mod"]
+    return deployed, [summary] + lines + pack_lines
+
+
 # The folders of each mod whose files the output names when the set lacks them: they stay (W273, W480).
 REPORTED_FOLDERS = (("mge", ("meshes", "textures", "shaders", "mwse/mods/MGE XE Options")), ("nirender", ("MWSE/mods/nirender",)),
                     ("mwse", ("MWSE/core",)))
 
 
-def only_in_mod(install, placed):
-    """The files of the deployed folders (REPORTED_FOLDERS) that the plan does not name: the install keeps them."""
+def only_in_mod(install, placed, ports=()):
+    """The files of the deployed folders (REPORTED_FOLDERS) that the plan does not name, and that are not port files
+    with the set's bytes (`ports`, paths in the MGE XE mod): the install keeps them."""
     found = []
     for kind, folders in REPORTED_FOLDERS:
         named = {dest.lower() for path, (place_kind, dest) in placed.items() if place_kind == kind}
+        if kind == "mge":
+            named |= {dest.lower() for dest in ports}
         for below in folders:
             root = os.path.join(mod_folder(install, kind), *below.split("/"))
             if os.path.isdir(root):
@@ -479,11 +647,18 @@ def run(folder, installs, plugin_commit=None, mge_commit=None, tag=None, dry_run
     kinds = sorted({kind for kind, _ in placed.values()})
     say("plan: %d files for each of %d installs (%s)" % (len(placed), len(installs), ", ".join(
         "%s %d" % (kind, sum(1 for place_kind, _ in placed.values() if place_kind == kind)) for kind in kinds)))
+    ports = sets.port_files(manifest)
+    say("ports: %d port files of %d packs in the set (W821)" % (len(ports), len({pack for pack, _ in ports.values()})))
+    for line in port_set_lines(manifest):
+        say(line)
     if dry_run:
         for install_name, changed in would_copy(folder, installs, placed).items():
             first = ": " + ", ".join(changed[:5]) + (", ..." if len(changed) > 5 else "") if changed else ""
             say("  %s: would copy %d, unchanged %d%s" % (install_name, len(changed), len(placed) - len(changed), first))
-            say("  " + only_in_mod_line(install_name, only_in_mod(installs[install_name], placed)))
+            port_dests, port_lines = deploy_ports(folder, manifest, install_name, installs[install_name])
+            for line in port_lines:
+                say("  " + line)
+            say("  " + only_in_mod_line(install_name, only_in_mod(installs[install_name], placed, port_dests)))
             say("  %s: would write the record %s: MWSE commit %s" % (install_name, os.path.join(installs[install_name]["root"], MWSE_NOTE), commits["mwse"]))
         for line in distant_land_lines(land_keys, installs, apply=False):
             say("  " + line)
@@ -497,7 +672,10 @@ def run(folder, installs, plugin_commit=None, mge_commit=None, tag=None, dry_run
     for install_name, by_kind in counts.items():
         say("%s: %s; backups in %s" % (install_name, ", ".join("%s copied %d, unchanged %d" % (kind, *by_kind[kind]) for kind in kinds),
                                        os.path.join(installs[install_name]["root"], "mge-backup-" + tag)))
-        say(only_in_mod_line(install_name, only_in_mod(installs[install_name], placed)))
+        port_dests, port_lines = deploy_ports(folder, manifest, install_name, installs[install_name], tag, copy)
+        for line in port_lines:
+            say(line)
+        say(only_in_mod_line(install_name, only_in_mod(installs[install_name], placed, port_dests)))
     deploys = MWSE_DEPLOYS if mwse_deploys is None else mwse_deploys
     core_files = sum(1 for kind, dest in placed.values() if kind == "mwse" and dest.lower().startswith("mwse/core/"))
     if "MWSE.dll" in manifest["files"]:
@@ -537,6 +715,21 @@ def write(path, text="x"):
 
 
 FAKE_COMMITS = {"nirender": "79c752d" + "1" * 33, "render-link": "c610f3b" + "2" * 33, "mwse": "89198b53" + "3" * 32}
+# The port files of a fake set (W821): {set path: its text, or None for the set's text + the path}. One file of each
+# outcome of sets.port_plan with the installs of fake_install.
+PORT_A, PORT_B = "ports/PA - wgpu shaders/shaders/", "ports/PB - wgpu shaders/shaders/"
+FAKE_PORTS = {
+    PORT_A + "XEshaders/New.wgsl": None,               # added in A and B
+    PORT_A + "XEshaders/Old.wgsl": None,               # replaced in A (A has its own), added in B
+    PORT_A + "core-mods/XE Mod Water.wgsl": None,      # replaced in A, not added in B
+    PORT_A + "core-mods/XE Mod Grass.wgsl": None,      # not added in A and B
+    PORT_A + "water/tw_flowmap.wgsl": None,            # replaced in A, not added in B
+    PORT_A + "water/tw_foam.wgsl": "the port's foam",  # not added; A has it in two other mods
+    PORT_B + "core/x.fx": None,                        # the set's own Data Files/shaders/core/x.fx wins
+    PORT_A + "core-mods/XE Mod Sky.wgsl": "sky a",     # in two packs with other bytes
+    PORT_B + "core-mods/XE Mod Sky.wgsl": "sky b",
+    PORT_A + "distantland/d.wgsl": None,               # no rule for the folder
+}
 
 
 def fake_set(root, text="v1", lua51="lua v1", name=None):
@@ -554,6 +747,8 @@ def fake_set(root, text="v1", lua51="lua v1", name=None):
         write(os.path.join(folder, LUA51), lua51)
     for path in ("Data Files/XE Sky Variations.esp", "plugin-test/MWSE/mods/nirender/test.lua", "plugin-test/meshes/t.nif"):
         write(os.path.join(folder, *path.split("/")), "no " + path)
+    for path, data in FAKE_PORTS.items():
+        write(os.path.join(folder, *path.split("/")), data or text + path)
     manifest = sets.scratch_manifest(folder, name)
     manifest["commits"] = {repo: {"commit": commit, "clean": True} for repo, commit in FAKE_COMMITS.items()}
     with open(os.path.join(folder, sets.MANIFEST), "w", encoding="utf-8") as file:
@@ -572,6 +767,30 @@ def fake_install(root, mge_mod="MGE X", old=None, lua51="lua old"):
         write(os.path.join(root, "mods", "nirender", "MWSE", "lib", "akulakhan.dll"), old)
         write(os.path.join(root, "mods", mge_mod, "shaders", "water", "tw_lava.wgsl"), "the mod's own")
         write(os.path.join(root, "mods", "MWSE", "MWSE", "core", "lpeg.dll"), "the install's own")
+        # W821: the mod's own files at port paths, and two other mods with a port file that the deploy does not add.
+        for below in ("XEshaders/Old.wgsl", "core-mods/XE Mod Water.wgsl", "water/tw_flowmap.wgsl", "core-mods/XE Mod Sky.wgsl",
+                      "distantland/d.wgsl"):
+            write(os.path.join(root, "mods", mge_mod, "shaders", *below.split("/")), "the mod's " + below)
+        write(os.path.join(root, "mods", "True Water - Odai - wgpu shaders", "shaders", "water", "tw_foam.wgsl"), "the port's foam")
+        write(os.path.join(root, "mods", "Old Foam", "shaders", "water", "tw_foam.wgsl"), "an older foam")
+        write(os.path.join(root, "mods", RUN_MOD_PREFIX + "MGE XE", "shaders", "water", "tw_foam.wgsl"), "a run's foam")
+        # C6, C6a: a mod on and above the MGE XE mod wins, a mod off or below loses; a separator is no mod.
+        write(os.path.join(root, "mods", "Winner", "shaders", "XEshaders", "New.wgsl"), "an older New")
+        write(os.path.join(root, "mods", "Off Mod", "shaders", "XEshaders", "New.wgsl"), "an off New")
+        write(os.path.join(root, "mods", "Loser", "shaders", "XEshaders", "Old.wgsl"), "a lower Old")
+        # D1356, verdict 1190 C7: the mod of pack PA wins with other bytes at a replaced path and at a path that the MGE XE
+        # mod does not get; the mod of pack PB wins with a path of pack PA.
+        write(os.path.join(root, "mods", "PA - wgpu shaders", "shaders", "core-mods", "XE Mod Water.wgsl"), "an older water")
+        write(os.path.join(root, "mods", "PA - wgpu shaders", "shaders", "core-mods", "XE Mod Grass.wgsl"), "an older grass")
+        write(os.path.join(root, "mods", "PB - wgpu shaders", "shaders", "water", "tw_flowmap.wgsl"), "a flowmap of PB")
+        write(os.path.join(root, "profiles", "Default", "modlist.txt"), "\n".join((
+            "# This file was automatically generated by Mod Organizer.", "+Winner", "-Off Mod", "-Tools_separator",
+            "+True Water - Odai - wgpu shaders", "-Old Foam", "+PA - wgpu shaders", "+PB - wgpu shaders", "+" + mge_mod,
+            "+Loser")) + "\n")
+        # The null of D1356: a profile with the mod of pack PA below the MGE XE mod.
+        write(os.path.join(root, "profiles", "Low", "modlist.txt"), "+%s\n+PA - wgpu shaders\n" % mge_mod)
+        # Verdict 1194 C1: a mod list with no line of the MGE XE mod (a renamed mod).
+        write(os.path.join(root, "profiles", "Renamed", "modlist.txt"), "+PA - wgpu shaders\n+%s renamed\n" % mge_mod)
     if lua51:
         write(os.path.join(root, "mods", "MWSE", "Root", LUA51), lua51)
     return {"root": root, "mge_mod": mge_mod, "nirender_mod": "nirender"}
@@ -620,6 +839,7 @@ def self_test():
         assert go(dry_run=True) == 0
         assert {name_: tree_of(install["root"]) for name_, install in installs.items()} == before, "the dry run wrote"
         assert not os.path.exists(os.path.join(sets_root, CURRENT_BAT))
+        ports_test_before(folder, manifest, installs)
 
         # The deploy: every file of the plan in each install, the install's own files stay, one backup, the record, current.bat.
         deploys_file = os.path.join(root, "deploys.tsv")
@@ -649,8 +869,12 @@ def self_test():
         assert check_deployed(folder, installs, deploys) == FAULT_EXIT
         write(lua, "v1Data Files/mwse/core/lib/a.lua")
         assert check_deployed(folder, installs, deploys) == 0
+        ports_test_after(folder, manifest, installs, name, deploys)
         # A second deploy of the same set copies nothing and keeps the first backup.
         assert go() == 0 and open(backup).read() == "old"
+        assert deploy_ports(folder, manifest, "A", dict(installs["A"], profile="Default"))[1][0] == (
+            "A: port files (dry run): 0 added, 0 replaced, 4 the same, 1 skipped (set's own), 1 skipped (in two packs), "
+            "2 not added, 1 not copied (no folder rule), 0 pack-mod copies would be updated, 2 masked (differs)")
 
         # The change-over of lua51.dll (D 11.2): a new lua51.dll stops the deploy and the dry run, with the three md5s;
         # --lua51-change with the set's md5 lets it in; another md5 is refused.
@@ -726,6 +950,127 @@ def self_test():
         distant_land_test(root)
         key_first_test(root)
     print("deploy_rest self-test: ok")
+
+
+def ports_test_before(folder, manifest, installs):
+    """W821, before the first deploy: the lines of the dry run of the port files. A has its own files at four port
+    paths, other mods with port paths and a mod list (with its profile); B has none of them."""
+    install_a = dict(installs["A"], profile="Default")
+    a_dests, a_lines = deploy_ports(folder, manifest, "A", install_a)
+    assert a_lines[0] == ("A: port files (dry run): 1 added, 3 replaced, 0 the same, 1 skipped (set's own), 1 skipped (in two packs), "
+                          "2 not added, 1 not copied (no folder rule), 2 pack-mod copies would be updated, 2 masked (differs)"), a_lines[0]
+    b_lines = deploy_ports(folder, manifest, "B", installs["B"])[1]
+    assert b_lines[0] == ("B: port files (dry run): 2 added, 0 replaced, 0 the same, 1 skipped (set's own), 1 skipped (in two packs), "
+                          "4 not added, 1 not copied (no folder rule), 0 pack-mod copies would be updated, 0 masked (differs); "
+                          "no mod list read: no mod is known to win"), b_lines[0]
+    assert sorted(a_dests) == ["shaders/XEshaders/New.wgsl", "shaders/XEshaders/Old.wgsl", "shaders/core-mods/XE Mod Water.wgsl",
+                               "shaders/water/tw_flowmap.wgsl"], a_dests
+
+    def md5(data):
+        return hashlib.md5(data).hexdigest()
+    digests = port_digests(manifest)
+
+    def ours(below):
+        return digests["PA - wgpu shaders", below.lower()]
+    # C6, C6a: the mod that is on and above the MGE XE mod wins and masks the added file; a mod that is off, or below,
+    # loses; the separator is no mod (the line numbers count it).
+    assert ("A: port would be added shaders/XEshaders/New.wgsl: pack PA - wgpu shaders, md5 %s; MASKED: the winning mod Winner has "
+            "other bytes; other mods with this path: Off Mod (line 3, off, loses) differs (md5 %s); Winner (line 2, on, wins) differs "
+            "(md5 %s)" % (ours("XEshaders/New.wgsl"), md5(b"an off New"), md5(b"an older New"))) in a_lines, a_lines
+    assert ("A: port would be replaced shaders/XEshaders/Old.wgsl: pack PA - wgpu shaders, md5 %s (the mod's was %s); other mods with "
+            "this path: Loser (line 10, on, loses) differs (md5 %s)" % (ours("XEshaders/Old.wgsl"), md5(b"the mod's XEshaders/Old.wgsl"),
+                                                                        md5(b"a lower Old"))) in a_lines, a_lines
+    # D1356: the winning mod of the pack gets the set's bytes, at a replaced path and at a path that is not added.
+    water, grass = ours("core-mods/XE Mod Water.wgsl"), ours("core-mods/XE Mod Grass.wgsl")
+    assert ("A: port would be replaced shaders/core-mods/XE Mod Water.wgsl: pack PA - wgpu shaders, md5 %s (the mod's was %s); the "
+            "winning pack mod PA - wgpu shaders would be updated (D1356); other mods with this path: PA - wgpu shaders (line 7, on, wins) "
+            "differs (md5 %s)" % (water, md5(b"the mod's core-mods/XE Mod Water.wgsl"), md5(b"an older water"))) in a_lines, a_lines
+    assert ("A: port not added shaders/core-mods/XE Mod Grass.wgsl: pack PA - wgpu shaders, md5 %s; the MGE XE mod has no such file, and "
+            "its folder takes no new file (D1350, D1354); the winning pack mod PA - wgpu shaders would be updated (D1356); other mods with "
+            "this path: PA - wgpu shaders (line 7, on, wins) differs (md5 %s)" % (grass, md5(b"an older grass"))) in a_lines, a_lines
+    # C7: the mod of another pack that wins is not written; the path is masked.
+    assert ("A: port would be replaced shaders/water/tw_flowmap.wgsl: pack PA - wgpu shaders, md5 %s (the mod's was %s); MASKED: the "
+            "winning mod PB - wgpu shaders has other bytes; other mods with this path: PB - wgpu shaders (line 8, on, wins) differs (md5 %s)"
+            % (ours("water/tw_flowmap.wgsl"), md5(b"the mod's water/tw_flowmap.wgsl"), md5(b"a flowmap of PB"))) in a_lines, a_lines
+    # C8: one line for each file of a pack's mod that the deploy writes, with its mod list line and both md5, at the end.
+    assert a_lines[-2:] == [
+        "A: port pack mod would be updated: PA - wgpu shaders/shaders/core-mods/XE Mod Grass.wgsl (line 7 of the mod list), md5 %s to "
+        "the set's %s" % (md5(b"an older grass"), grass),
+        "A: port pack mod would be updated: PA - wgpu shaders/shaders/core-mods/XE Mod Water.wgsl (line 7 of the mod list), md5 %s to "
+        "the set's %s" % (md5(b"an older water"), water)], a_lines[-2:]
+    assert not [line for line in a_lines[:-2] + b_lines if " port pack mod " in line], (a_lines, b_lines)
+    # 1190 C5: a file that is not added names the other mods with its path, the same bytes and other bytes; the
+    # runner's own Harness mod is left out.
+    foam = [line for line in a_lines if "water/tw_foam.wgsl" in line]
+    assert foam == ["A: port not added shaders/water/tw_foam.wgsl: pack PA - wgpu shaders, md5 %s; the MGE XE mod has no such file, "
+                    "and its folder takes no new file (D1350, D1354); other mods with this path: Old Foam (line 6, off, loses) differs "
+                    "(md5 %s); True Water - Odai - wgpu shaders (line 5, on, wins) same (md5 %s)"
+                    % (ours("water/tw_foam.wgsl"), md5(b"an older foam"), ours("water/tw_foam.wgsl"))], foam
+    assert any(line.endswith("other mods with this path: none") and "XE Mod Grass" in line for line in b_lines), b_lines
+    # The null of D1356: the pack's mod below the MGE XE mod loses, and nothing is written to it.
+    low = deploy_ports(folder, manifest, "A", dict(installs["A"], profile="Low"))[1]
+    assert low[0].endswith(", 0 pack-mod copies would be updated, 0 masked (differs)"), low[0]
+    assert "PA - wgpu shaders (line 2, on, loses) differs" in "".join(low) and not [line for line in low if " port pack mod " in line], low
+    # 1194 C1: a mod list with no line of the MGE XE mod: no mod wins, and the count line says why.
+    renamed = deploy_ports(folder, manifest, "A", dict(installs["A"], profile="Renamed"))[1]
+    assert renamed[0].endswith(", 0 pack-mod copies would be updated, 0 masked (differs); the MGE XE mod MGE A is not in the mod "
+                               "list: no mod is known to win"), renamed[0]
+    assert "PA - wgpu shaders (line 1, on, loses) differs" in "".join(renamed), renamed
+    # Without the mod list, a mod is "not in the mod list" and never wins.
+    plain = deploy_ports(folder, manifest, "A", installs["A"])[1]
+    assert "Winner (not in the mod list) differs" in "".join(plain) and plain[0].endswith(
+        ", 0 pack-mod copies would be updated, 0 masked (differs); no mod list read: no mod is known to win"), plain[0]
+    # The lines of the files that no install gets: one each.
+    set_lines = port_set_lines(manifest)
+    starts = ("port skipped (in two packs): shaders/core-mods/XE Mod Sky.wgsl", "port skipped (set's own): shaders/core/x.fx",
+              "port not copied (no folder rule): shaders/distantland/d.wgsl")
+    assert len(set_lines) == 3 and all(line.startswith(start) for line, start in zip(set_lines, starts)), set_lines
+    assert "md5 %s" % md5(b"sky a") in set_lines[0] and "md5 %s" % md5(b"sky b") in set_lines[0]
+
+
+def ports_test_after(folder, manifest, installs, tag, deploys):
+    """W821, after the first deploy: the files of each outcome in the MGE XE mods, the backup of a replaced file, and
+    the other mods as they were."""
+    files = manifest["files"]
+    for install_name, install in installs.items():
+        mod = mod_folder(install, "mge")
+
+        def in_mod(below):
+            path = os.path.join(mod, "shaders", *below.split("/"))
+            return md5_of(path) if os.path.isfile(path) else None
+        assert in_mod("XEshaders/New.wgsl") == files[PORT_A + "XEshaders/New.wgsl"]["md5"], install_name
+        assert in_mod("XEshaders/Old.wgsl") == files[PORT_A + "XEshaders/Old.wgsl"]["md5"], install_name
+        assert in_mod("core-mods/XE Mod Grass.wgsl") is None and in_mod("water/tw_foam.wgsl") is None, install_name
+        # The set's own file, not the port's.
+        assert in_mod("core/x.fx") == files["Data Files/shaders/core/x.fx"]["md5"] != files[PORT_B + "core/x.fx"]["md5"]
+        has_own = install_name == "A"
+        for below in ("core-mods/XE Mod Water.wgsl", "water/tw_flowmap.wgsl"):
+            assert in_mod(below) == (files[PORT_A + below]["md5"] if has_own else None), (install_name, below)
+        for below in ("core-mods/XE Mod Sky.wgsl", "distantland/d.wgsl"):
+            assert in_mod(below) == (hashlib.md5(("the mod's " + below).encode()).hexdigest() if has_own else None), (install_name, below)
+    backup = os.path.join(installs["A"]["root"], "mge-backup-" + tag, "MGE A", "shaders", "XEshaders", "Old.wgsl")
+    assert open(backup).read() == "the mod's XEshaders/Old.wgsl", "the backup of a replaced port file"
+    other = os.path.join(installs["A"]["root"], "mods", "Old Foam", "shaders", "water", "tw_foam.wgsl")
+    assert open(other).read() == "an older foam", "the deploy wrote in another mod"
+    # A port file with the set's bytes is not "only in the mod"; the mod's own file at a skipped path is.
+    install_a = with_mwse_mods({"A": installs["A"]}, deploys)["A"]
+    kept = only_in_mod(install_a, set_plan(folder)[1], deploy_ports(folder, manifest, "A", install_a)[0])
+    assert "mge shaders/XEshaders/New.wgsl" not in kept and "mge shaders/core-mods/XE Mod Sky.wgsl" in kept, kept
+    # D1356: a deploy that reads the mod list writes the winning copies in the pack's mod, with their backups; the mod of
+    # another pack and the mods that lose stay as they were.
+    pack_tag = tag + "-packs"
+    install_a = dict(install_a, profile="Default")
+    lines = deploy_ports(folder, manifest, "A", install_a, tag=pack_tag)[1]
+    assert lines[0] == ("A: port files: 0 added, 0 replaced, 4 the same, 1 skipped (set's own), 1 skipped (in two packs), 2 not added, "
+                        "1 not copied (no folder rule), 2 pack-mod copies updated, 2 masked (differs)"), lines[0]
+    mods = os.path.join(installs["A"]["root"], "mods")
+    for below, older in (("core-mods/XE Mod Water.wgsl", "an older water"), ("core-mods/XE Mod Grass.wgsl", "an older grass")):
+        assert md5_of(os.path.join(mods, "PA - wgpu shaders", "shaders", *below.split("/"))) == files[PORT_A + below]["md5"], below
+        backup = os.path.join(installs["A"]["root"], "mge-backup-" + pack_tag, "PA - wgpu shaders", "shaders", *below.split("/"))
+        assert open(backup).read() == older, below
+    for mod, below, text in (("PB - wgpu shaders", "water/tw_flowmap.wgsl", "a flowmap of PB"), ("Loser", "XEshaders/Old.wgsl", "a lower Old"),
+                             ("Winner", "XEshaders/New.wgsl", "an older New")):
+        assert open(os.path.join(mods, mod, "shaders", *below.split("/"))).read() == text, mod
 
 
 def distant_land_test(root):

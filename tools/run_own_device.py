@@ -171,6 +171,38 @@ def set_mods(folder, manifest, plugin):
     return mods
 
 
+def port_warnings(manifest, mods_root, modlist_lines):
+    """W821 (the plan's rule 7, verdicts 1190 C3 and C5): a warning line for each mod of the instance that has a port
+    file of the set at its path below shaders/ with other bytes than each pack's. A run stages no port file, so the run
+    uses the mod's file; --add-file stages the set's. One look at each path in each mod folder, no walk; the runner's
+    own Harness mods are left out. `modlist_lines` (the profile's modlist.txt) says which mods are on."""
+    by_path = {}
+    for path, (pack, below) in sets.port_files(manifest).items():
+        by_path.setdefault(below.lower(), (below, {}))[1][pack] = manifest["files"][path]["md5"]
+    on = {line[1:] for line in modlist_lines if line.startswith("+")}
+    mods = sorted(name for name in os.listdir(mods_root) if not name.startswith(session.harness.RUN_MOD_PREFIX)) if os.path.isdir(mods_root) else []
+    lines = []
+    for _, (below, packs) in sorted(by_path.items()):
+        for mod in mods:
+            file = os.path.join(mods_root, mod, "shaders", *below.split("/"))
+            if not os.path.isfile(file):
+                continue
+            digest = sets.md5_of(file)
+            if digest not in packs.values():
+                lines.append("warning: the mod %s (%s) has the port file shaders/%s with other bytes (md5 %s) than the set's (%s): the run "
+                             "uses the mod's file; --add-file stages the set's" % (mod, "on" if mod in on else "off", below, digest,
+                                                                                   ", ".join("%s md5 %s" % item for item in sorted(packs.items()))))
+    return lines
+
+
+def instance_port_warnings(manifest):
+    """port_warnings for the run's instance (session.harness.MO2_ROOT and its profile), or [] for a run without a set or
+    a set without port files: then the profile is not read."""
+    if not manifest or not sets.port_files(manifest):
+        return []
+    return port_warnings(manifest, os.path.join(session.harness.MO2_ROOT, "mods"), session.harness.read_modlist()[0])
+
+
 def staged_paths(mods):
     """The paths in a mod of every staged file of the run, in lower case: --add-file may not take one (2.3), and the
     overwrite folder may not hold one (F-T-11)."""
@@ -1102,6 +1134,31 @@ def self_test_plugin_evidence():
         os.makedirs(os.path.join(root, "mods", "Plain"))
         found = session.plugin_mods(["# list", "+" + session.MOD_NAME, "+Plain", "+Rel", "-Off"], root)
         assert found == ["Rel"], found
+
+
+def self_test_port_warnings():
+    """W821 (rule 7, verdicts 1190 C3 and C5): a warning for each mod with a port file of other bytes, on or off; none
+    for a mod with one pack's bytes, for a Harness mod or for a path that no mod has."""
+    def digest(data):
+        return hashlib.md5(data).hexdigest()
+
+    manifest = {"files": {"ports/P - wgpu shaders/shaders/water/tw_foam.wgsl": {"md5": digest(b"foam")},
+                          "ports/P - wgpu shaders/shaders/XEshaders/A.wgsl": {"md5": digest(b"a1")},
+                          "ports/Q - wgpu shaders/shaders/XEshaders/A.wgsl": {"md5": digest(b"a2")},
+                          "ports/P - wgpu shaders/shaders/XEshaders/None.wgsl": {"md5": digest(b"n")},
+                          "d3d8.dll": {"md5": digest(b"d")}}}
+    with tempfile.TemporaryDirectory(prefix="run-ports-") as mods:
+        for mod, below, data in (("MGE XE", "XEshaders/A.wgsl", b"a2"), ("MGE XE", "water/tw_foam.wgsl", b"old foam"),
+                                 ("Odai", "water/tw_foam.wgsl", b"foam"), ("Older", "water/tw_foam.wgsl", b"older"),
+                                 (session.harness.RUN_MOD_PREFIX + "MGE XE", "water/tw_foam.wgsl", b"x")):
+            sets.write(os.path.join(mods, mod, "shaders", *below.split("/")), data)
+        lines = port_warnings(manifest, mods, ["+MGE XE", "+Odai", "-Older"])
+        assert len(lines) == 2, lines
+        assert lines[0].startswith("warning: the mod MGE XE (on) has the port file shaders/water/tw_foam.wgsl with other bytes (md5 %s)" % digest(b"old foam")), lines
+        assert lines[1].startswith("warning: the mod Older (off) has the port file shaders/water/tw_foam.wgsl"), lines
+        assert "P - wgpu shaders md5 %s" % digest(b"foam") in lines[0] and "--add-file stages the set's" in lines[0]
+        # The null: no port file, no line.
+        assert port_warnings({"files": {"d3d8.dll": {"md5": "d"}}}, mods, []) == []
 
 
 def self_test_setup():
@@ -3173,6 +3230,7 @@ def self_test():
     self_test_run_log()
     self_test_use_instance()
     self_test_set()
+    self_test_port_warnings()
     self_test_mgeview()
     self_test_hover()
     self_test_frame_limit()
@@ -3423,6 +3481,8 @@ def main():
         print("run_own_device: " + registry_window_line())
         print("run_own_device: " + limit_line)
         print("run_own_device: " + displays_line(attached_displays()))
+        for line in instance_port_warnings(manifest):
+            print("run_own_device: " + line)
         print("run_own_device: plugin: %s" % ("none" if no_plugin else "the archive's" if args.archive else "the set's"))
         for note in enable_notes:
             print("run_own_device: " + note)
@@ -3499,6 +3559,8 @@ def main():
     displays = displays_line(attached_displays())
     print("run_own_device: " + limit_line, flush=True)
     print("run_own_device: " + displays, flush=True)
+    for line in instance_port_warnings(manifest):
+        print("run_own_device: " + line, flush=True)
     problem = overwrite_problem(session.harness.MO2_ROOT, overwrite_paths)
     if problem:
         raise SystemExit("run_own_device: " + problem)
