@@ -53,7 +53,8 @@ The steps:
    owner's D1372 point 8), before the build:
    - `--set <sealed set>`: the MWSE.dll with the native ABI that the plugin needs, from a set
      of build_set.py (after the E: gate and `sets.verify`), at `MWSE.dll`. Its line of
-     SOURCES.txt names the set's MWSE commit, which must be on a branch of origin.
+     SOURCES.txt names the set's MWSE commit, which must be on a branch of origin (a dry run
+     only prints that stop, as the other checks of step 1).
    - `--true-water <commit>`: True Water from the sibling `water-volumes-plugin` at the
      commit (on a branch of origin): the tracked files of its folder `Water Volumes` below
      `Data Files`, its four docs at the root with unique names (TRUE_WATER_DOCS, as in
@@ -1126,7 +1127,7 @@ def check_build_slot(load_slot=slot_tool):
     slot.refuse_build_tool(sys.argv[0])
 
 
-def mwse_from_set(folder, stage):
+def mwse_from_set(folder, stage, dry_run=False):
     """The MWSE.dll of the sealed set `folder`, copied into `stage`: its addition, and its line of SOURCES.txt as
     (name, url, commit). The sets are on E:, so the E: gate comes first (D297)."""
     import sets
@@ -1147,13 +1148,13 @@ def mwse_from_set(folder, stage):
     if sets.md5_of(copy) != manifest["files"]["MWSE.dll"].get("md5"):
         raise SystemExit("--set: the copy of MWSE.dll does not have the md5 of the set's manifest")
     if not on_origin(run(["git", "-C", MWSE_REPO, "branch", "-r", "--contains", commit], capture=True)):
-        raise SystemExit("--set: the MWSE commit %s of the set is on no branch of origin in %s: SOURCES.txt cannot offer its source" % (commit, MWSE_REPO))
+        stop("--set: the MWSE commit %s of the set is on no branch of origin in %s: SOURCES.txt cannot offer its source" % (commit, MWSE_REPO), dry_run)
     url = run(["git", "-C", MWSE_REPO, "remote", "get-url", "origin"], capture=True).strip()
     print("the MWSE.dll of the set %s, MWSE at %s" % (manifest.get("name"), commit))
     return (copy, "MWSE.dll"), ("MWSE.dll", url, commit)
 
 
-def true_water_from(commit, stage, load_slot=slot_tool):
+def true_water_from(commit, stage, dry_run=False, load_slot=slot_tool):
     """True Water at `commit` of water-volumes-plugin: the tracked files of its mod folder and the DLL of a build at
     that commit, in a detached worktree below `stage` that goes after the build, also after a failure (verdict 1206
     R1). Returns the additions and the line of SOURCES.txt as (name, url, commit)."""
@@ -1162,7 +1163,7 @@ def true_water_from(commit, stage, load_slot=slot_tool):
         raise SystemExit("--true-water: no repository at %s" % repo)
     full = run(["git", "-C", repo, "rev-parse", "--verify", commit + "^{commit}"], capture=True).strip()
     if not on_origin(run(["git", "-C", repo, "branch", "-r", "--contains", full], capture=True)):
-        raise SystemExit("--true-water: the commit %s is on no branch of origin: SOURCES.txt cannot offer its source" % full)
+        stop("--true-water: the commit %s is on no branch of origin: SOURCES.txt cannot offer its source" % full, dry_run)
     url = run(["git", "-C", repo, "remote", "get-url", "origin"], capture=True).strip()
     prefix = TRUE_WATER_MOD + "/"
     tracked = [path[len(prefix):] for path in run(["git", "-C", repo, "ls-tree", "-r", "--name-only", full, "--", TRUE_WATER_MOD], capture=True).splitlines()]
@@ -1756,11 +1757,11 @@ def main():
     # The parts from outside the two repositories that the packing makes itself (W328): before the build of the archive,
     # so that a stop here costs no cargo build.
     if args.set_folder:
-        addition, source = mwse_from_set(args.set_folder, os.path.join(args.mge, "target", "release-mwse"))
+        addition, source = mwse_from_set(args.set_folder, os.path.join(args.mge, "target", "release-mwse"), args.dry_run)
         additions.append(addition)
         sources.append(source)
     if args.true_water:
-        true_water, source = true_water_from(args.true_water, os.path.join(args.mge, "target", "release-true-water"))
+        true_water, source = true_water_from(args.true_water, os.path.join(args.mge, "target", "release-true-water"), args.dry_run)
         additions += true_water
         sources.append(source)
     twice = duplicate_paths(additions)
