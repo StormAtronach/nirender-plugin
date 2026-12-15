@@ -12,6 +12,11 @@ compiles nothing. FAIL (exit 1) otherwise. `--without-env` leaves the `[env]` ta
 test must then FAIL (the build of B names the commit of A), which shows that it can see the
 fault.
 
+Then the patch case (W559, W848): tree A builds plain, patched, plain and plain again, with
+BUILD_ID_PATCHES as build_set.py sets it. Each id must show the state of the tree, and the last
+build must compile nothing. The case fails with a build_id.rs that does not watch the variable
+(`--repo` of a tree from before W848).
+
 It runs cargo, so take a build place first. The scratch folder stays (its path is printed).
 
     python -B tools/build_id_tree.py [--repo DIR] [--work DIR] [--without-env]
@@ -142,8 +147,40 @@ def main():
         print('build %d, tree %s (commit %s): the program says %s; compiled: %s%s' % (
             step + 1, name, commits[name], said.split()[0], ', '.join(compiled) or 'nothing',
             '' if good else '  <- WRONG'))
+    passed = patch_case(os.path.join(work, 'A'), commits['A'], build_env, program) and passed
     print('PASS' if passed else 'FAIL')
     return 0 if passed else 1
+
+
+# The variable of the patches (build_id.rs PATCHES_VARIABLE; build_set.py sets it for each build of a set).
+PATCHES_VARIABLE = 'BUILD_ID_PATCHES'
+
+
+def patch_case(tree, commit, build_env, program):
+    """W559, W848: a patch changes the work tree and not HEAD. The case builds one tree plain, patched, plain and plain
+    again, with the variable as build_set.py sets it. The patch changes a file that no crate reads (as a patch of d3d8
+    only leaves numidium.exe alone), so only the variable can run the build script again. Each build must name the state
+    of the tree, and the last build must compile nothing. With the build_id.rs of before W848 the patched build keeps the
+    clean id, and the case fails."""
+    # The bytes as git checked them out: a rewrite in another line end is a change to git (core.autocrlf).
+    ignore = os.path.join(tree, '.gitignore')
+    with open(ignore, 'rb') as source:
+        plain = source.read()
+    steps = (('plain', 'none', commit), ('patched', 'p1', commit + '-dirty'), ('plain', 'none', commit), ('plain', 'none', commit))
+    passed = True
+    for step, (state, value, wanted) in enumerate(steps):
+        with open(ignore, 'wb') as out:
+            out.write(plain + (b'patched\n' if state == 'patched' else b''))
+        env = dict(build_env, **{PATCHES_VARIABLE: value})
+        _, log = run(['cargo', 'build', '-v'], tree, env)
+        compiled = [line.split()[1] for line in log.splitlines() if line.strip().startswith('Compiling ')]
+        said, _ = run([program], tree, env)
+        good = said.split()[0] == wanted and not (step == len(steps) - 1 and compiled)
+        passed = passed and good
+        print('patch case %d, %s (%s=%s): the program says %s, wanted %s; compiled: %s%s' % (
+            step + 1, state, PATCHES_VARIABLE, value, said.split()[0], wanted, ', '.join(compiled) or 'nothing',
+            '' if good else '  <- WRONG'))
+    return passed
 
 
 if __name__ == '__main__':
