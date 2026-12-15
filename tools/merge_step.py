@@ -4257,6 +4257,18 @@ def self_test_train(root):
     assert train_points([("m1", "b x", "s"), ("c", "m1", "s")], "b", "c") == ["b", "m1", "c"]
     assert first_failed([("a", 0, 0), ("b", 0, 0), ("c", 0, 0)], [True, False, False]) == "b"
     assert first_failed([("a", 0, 0)], [True]) is None
+    # L3, N3: a round tells about a merge only when it ran its stages.
+    def verdict_of(outcome, log, not_run, failed):
+        try:
+            return round_verdict(outcome, log, not_run, failed, "c" * 40)
+        except TrainStop as stop:
+            return str(stop)
+
+    assert verdict_of(0, "l", False, None) == (True, None), "a pass"
+    assert verdict_of(1, "l", False, "checks") == (False, "checks"), "a FAIL"
+    assert "did not run its stage replay gate (NOT RUN)" in verdict_of(1, "l", True, "replay gate"), "a NOT RUN first failure"
+    assert "exit code 3 before a verdict" in verdict_of(3, "l", False, None), "a lost slot"
+    assert "exit code 1 before a verdict" in verdict_of(1, None, False, None), "no log: a refusal before the stages"
     # L2: a commit of the path between two points is named with the point after it.
     path = [("m1", "b x", "one"), ("c1", "m1", "fix"), ("c2", "c1", "more"), ("m2", "c2 y", "two"), ("t", "m2", "last")]
     points = train_points(path, "b", "t")
@@ -6067,6 +6079,18 @@ def split_train(points, run, first_stage, tools_changed=lambda index: []):
     return hi, lo, lines
 
 
+def round_verdict(outcome, log, not_run, failed, commit=""):
+    """(passed, the first failed stage) of a round of a train (verdict 1213 L3), from its exit code `outcome`, its log
+    (None when it ended before its stages), whether its first failure is NOT RUN, and that stage. Only a round that ran
+    its stages tells about a merge: a refusal before them, a lost slot (exit 3) or a first failure that is NOT RUN (a
+    lapsed hold, a set not made) raises TrainStop, as no merge is to blame for it."""
+    if outcome not in (0, 1) or log is None:
+        raise TrainStop("the round of %s ended with exit code %d before a verdict of its stages" % (commit[:10], outcome))
+    if not_run:
+        raise TrainStop("the round of %s did not run its stage %s (NOT RUN), which is no verdict of a merge" % (commit[:10], failed))
+    return outcome == 0, failed
+
+
 def train_marker(folder):
     """The marker file of a train in the git folder of the checkout `folder` (T3): it is there while the train holds the
     checkout detached, and the finally of the train removes it. A killed train leaves it, and the next run reads it."""
@@ -6176,8 +6200,10 @@ def train_round(args, repo):
         if code != 1 or train.hold["now"] is None or len(points) < 3:
             return code
         why = split_refusal(args, kind, entries, repo)
-        if train.not_run:
-            why = "its first failure, %s, is NOT RUN, which is no verdict of a merge" % train.failed
+        try:
+            round_verdict(code, train.log, train.not_run, train.failed, tip)
+        except TrainStop as stop:
+            why = str(stop)
         if why:
             say("the train is not split: %s" % why)
             return code
@@ -6190,12 +6216,10 @@ def train_round(args, repo):
             else:
                 with detached_at(repo, branch, commit):
                     outcome = merge_round(args, repo, commit, points[base_index], train)
-            # Only a round that ran its stages tells about the merge: a refusal before them, or a lost slot, is no verdict.
-            if outcome not in (0, 1) or train.log is None:
-                raise TrainStop("the split stops: the round of %s ended with exit code %d before a verdict of its stages" % (commit[:10], outcome))
-            if train.not_run:
-                raise TrainStop("the split stops: the round of %s did not run its stage %s (NOT RUN), which is no verdict of the merge" % (commit[:10], train.failed))
-            return outcome == 0, train.failed
+            try:
+                return round_verdict(outcome, train.log, train.not_run, train.failed, commit)
+            except TrainStop as stop:
+                raise TrainStop("the split stops: %s" % stop)
 
         changed = (lambda index: tools_changed_after(repo, points, index)) if kind == "plugin" else (lambda index: [])
         try:
