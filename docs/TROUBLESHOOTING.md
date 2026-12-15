@@ -15,8 +15,8 @@ The install is in [the main page](../README.md#install-and-first-start) and in [
 - Alt+F4 closes the game. The game does not ask, and it does not save.
 - After a crash, copy `MWSE_MiniDump.dmp` before you start the game again. Without Root Builder, the next start
   deletes it.
-- With Root Builder, `MWSE_MiniDump.dmp` is in the `Root` folder of Overwrite after the game closes. According to
-  the code of MWSE and Root Builder, it stays there until a new crash replaces it. We have not tested this.
+- With Root Builder, `MWSE_MiniDump.dmp` is in the `Root` folder of Overwrite after the game closes. Copy it from
+  there before you start the game again.
 - Then report the problem. See [Report a problem](#report-a-problem).
 
 ## Message boxes at the start
@@ -95,8 +95,11 @@ To see the memory, press F10 in the game. A panel shows:
 - the memory of the renderer and of the graphics card;
 - the memory of the game, with its address space and the largest free block of it.
 
-The game is a 32-bit program. When its address space is near 4096 MB, or its largest free block is small, the
-game is near a crash for lack of memory. The panel is not in screenshots.
+The game is a 32-bit program. The panel shows its address space as "address space <in use> of <total> MB". The
+total is 4096 MB with the Large Address Aware flag of the Code Patch, and 2048 MB without it. With 4096 MB, our
+working limit is 3712 MB: 4096 MB less a reserve of 384 MB. Above that limit, or when the largest free block is
+small, the game is near a crash for lack of memory. The panel's MB are the MiB of the README. The panel is not in
+screenshots.
 
 The line `picture` of the panel tells how old the picture is, in milliseconds, when the renderer gives it to the
 window. If the mouse pointer of the menus follows your hand late, send us this line.

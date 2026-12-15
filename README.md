@@ -12,8 +12,9 @@ This is a test build. The latest build is on the
 [release page](https://github.com/StormAtronach/nirender-plugin/releases/latest). Its release notes list the
 changes, the known issues and the checks to do by hand.
 
-This page has the quick install. [The install guide](docs/INSTALL.md) has the other ways to install, the settings,
-the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the failures and the bug report.
+This page has the [quick install](#install-and-first-start). [The install guide](docs/INSTALL.md) has the other
+ways to install, the settings, the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the
+failures and the bug report.
 
 Developers, see `DEVELOPERS.md` on GitHub, at
 <https://github.com/StormAtronach/nirender-plugin/blob/master/DEVELOPERS.md>.
@@ -24,7 +25,7 @@ Developers, see `DEVELOPERS.md` on GitHub, at
 - A graphics card with a current driver for Vulkan or Direct3D 12. The renderer uses one of the two through
   wgpu, a graphics library. If your card cannot run the renderer, a message box says so at the start. See
   [Message boxes at the start](docs/TROUBLESHOOTING.md#message-boxes-at-the-start).
-- Morrowind with MWSE 2.1 and the Morrowind Code Patch 2.5 beta 19. Install MWSE first. This build replaces only
+- Morrowind with MWSE 2.1 and the Morrowind Code Patch 2.4 or 2.5 beta 19. Install MWSE first. This build replaces only
   its `MWSE.dll`. We have not tested a later version of the Code Patch. If it changes the game's code in a way that
   the renderer does not know, a message box says so. See
   [Message boxes at the start](docs/TROUBLESHOOTING.md#message-boxes-at-the-start).
@@ -118,8 +119,8 @@ Root Builder does and where to get it. Without Root Builder, or without a mod ma
 
 1. Download the main archive from the release page. The second archive, whose name ends in
    `-wgpu-shader-packs.7z`, is optional. See [Shader packs](docs/INSTALL.md#shader-packs).
-2. Make a copy of your own `MWSE.dll`. It is in your MWSE mod's `Root` folder. Keep the copy outside the game and
-   the mods.
+2. Make a copy of your own `MWSE.dll`. It is in your MWSE mod's `Root` folder, or in the Morrowind folder if you
+   installed MWSE there. Keep the copy outside the game and the mods.
 3. If your old MGE XE is a mod, untick it in the mod list. If it is in the Morrowind folder, see
    [An old MGE XE in the Morrowind folder](docs/INSTALL.md#an-old-mge-xe-in-the-morrowind-folder) first.
 4. Unpack the main archive into a new folder. In Mod Organizer 2, right-click the mod list, select "Create empty

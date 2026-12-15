@@ -164,6 +164,8 @@ Open `nirender-host.log`. Find the line that starts with `adapter:`. It names th
 - **Borderless.** With Windowed mode on, the window has no border. It has the size of the resolution, and it goes
   on the Monitor at the place that "Window location" sets. It fills the monitor only at the monitor's own
   resolution. It is on in a new install.
+- **Window location.** A grid of 9 arrow buttons on the Graphics tab. It puts the window at a corner, at the middle
+  of an edge, or at the centre of the monitor.
 - **Monitor.** This is the monitor for the game. Fullscreen covers it, and the borderless window goes on it. A
   window with a border is not moved to it.
 - **Resolution.** This is the size of the picture or the window. You can also change the size of the window and
@@ -184,7 +186,13 @@ says which file to edit.
 - The new renderer is on by default. You do not have to set anything.
 - `renderer_backend` chooses the graphics API that the renderer tries first. The values are `"auto"` (the default),
   `"vulkan"` and `"dx12"`. If the first API fails, the renderer tries the other one. With `"auto"`, it tries Vulkan
-  first. [The graphics API in use](#the-graphics-api-in-use) says how to see the API in use.
+  first. [The graphics API in use](#the-graphics-api-in-use) says how to see the API in use. The key is already in
+  the file. To try Direct3D 12 first, change its value:
+
+  ```toml
+  [runtime]
+  renderer_backend = "dx12"
+  ```
 - An old `mgeXE.toml` can have `renderer_wgpu = false`. This build ignores it, so it does not turn the renderer
   off. `mgeXE.log` has a warning about the unknown key. MGE XE removes the key when it saves the file.
 - `disabled` turns all of MGE XE off. Change it only with the checkbox "Disable MGE in-game" of `MGEXEgui.exe`,
