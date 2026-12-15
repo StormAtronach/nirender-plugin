@@ -379,7 +379,7 @@ def mod_order(install):
     with open(path, encoding="utf-8", errors="replace") as file:
         lines = file.read().splitlines()
     return {line[1:]: (number, line[0] == "+") for number, line in enumerate(lines, 1)
-            if line[:1] in "+-" and not line.endswith("_separator")}
+            if line[:1] in ("+", "-") and not line.endswith("_separator")}
 
 
 def other_mods(install, order, dest, ours):
@@ -472,6 +472,8 @@ def deploy_ports(folder, manifest, install_name, install, tag=None, copy=shutil.
         updated, would, masked)
     if not order:
         summary += "; no mod list read: no mod is known to win"
+    elif install["mge_mod"] not in order:
+        summary += "; the MGE XE mod %s is not in the mod list: no mod is known to win" % install["mge_mod"]
     return deployed, [summary] + lines + pack_lines
 
 
@@ -787,6 +789,8 @@ def fake_install(root, mge_mod="MGE X", old=None, lua51="lua old"):
             "+Loser")) + "\n")
         # The null of D1356: a profile with the mod of pack PA below the MGE XE mod.
         write(os.path.join(root, "profiles", "Low", "modlist.txt"), "+%s\n+PA - wgpu shaders\n" % mge_mod)
+        # Verdict 1194 C1: a mod list with no line of the MGE XE mod (a renamed mod).
+        write(os.path.join(root, "profiles", "Renamed", "modlist.txt"), "+PA - wgpu shaders\n+%s renamed\n" % mge_mod)
     if lua51:
         write(os.path.join(root, "mods", "MWSE", "Root", LUA51), lua51)
     return {"root": root, "mge_mod": mge_mod, "nirender_mod": "nirender"}
@@ -1007,6 +1011,11 @@ def ports_test_before(folder, manifest, installs):
     low = deploy_ports(folder, manifest, "A", dict(installs["A"], profile="Low"))[1]
     assert low[0].endswith(", 0 pack-mod copies would be updated, 0 masked (differs)"), low[0]
     assert "PA - wgpu shaders (line 2, on, loses) differs" in "".join(low) and not [line for line in low if " port pack mod " in line], low
+    # 1194 C1: a mod list with no line of the MGE XE mod: no mod wins, and the count line says why.
+    renamed = deploy_ports(folder, manifest, "A", dict(installs["A"], profile="Renamed"))[1]
+    assert renamed[0].endswith(", 0 pack-mod copies would be updated, 0 masked (differs); the MGE XE mod MGE A is not in the mod "
+                               "list: no mod is known to win"), renamed[0]
+    assert "PA - wgpu shaders (line 1, on, loses) differs" in "".join(renamed), renamed
     # Without the mod list, a mod is "not in the mod list" and never wins.
     plain = deploy_ports(folder, manifest, "A", installs["A"])[1]
     assert "Winner (not in the mod list) differs" in "".join(plain) and plain[0].endswith(
