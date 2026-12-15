@@ -426,10 +426,8 @@ pub const CLOUDS_HOOK_BIT: u32 = 1 << 10;
 pub const PARTICLE_HOOK_BIT: u32 = 1 << 11;
 
 /// Bit 8192 of `counts.w`, set by this crate: stage 0 reads a BILERP map of the sky with its own
-/// read of W632's `graphics.sky_map_filter` ([`SkyMapFilter`]): the area read, or a bias of the
-/// level for a replay arm (`sky_map_read` in `shader.wgsl`; the code of the read is in stage 0's
-/// `alpha.w`, the bias in its `luminance.z`). A fact of the stage key: no other draw's shader has
-/// the read's code. A line of the stage pipeline list from before W632 has the bit clear, which
+/// read of W632's `graphics.sky_map_filter` ([`SkyMapFilter`]): the area read (`sky_map_read` in
+/// `shader.wgsl`). A fact of the stage key: no other draw's shader has the read's code. A line of the stage pipeline list from before W632 has the bit clear, which
 /// is the same pipeline as before.
 pub const AREA_READ_BIT: u32 = 1 << 13;
 
@@ -576,9 +574,9 @@ struct Pass {
     /// alpha 8): for the draws of the Code Patch into the picture of the character.
     alpha_test: Option<[u32; 3]>,
     color_write: u32,
-    /// The read of stage 0 when it has a sky BILERP map with a read of its own (the bias or the
-    /// area read of [`SkyMapFilter`]): the record gets [`AREA_READ_BIT`] (`Stream::draw_data`).
-    first_read: Option<SkyMapFilter>,
+    /// Stage 0 has a sky BILERP map with the area read of [`SkyMapFilter`]: the record gets
+    /// [`AREA_READ_BIT`] (`Stream::draw_data`).
+    area_read: bool,
 }
 
 impl Pass {
@@ -610,7 +608,7 @@ impl Pass {
         let blend = d.blends.get(pass).copied().unwrap_or([0; 3]);
         let blend = if blend[0] != 0 { [1, blend[1], blend[2]] } else { [0, 2, 1] };
         let mut stages = [NONE; 8];
-        let mut first_read = None;
+        let mut area_read = false;
         for (index, (stage, st)) in stages.iter_mut().zip(&d.passes[pass]).enumerate() {
             let effect = effects
                 .and_then(|e| match st.source {
@@ -645,7 +643,7 @@ impl Pass {
                 sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), made, read);
             }
             if index == 0 && st.texture != 0 {
-                first_read = read.filter(|read| read.code() != 0);
+                area_read = read == Some(SkyMapFilter::Area);
             }
             *stage = PassStage {
                 color: st.color,
@@ -670,7 +668,7 @@ impl Pass {
             stages,
             alpha_test,
             color_write: 15,
-            first_read,
+            area_read,
         }
     }
 

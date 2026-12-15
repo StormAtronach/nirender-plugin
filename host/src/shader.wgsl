@@ -1118,8 +1118,8 @@ fn gradient_frame_normal(turned: vec3f, normal: vec3f, position_dx: vec3f, posit
 }
 // NORMAL FRAMES END
 
-// The first texture of the draw for `sky_map_read`: its size at level 0, its number of levels, a
-// read at an explicit level and a read with explicit gradients, with the stage's sampler.
+// The first texture of the draw for `sky_map_read`: its size at level 0, its number of levels and a
+// read at an explicit level, with the stage's sampler.
 fn first_map_size() -> vec2f {
     return vec2f(textureDimensions(textures[draws[record].stages[0].slots.x], 0));
 }
@@ -1129,23 +1129,15 @@ fn first_map_levels() -> u32 {
 fn first_map_level(uv: vec2f, level: f32) -> vec4f {
     return textureSampleLevel(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv, level);
 }
-fn first_map_grad(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
-    return textureSampleGrad(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv, dx, dy);
-}
 
 // SKY MAP READ BEGIN: the GPU test of `sky_read.rs` takes the text between the marks.
 // The read of stage 0 for a BILERP map of the sky with W632's `sky_map_filter` (AREA_READ_BIT of
 // `counts.w`; `sky_read::SkyMapFilter`). The engine reads level 0 of such a map: sharp, but a large
-// map drawn small changes at each sub-pixel move. `read` 1: the read between the levels with the level
-// moved by `bias` (a power of 2). 2: the area read, the mean of an n x n grid of reads across the
-// pixel's footprint, from a level still sharper than the pixel. 3: the area read with a tent over two
-// pixels. `dx` and `dy` are the gradients of the coordinate; `normal` is the stage's own read, which
-// a footprint of at most one texel of level 0 (a magnified map, as the sun's glare) keeps.
-fn sky_map_read(uv: vec2f, dx: vec2f, dy: vec2f, read: u32, bias: f32, normal: vec4f) -> vec4f {
-    if read == 1u {
-        let scale = exp2(bias);
-        return first_map_grad(uv, dx * scale, dy * scale);
-    }
+// map drawn small changes at each sub-pixel move. The area read is the mean of an n x n grid of reads
+// across the pixel's footprint, from a level still sharper than the pixel. `dx` and `dy` are the
+// gradients of the coordinate; `normal` is the stage's own read, which a footprint of at most one
+// texel of level 0 (a magnified map, as the sun's glare) keeps.
+fn sky_map_read(uv: vec2f, dx: vec2f, dy: vec2f, normal: vec4f) -> vec4f {
     let size = first_map_size();
     // The footprint: the longer side of the pixel, in texels of level 0.
     let f = max(length(dx * size), length(dy * size));
@@ -1154,28 +1146,17 @@ fn sky_map_read(uv: vec2f, dx: vec2f, dy: vec2f, read: u32, bias: f32, normal: v
     }
     // The level s: the footprint is at most 4 of its texels while the map has the levels.
     let s = clamp(ceil(log2(f / 4.0)), 0.0, f32(first_map_levels() - 1u));
-    var n = clamp(u32(ceil(f / exp2(s))), 2u, 8u);
-    // The box covers one pixel; the tent covers two, with twice the reads.
-    var span = 1.0;
-    if read == 3u {
-        n = min(n * 2u, 8u);
-        span = 2.0;
-    }
+    let n = clamp(u32(ceil(f / exp2(s))), 2u, 8u);
+    // The box of the grid covers one pixel.
     var sum = vec4f(0.0);
-    var weights = 0.0;
     for (var j = 0u; j < n; j++) {
-        let y = ((f32(j) + 0.5) / f32(n) - 0.5) * span;
+        let y = (f32(j) + 0.5) / f32(n) - 0.5;
         for (var i = 0u; i < n; i++) {
-            let x = ((f32(i) + 0.5) / f32(n) - 0.5) * span;
-            var weight = 1.0;
-            if read == 3u {
-                weight = (1.0 - abs(x)) * (1.0 - abs(y));
-            }
-            sum += weight * first_map_level(uv + x * dx + y * dy, s);
-            weights += weight;
+            let x = (f32(i) + 0.5) / f32(n) - 0.5;
+            sum += first_map_level(uv + x * dx + y * dy, s);
         }
     }
-    return sum / weights;
+    return sum / f32(n * n);
 }
 // SKY MAP READ END
 
@@ -1220,8 +1201,7 @@ fn land_texel(uv: vec2f, own: vec4f) -> vec4f {
 // LAND READ END
 
 // The texel of stage 0: its own read (`texel`), or for a BILERP map of the sky with W632's read
-// (AREA_READ_BIT) `sky_map_read` with the code in stage 0's `alpha.w` and the bias in its
-// `luminance.z`. A stage pipeline without the bit drops the branch. For the land variant of a land
+// (AREA_READ_BIT) `sky_map_read`. A stage pipeline without the bit drops the branch. For the land variant of a land
 // shape (LAND_BIT, W811), the blend of 4 land textures (`land_texel`); a stage pipeline without
 // LAND_BIT drops that branch too.
 fn first_stage_texel(uv: vec2f, texel: vec4f) -> vec4f {
@@ -1231,8 +1211,7 @@ fn first_stage_texel(uv: vec2f, texel: vec4f) -> vec4f {
     if (draw_counts_w() & AREA_READ_BIT) == 0u {
         return texel;
     }
-    let first = draws[record].stages[0];
-    return sky_map_read(uv, first_stage_dx, first_stage_dy, first.alpha.w, first.luminance.z, texel);
+    return sky_map_read(uv, first_stage_dx, first_stage_dy, texel);
 }
 
 // The particle's draw adds to the picture: its fade goes to black, not to alpha 0.
