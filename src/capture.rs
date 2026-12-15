@@ -2683,6 +2683,10 @@ pub unsafe fn world_lights(keys: &[u32]) {
 }
 
 /// The land grid, or "none" for `None`. See [`tag::LAND_GRID`].
+///
+/// # Safety
+///
+/// No condition of its own: the function reads no engine memory.
 pub unsafe fn land_grid(grid: Option<([i32; 2], &[u32])>) {
     let (first, rest) = match grid {
         Some((origin, handles)) => {

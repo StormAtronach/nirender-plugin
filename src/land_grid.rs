@@ -149,11 +149,14 @@ pub fn build(entries: &[Entry]) -> Outcome {
     Outcome::Grid(origin, handles)
 }
 
+/// A grid as it goes: the origin in squares and the handle of each square, row by row.
+type Grid = ([i32; 2], Box<[u32; SQUARES]>);
+
 /// What went last, and the counts of the walks.
 struct State {
     /// The last grid that went, `Some(None)` after "none", `None` when nothing went since the
     /// start or a [`reset`].
-    sent: Option<Option<([i32; 2], Box<[u32; SQUARES]>)>>,
+    sent: Option<Option<Grid>>,
     walks: u64,
     grids_sent: u64,
     nones_sent: u64,
@@ -299,10 +302,7 @@ pub unsafe fn send(t: &MainThread) {
     }
     let began = Instant::now();
     let read = read_entries();
-    let outcome = match &read {
-        Some((entries, _)) => Some(build(entries)),
-        None => None,
-    };
+    let outcome = read.as_ref().map(|(entries, _)| build(entries));
     let micros = began.elapsed().as_secs_f32() * 1e6;
 
     let mut state = STATE.get(t);
@@ -315,7 +315,7 @@ pub unsafe fn send(t: &MainThread) {
     }
     state.next_time = (state.next_time + 1) % TIMES_KEPT;
 
-    let next: Option<([i32; 2], Box<[u32; SQUARES]>)> = match outcome {
+    let next: Option<Grid> = match outcome {
         Some(Outcome::NotLoaded) => {
             state.not_loaded += 1;
             return;
