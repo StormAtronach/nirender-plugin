@@ -107,6 +107,9 @@ struct Draw {
     // of the spec map, the flags (4 the draw has a normal map, 1 the normal map has a height, 2
     // the spec map is a PBR map), and the stage of the base map. All 0 for another draw.
     pbr: vec4u,
+    // The land variant of a land shape (LAND_BIT, W811, `lib.rs`): the shape's own square of 512
+    // units in the world (x and y), then 0 and 0. All 0 for another draw.
+    land: vec4i,
 }
 
 // The values of the extension for the frame, and its texture: see `FrameParameters`.
@@ -231,7 +234,7 @@ const FIXED_ALPHA_7: u32 = 0u;
 // STAGE FACTS END
 // The bits of `counts.w` that a stage key holds (`stage_shaders::SHADE_BITS`), and the sky's bits
 // among them, which the scene's part never has (`stage_shaders::SKY_BITS`).
-const SHADE_BITS: u32 = 48831u;
+const SHADE_BITS: u32 = 65215u;
 const SKY_BITS: u32 = 12u;
 // Stage 0 reads a BILERP map of the sky with W632's read (`lib.rs` AREA_READ_BIT, `sky_map_read`).
 const AREA_READ_BIT: u32 = 8192u;
@@ -241,6 +244,8 @@ const AREA_READ_BIT: u32 = 8192u;
 const PBR_BIT: u32 = 4096u;
 const PBR_NORMAL: u32 = 4u;
 const PBR_GREEN_FLIP: u32 = 8u;
+// The land variant of a land shape's first pass (W811, `lib.rs` LAND_BIT, `land_texel`).
+const LAND_BIT: u32 = 16384u;
 // The bits of `light_range.w` that a stage key holds: 4, 16 and 64.
 const LIGHT_FACT_BITS: u32 = 84u;
 
@@ -1174,10 +1179,55 @@ fn sky_map_read(uv: vec2f, dx: vec2f, dy: vec2f, read: u32, bias: f32, normal: v
 }
 // SKY MAP READ END
 
+// LAND READ BEGIN: the GPU test of `land_grid.rs` takes the text between the marks.
+// The land grid of W811 (`land_grid.rs`): the origin of its 48 x 48 squares of 512 units, 1 when
+// the blend is in linear light, then the frame slot of each square's texture, row by row from the
+// origin. Slot 0 is "no land".
+struct LandGrid {
+    origin: vec2i,
+    linear: u32,
+    unused: u32,
+    slots: array<u32, 2304>,
+}
+@group(0) @binding(15) var<storage, read> land_grid: LandGrid;
+
+// The frame slot of the texture of `square`: 0 for no land and for a square outside the grid.
+fn land_slot(square: vec2i) -> u32 {
+    let at = square - land_grid.origin;
+    if any(at < vec2i(0)) || any(at >= vec2i(48)) {
+        return 0u;
+    }
+    return land_grid.slots[u32(at.y) * 48u + u32(at.x)];
+}
+
+// The texel of stage 0 of a land variant (LAND_BIT): the blend of 4 land textures (`land_blend`)
+// at `uv`, the coordinate of the pixel in the shape's own square (0 to 1 on each axis). `own` is
+// stage 0's own read: the sample of the own square, and of each neighbour with no land or outside
+// the grid. The neighbours read with stage 0's sampler and the gradients of its coordinate, so the
+// reads are valid in a branch.
+fn land_texel(uv: vec2f, own: vec4f) -> vec4f {
+    let blend = land_blend(uv);
+    let square = draws[record].land.xy;
+    var samples = array<vec4f, 4>(own, own, own, own);
+    for (var at = 1; at < 4; at++) {
+        let slot = land_slot(square + blend.squares[at]);
+        if slot != 0u {
+            samples[at] = textureSampleGrad(textures[slot], samplers[draws[record].stages[0].slots.y], uv, first_stage_dx, first_stage_dy);
+        }
+    }
+    return land_blend_mix(samples, blend.weights, land_grid.linear != 0u);
+}
+// LAND READ END
+
 // The texel of stage 0: its own read (`texel`), or for a BILERP map of the sky with W632's read
 // (AREA_READ_BIT) `sky_map_read` with the code in stage 0's `alpha.w` and the bias in its
-// `luminance.z`. A stage pipeline without the bit drops the branch.
+// `luminance.z`. A stage pipeline without the bit drops the branch. For the land variant of a land
+// shape (LAND_BIT, W811), the blend of 4 land textures (`land_texel`); a stage pipeline without
+// LAND_BIT drops that branch too.
 fn first_stage_texel(uv: vec2f, texel: vec4f) -> vec4f {
+    if (draw_counts_w() & LAND_BIT) != 0u {
+        return land_texel(uv, texel);
+    }
     if (draw_counts_w() & AREA_READ_BIT) == 0u {
         return texel;
     }

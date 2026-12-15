@@ -152,10 +152,15 @@ pub fn tier_c_shader_source(source: &str) -> String {
             &format!("t{stage}"),
         );
     }
-    // The PBR maps (W755, `pbr_map`): tier C has no draw with PBR_BIT (`Renderer::pbr_maps`), so the
-    // read takes stage 0's pair and nothing calls it.
-    assert!(out.contains(PBR_MAP_PAIR), "the world shader does not read the PBR maps");
-    out = out.replace(PBR_MAP_PAIR, "t0, s0");
+    // The PBR maps (W755, `pbr_map`) and the land textures (W811, `land_texel`): tier C has no draw
+    // with PBR_BIT (`Renderer::pbr_maps`) or LAND_BIT (a land variant is made on tier A only,
+    // `retained.rs`), so each read takes stage 0's pair and no draw takes its branch.
+    assert_eq!(
+        out.matches(SLOT_PAIR).count(),
+        2,
+        "the world shader reads a texture by its slot in the PBR maps and the land textures"
+    );
+    out = out.replace(SLOT_PAIR, "t0, s0");
     assert!(
         !out.contains("textures[") && !out.contains("samplers["),
         "the world shader reads the arrays in another place"
@@ -163,8 +168,9 @@ pub fn tier_c_shader_source(source: &str) -> String {
     out
 }
 
-/// The texture and the sampler of the read of a PBR map in the world shader (`pbr_map`).
-const PBR_MAP_PAIR: &str = "textures[slot], samplers[draws[record].stages[0].slots.y]";
+/// The texture and the sampler of a read of the texture in `slot` with stage 0's sampler in the
+/// world shader: a PBR map (`pbr_map`) and a land texture (`land_texel`).
+const SLOT_PAIR: &str = "textures[slot], samplers[draws[record].stages[0].slots.y]";
 
 /// The text of the world shader that reads the texture and the sampler of stage `stage` from the
 /// binding arrays: a stage of the record by its index, a later stage from the overflow record
@@ -180,7 +186,8 @@ fn array_pair_text(stage: usize) -> String {
 
 /// The source of the world shader with the text of an extension (its sky and draw parts):
 /// `shader.wgsl`, the depth functions after its `enable` directives, the cone of a spot light
-/// ([`crate::spot::WGSL`], for the shader and the extension), then the extension's text with
+/// ([`crate::spot::WGSL`], for the shader and the extension), the ground blend
+/// ([`crate::LAND_BLEND_WGSL`], for `land_texel`), then the extension's text with
 /// the record of the draw read as `draws[record]` and sent through the functions of the shader.
 pub fn world_shader_source(extension_text: &str) -> String {
     let extension = retained::rewrite_extension_text(&extension_text.replace("draw.", "draws[record]."));
@@ -200,11 +207,12 @@ pub fn world_shader_source(extension_text: &str) -> String {
         PLAIN_PARTICLE_COLOR
     };
     format!(
-        "{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
+        "{}\n{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
         include_str!("shader.wgsl"),
         store_wgsl(),
         depth::wgsl(),
-        crate::spot::WGSL
+        crate::spot::WGSL,
+        crate::LAND_BLEND_WGSL
     )
 }
 

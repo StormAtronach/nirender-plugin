@@ -7,7 +7,7 @@ use crate::objects::{Create, CreateView};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The bind group of the frame: the resources of the extension, the clusters of the lights,
-/// the lights and the bones of the frame, and the buffers of the retained instances.
+/// the lights and the bones of the frame, the buffers of the retained instances, and the land grid.
 #[track_caller]
 pub(crate) fn frame_group(
     kept: &mut crate::gpu::KeptGroup,
@@ -26,6 +26,7 @@ pub(crate) fn frame_group(
     retained_bones: &wgpu::Buffer,
     influences: &wgpu::Buffer,
     effect_entries: &wgpu::Buffer,
+    land_grid: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     kept.get(
         device,
@@ -97,9 +98,192 @@ pub(crate) fn frame_group(
                     binding: 14,
                     resource: effect_entries.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: land_grid.as_entire_binding(),
+                },
             ],
         },
     )
+}
+
+/// The entries of the layout of the frame group ([`frame_group`]): the extension's uniform, texture
+/// and sampler, the clusters of the lights, the lights, the bones and the records of the frame,
+/// the buffers of the retained instances, and the land grid. A function of its own, so that a test
+/// counts the storage buffers of each stage against the limits of the request.
+pub(crate) fn frame_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The clusters: only a pixel reads them. The vertex stage has room for 8
+        // storage buffers, the default limit of a stage (binding 13).
+        wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The lights and the bones of the frame.
+        wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The records of the draws of the frame.
+        wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The retained instances: the light indexes, the scene of the view (a
+        // dynamic offset selects it), the lights.
+        wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 10,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: core::num::NonZeroU64::new(SCENE_SIZE as u64),
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 11,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The bones of the skinned retained instances.
+        wgpu::BindGroupLayoutEntry {
+            binding: 12,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The bone influences of the shapes that the game skins in software. The vertex
+        // stage reads 7 storage buffers with it.
+        wgpu::BindGroupLayoutEntry {
+            binding: 13,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The texture matrices of the table's texture effects. The vertex stage reads 8
+        // storage buffers with it, the limit of `request::fixed_limits`.
+        wgpu::BindGroupLayoutEntry {
+            binding: 14,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The land grid of W811 (`land_grid.rs`): only a pixel of a land variant reads it. The
+        // fragment stage reads 7 storage buffers with it, the vertex stage 8: the limit of
+        // `request::fixed_limits`.
+        wgpu::BindGroupLayoutEntry {
+            binding: 15,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ]
 }
 
 /// The buffer of the arguments of the indirect draws of a frame.
@@ -568,165 +752,7 @@ impl Renderer {
         });
         let frame_layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("extension frame"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The clusters: only a pixel reads them. The vertex stage has room for 8
-                // storage buffers, the default limit of a stage (binding 13).
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The lights and the bones of the frame.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The records of the draws of the frame.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The retained instances: the light indexes, the scene of the view (a
-                // dynamic offset selects it), the lights.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 9,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 10,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: core::num::NonZeroU64::new(SCENE_SIZE as u64),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 11,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The bones of the skinned retained instances.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 12,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The bone influences of the shapes that the game skins in software. The vertex
-                // stage reads 7 storage buffers with it.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 13,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The texture matrices of the table's texture effects. The vertex stage reads 8
-                // storage buffers with it, the limit of `request::fixed_limits`.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 14,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &frame_layout_entries(),
         });
         let pipeline_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("draw"),
@@ -794,6 +820,7 @@ impl Renderer {
         let first_indirect = indirect_buffer(&device, RECORDS_AT_FIRST);
         let first_retained_bones = bone_buffer(&device, RETAINED_BONES_AT_FIRST);
         let first_effect_entries = effect_entry_buffer(&device, EFFECT_ENTRIES_AT_FIRST);
+        let land_grid_buffer = land_grid::grid_buffer(&device);
         let influences = crate::influences::Influences::new(&device);
         let mut frame_kept = crate::gpu::KeptGroup::default();
         let frame_group = Rc::new(frame_group(
@@ -813,6 +840,7 @@ impl Renderer {
             &first_retained_bones,
             &influences.buffer,
             &first_effect_entries,
+            &land_grid_buffer,
         ));
         let timing = make_timing(&device, &queue);
         let stamps = timing
@@ -855,6 +883,7 @@ impl Renderer {
             bone_capacity: BONES_AT_FIRST,
             retained_bone_buffer: first_retained_bones,
             effect_entry_buffer: first_effect_entries,
+            land_grid_buffer,
             effect_entry_capacity: EFFECT_ENTRIES_AT_FIRST,
             retained_bone_capacity: RETAINED_BONES_AT_FIRST,
             device: Rc::new(device),
@@ -5668,5 +5697,55 @@ mod tangent_pool_tests {
                 assert!(pipeline.is_some(), "{fvf:#x}, {stride}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_layout_tests {
+    use super::frame_layout_entries;
+
+    /// The storage buffers of the frame group that `stage` sees.
+    fn storage_buffers(stage: wgpu::ShaderStages) -> u32 {
+        let storage = |entry: &&wgpu::BindGroupLayoutEntry| {
+            matches!(
+                entry.ty,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { .. },
+                    ..
+                }
+            )
+        };
+        frame_layout_entries()
+            .iter()
+            .filter(|entry| entry.visibility.contains(stage))
+            .filter(storage)
+            .count() as u32
+    }
+
+    /// The frame group keeps the storage buffers of each stage in the limit that the request asks
+    /// for (W811, verdict 1198 L3). The land grid (binding 15) is for the fragment stage only, so
+    /// the vertex stage keeps its 8. The world pipeline's other group, the textures and the
+    /// samplers, has no storage buffer.
+    #[test]
+    fn the_frame_group_keeps_the_storage_buffers_of_each_stage_in_the_limit() {
+        let limit = crate::request::fixed_limits().max_storage_buffers_per_shader_stage;
+        let vertex = storage_buffers(wgpu::ShaderStages::VERTEX);
+        let fragment = storage_buffers(wgpu::ShaderStages::FRAGMENT);
+        assert!(
+            vertex <= limit && fragment <= limit,
+            "vertex {vertex}, fragment {fragment}, limit {limit}"
+        );
+        assert_eq!((vertex, fragment), (8, 7));
+
+        let entries = frame_layout_entries();
+        let grid = entries.iter().find(|entry| entry.binding == 15).unwrap();
+        assert_eq!(grid.visibility, wgpu::ShaderStages::FRAGMENT);
+        assert!(matches!(
+            grid.ty,
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                ..
+            }
+        ));
     }
 }

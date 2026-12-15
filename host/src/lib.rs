@@ -450,6 +450,15 @@ pub const PBR_NORMAL: u32 = 4;
 /// (the switch `MGE_XE_PBR_GREEN_FLIP=1`, for the test of the sign, W755 T5).
 pub const PBR_GREEN_FLIP: u32 = 8;
 
+/// Bit 16384 of `counts.w`, set by this crate (W811, design w811-near-ground-v2 section 3.3): the
+/// land variant of a land shape's first pass, which the main view draws in the place of the
+/// shape's passes while the ground blend is on and the land grid exists. Stage 0 reads 4 land
+/// textures and blends them (`land_texel` in `shader.wgsl`, [`LAND_BLEND_WGSL`]); the record's
+/// `land` holds the shape's own square ([`crate::data::DrawData::land`]). A fact of the stage key:
+/// no other draw's shader reads the land grid. A line of the stage pipeline list from before W811
+/// has the bit clear, which is the same pipeline as before.
+pub const LAND_BIT: u32 = 1 << 14;
+
 /// A line of WGSL that an extension puts into its text only for W317's test of a core mod that
 /// fails in the driver: each world pipeline of a text with it names a fragment entry point that
 /// the module lacks, so the pipeline fails with an error of the device, after naga.
@@ -932,6 +941,10 @@ struct Renderer {
     /// The texture matrices of the table's texture effects, and its room.
     effect_entry_buffer: wgpu::Buffer,
     effect_entry_capacity: usize,
+    /// The land grid of the land variants (W811, [`land_grid::LandGrid`]): its origin and the frame
+    /// slots of its textures. It always exists, so that the frame group always has it; at the start
+    /// every square is "no land".
+    land_grid_buffer: wgpu::Buffer,
     retained_bone_capacity: usize,
     /// The lights that came as records, by key: a `D3DLIGHT8`.
     lights_known: HashMap<u32, [u8; 104]>,
