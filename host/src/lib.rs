@@ -444,10 +444,6 @@ pub const PBR_BIT: u32 = 1 << 12;
 /// are the plugin's flags: 1 the normal map has a height in its alpha, 2 the spec map is a PBR map.
 pub const PBR_NORMAL: u32 = 4;
 
-/// Bit 8 of `pbr.z` of a draw with [`PBR_BIT`]: the green of the normal map points the other way
-/// (the switch `MGE_XE_PBR_GREEN_FLIP=1`, for the test of the sign, W755 T5).
-pub const PBR_GREEN_FLIP: u32 = 8;
-
 /// Bit 16384 of `counts.w`, set by this crate (W811, design w811-near-ground-v2 section 3.3): the
 /// land variant of a land shape's first pass, which the main view draws in the place of the
 /// shape's passes while the ground blend is on and the land grid exists. Stage 0 reads 4 land

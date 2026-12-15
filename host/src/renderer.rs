@@ -2379,8 +2379,8 @@ impl Renderer {
     }
 
     /// The PBR maps of a draw whose stage 0 reads `base` (W755): the handles of the normal map
-    /// (0 for none) and of the spec map, and the flags of `pbr.z` ([`crate::PBR_NORMAL`],
-    /// [`crate::PBR_GREEN_FLIP`] and the plugin's). `None` when the base has no spec map, or when
+    /// (0 for none) and of the spec map, and the flags of `pbr.z` ([`crate::PBR_NORMAL`] and the
+    /// plugin's). `None` when the base has no spec map, or when
     /// the draw cannot take the PBR light ([`Renderer::pbr_stage`]): tier C, a map not held, or a
     /// stage 0 that does not multiply the texture by the light.
     pub(crate) fn pbr_maps(&mut self, data: &DrawData, base: u32) -> Option<[u32; 3]> {
@@ -2397,9 +2397,6 @@ impl Renderer {
         let mut flags = flags & 3;
         if normal != 0 {
             flags |= crate::PBR_NORMAL;
-        }
-        if crate::switches::switches().pbr_green_flip {
-            flags |= crate::PBR_GREEN_FLIP;
         }
         Some([normal, spec, flags])
     }
@@ -2654,10 +2651,10 @@ impl Renderer {
     pub(crate) fn sampler(&mut self, values: [u32; 5]) -> Rc<wgpu::Sampler> {
         let device = &self.device;
         let anisotropy = self.anisotropy;
-        let sampler = self.samplers.entry(values).or_insert_with(|| {
-            let mip_nearest = crate::switches::switches().mip_nearest;
-            Rc::new(device.counted_sampler(&sampler_descriptor(values, anisotropy, mip_nearest)))
-        });
+        let sampler = self
+            .samplers
+            .entry(values)
+            .or_insert_with(|| Rc::new(device.counted_sampler(&sampler_descriptor(values, anisotropy))));
         sampler.clone()
     }
 
@@ -3362,16 +3359,14 @@ fn bytes_of(texture: &wgpu::Texture) -> u64 {
 }
 
 /// The sampler of a game's sampler state `values` (address u, address v, magnify, minify, mip
-/// filter, as D3DTEXF values) at MGE XE's anisotropy. With the test switch `MGE_XE_MIP_NEAREST`
-/// (`mip_nearest`), every sampler reads the nearest level, with no anisotropy (W755 test 8).
-fn sampler_descriptor(values: [u32; 5], anisotropy: u16, mip_nearest: bool) -> wgpu::SamplerDescriptor<'static> {
+/// filter, as D3DTEXF values) at MGE XE's anisotropy.
+fn sampler_descriptor(values: [u32; 5], anisotropy: u16) -> wgpu::SamplerDescriptor<'static> {
     // D3DTEXF_NONE is 0: a texture without levels in use keeps its filter.
     let forced = anisotropy > 1
-        && !mip_nearest
         && filter(values[2]) == wgpu::FilterMode::Linear
         && filter(values[3]) == wgpu::FilterMode::Linear
         && known(values[4], 0) != 0;
-    let linear_levels = (filter(values[4]) == wgpu::FilterMode::Linear || forced) && !mip_nearest;
+    let linear_levels = filter(values[4]) == wgpu::FilterMode::Linear || forced;
     wgpu::SamplerDescriptor {
         address_mode_u: address(values[0]),
         address_mode_v: address(values[1]),
@@ -3397,32 +3392,17 @@ mod sampler_tests {
 
     /// The game's trilinear state (wrap, wrap, linear, linear, linear; the filter mode TRILERP of
     /// the engine's table, IDA 0x6BA840) at anisotropy 16: anisotropic, linear between levels.
-    /// The test switch: the nearest level and no anisotropy, the rest as before. The null: the
-    /// switch off gives the state of before.
     #[test]
-    fn the_mip_switch_reads_the_nearest_level() {
+    fn the_trilinear_state_reads_between_the_levels() {
         let trilinear = [1, 1, 2, 2, 2];
-        let usual = sampler_descriptor(trilinear, 16, false);
+        let usual = sampler_descriptor(trilinear, 16);
         assert_eq!(usual.mipmap_filter, wgpu::MipmapFilterMode::Linear);
         assert_eq!(usual.anisotropy_clamp, 16);
-        let nearest = sampler_descriptor(trilinear, 16, true);
-        assert_eq!(nearest.mipmap_filter, wgpu::MipmapFilterMode::Nearest);
-        assert_eq!(nearest.anisotropy_clamp, 1);
-        assert_eq!(nearest.min_filter, usual.min_filter);
-        assert_eq!(nearest.mag_filter, usual.mag_filter);
-        assert_eq!(nearest.lod_max_clamp, usual.lod_max_clamp);
         // At anisotropy 1 (a replay with --anisotropy 1, or with no mgeXE.toml) the game's linear
         // filter between levels.
-        assert_eq!(
-            sampler_descriptor(trilinear, 1, false).mipmap_filter,
-            wgpu::MipmapFilterMode::Linear
-        );
-        assert_eq!(
-            sampler_descriptor(trilinear, 1, true).mipmap_filter,
-            wgpu::MipmapFilterMode::Nearest
-        );
-        // D3DTEXF_NONE between levels keeps level 0 only, with the switch too.
-        assert_eq!(sampler_descriptor([1, 1, 2, 2, 0], 16, true).lod_max_clamp, 0.0);
+        assert_eq!(sampler_descriptor(trilinear, 1).mipmap_filter, wgpu::MipmapFilterMode::Linear);
+        // D3DTEXF_NONE between levels keeps level 0 only.
+        assert_eq!(sampler_descriptor([1, 1, 2, 2, 0], 16).lod_max_clamp, 0.0);
     }
 }
 

@@ -238,12 +238,10 @@ const SHADE_BITS: u32 = 65215u;
 const SKY_BITS: u32 = 12u;
 // Stage 0 reads a BILERP map of the sky with W632's read (`lib.rs` AREA_READ_BIT, `sky_map_read`).
 const AREA_READ_BIT: u32 = 8192u;
-// Stage 0 has PBR maps (W755, `lib.rs` PBR_BIT, `draw_pbr`), and the flags of `pbr.z`: the draw
-// has a normal map (`lib.rs` PBR_NORMAL), the green of the normal map points the other way
-// (`lib.rs` PBR_GREEN_FLIP).
+// Stage 0 has PBR maps (W755, `lib.rs` PBR_BIT, `draw_pbr`), and the flag of `pbr.z`: the draw
+// has a normal map (`lib.rs` PBR_NORMAL).
 const PBR_BIT: u32 = 4096u;
 const PBR_NORMAL: u32 = 4u;
-const PBR_GREEN_FLIP: u32 = 8u;
 // The land variant of a land shape's first pass (W811, `lib.rs` LAND_BIT, `land_texel`).
 const LAND_BIT: u32 = 16384u;
 // The bits of `light_range.w` that a stage key holds: 4, 16 and 64.
@@ -1059,10 +1057,7 @@ fn pbr_normal(normal: vec3f) -> vec3f {
     if (pbr.z & PBR_NORMAL) == 0u {
         return normal;
     }
-    var turned = pbr_map(pbr.x).xyz * 2.0 - 1.0;
-    if (pbr.z & PBR_GREEN_FLIP) != 0u {
-        turned.y = -turned.y;
-    }
+    let turned = pbr_map(pbr.x).xyz * 2.0 - 1.0;
     let how = draws[record].stages[0].coordinate;
     let set_zero = how.x == 0u && (how.y & 3u) == 0u && how.z == 0u;
     if set_zero && has_tangent_frame(normal, pixel_tangent) {

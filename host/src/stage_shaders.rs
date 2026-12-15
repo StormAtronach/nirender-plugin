@@ -1771,7 +1771,6 @@ mod tests {
         assert!(shader.contains(&format!("\nconst LIGHT_FACT_BITS: u32 = {light_facts}u;\n")));
         assert!(shader.contains(&format!("\nconst PBR_BIT: u32 = {}u;\n", crate::PBR_BIT)));
         assert!(shader.contains(&format!("\nconst PBR_NORMAL: u32 = {}u;\n", crate::PBR_NORMAL)));
-        assert!(shader.contains(&format!("\nconst PBR_GREEN_FLIP: u32 = {}u;\n", crate::PBR_GREEN_FLIP)));
         assert!(shader.contains(&format!("\nconst LAND_BIT: u32 = {}u;\n", crate::LAND_BIT)));
     }
 

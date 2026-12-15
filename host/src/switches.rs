@@ -43,9 +43,6 @@ pub(crate) struct Switches {
     /// draws whose base map has them, and those draws take [`crate::PBR_BIT`]. Off by default:
     /// the helper then ignores the record, and no draw has the bit.
     pub(crate) pbr: bool,
-    /// `MGE_XE_PBR_GREEN_FLIP=1`: the green of each normal map points the other way
-    /// ([`crate::PBR_GREEN_FLIP`]), for the test of the sign (W755 T5).
-    pub(crate) pbr_green_flip: bool,
     /// `MGE_XE_MADE_LEVELS=budget|all` (W762): `budget` keeps the block budget of each frame
     /// also in a replay, `all` makes all the queued levels in each frame also in the live game
     /// (`made_levels::MadeLevels::drain`, the arm "all at once" of the design's 4.6). Unset,
@@ -55,10 +52,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_MADE_LEVELS_MS=<ms>` (W770): the GPU time of the made levels of a frame where the
     /// fill stops (`made_levels::Limit::Time`). Unset: [`crate::made_levels::TARGET_MS`].
     pub(crate) made_levels_ms: Option<f64>,
-    /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
-    /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
-    /// test 8). A test switch only.
-    pub(crate) mip_nearest: bool,
     /// `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha) to 1/255
     /// after its store clamp (`request::store_wgsl`), for T1 of W766. The shader rounds before
     /// the blend; the store of an 8-bit scene rounds after it, so a blended draw can still
@@ -170,12 +163,10 @@ impl Switches {
             blind_light_key: read.on("NIRENDER_BLIND_LIGHT_KEY") != Some(false),
             zero_light_key: read.on("NIRENDER_ZERO_LIGHT_KEY") != Some(false),
             pbr: read.on("MGE_XE_PBR") == Some(true),
-            pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
             made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
             made_levels_ms: read.parsed("MGE_XE_MADE_LEVELS_MS", "a number of ms above 0", |value| {
                 value.parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0)
             }),
-            mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
             gpu_time: read.on("MGE_XE_GPU_TIME") == Some(true),
             load_watch: read.on("MGE_XE_LOAD_WATCH") == Some(true),

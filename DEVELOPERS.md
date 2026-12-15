@@ -397,8 +397,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   read the switch: a replay of a capture with the maps and without the switch draws as before.
   With PBR materials, a shadow removes the sun's light; the shadow colour of a shadow shader mod
   acts only on draws without PBR maps.
-- `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
-  way. It is for the test of the sign (W755 T5).
 - `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). A block texture
   (DXT1, DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets
   all its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
@@ -432,11 +430,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   a device with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
   readings in a row, the whole fill does. The line `made mip levels: ...` says which, and gives
   the readings of each part, the frames above the target, the prices, the margin and the reach.
-- `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
-  takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
-  between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
-  softness test of the made levels (W755 test 8): a replay at anisotropy 1 with and without it
-  shows the share of the linear filter between levels. A test switch only.
 - `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha, the blend
   factor) to 1/255 after its store clamp (W766, test T1: it shows how much of the difference of the float scene the blends make).
   The shader rounds before the blend; the store of an 8-bit scene rounds after it, so a blended
