@@ -1505,7 +1505,7 @@ def part_inputs_test(scratch):
     assert is_part_input(".gitattributes") and is_part_input(".gitmodules") and not is_part_input("tools/.gitattributes")
     # W848: the submodule's files (a shader that include_wgsl! reads) and its gitlink in a diff.
     assert is_part_input("third_party/block_compression/src/shader/bc1_to_5.wgsl") and is_part_input("third_party/block_compression")
-    tree =os.path.join(scratch, "nirender-plugin")
+    tree = os.path.join(scratch, "nirender-plugin")
     text = "%s: %s %s %s %s %s\n%s:\n" % (os.path.join(tree, "target", "x.dll"), os.path.join(tree, "src", "lib.rs"), os.path.join(tree, "host", "src", "a\\ b.rs"),
                                        os.path.join(tree, ".git", "HEAD"), os.path.join(scratch, "registry", "x.rs"), os.path.join(tree, "build.rs"),
                                        os.path.join(tree, "src", "lib.rs"))
