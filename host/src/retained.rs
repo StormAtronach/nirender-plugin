@@ -3679,12 +3679,8 @@ impl Player {
                 NO_BONES
             };
             // The engine's sorter takes the instance: the plugin's mark of its alpha property
-            // (stream format 10), outside the sky. The helper's rule from the derived material
-            // stays as the check.
+            // (stream format 10), outside the sky.
             let sorted = r.flags & INSTANCE_SORTED_BLEND != 0 && !scene::sky_class(r.class);
-            if sorted != crate::engine::alpha::sorted_by_engine(r.class, &derived.blends, derived.no_sorter) {
-                self.renderer.counts.sort_mark_differs += 1;
-            }
             set.slots[slot as usize] = Some(Slot {
                 id,
                 geometry: r.geometry,

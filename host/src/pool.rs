@@ -31,8 +31,6 @@ pub struct Pool {
     pub used: u64,
     /// The most bytes in use since the last memory report.
     pub peak_used: crate::gpu::Peak,
-    /// The gives of a range of a buffer that is not a chunk of this pool: they do nothing.
-    pub ignored_gives: u64,
 }
 
 /// Writes `bytes` at `at`, with zeros after them up to `size` (a multiple of 4).
@@ -83,7 +81,6 @@ impl Pool {
             chunks: Vec::new(),
             used: 0,
             peak_used: crate::gpu::Peak::default(),
-            ignored_gives: 0,
         }
     }
 
@@ -145,11 +142,9 @@ impl Pool {
         true
     }
 
-    /// Gives a range back. A range of a buffer that is not a chunk of this pool is ignored, and
-    /// counted in [`Pool::ignored_gives`].
+    /// Gives a range back. A range of a buffer that is not a chunk of this pool is ignored.
     pub fn give(&mut self, range: &Range) {
         let Some(chunk) = self.chunks.iter_mut().find(|chunk| Rc::ptr_eq(&chunk.buffer, &range.buffer)) else {
-            self.ignored_gives += 1;
             return;
         };
         let start = chunk_units(range.offset);
