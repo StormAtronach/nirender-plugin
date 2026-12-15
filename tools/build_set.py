@@ -167,11 +167,6 @@ PROOFS = (
 # The first file of `<name>.making` (the design's 11.5): the tool's commit, the session, the process id and the time.
 # It is removed before the manifest is written, so a set never holds it.
 MARKER = "MAKING.json"
-# The Reviewer's point B (verdict 452): no real run has yet built a plain and a patched set of one commit in both
-# orders. A checkout of the same commit does not write HEAD, and the build ids are made again only on a change of HEAD,
-# so [I] the build id of a binary can miss its patch, or show "-dirty" without one.
-PATCH_UNVERIFIED = ("UNVERIFIED: --patch (verdict 452 B): no plain and patched pair of one commit is built in both orders "
-                    "yet; the build ids of this set's binaries may not show its patch")
 # Variables of the caller's environment that would make a build read or write outside its tree: another cargo target,
 # and another plugin folder for the dist (d3d8/build.rs and xtask's plugin_dir read NIRENDER_PLUGIN_DIR).
 OUTSIDE_TREE_VARIABLES = ("CARGO_TARGET_DIR", "NIRENDER_PLUGIN_DIR")
@@ -1182,7 +1177,7 @@ def there_set(folder, commits, patches, patch_md5s, kind):
     if differences:
         return EXIT_FAULT, ["%s is there and is the set of other commits, and nothing is built: %s" % (name, "; ".join(differences))]
     there = ["%s is there and its check passes: nothing is built" % name]
-    return 0, there + ([PATCH_UNVERIFIED] if patches else []) + [folder.replace("\\", "/")]
+    return 0, there + [folder.replace("\\", "/")]
 
 
 def make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, session, now, reuse, lives, gate_wait=0):
@@ -1341,8 +1336,6 @@ def make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, se
     except sets.SetError as error:
         return EXIT_FAULT, lines + ["the new set fails its own check: %s" % error]
     lines.append("%s: %d files, manifest md5 %s" % (name, len(manifest["files"]), sets.manifest_md5(folder)))
-    if patches:
-        lines.append(PATCH_UNVERIFIED)
     return 0, lines + [folder.replace("\\", "/")]
 
 
@@ -2052,11 +2045,9 @@ def self_test():
         assert "+p%s" % patches["render-link"][1][:8] in patched["name"] and "patches/render-link.patch" in patched["files"]
         assert patched["patches"]["render-link"]["md5"] == patches["render-link"][1]
         assert patched["parts"]["render-link"]["from"] == "built" and patched["parts"]["mwse"]["from"] == os.path.basename(first)
-        # A patched set says that --patch is not verified (verdict 452 B), at its making and when it is there; the null:
-        # the plain set does not.
-        assert lines[-2] == PATCH_UNVERIFIED, lines
-        assert run(commits, patches=patches)[1][-2] == PATCH_UNVERIFIED
-        assert PATCH_UNVERIFIED not in run(commits)[1]
+        # Verdict 452 B is met (W848 part 3, W559): a patched set has no line of doubt, at its making and when it is there.
+        assert not any(line.startswith("UNVERIFIED") for line in lines), lines
+        assert not any(line.startswith("UNVERIFIED") for line in run(commits, patches=patches)[1])
         try:
             read_patches(["render-link=" + patch_file, "render-link=" + patch_file])
             raise AssertionError("a second patch for one repo was taken")
