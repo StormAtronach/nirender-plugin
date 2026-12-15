@@ -55,7 +55,7 @@ The steps:
      of build_set.py (after the E: gate and `sets.verify`), at `MWSE.dll`. Its line of
      SOURCES.txt names the set's MWSE commit, which must be on a branch of origin (a dry run
      only prints that stop, as the other checks of step 1).
-   - `--true-water <commit>`: True Water from the sibling `water-volumes-plugin` at the
+   - `--true-water <commit>`: True Water from `water-volumes-plugin` beside the main checkout at the
      commit (on a branch of origin): the tracked files of its folder `Water Volumes` below
      `Data Files`, its four docs at the root with unique names (TRUE_WATER_DOCS, as in
      v0.6.0), and `watervolumes.dll` from a CMake build (preset win32-release) in a detached
@@ -145,7 +145,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
 MGE = os.path.join(os.path.dirname(PLUGIN), "MGE-XE-G7-render-link")
 sys.path.insert(0, HERE)
-from common import TEST_RESULT, part_ids, parts_problems  # noqa: E402
+from common import REPO, TEST_RESULT, local, main_checkout, part_ids, parts_problems  # noqa: E402
 from validate_retained import ADAPTER_LINE, ADAPTER_OTHER, ADAPTER_SAME, ADAPTER_UNKNOWN, adapter_note  # noqa: E402
 
 
@@ -1047,7 +1047,9 @@ def test_player_docs():
 # a sealed set (--set), and True Water from water-volumes-plugin at a commit (--true-water). Each writes its own line
 # of SOURCES.txt from its commit, so no --add and no --source by hand.
 TRUE_WATER_NAME = "True Water"
-TRUE_WATER_REPO = os.path.join(os.path.dirname(PLUGIN), "water-volumes-plugin")
+# The repository beside the main checkout (as deploy_rest.MWSE_REPO), so that a run from a worktree finds it; the key
+# "water_volumes_repo" of local.json changes it.
+TRUE_WATER_REPO = local("water_volumes_repo", os.path.join(os.path.dirname(main_checkout() or REPO), "water-volumes-plugin"))
 # The mod folder of the repository. Its folders are those of Data Files.
 TRUE_WATER_MOD = "Water Volumes"
 # The DLL that the CMake build writes into the mod folder (CMakeLists.txt, RUNTIME_OUTPUT_DIRECTORY_RELEASE); git does
