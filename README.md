@@ -1,10 +1,12 @@
-# nirender
+# Numidium
 
-nirender is a new renderer for The Elder Scrolls III: Morrowind. It comes inside a test build of our fork of MGE
+Numidium is a new renderer for The Elder Scrolls III: Morrowind. It comes inside a test build of our fork of MGE
 XE G7. MGE XE G7 is a version of the Morrowind Graphics Extender (MGE XE). The game and its scripts stay the same,
 and most mods work as before.
 
-<!-- OWNER INTRO: why the renderer exists, in the owner's words (open with the owner). -->
+Morrowind still runs the game: the world, the AI, the scripts and the Lua mods of MWSE. Numidium takes over the
+picture and draws all of it with a modern graphics API. The limits of the Direct3D 8 era, such as 8 lights for
+each object, do not apply.
 
 This is a test build. The latest build is on the
 [release page](https://github.com/StormAtronach/nirender-plugin/releases/latest). Its release notes list the
@@ -38,7 +40,7 @@ Developers, see `DEVELOPERS.md` on GitHub, at
 
 ## What it can do
 
-nirender draws the game with wgpu 31, on Vulkan or Direct3D 12. It keeps what MGE XE gives, and it uses the GPU in
+Numidium draws the game with wgpu 31, on Vulkan or Direct3D 12. It keeps what MGE XE gives, and it uses the GPU in
 ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on the GPU.
 
 ### For players
@@ -70,7 +72,8 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
   Bloom S_A, SSAO S_A and Depth of Field S_A. 25 shader packs port other mods' shaders.
 - No shimmer far from the world's centre, for example in province mods.
 - **The F10 overlay** shows the frame rate, the worst frames and the memory of the renderer, the GPU and the game.
-- An autosave, `numidium-autosave`, when the renderer fails, for example after a driver reset. See
+- An autosave when the renderer fails, for example after a driver reset. The Load menu shows it as "MGE XE
+  autosave" with the date and the time. See
   [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
 - F11 writes a capture of 3 frames for bug reports. Developers can play it again without the game.
 
@@ -96,7 +99,7 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
 
 ## Safety tests
 
-- **One 8.5-hour game session: PASS.** The test build of 2026-12-07 (nirender 3e46514b) on Vulkan. The game did
+- **One 8.5-hour game session: PASS.** The test build of 2026-12-07 (nirender-plugin 3e46514b) on Vulkan. The game did
   not crash, and the renderer had no graphics errors. The memory use is in "Known issues" below.
 - **A lost graphics device during a game load, on Vulkan and on Direct3D 12: PASS.** The autosave put the player
   back at the same place, and the other saves did not change.
@@ -152,8 +155,9 @@ names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-
 - The game can crash or hang when it closes, after play has ended. The crash or hang does not change play.
 - **Memory use grows in long sessions.** The longer you play, and the more new land you visit, the more system
   memory and video memory the game uses. We measured one session of 8.5 hours on one PC: the test build of
-  2026-12-07 (nirender 3e46514b) on Vulkan, with an NVIDIA GeForce RTX 5070. The game did not crash. Another PC, other
-  mods or another route can give other numbers. The renderer draws in its own program, `numidium.exe`, the helper.
+  2026-12-07 (nirender-plugin 3e46514b) on Vulkan, with an NVIDIA GeForce RTX 5070. The game did not crash.
+  Another PC, other mods or another route can give other numbers. The renderer draws in its own program,
+  `numidium.exe`, the helper.
 
   ![System memory of the game and the helper over 8.5 hours](https://raw.githubusercontent.com/StormAtronach/nirender-plugin/master/docs/img/memory-ram.png)
 

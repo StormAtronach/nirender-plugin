@@ -1,4 +1,4 @@
-# Install nirender
+# Install Numidium
 
 The quick install with Mod Organizer 2 and Root Builder is in [the main page](../README.md#install-and-first-start).
 This guide has the other ways to install, the details, the settings, the upgrade and the uninstall.

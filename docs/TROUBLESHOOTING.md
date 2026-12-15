@@ -1,4 +1,4 @@
-# nirender: when something goes wrong
+# Numidium: when something goes wrong
 
 The install is in [the main page](../README.md#install-and-first-start) and in [the install guide](INSTALL.md).
 [Where your files are](INSTALL.md#where-your-files-are) says where the logs, the dumps and `mgeXE.toml` are.
