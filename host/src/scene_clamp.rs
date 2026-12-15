@@ -19,8 +19,7 @@
 //! above 1 ([`global_clamp_channels`]) gets the clamp, and only over its own box: every draw can
 //! store more than 1 there, the draws with no blend too, so the whole scene counts as dirty and
 //! no rectangle is kept. A reader of the destination's alpha only gets a clamp of the alpha only.
-//! The test switch `MGE_XE_GLOBAL_CLAMP=0` turns that clamp off, for the count of T4 and the
-//! pictures of T5.
+//! The test switch `MGE_XE_GLOBAL_CLAMP=0` turns that clamp off, for the pictures of T5.
 
 use crate::bound::Sphere;
 use crate::objects::Create;
@@ -198,16 +197,15 @@ fn most_stored(src: wgpu::BlendFactor, dst: wgpu::BlendFactor, colour: bool, ste
 /// `projection` (Direct3D's layout, a place times the matrix) into the viewport `area` (x, y,
 /// width and height in pixels; the verdict 1126 C1): the box of the eight corners of the
 /// sphere's cube, one pixel wider on each side, cut to the viewport and the target, as
-/// `[left, top, right, bottom]` with the right and the bottom outside, and the source of the box
-/// for the counts file of T4. The whole viewport when a corner is not in front of the camera.
-/// [`None`] when the box misses the viewport.
+/// `[left, top, right, bottom]` with the right and the bottom outside. The whole viewport when a
+/// corner is not in front of the camera. [`None`] when the box misses the viewport.
 pub(crate) fn pixel_box(
     sphere: &Sphere,
     view: &[f32; 16],
     projection: &[f32; 16],
     area: [f32; 4],
     size: (u32, u32),
-) -> Option<([u32; 4], &'static str)> {
+) -> Option<[u32; 4]> {
     let times = |m: &[f32; 16], p: [f32; 4]| -> [f32; 4] {
         core::array::from_fn(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r] * p[3])
     };
@@ -231,7 +229,7 @@ pub(crate) fn pixel_box(
         let place = [x + sign(1) * r, y + sign(2) * r, z + sign(4) * r, 1.0];
         let clip = times(projection, times(view, place));
         if clip[3] <= 1e-4 {
-            return Some((pixels(limit), "sphere behind the camera: the whole viewport"));
+            return Some(pixels(limit));
         }
         let pixel = [
             x0 + (clip[0] / clip[3] * 0.5 + 0.5) * width,
@@ -246,7 +244,7 @@ pub(crate) fn pixel_box(
     let top = (least[1] - 1.0).floor().max(limit[1]);
     let right = (most[0] + 1.0).ceil().min(limit[2]);
     let bottom = (most[1] + 1.0).ceil().min(limit[3]);
-    (left < right && top < bottom).then_some((pixels([left, top, right, bottom]), "sphere"))
+    (left < right && top < bottom).then_some(pixels([left, top, right, bottom]))
 }
 
 /// The area of `viewport` (x, y, width and height in pixels) for [`pixel_box`]: the whole target
@@ -507,7 +505,7 @@ impl crate::Player {
                 area_of(self.viewport_now(), size),
                 size,
             ) {
-                Some((pixels, _)) => pixels,
+                Some(pixels) => pixels,
                 // The box misses the target: the draw covers no pixel of the scene.
                 None => return,
             },
@@ -519,9 +517,7 @@ impl crate::Player {
     }
 
     /// Draws the table's instances of `view` into the pass on the game's targets, in the debug
-    /// group `group`. In the scene, each bucket goes through the hook of the scene: the clamp,
-    /// and the count of T4 when it is on. With the count, the pass has no debug group (the count
-    /// ends the pass in the middle of the table).
+    /// group `group`. In the scene, each bucket goes through the hook of the scene: the clamp.
     pub(crate) fn draw_retained_view(&mut self, view: &crate::retained::RetainedView, group: &str) {
         self.begin_pass();
         if self.pass.is_none() {
@@ -549,42 +545,28 @@ impl crate::Player {
         let samples = self.pass_samples;
         let viewport = self.viewport_now();
         let area = area_of(viewport, size);
-        let parts = self.t4_parts();
-        let mut t4 = self.t4.as_mut().zip(parts);
-        let groups = t4.is_none();
         let clamp = &mut self.scene_clamp;
-        let encoder = &mut self.encoder;
-        let mut hook = |slot: &mut Option<wgpu::RenderPass<'static>>,
+        let mut hook = |pass: &mut wgpu::RenderPass<'static>,
                         renderer: &mut crate::Renderer,
                         bucket: crate::retained::SceneBucket,
                         flush: &mut dyn FnMut(&mut wgpu::RenderPass<'static>, &mut crate::Renderer)|
          -> bool {
             let pixels = match (bucket.sphere.as_ref(), clamp.view.as_ref()) {
                 (Some(sphere), Some((view, projection))) => pixel_box(sphere, view, projection, area, size),
-                (None, _) => Some(([0, 0, size.0, size.1], "no sphere: the whole target")),
-                (_, None) => Some(([0, 0, size.0, size.1], "no view of the frame: the whole target")),
+                _ => Some([0, 0, size.0, size.1]),
             };
-            let mut changed = false;
-            if let Some(this_clamp) =
-                pixels.and_then(|(pixels, _)| clamp.before(crate::d3d::blend_state(bucket.key.blend), pixels))
-            {
-                if let Some(pass) = slot.as_mut() {
-                    flush(pass, renderer);
-                    clamp.draw(&renderer.device, pass, this_clamp, size, samples);
-                    if let Some(viewport) = viewport {
-                        viewport.apply(pass);
-                    }
-                    changed = true;
-                }
+            let Some(this_clamp) = pixels.and_then(|pixels| clamp.before(crate::d3d::blend_state(bucket.key.blend), pixels))
+            else {
+                return false;
+            };
+            flush(pass, renderer);
+            clamp.draw(&renderer.device, pass, this_clamp, size, samples);
+            if let Some(viewport) = viewport {
+                viewport.apply(pass);
             }
-            if let Some((counter, parts)) = t4.as_mut() {
-                changed |= crate::t4_count::count_bucket(counter, parts, encoder, slot, renderer, &bucket, pixels, flush);
-            }
-            changed
+            true
         };
-        if groups {
-            self.pass.as_mut().expect("the pass").push_debug_group(group);
-        }
+        self.pass.as_mut().expect("the pass").push_debug_group(group);
         crate::retained::draw_retained(
             &mut self.pass,
             &mut self.renderer,
@@ -593,10 +575,8 @@ impl crate::Player {
             view,
             Some(&mut hook),
         );
-        if groups {
-            if let Some(pass) = self.pass.as_mut() {
-                pass.pop_debug_group();
-            }
+        if let Some(pass) = self.pass.as_mut() {
+            pass.pop_debug_group();
         }
     }
 
@@ -1273,17 +1253,19 @@ mod tests {
             radius: 0.5,
         };
         let whole = [0.0, 0.0, 100.0, 100.0];
-        let (pixels, source) = pixel_box(&sphere, &identity, &projection, whole, (100, 100)).unwrap();
         // NDC from -1/3 to 1/3: pixels 33.3 to 66.7, one wider on each side.
-        assert_eq!((pixels, source), ([32, 32, 68, 68], "sphere"));
+        assert_eq!(
+            pixel_box(&sphere, &identity, &projection, whole, (100, 100)),
+            Some([32, 32, 68, 68])
+        );
         // Behind the camera: the whole target.
         let behind = Sphere {
             centre: [0.0, 0.0, 0.2],
             radius: 0.5,
         };
         assert_eq!(
-            pixel_box(&behind, &identity, &projection, whole, (100, 100)).unwrap().0,
-            [0, 0, 100, 100]
+            pixel_box(&behind, &identity, &projection, whole, (100, 100)),
+            Some([0, 0, 100, 100])
         );
         // Off to the side: no box.
         let aside = Sphere {
@@ -1296,11 +1278,11 @@ mod tests {
         let right_half = [50.0, 0.0, 50.0, 100.0];
         assert_eq!(
             pixel_box(&sphere, &identity, &projection, right_half, (100, 100)),
-            Some(([65, 32, 85, 68], "sphere"))
+            Some([65, 32, 85, 68])
         );
         assert_eq!(
-            pixel_box(&behind, &identity, &projection, right_half, (100, 100)).unwrap().0,
-            [50, 0, 100, 100]
+            pixel_box(&behind, &identity, &projection, right_half, (100, 100)),
+            Some([50, 0, 100, 100])
         );
     }
 }

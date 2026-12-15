@@ -51,22 +51,14 @@ pub trait Replay {
     fn replay(&mut self, pass: &mut wgpu::RenderPass<'static>, view: &ReplayView);
     /// The number of kept draws.
     fn count(&self) -> usize;
-    /// Call it before each draw of the extension into the scene that blends, with the draw's
-    /// name, the blend state of its pipeline (the whole state: the clamp judges its operation and
-    /// the factors of the colour and of the alpha) and its box in the pixels of the scene
-    /// (`[left, top, right, bottom]`; [`None`]: the viewport). The player clamps the scene there when the draw reads values
-    /// above 1 ([`crate::scene_clamp`], W766), and with the count of T4 (a test switch of a
-    /// replay) it counts. It can draw into `pass`, and the count can end `pass` and put a new
-    /// pass on the same targets in its place: the caller then sets its pipeline, its groups, its
-    /// stencil reference and its scissor again. The viewport is the stream's.
-    fn scene_blend(
-        &mut self,
-        _pass: &mut wgpu::RenderPass<'static>,
-        _name: &'static str,
-        _blend: wgpu::BlendState,
-        _pixels: Option<[u32; 4]>,
-    ) {
-    }
+    /// Call it before each draw of the extension into the scene that blends, with the blend state
+    /// of its pipeline (the whole state: the clamp judges its operation and the factors of the
+    /// colour and of the alpha) and its box in the pixels of the scene (`[left, top, right,
+    /// bottom]`; [`None`]: the viewport). The player clamps the scene there when the draw reads
+    /// values above 1 ([`crate::scene_clamp`], W766). It can draw into `pass`: the caller then
+    /// sets its pipeline, its groups, its stencil reference and its scissor again. The viewport is
+    /// the stream's.
+    fn scene_blend(&mut self, _pass: &mut wgpu::RenderPass<'static>, _blend: wgpu::BlendState, _pixels: Option<[u32; 4]>) {}
 }
 
 /// One draw of the game, ready for the pass.
@@ -92,11 +84,8 @@ pub(crate) struct Draw {
     pub(crate) sampler_values: [[u32; 5]; STAGES],
     /// The draw's sphere in the space where the shader sums its vertices (the space of its
     /// `data.view`, which the box applies), for the box of the clamp of the scene
-    /// ([`crate::scene_clamp`]) and of the count of T4 ([`crate::t4_count`]): made for a blend
-    /// that the clamp needs, and for each draw with the count; else [`None`].
+    /// ([`crate::scene_clamp`]): made for a blend that the clamp needs; else [`None`].
     pub(crate) blend_sphere: Option<crate::bound::Sphere>,
-    /// The handle of the draw's geometry, for the lines of the count of T4.
-    pub(crate) t4_geometry: u32,
     /// The first index in the index buffer and the number of indexes, and the base vertex.
     pub(crate) range: (u32, u32),
     pub(crate) base_vertex: i32,
@@ -156,8 +145,6 @@ pub(crate) struct Replayer<'a> {
     /// The clamp of the scene in a pass on the game's targets ([`Replay::scene_blend`]), else
     /// [`None`].
     pub(crate) clamp: Option<crate::scene_clamp::ClampSplit<'a>>,
-    /// The count of T4 in a pass on the game's targets ([`Replay::scene_blend`]), else [`None`].
-    pub(crate) t4: Option<crate::t4_count::T4Split<'a>>,
 }
 
 /// A plane in the space of the world of the game, in the space of a draw whose world is
@@ -178,19 +165,9 @@ impl Replay for Replayer<'_> {
         self.kept.len()
     }
 
-    fn scene_blend(
-        &mut self,
-        pass: &mut wgpu::RenderPass<'static>,
-        name: &'static str,
-        blend: wgpu::BlendState,
-        pixels: Option<[u32; 4]>,
-    ) {
-        // The clamp first: the count sees what the draw reads.
+    fn scene_blend(&mut self, pass: &mut wgpu::RenderPass<'static>, blend: wgpu::BlendState, pixels: Option<[u32; 4]>) {
         if let Some(clamp) = self.clamp.as_mut() {
             clamp.before(self.renderer, pass, Some(blend), pixels);
-        }
-        if let Some(split) = self.t4.as_mut() {
-            split.count(self.renderer, pass, name, blend);
         }
     }
 

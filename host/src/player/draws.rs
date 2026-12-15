@@ -84,9 +84,6 @@ impl Player {
         if self.pass_target.is_none() && key.blend[0] != 0 {
             self.clamp_before_draw(draw, key);
         }
-        if self.t4.is_some() {
-            self.t4_before_draw(draw, key);
-        }
         self.begin_pass();
         let renderer = &mut self.renderer;
         let clock = ticks::Clock::now();
@@ -821,9 +818,9 @@ impl Player {
             record: [record, 0, 0, 0],
         });
         // The draw's sphere for its box: for the clamp of the scene when its blend reads the
-        // destination or can store more than 1, and for each draw with the count of T4.
+        // destination or can store more than 1.
         let blend = crate::d3d::blend_state(key.blend);
-        let wants_box = self.t4.is_some() || scene_clamp::produces_above_1(blend) || scene_clamp::needs_clamp(blend);
+        let wants_box = scene_clamp::produces_above_1(blend) || scene_clamp::needs_clamp(blend);
         let blend_sphere = model_bound.filter(|_| wants_box).and_then(|model| {
             let palette = self
                 .stream
@@ -847,7 +844,6 @@ impl Player {
             texture_handles: handles,
             sampler_values,
             blend_sphere,
-            t4_geometry: self.stream.shape.geometry,
             range: (geometry_first + first_index, indexes),
             base_vertex,
             instances: (instance, 1),

@@ -2709,27 +2709,19 @@ fn slot_instance(i: usize, slot: &Slot) -> Instance {
     }
 }
 
-/// A bucket of the table in the scene, for the clamp of the scene ([`crate::scene_clamp`]) and
-/// the count of T4 ([`crate::t4_count`]): its key, whether its blend reads the destination, its
-/// draws (ranges), the sphere of its slots in the view (in the world; only for a blend that reads
-/// the destination or can store more than 1), the handle of its first stage's texture, and its
-/// name in the counts file.
+/// A bucket of the table in the scene, for the clamp of the scene ([`crate::scene_clamp`]): its
+/// key, and the sphere of its slots in the view (in the world; only for a blend that reads the
+/// destination or can store more than 1).
 pub(crate) struct SceneBucket {
     pub(crate) key: PipelineKey,
-    pub(crate) reads: bool,
-    pub(crate) draws: u64,
     pub(crate) sphere: Option<crate::bound::Sphere>,
-    pub(crate) texture: u32,
-    pub(crate) name: String,
 }
 
 /// The hook of the scene before a bucket ([`SceneBucket`]): the clamp of the scene draws in the
-/// pass in the slot, and the count of T4 ends that pass, counts, and puts a new pass on the same
-/// targets into the slot. Before it draws, it calls the last argument, which draws the run of
-/// the buckets before. It returns true when it drew or replaced the pass: the bucket then sets
-/// all of its state.
+/// pass. Before it draws, it calls the last argument, which draws the run of the buckets before.
+/// It returns true when it drew: the bucket then sets all of its state.
 pub(crate) type SceneHook<'a> = dyn FnMut(
-        &mut Option<wgpu::RenderPass<'static>>,
+        &mut wgpu::RenderPass<'static>,
         &mut Renderer,
         SceneBucket,
         &mut dyn FnMut(&mut wgpu::RenderPass<'static>, &mut Renderer),
@@ -2858,33 +2850,19 @@ pub(crate) fn draw_retained(
             crate::gpu::BindOrigin::Replay
         };
         let (vertices, indexes) = (Rc::as_ptr(&bucket.vertices) as usize, Rc::as_ptr(&bucket.indexes) as usize);
-        // The hook of the scene, for each bucket of the scene. When it draws (a clamp) or replaces
-        // the pass (a count of T4), the run so far draws first, and the bucket sets all of its
-        // state.
-        if let Some(hook) = scene_hook.as_mut().filter(|_| view.target.is_none()) {
+        // The hook of the scene, for each bucket of the scene. When it draws (a clamp), the run so
+        // far draws first, and the bucket sets all of its state.
+        if let (Some(hook), Some(pass)) = (scene_hook.as_mut().filter(|_| view.target.is_none()), pass_slot.as_mut()) {
             let mut flush = |pass: &mut wgpu::RenderPass<'static>, renderer: &mut Renderer| {
                 if let Some(call) = run.take() {
                     renderer.draw_run(pass, call);
                 }
             };
-            let changed = hook(
-                pass_slot,
-                renderer,
-                SceneBucket {
-                    key,
-                    reads: crate::scene_clamp::reads_destination(crate::d3d::blend_state(key.blend)),
-                    draws: count as u64,
-                    sphere: blend_sphere,
-                    texture: bucket.textures[0],
-                    name: format!("bucket {b}, {count} ranges"),
-                },
-                &mut flush,
-            );
-            if pass_slot.is_none() {
-                args.truncate(start);
-                break;
-            }
-            if changed {
+            let scene_bucket = SceneBucket {
+                key,
+                sphere: blend_sphere,
+            };
+            if hook(pass, renderer, scene_bucket, &mut flush) {
                 bound = BoundDraw::default();
                 arrays_bound = false;
                 stages_bound = None;

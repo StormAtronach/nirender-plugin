@@ -109,7 +109,6 @@ mod player;
 use engine::{plan, scene};
 mod retained;
 mod scene_clamp;
-mod t4_count;
 mod table_order;
 /// The cull planes of a view, relative to its camera (for the views of an extension too).
 pub use retained::view_planes;
@@ -1164,8 +1163,6 @@ struct Player {
     /// The copy of the picture for the reading calls, through the store of "mge"
     /// ([`picture::StoredCopy`], `Player::copy_picture`).
     stored_copy: picture::StoredCopy,
-    /// The count of T4 in a replay (`MGE_XE_T4_COUNTS`, W766; commit 10 removes it).
-    pub(crate) t4: Option<t4_count::T4Counter>,
     /// The lazy clamp of the float scene under the draws that read it (W766, the T4 ruling).
     pub(crate) scene_clamp: scene_clamp::SceneClamp,
     /// With more than one sample: the view of the back buffer, which the pass resolves its

@@ -66,13 +66,9 @@ pub(crate) struct Switches {
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
     /// test 8). A test switch only.
     pub(crate) mip_nearest: bool,
-    /// `MGE_XE_T4_COUNTS=<file>`: a replay counts, before each draw whose blend reads the
-    /// destination, the pixels of the scene above 1 in the draw's box, into that file
-    /// ([`crate::t4_count`], T4 of W766). A test switch only; W766's commit 10 removes it.
-    pub(crate) t4_counts: Option<String>,
     /// `MGE_XE_GLOBAL_CLAMP=0`: in a global tone mode, no clamp of the scene before the readers
-    /// of [`crate::scene_clamp::global_clamp_channels`] (W766). For the count of T4 and the
-    /// pictures of T5, which show the clamp's loss. A test switch only.
+    /// of [`crate::scene_clamp::global_clamp_channels`] (W766). For the pictures of T5, which
+    /// show the clamp's loss. A test switch only.
     pub(crate) no_global_clamp: bool,
     /// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
     pub(crate) draw_dump: u32,
@@ -195,7 +191,6 @@ impl Switches {
             }),
             made_levels_frames: read.on("MGE_XE_MADE_LEVELS_FRAMES") == Some(true),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
-            t4_counts: read.text("MGE_XE_T4_COUNTS"),
             no_global_clamp: read.on("MGE_XE_GLOBAL_CLAMP") == Some(false),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {

@@ -13,7 +13,6 @@ impl Player {
             renderer,
             point,
             stored_copy,
-            t4: None,
             scene_clamp,
             instances: HashMap::new(),
             instance_made: FxHashMap::default(),
@@ -767,12 +766,9 @@ impl Player {
         self.color = None;
         self.depth = None;
         self.back_view = None;
-        let clamps = self.scene_clamp.end_frame();
+        self.scene_clamp.end_frame();
         if let Some(mut encoder) = self.encoder.take() {
             before_submit(&mut encoder);
-            if let Some(counter) = self.t4.as_ref() {
-                counter.before_submit(&mut encoder);
-            }
             let renderer = &mut self.renderer;
             let slot = renderer
                 .timing
@@ -788,9 +784,6 @@ impl Player {
                 timing.map(slot);
             }
             renderer.made_levels.after_submit();
-            if let Some(counter) = self.t4.as_mut() {
-                counter.after_submit(&renderer.device, renderer.counts.frames, clamps);
-            }
         }
         // The early pictures come from the 8-bit point.
         let blue_first = crate::picture::blue_first(self.point.format());
@@ -1156,7 +1149,6 @@ mod tests {
             texture_handles: [0; crate::STAGES],
             sampler_values: [[0; 5]; crate::STAGES],
             blend_sphere: None,
-            t4_geometry: 0,
             range: (0, 0),
             base_vertex: 0,
             instances: (0, 0),

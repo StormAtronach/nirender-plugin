@@ -439,17 +439,12 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
   softness test of the made levels (W755 test 8): a replay at anisotropy 1 with and without it
   shows the share of the linear filter between levels. A test switch only.
-- `MGE_XE_T4_COUNTS=<file>`: a replay counts, before each draw whose blend reads the
-  destination, the pixels of the scene above 1 in the draw's screen box and their largest value,
-  and writes a line to the file for each draw with a count above 0, a line for each frame with its draws by blend,
-  and the totals for each blend pair at the end (W766, test T4). A replay only; the live mode
-  does not read it. A test switch only; W766's commit 10 removes it.
 - `MGE_XE_GLOBAL_CLAMP=0`: in a global tone mode (`render.tone_curve` other than "mge"), no clamp
   of the scene to 1 before the draws whose blend factors give a wrong value over a destination
   above 1 (InvDestColor, DestColor as the destination factor, DestAlpha, InvDestAlpha and
   SrcAlphaSat; W766). The clamp writes the alpha only when the factors read only the
-  destination's alpha. It shows what that clamp takes away: for the count of T4 and the pictures
-  of T5. "mge" does not read it. A test switch only.
+  destination's alpha. It shows what that clamp takes away: for the pictures of T5. "mge" does
+  not read it. A test switch only.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit
