@@ -12,7 +12,9 @@
 //!
 //! The clamp is the blend operation Min with a source of 1 on all four channels: it needs no copy
 //! of the scene, no pass break and no read of the scene in a shader. With more than one sample, it
-//! clamps each sample, as the 8-bit store did.
+//! clamps each sample, as the 8-bit store did. The resolve of such a pass averages the samples, so
+//! the rectangle clamps also before the pass ends ([`SceneClamp::before_resolve`]): else an edge
+//! that a producer covers in part gets an average of samples above 1 (the tour pair 2-09).
 //!
 //! In a global tone mode (the Architect's ruling of section 3, step 7) a value above 1 is light,
 //! and most readers keep it. Only a reader whose factors give a wrong value over a destination
@@ -343,6 +345,16 @@ impl Dirty {
         })
     }
 
+    /// See [`SceneClamp::before_resolve`].
+    fn before_resolve(&mut self) -> Option<Clamp> {
+        let rectangle = self.rectangle.take()?;
+        self.count(rectangle);
+        Some(Clamp {
+            rectangle,
+            channels: wgpu::ColorWrites::ALL,
+        })
+    }
+
     /// Counts a clamp of `rectangle`.
     fn count(&mut self, rectangle: [u32; 4]) {
         self.clamps += 1;
@@ -393,6 +405,14 @@ impl SceneClamp {
             return self.dirty.before_global(blend, pixels);
         }
         self.dirty.before(blend, pixels)
+    }
+
+    /// Before a pass with more than one sample ends: the clamp of the rectangle, on all four
+    /// channels, when it holds a producer's box. The pass resolves its samples into the scene, and
+    /// the resolve averages them: the 8-bit store clamped each sample before the average. Only
+    /// "mge" keeps a rectangle, so a global tone mode gets no clamp here.
+    pub(crate) fn before_resolve(&mut self) -> Option<Clamp> {
+        self.dirty.before_resolve()
     }
 
     /// Draws `clamp` into `pass` on the scene of `size` with `samples` samples. It sets its own
@@ -587,6 +607,24 @@ impl crate::Player {
         if let Some(clamp) = self.scene_clamp.before(blend, parts.pixels(None)) {
             self.clamp_scene(clamp, parts.size);
         }
+    }
+
+    /// Before the open pass ends, when it has more than one sample (only the game's targets do):
+    /// clamps the rectangle ([`SceneClamp::before_resolve`]), so that the pass's resolve
+    /// averages samples in 0..1. The pass ends after it, so its bound state does not matter.
+    pub(crate) fn clamp_before_resolve(&mut self) {
+        if self.pass_samples <= 1 {
+            return;
+        }
+        let (Some(scene), Some(pass)) = (self.back_buffer.as_ref(), self.pass.as_mut()) else {
+            return;
+        };
+        let Some(clamp) = self.scene_clamp.before_resolve() else {
+            return;
+        };
+        let size = (scene.width(), scene.height());
+        self.scene_clamp
+            .draw(&self.renderer.device, pass, clamp, size, self.pass_samples);
     }
 
     /// The parts of the clamp for a call of the extension in a pass on the game's targets:
@@ -1089,6 +1127,177 @@ mod tests {
         );
     }
 
+    /// The resolve of a pass with 4 samples (the tour pair 2-09): a scene of 0.8 gets One with One
+    /// of 0.5 over the left half of its one pixel, 2 of the 4 samples (Direct3D's standard
+    /// positions). The 8-bit store gave (1 + 1 + 0.8 + 0.8) / 4 = 0.9; the clamp before the
+    /// resolve gives 0.9 too. The null, without it, averages 1.3 and 0.8: 1.05.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_resolve_averages_clamped_samples() {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let depth_format = crate::data::DEPTH_FORMAT;
+        let scene_format = wgpu::TextureFormat::Rgba16Float;
+        let samples = 4;
+        let size = (1u32, 1u32);
+        // One draw of 0.5 with One and One over the left half of the target: x < 0 in clip space.
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("resolve test draw"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+                    var corners = array(vec2f(-3.0, -1.0), vec2f(0.0, -1.0), vec2f(0.0, 3.0));
+                    return vec4f(corners[index], 0.0, 1.0);
+                }
+                @fragment fn fs() -> @location(0) vec4f { return vec4f(0.5); }"
+                    .into(),
+            ),
+        });
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let draw = device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("resolve test draw"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: scene_format,
+                    blend: Some(wgpu::BlendState { color: add, alpha: add }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let extent = wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        };
+        let texture = |format, usage, sample_count| {
+            device.counted_texture(&wgpu::TextureDescriptor {
+                label: Some("resolve test target"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        // Runs the draw (`with_clamp`: the clamp before the resolve) and returns the red of the
+        // resolved pixel and the clamps.
+        let run = |with_clamp: bool| -> (f32, u32) {
+            use wgpu::TextureUsages as U;
+            let scene = texture(scene_format, U::RENDER_ATTACHMENT, samples);
+            let depth = texture(depth_format, U::RENDER_ATTACHMENT, samples);
+            let resolved = texture(scene_format, U::RENDER_ATTACHMENT | U::COPY_SRC, 1);
+            let (scene_view, depth_view, resolved_view) = (
+                scene.counted_view(&Default::default()),
+                depth.counted_view(&Default::default()),
+                resolved.counted_view(&Default::default()),
+            );
+            let mut clamp = SceneClamp::new(&device, scene_format, depth_format);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("resolve test"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &scene_view,
+                        depth_slice: None,
+                        resolve_target: Some(&resolved_view),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.8,
+                                g: 0.8,
+                                b: 0.8,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(0.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                assert_eq!(clamp.before(key([1, 2, 2]), [0, 0, size.0, size.1]), None);
+                pass.set_pipeline(&draw);
+                pass.draw(0..3, 0..1);
+                if let Some(this_clamp) = clamp.before_resolve() {
+                    if with_clamp {
+                        clamp.draw(&device, &mut pass, this_clamp, size, samples);
+                    }
+                }
+            }
+            let read = device.counted_buffer(&wgpu::BufferDescriptor {
+                label: Some("resolve test read"),
+                size: 256,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                resolved.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(size.1),
+                    },
+                },
+                extent,
+            );
+            queue.submit([encoder.finish()]);
+            let slice = read.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |result| result.expect("the map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
+            let bytes = slice.get_mapped_range().expect("the pixels");
+            let red = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
+            drop(bytes);
+            (red, clamp.end_frame().0)
+        };
+        let near = |value: f32, want: f32| (value - want).abs() < 0.002;
+        let (fixed, clamps) = run(true);
+        assert!(near(fixed, 0.9) && clamps == 1, "with the clamp: {fixed}, {clamps} clamps");
+        let (null, _) = run(false);
+        assert!(near(null, 1.05), "the null, without the clamp: {null}");
+    }
+
     /// The readers of a global tone mode that need the clamp, and its channels, for all 11 x 11
     /// pairs of Direct3D 8's factors (the Architect's ruling of section 3, step 7; verdict 1167 N1
     /// and N2): a pair is on the list when a factor is InvDestColor (10), DestAlpha (7),
@@ -1183,6 +1392,8 @@ mod tests {
         );
         assert_eq!((dirty.clamps, dirty.clamped_pixels), (2, 40));
         assert_eq!(dirty.rectangle, None);
+        // The end of a pass with samples clamps nothing: the resolve keeps the light.
+        assert_eq!(dirty.before_resolve(), None);
     }
 
     /// The lazy rectangle: producers join it, a reader that meets it clamps it whole and empties
@@ -1210,6 +1421,10 @@ mod tests {
         assert_eq!(dirty.before(key([1, 2, 2]), [0, 0, 4, 4]), None);
         assert_eq!(dirty.before(key([1, 2, 6]), [2, 2, 8, 8]), all([0, 0, 4, 4]));
         assert_eq!(dirty.rectangle, Some([2, 2, 8, 8]));
+        // The end of a pass with samples: the rectangle clamps whole, once.
+        assert_eq!(dirty.before_resolve(), all([2, 2, 8, 8]));
+        assert_eq!((dirty.clamps, dirty.clamped_pixels), (3, 952));
+        assert_eq!(dirty.before_resolve(), None);
     }
 
     /// The blends that read the destination (the brief's T4 (a)): every destination factor but

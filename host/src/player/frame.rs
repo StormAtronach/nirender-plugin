@@ -281,7 +281,8 @@ impl Player {
     }
 
     /// Ends the pass on the game's targets, with the run of draws that is open. A pass that
-    /// has not begun begins and ends here when it clears; else nothing of it remains.
+    /// has not begun begins and ends here when it clears; else nothing of it remains. A pass with
+    /// samples clamps the scene before its resolve ([`Player::clamp_before_resolve`]).
     pub(crate) fn close_pass(&mut self) {
         if self.pending.as_ref().is_some_and(PendingPass::clears) {
             self.begin_pass();
@@ -291,6 +292,7 @@ impl Player {
         if let Some(pass) = self.pass.as_mut() {
             flush_run(pass, &mut self.renderer, &mut self.run_args, &mut self.frame_args);
         }
+        self.clamp_before_resolve();
         drop(self.pass.take());
     }
 
