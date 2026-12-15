@@ -46,9 +46,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_PBR_GREEN_FLIP=1`: the green of each normal map points the other way
     /// ([`crate::PBR_GREEN_FLIP`]), for the test of the sign (W755 T5).
     pub(crate) pbr_green_flip: bool,
-    /// `MGE_XE_NO_MADE_LEVELS=1`: a texture with one level keeps it (`made_levels`, W755), for
-    /// the replay test of the levels that the helper makes. A test switch only.
-    pub(crate) no_made_levels: bool,
     /// `MGE_XE_MADE_LEVELS=budget|all` (W762): `budget` keeps the block budget of each frame
     /// also in a replay, `all` makes all the queued levels in each frame also in the live game
     /// (`made_levels::MadeLevels::drain`, the arm "all at once" of the design's 4.6). Unset,
@@ -58,10 +55,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_MADE_LEVELS_MS=<ms>` (W770): the GPU time of the made levels of a frame where the
     /// fill stops (`made_levels::Limit::Time`). Unset: [`crate::made_levels::TARGET_MS`].
     pub(crate) made_levels_ms: Option<f64>,
-    /// `MGE_XE_MADE_LEVELS_FRAMES=1` (W770 M4): a log line for each reading of the GPU time of
-    /// the made levels: the frame, its levels and tails, the predicted and the measured ms, the
-    /// delay, the time of each part and the limit of the frame. Off by default.
-    pub(crate) made_levels_frames: bool,
     /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
     /// test 8). A test switch only.
@@ -178,12 +171,10 @@ impl Switches {
             zero_light_key: read.on("NIRENDER_ZERO_LIGHT_KEY") != Some(false),
             pbr: read.on("MGE_XE_PBR") == Some(true),
             pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
-            no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
             made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
             made_levels_ms: read.parsed("MGE_XE_MADE_LEVELS_MS", "a number of ms above 0", |value| {
                 value.parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0)
             }),
-            made_levels_frames: read.on("MGE_XE_MADE_LEVELS_FRAMES") == Some(true),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
             gpu_time: read.on("MGE_XE_GPU_TIME") == Some(true),

@@ -399,29 +399,25 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   acts only on draws without PBR maps.
 - `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
   way. It is for the test of the sign (W755 T5).
-- `MGE_XE_NO_MADE_LEVELS=1`: the helper makes no mip levels. Without it, a block texture (DXT1,
-  DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
-  its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
-  draws its level 0 until its levels are made at the start of later frames, within a GPU time
-  of each frame (W770, `MGE_XE_MADE_LEVELS_MS`); a replay makes all of them in each frame. The
-  levels stay in
-  the block format: a filter of the texture's role (a colour in linear light, a normal map
+- `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). A block texture
+  (DXT1, DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets
+  all its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
+  draws its level 0 until its levels are made at the start of later frames, within a GPU time of
+  each frame (W770, `MGE_XE_MADE_LEVELS_MS`); a replay makes all of them in each frame. The levels
+  stay in the block format: a filter of the texture's role (a colour in linear light, a normal map
   renormalized, a spec map as stored) into an `Rgba16Float` level, then the block encoder of
   block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
-  transparent texel keeps its one level. The counts file has the line `made mip levels: ...`.
-  The levels of 64 texels or less (the tail of a texture) are made in one batch for many textures
-  (W762; `host/src/made_levels/tail.rs`): one compute pass with one workgroup for each texture,
-  one encoder dispatch for each block format, and one copy for each level.
-  The made levels of a texture start at its first use (W762): a draw outside the UI scene with a
-  stage that reads its levels (a filter between levels). A texture that only the UI draws, or
-  only a stage with a point filter, gets no levels made; a texture that a slot of the table
-  pins at its load starts at once. The line `made mip levels: ...` counts the textures that
-  waited for a use.
-- `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). `budget`:
-  the time budget (below), also in a replay. `all`: all the queued levels in each frame, also in
-  the live game (the arm "all at once"). Without it, the live game keeps the budget and a replay
-  makes all: the owner's default after W762 M2 and M3. The line `made mip levels: ...` names the
-  arm.
+  transparent texel keeps its one level. The counts file has the line `made mip levels: ...`. The
+  levels of 64 texels or less (the tail of a texture) are made in one batch for many textures (W762;
+  `host/src/made_levels/tail.rs`): one compute pass with one workgroup for each texture, one encoder
+  dispatch for each block format, and one copy for each level. The made levels of a texture start at
+  its first use (W762): a draw outside the UI scene with a stage that reads its levels (a filter
+  between levels). A texture that only the UI draws, or only a stage with a point filter, gets no
+  levels made; a texture that a slot of the table pins at its load starts at once. The line `made
+  mip levels: ...` counts the textures that waited for a use. `budget`: the time budget (below),
+  also in a replay. `all`: all the queued levels in each frame, also in the live game (the arm "all
+  at once"). Without it, the live game keeps the budget and a replay makes all: the owner's default
+  after W762 M2 and M3. The line `made mip levels: ...` names the arm.
 - `MGE_XE_MADE_LEVELS_MS=<ms>` (above 0; not set: 0.5): the GPU time of a frame's made levels
   where the budget stops (W770; `host/src/made_levels/clock.rs`). A pair of time stamps goes
   around each of the two parts of a frame's made levels: the per-level path and the tail
@@ -436,10 +432,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   a device with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
   readings in a row, the whole fill does. The line `made mip levels: ...` says which, and gives
   the readings of each part, the frames above the target, the prices, the margin and the reach.
-- `MGE_XE_MADE_LEVELS_FRAMES=1`: a log line for each reading of the GPU time of the made levels
-  (W770 M4): the frame, its levels and tails with their blocks, the predicted and the measured
-  ms, the frame of the reading, the time of each part, and the limit of the frame's fill (the
-  aim, the margin, the prices and the reach). A measuring switch.
 - `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
   takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
   between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the

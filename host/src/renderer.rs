@@ -1585,8 +1585,8 @@ impl Renderer {
 
     /// A texture record of one level that gets made levels (`made_levels`, W755): the texture
     /// with all its levels, level 0 written from `bytes`, a view of level 0 in place, and a job
-    /// for the rest. False when the record does not qualify (`made_levels::wanted`, a DXT1
-    /// cut-out, or the test switch `MGE_XE_NO_MADE_LEVELS`): the caller makes it as before.
+    /// for the rest. False when the record does not qualify (`made_levels::wanted`, or a DXT1
+    /// cut-out): the caller makes it as before.
     fn made_levels_texture(
         &mut self,
         handle: u32,
@@ -1605,9 +1605,7 @@ impl Renderer {
             };
             self.made_levels.counts.census[made_levels::census_bin(width, height)][kind] += 1;
         }
-        if crate::switches::switches().no_made_levels
-            || !made_levels::wanted(levels as u32, width, height, format, flags, decode)
-        {
+        if !made_levels::wanted(levels as u32, width, height, format, flags, decode) {
             return false;
         }
         let Some(block) = made_levels::Block::of_format(format) else {
