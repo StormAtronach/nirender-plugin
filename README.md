@@ -5,7 +5,6 @@ XE G7. MGE XE G7 is a version of the Morrowind Graphics Extender (MGE XE). The g
 and most mods work as before.
 
 <!-- OWNER INTRO: why the renderer exists, in the owner's words (open with the owner). -->
-<!-- R1 FRAME TIME: one measured result, from routes through real play (D1087; open with the Coordinator). -->
 
 This is a test build. The latest build is on the
 [release page](https://github.com/StormAtronach/nirender-plugin/releases/latest). Its release notes list the
