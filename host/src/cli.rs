@@ -282,7 +282,7 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
             // The bench waits for the GPU after each frame, out of the timed parts: a replay
             // records faster than the GPU draws, and a queue that is full stalls the submit.
             if marks_every != 0 {
-                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                crate::gpu::poll(&device, wgpu::PollType::wait_indefinitely());
             }
             if marks_every != 0 && frame % marks_every == 0 {
                 player.mark(&format!("replay frame {frame}"));

@@ -365,7 +365,7 @@ impl GpuClock {
         if !self.waits() {
             return Vec::new();
         }
-        let _ = device.poll(wgpu::PollType::Poll);
+        crate::gpu::poll(device, wgpu::PollType::Poll);
         let mut readings = Vec::new();
         while let Ok((index, mapped)) = self.ready.try_recv() {
             let slot = &mut self.slots[index];

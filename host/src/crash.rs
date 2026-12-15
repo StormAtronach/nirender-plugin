@@ -255,7 +255,11 @@ pub(crate) fn install(dump: PathBuf) {
         // First the exit for the plugin: a dump that hangs is then ended with this code.
         crate::live::announce_exit(EXIT_PANIC);
         let mut lines = ExitLines::new();
-        lines.line(&format!("panic: {info}"));
+        let text = info.to_string();
+        if let Some(line) = lost_device_line(&text) {
+            lines.line(line);
+        }
+        lines.line(&format!("panic: {text}"));
         for line in backtrace() {
             lines.line(&format!("  {line}"));
         }
@@ -269,6 +273,18 @@ pub(crate) fn install(dump: PathBuf) {
     }));
     // SAFETY: the filter is a plain function of this program; it stays for the program's life.
     unsafe { SetUnhandledExceptionFilter(Some(filter)) };
+}
+
+/// The first line of a panic after the device was lost, or None. wgpu 31 panics at a poll that is
+/// the first call to meet the loss (`gpu::poll`): the race of W78 2a, which W603 takes.
+fn lost_device_line(panic: &str) -> Option<&'static str> {
+    if !crate::gpu::lost() {
+        None
+    } else if panic.contains("Device::poll") {
+        Some("gpu: the device was lost and wgpu panicked in a poll (the race of W78 2a)")
+    } else {
+        Some("gpu: a panic after the device was lost")
+    }
 }
 
 /// The DLLs that the dump writer (dbgcore) loads at each dump and unloads after it, on
@@ -883,13 +899,13 @@ pub(crate) mod tests {
     /// inside dbghelp, whose functions are single-threaded, and then both wait for ever
     /// (merge_step, 2026-11-03: 14 minutes). In a child of its own a dump shares its process with
     /// no other test. A timer in this process could not end a hang: the dump suspends it too.
-    fn in_child(name: &str) {
-        in_child_of(module_path!(), name);
+    fn in_child(name: &str) -> String {
+        in_child_of(module_path!(), name)
     }
 
     /// [`in_child`] for the ignored test `name` of the test module `module` (its
-    /// `module_path!()`).
-    pub(crate) fn in_child_of(module: &str, name: &str) {
+    /// `module_path!()`). Gives the child's output.
+    pub(crate) fn in_child_of(module: &str, name: &str) -> String {
         let (test, log, child) = start_child(module, name);
         let status = end_of_child(child, CHILD_SECONDS).unwrap_or_else(|| {
             panic!(
@@ -904,6 +920,56 @@ pub(crate) mod tests {
             output.contains("test result: ok. 1 passed"),
             "{test} did not run in its child process:\n{output}"
         );
+        output
+    }
+
+    /// W78 2a: a panic after the loss of the device names the loss in the first line of the
+    /// panic, with the race of 2a when the panic is wgpu's at a poll. The exit code stays
+    /// `EXIT_PANIC` (the hook does not end the process). The null: a panic with no loss has no
+    /// such line (`the_panic_hook_drains_the_log` in `exit_drain_tests`). The loss is for the
+    /// whole process, so each case runs in a child.
+    #[test]
+    fn a_panic_after_a_lost_device_names_the_loss() {
+        const RACE: &str = "gpu: the device was lost and wgpu panicked in a poll (the race of W78 2a)";
+        const OTHER: &str = "gpu: a panic after the device was lost";
+        let cases = [
+            ("a_panic_in_a_poll_after_a_lost_device_in_this_process", RACE, OTHER),
+            ("a_panic_elsewhere_after_a_lost_device_in_this_process", OTHER, RACE),
+        ];
+        for (name, line, not) in cases {
+            let output = in_child(name);
+            let named = output
+                .find(line)
+                .unwrap_or_else(|| panic!("{name}: no '{line}' in:\n{output}"));
+            let panic = output
+                .find("panic: ")
+                .unwrap_or_else(|| panic!("{name}: no panic line in:\n{output}"));
+            assert!(named < panic, "{name}: the line of the loss comes first:\n{output}");
+            assert!(!output.contains(not), "{name}: '{not}' in:\n{output}");
+        }
+    }
+
+    /// A panic of wgpu's form at a poll, after the loss.
+    #[test]
+    #[ignore = "marks the device of its process lost: run alone by a_panic_after_a_lost_device_names_the_loss"]
+    fn a_panic_in_a_poll_after_a_lost_device_in_this_process() {
+        panic_after_a_loss("Error in Device::poll: Validation Error\n\nCaused by:\n  Parent device is lost");
+    }
+
+    /// Another panic after the loss.
+    #[test]
+    #[ignore = "marks the device of its process lost: run alone by a_panic_after_a_lost_device_names_the_loss"]
+    fn a_panic_elsewhere_after_a_lost_device_in_this_process() {
+        panic_after_a_loss("W78 a panic of the test");
+    }
+
+    /// Puts the hook on, marks the device lost and panics with `message`; the test catches it.
+    fn panic_after_a_loss(message: &'static str) {
+        let dump = std::env::temp_dir().join(format!("nirender-host-w78-{}.dmp", std::process::id()));
+        install(dump.clone());
+        crate::gpu::mark_lost_for_test();
+        let _ = std::panic::catch_unwind(|| panic!("{message}"));
+        std::fs::remove_file(&dump).ok();
     }
 
     /// Runs the ignored test `name` of the test module `module` alone in a child process, for a

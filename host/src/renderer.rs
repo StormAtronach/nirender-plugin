@@ -378,7 +378,7 @@ impl Timing {
         encoder: &mut wgpu::CommandEncoder,
         counts: &mut Counts,
     ) -> Option<usize> {
-        let _ = device.poll(wgpu::PollType::Poll);
+        crate::gpu::poll(device, wgpu::PollType::Poll);
         while let Ok(slot) = self.ready.try_recv() {
             {
                 let mapped = self.staging[slot].slice(..).get_mapped_range().expect("the time stamps");
