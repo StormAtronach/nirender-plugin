@@ -1,4 +1,4 @@
-# Install nirender
+# Install Numidium
 
 The quick install with Mod Organizer 2 and Root Builder is in [the main page](../README.md#install-and-first-start).
 This guide has the other ways to install, the details, the settings, the upgrade and the uninstall.
@@ -85,7 +85,7 @@ see [Uninstall](#uninstall).
    [On the Graphics tab](#on-the-graphics-tab-of-mgexeguiexe).
 8. On the Distant Land tab, click "Distant land generator...", then "Save & Generate...". Do this one time, before
    the first start of the game. This saves the generator's settings and makes the distant land.
-9. Close `MGEXEgui.exe`. When it closes, it saves your other settings into `mgeXE.toml`.
+9. Close `MGEXEgui.exe`. When it closes, it saves your other settings. See [Save the settings](#save-the-settings).
 10. Start `Morrowind.exe` from the Morrowind folder.
 11. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
     shows "Last start: wgpu" and the time of that start.
@@ -101,14 +101,17 @@ it, the game runs without the new renderer, and a message box says so. `MWSE.log
 ## Shader packs
 
 The second archive, whose name ends in `-wgpu-shader-packs.7z`, is optional. It has 25 shader packs. A pack holds
-the `.wgsl` files that port the shaders of one mod. Most packs port post shaders. Five packs also give a water, sky
-or grass shader.
+the `.wgsl` files that port the shaders of one mod. Most packs port post shaders. Seven packs give a water, sky or
+grass shader: two water shader packs, two Watch the Skies packs, one grass pack and two True Water packs. Four of
+these seven give no post shader.
 
 - Install each pack as its own mod, below the mod that it is for, and below MGE XE.
 - Use only one water pack and only one Watch the Skies pack.
 - The packs archive's `README.md` names the mod for each pack.
 - Without its pack, that mod's post shader stays off on the new renderer. For example, Eternal Shine gives no glow
-  without "Eternal Shine - wgpu shaders". Without "Enhanced Water Shader - wgpu shaders", Enhanced Water Shader 2.2
+  without "Eternal Shine - wgpu shaders". A mod's shader with the name of an MGE XE shader is different: without a
+  pack, MGE XE's own shader of that name runs. These names are Sunshafts, SSAO HQ, Eye Adaptation (HDR) and
+  Underwater Effects. Without "Enhanced Water Shader - wgpu shaders", Enhanced Water Shader 2.2
   gives the built-in water.
 
 ## The first start: the details
@@ -116,8 +119,11 @@ or grass shader.
 ### Save the settings
 
 - "Save & Generate..." saves only the generator's settings.
-- `MGEXEgui.exe` saves the other settings into `mgeXE.toml` when it closes. The "Save settings" button on the
-  Config tab saves them too. `MGEXEgui.exe` does not save when it closes while the game runs.
+- `MGEXEgui.exe` saves the other settings when it closes. The "Save settings" button on the Config tab saves them
+  too. `MGEXEgui.exe` does not save when it closes while the game runs.
+- The game's own settings go into `Morrowind.ini`: Resolution, Refresh rate, Windowed mode, Monitor and FPS
+  limiter on the Graphics tab, and the "Morrowind.ini" and "Light attenuation" boxes of the In-Game tab. All other
+  settings go into `mgeXE.toml`.
 - A new `mgeXE.toml` has every setting. It starts with the settings that we test with:
   - the distant land and the distant statics on;
   - the draw distance 7 cells;
@@ -153,9 +159,13 @@ Open `nirender-host.log`. Find the line that starts with `adapter:`. It names th
 
 - **Windowed mode.** Off gives fullscreen. On runs the game in a window. A fullscreen game is a borderless window on
   its own monitor. Alt-Tab leaves it and comes back. A fullscreen game that is not the foreground window waits
-  until you click it or Alt-Tab to it. A game resolution below the monitor's does not yet fill the fullscreen monitor.
-- **Borderless.** With Windowed mode on, the window has no border and fills the monitor. It is on in a new
-  install.
+  until you click it or Alt-Tab to it. With a game resolution below the monitor's, the renderer scales the picture
+  to the whole monitor and keeps its aspect. Where the two aspects differ, black bars fill the rest.
+- **Borderless.** With Windowed mode on, the window has no border. It has the size of the resolution, and it goes
+  on the Monitor at the place that "Window location" sets. It fills the monitor only at the monitor's own
+  resolution. It is on in a new install.
+- **Window location.** A grid of 9 arrow buttons on the Graphics tab. It puts the window at a corner, at the middle
+  of an edge, or at the centre of the monitor.
 - **Monitor.** This is the monitor for the game. Fullscreen covers it, and the borderless window goes on it. A
   window with a border is not moved to it.
 - **Resolution.** This is the size of the picture or the window. You can also change the size of the window and
@@ -176,7 +186,13 @@ says which file to edit.
 - The new renderer is on by default. You do not have to set anything.
 - `renderer_backend` chooses the graphics API that the renderer tries first. The values are `"auto"` (the default),
   `"vulkan"` and `"dx12"`. If the first API fails, the renderer tries the other one. With `"auto"`, it tries Vulkan
-  first. [The graphics API in use](#the-graphics-api-in-use) says how to see the API in use.
+  first. [The graphics API in use](#the-graphics-api-in-use) says how to see the API in use. The key is already in
+  the file. To try Direct3D 12 first, change its value:
+
+  ```toml
+  [runtime]
+  renderer_backend = "dx12"
+  ```
 - An old `mgeXE.toml` can have `renderer_wgpu = false`. This build ignores it, so it does not turn the renderer
   off. `mgeXE.log` has a warning about the unknown key. MGE XE removes the key when it saves the file.
 - `disabled` turns all of MGE XE off. Change it only with the checkbox "Disable MGE in-game" of `MGEXEgui.exe`,

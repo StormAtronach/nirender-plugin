@@ -26,7 +26,7 @@ body:
     id: versions
     attributes:
       label: The versions from the logs
-      description: 'The line of `mgeXE.log` that starts with `nirender: nirender v`, and the first line of `nirender-host.log` (the Morrowind folder).'
+      description: 'The line of `mgeXE.log` that starts with `nirender: nirender v`, and the line of `nirender-host.log` that starts with `nirender-host v` (the Morrowind folder).'
       placeholder: "nirender v0.3.2; nirender-host v0.1.0, numidium v0.21.0"
     validations:
       required: true
