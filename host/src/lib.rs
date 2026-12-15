@@ -39,6 +39,8 @@ pub mod debug_lines;
 pub mod depth;
 mod depth_merge;
 mod gamma;
+mod land_blend;
+pub use land_blend::{land_blend, LandBlend, LAND_BLEND_WGSL};
 mod late_depth;
 mod line_pass;
 mod live;
