@@ -119,10 +119,10 @@ mod request;
 mod stage_groups;
 mod stage_shaders;
 /// The request of the GPU and what a check of a shader without a GPU takes from it (the
-/// helper of MGE XE, `shader_check` of mgeHost64), and the exit code of a refusal.
+/// helper of MGE XE, `shader_check` of mgeHost64).
 pub use request::{
     fixed_limits, required_features, required_features_of, store_wgsl, tier_c_shader_source, world_shader_source,
-    world_variant_source, Refusal, TextureTier, ARRAY_SAMPLERS, ARRAY_TEXTURES, SAMPLED_TEXTURES,
+    world_variant_source, TextureTier,
 };
 use stage_groups::{StageGroups, StageKey};
 pub use stage_shaders::stage_rewrite_refusals;

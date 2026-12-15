@@ -104,7 +104,7 @@ impl OldGpu {
 pub enum TextureTier {
     /// The binding arrays of the frame: one group for the draws of a pass; a draw's record names
     /// the slot of each stage's texture and sampler. The adapter needs `array_features` and
-    /// the room of [`ARRAY_TEXTURES`] and [`ARRAY_SAMPLERS`].
+    /// the room of `ARRAY_TEXTURES` and `ARRAY_SAMPLERS`.
     A,
     /// No binding arrays: a group of the 8 textures and the 8 samplers of the stages for each
     /// set (`Renderer::stage_group`), bound before each draw or call of the table that takes
