@@ -3096,6 +3096,7 @@ pub unsafe fn report(mt: &MainThread) -> String {
             queue_counts[0], queue_counts[1], queue_counts[2], walk_places
         )
         + &crate::texture_paths::report_line(mt)
+        + &crate::pbr_maps::report_line()
         + &{
             let engine = crate::shape_stream::engine_particle_records(mt);
             format!(

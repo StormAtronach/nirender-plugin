@@ -888,7 +888,8 @@ def launch_run(run, spec, args, mods, facts=(), land=None, max_fps=None):
         enable = [own] + enable
     return run.launch(spec, args.budget, TAG, mods=mods, disable=disable, facts=list(facts), full_dump=args.full_dump,
                       enable=enable, plugins=args.enable_plugin, stop=stop, before_restore=land.end if land else None,
-                      stall_watch=not getattr(args, "no_stall_watch", False), max_fps=max_fps)
+                      stall_watch=not getattr(args, "no_stall_watch", False), max_fps=max_fps,
+                      allow_focus=getattr(args, "allow_focus", False))
 
 
 def stall_note(args):
@@ -2164,6 +2165,25 @@ def self_test_live_mge_log():
                         assert session.Run("stall-watch-test-%s-%s" % (with_watch, stall_watch)).launch({}, 10, "[t] ", stall_watch=stall_watch)
                     expected_off = {"stall_seconds": None} if with_watch else {}
                     assert "stall_seconds" not in calls[0] and {k: v for k, v in calls[1].items() if k == "stall_seconds"} == expected_off, (with_watch, calls)
+                # The focus desk (W787): run_game gets allow_focus True only for a launch with allow_focus, and only from
+                # a harness with the desk; a harness from before it gets no such argument.
+                had_desk = hasattr(session.harness, "FocusDesk")
+                saved_desk = getattr(session.harness, "FocusDesk", None)
+                try:
+                    for with_desk in (True, False):
+                        if with_desk:
+                            session.harness.FocusDesk = object
+                        elif hasattr(session.harness, "FocusDesk"):
+                            del session.harness.FocusDesk
+                        del calls[:]
+                        for allow_focus in (False, True):
+                            assert session.Run("focus-test-%s-%s" % (with_desk, allow_focus)).launch({}, 10, "[t] ", allow_focus=allow_focus)
+                        assert "allow_focus" not in calls[0] and calls[1].get("allow_focus") is (True if with_desk else None), (with_desk, calls)
+                finally:
+                    if had_desk:
+                        session.harness.FocusDesk = saved_desk
+                    elif hasattr(session.harness, "FocusDesk"):
+                        del session.harness.FocusDesk
             finally:
                 if had_watch:
                     session.harness.STALL_SECONDS = saved_limit
@@ -2590,10 +2610,16 @@ def self_test_full_dump():
         assert run.options["full_dump"] is full_dump, run.options
         # The stall watch is on unless the command says --no-stall-watch (W63).
         assert run.options["stall_watch"] is True, run.options
+        # The focus stays with the owner unless the command says --allow-focus (W787).
+        assert run.options["allow_focus"] is False, run.options
     run = FakeRun()
     launch_run(run, {}, argparse.Namespace(budget=10, disable_mod=[], mge_build=None, full_dump=False, enable_mod=[], enable_plugin=[],
                                            no_stall_watch=True), [])
     assert run.options["stall_watch"] is False, run.options
+    run = FakeRun()
+    launch_run(run, {}, argparse.Namespace(budget=10, disable_mod=[], mge_build=None, full_dump=False, enable_mod=[], enable_plugin=[],
+                                           allow_focus=True), [])
+    assert run.options["allow_focus"] is True, run.options
     run = FakeRun()
     launch_run(run, {}, argparse.Namespace(budget=10, disable_mod=[], mge_build=None, full_dump=False, enable_mod=["Mirror test"], enable_plugin=["mirrorTest.esp"]), [])
     assert run.options["enable"] == ["Mirror test"] and run.options["plugins"] == ["mirrorTest.esp"], run.options
@@ -3302,6 +3328,10 @@ def make_parser():
     ap.add_argument("--no-stall-watch", action="store_true", help="the harness's stall watch only measures: without this a game window "
                     "that reads hung for 120 s after the first mod line gets its stacks kept and ends the run (W63). For a debugger "
                     "at a breakpoint, which also makes the window hung")
+    ap.add_argument("--allow-focus", action="store_true", help="the harness may bring the game window to the front for a step "
+                    "of the batch that asks for it (harnessFocus in batch-live.lua: tes3.tapKey and pushKey reach the game only "
+                    "while its window is in front), and gives the focus back after the step. It takes the focus only after 5 s "
+                    "with no keyboard or mouse input on the PC. Without this each request is refused (W787, the owner's D1227)")
     ap.add_argument("--full-dump", action="store_true", help="MWSE writes a full-memory dump at a crash (its setting CreateFullMinidumps, set only in "
                     "the run's copy of MWSE.json): about " + FULL_DUMP_SIZE + " in the run folder, so that the objects and the heap of a crash can be read")
     ap.add_argument("--settle", type=float, default=None, help="the seconds to wait at the interior and at the exterior before the picture (6 without this)")

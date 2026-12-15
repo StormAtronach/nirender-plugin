@@ -152,12 +152,19 @@ pub fn tier_c_shader_source(source: &str) -> String {
             &format!("t{stage}"),
         );
     }
+    // The PBR maps (W755, `pbr_map`): tier C has no draw with PBR_BIT (`Renderer::pbr_maps`), so the
+    // read takes stage 0's pair and nothing calls it.
+    assert!(out.contains(PBR_MAP_PAIR), "the world shader does not read the PBR maps");
+    out = out.replace(PBR_MAP_PAIR, "t0, s0");
     assert!(
         !out.contains("textures[") && !out.contains("samplers["),
         "the world shader reads the arrays in another place"
     );
     out
 }
+
+/// The texture and the sampler of the read of a PBR map in the world shader (`pbr_map`).
+const PBR_MAP_PAIR: &str = "textures[slot], samplers[draws[record].stages[0].slots.y]";
 
 /// The text of the world shader that reads the texture and the sampler of stage `stage` from the
 /// binding arrays: a stage of the record by its index, a later stage from the overflow record
@@ -193,10 +200,35 @@ pub fn world_shader_source(extension_text: &str) -> String {
         PLAIN_PARTICLE_COLOR
     };
     format!(
-        "{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
+        "{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
         include_str!("shader.wgsl"),
+        store_wgsl(),
         depth::wgsl(),
         crate::spot::WGSL
+    )
+}
+
+/// The store of "mge" as WGSL (W766, the brief's item 4): `mge_xe_store(colour)` clamps a draw's
+/// colour to 0..1. Each host entry of a draw into the scene returns its colour through it, after
+/// the hooks of an extension or a mod, so that their text cannot drop it.
+/// - An 8-bit target clamps the colour of the shader to 0..1 before its blend. With the clamp in
+///   the shader, a float scene gets the same colour into the blend.
+/// - `MGE_XE_ROUND_DRAWS=1` (a test switch of T1, `crate::switches`) also rounds the rgb to
+///   1/255. It rounds before the blend; the store of an 8-bit target rounds after it. The alpha
+///   stays unrounded: an 8-bit target uses the source alpha unrounded as the blend factor.
+pub fn store_wgsl() -> String {
+    let round = crate::switches::switches().round_draws;
+    format!(
+        "
+const MGE_XE_ROUND_DRAWS: bool = {round};
+fn mge_xe_store(colour: vec4f) -> vec4f {{
+    let stored = clamp(colour, vec4f(0.0), vec4f(1.0));
+    if MGE_XE_ROUND_DRAWS {{
+        return vec4f(floor(stored.rgb * 255.0 + 0.5) / 255.0, stored.a);
+    }}
+    return stored;
+}}
+"
     )
 }
 
@@ -248,8 +280,12 @@ pub(crate) struct Request {
     pub surface: Option<wgpu::Surface<'static>>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    /// The format of the target: the wanted one, or a format of the surface without sRGB.
-    pub target_format: wgpu::TextureFormat,
+    /// The format of the output: the wanted one, or a format of the surface without sRGB. The
+    /// window's picture has it, and so do the replay's pictures.
+    pub output_format: wgpu::TextureFormat,
+    /// The format of the scene: the back buffer and every pipeline that draws into it
+    /// ([`scene_format_of`]).
+    pub scene_format: wgpu::TextureFormat,
     pub present_modes: Vec<wgpu::PresentMode>,
     pub depth_format: wgpu::TextureFormat,
     /// The samples of each pixel of the frame: the largest count up to the wanted one that
@@ -285,6 +321,7 @@ impl Request {
             if switches().depth24 { "; MGE_XE_DEPTH_FORMAT=24" } else { "" }
         );
         println!("multisampling: {} samples for each pixel of the frame", self.samples);
+        println!("formats: scene {:?}, output {:?}", self.scene_format, self.output_format);
         if let Some(old) = switches().old_gpu {
             println!(
                 "old graphics card: MGE_XE_OLD_GPU={}: the features the BC compression and the line mode; textures up to {}, {} sampled textures in a stage, {} storage buffers in a stage, storage bindings of {} MiB",
@@ -702,15 +739,16 @@ fn try_backend(
         }
     });
     // The needs of the window. Its lacks join the adapter's, so that the other backend is tried.
-    let mut target_format = wanted_format;
+    let mut output_format = wanted_format;
     let mut present_modes = Vec::new();
     if let Some(surface) = surface.as_ref() {
         let capabilities = surface.get_capabilities(&adapter);
         let format = window_format(wanted_format, &capabilities.formats);
         lacks.extend(window_lacks(format, capabilities.usages));
-        target_format = format.unwrap_or(wanted_format);
+        output_format = format.unwrap_or(wanted_format);
         present_modes = capabilities.present_modes;
     }
+    let scene_format = scene_format_of(output_format);
     if !lacks.is_empty() {
         return Err(refuse(name, lacks_text(backend, &lacks)));
     }
@@ -733,7 +771,7 @@ fn try_backend(
         if !adapter_formats {
             return GUARANTEED_SAMPLES.contains(&count);
         }
-        let color = adapter.get_texture_format_features(target_format).flags;
+        let color = adapter.get_texture_format_features(scene_format).flags;
         let depth = adapter.get_texture_format_features(depth_format).flags;
         color.sample_count_supported(count)
             && color.contains(wgpu::TextureFormatFeatureFlags::MULTISAMPLE_RESOLVE)
@@ -777,19 +815,25 @@ fn try_backend(
             max_binding_array_sampler_elements_per_shader_stage: sampler_cap,
             ..fixed_limits()
         },
-        memory_hints: wgpu::MemoryHints::default(),
+        memory_hints: memory_hints(switches().memory_usage_hints),
         ..Default::default()
     }));
     step.end();
     let (device, queue) =
         made.map_err(|error| refuse(name.clone(), format!("the driver did not make the device ({error})")))?;
+    println!("{}", memory_hints_line(switches().memory_usage_hints));
+    println!(
+        "{}",
+        crate::gpu::budget_line(crate::gpu::driver_memory_budget(&device), switches().gpu_budget_mib)
+    );
 
     Ok(Request {
         info,
         surface,
         device,
         queue,
-        target_format,
+        output_format,
+        scene_format,
         present_modes,
         depth_format,
         samples,
@@ -799,6 +843,26 @@ fn try_backend(
         features,
         limits,
     })
+}
+
+/// The memory hints of the device: [`wgpu::MemoryHints::MemoryUsage`] with
+/// `MGE_XE_MEMORY_HINTS=memory` (`memory_usage`), else wgpu's default,
+/// [`wgpu::MemoryHints::Performance`].
+fn memory_hints(memory_usage: bool) -> wgpu::MemoryHints {
+    if memory_usage {
+        wgpu::MemoryHints::MemoryUsage
+    } else {
+        wgpu::MemoryHints::Performance
+    }
+}
+
+/// The start line of the memory hints.
+fn memory_hints_line(memory_usage: bool) -> &'static str {
+    if memory_usage {
+        "memory hints: MemoryUsage (MGE_XE_MEMORY_HINTS)"
+    } else {
+        "memory hints: Performance"
+    }
 }
 
 /// The counts of samples that the WebGPU spec guarantees for the formats of the frame. A
@@ -850,6 +914,12 @@ fn lacks_text(backend: wgpu::Backends, lacks: &[String]) -> String {
 /// The lacks that a refusal names before their count ([`lacks_text`]).
 const LACKS_NAMED: usize = 3;
 
+/// The format of the scene for an output format. The scene is drawn in it, and the output pass
+/// (`crate::gamma`) writes the output format from it.
+pub(crate) fn scene_format_of(output_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    output_format
+}
+
 /// The format of the window's picture: `wanted` when the surface offers it, else the first
 /// offered format that is not sRGB (the game gives colours that are ready for the screen),
 /// else the first offered. `None` when the surface offers no format.
@@ -864,15 +934,16 @@ fn window_format(wanted: wgpu::TextureFormat, offered: &[wgpu::TextureFormat]) -
         .or_else(|| offered.first().copied())
 }
 
-/// What the window lacks: a format for its picture ([`window_format`]), and the copy into its
-/// picture, which the live frame needs (`COPY_DST` in the configuration of the surface).
+/// What the window lacks: a format for its picture ([`window_format`]), and the draw into its
+/// picture, which the output pass of the live frame needs (`RENDER_ATTACHMENT` in the
+/// configuration of the surface).
 fn window_lacks(format: Option<wgpu::TextureFormat>, usages: wgpu::TextureUsages) -> Vec<String> {
     let mut lacks = Vec::new();
     if format.is_none() {
         lacks.push("a format for the picture of the window (the surface offers none)".to_string());
     }
-    if !usages.contains(wgpu::TextureUsages::COPY_DST) {
-        lacks.push("a copy into the picture of the window (COPY_DST)".to_string());
+    if !usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) {
+        lacks.push("a draw into the picture of the window (RENDER_ATTACHMENT)".to_string());
     }
     lacks
 }
@@ -1006,10 +1077,10 @@ fn hang_refusal_text(place: &str) -> String {
     )
 }
 
-/// How a player plays without MGE XE, the same in each box of a refusal at the start. The key is
-/// in the file already: a second line with it makes the file invalid, and MGE XE then starts with
-/// its defaults.
-const WITHOUT_MGE_XE: &str = "You can play without MGE XE, with no distant land and no MGE XE graphics. In mgeXE.toml, below [runtime], change disabled = false to disabled = true.";
+/// How a player plays without MGE XE, the same in each box of a refusal at the start: the
+/// checkbox of MGEXEgui, not a hand edit of `[runtime] disabled` (the owner's D1200, D1201).
+/// MGEXEgui saves nothing while the game runs, so the text waits for the game to close.
+const WITHOUT_MGE_XE: &str = "You can play without MGE XE, with no distant land and no MGE XE graphics. After the game closes, start MGEXEgui.exe. On the In-Game tab, tick \"Disable MGE in-game\", then close MGEXEgui.exe.";
 
 /// The last lines of the boxes of a refusal at the start: what the player does.
 fn box_end() -> String {
@@ -1036,6 +1107,43 @@ fn window_refusal_text(error: &str) -> String {
 mod tests {
     use super::*;
     use crate::objects::Create;
+
+    /// W761: the two colours between the stages (the lit colour and the vertex colour) are read
+    /// at the centroid of the covered samples, so an edge pixel of a multisampled target reads no
+    /// colour past the vertices' range. The other values between the stages keep their
+    /// interpolation: the null, so the change is the colours' alone.
+    #[test]
+    fn the_colours_are_read_at_the_centroid() {
+        use wgpu::naga::{Binding, Sampling, TypeInner};
+        let source = world_shader_source(&crate::extension::extension_shaders(None));
+        let module = crate::parse_wgsl("the world shader", &source);
+        let stage_out = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("StageOut"))
+            .map(|(_, ty)| ty)
+            .expect("the world shader has the struct StageOut");
+        let TypeInner::Struct { members, .. } = &stage_out.inner else {
+            panic!("StageOut is a struct");
+        };
+        let mut centroids = Vec::new();
+        for member in members {
+            if let Some(Binding::Location { sampling, .. }) = &member.binding {
+                if *sampling == Some(Sampling::Centroid) {
+                    centroids.push(member.name.clone().unwrap_or_default());
+                }
+            }
+        }
+        assert_eq!(centroids, ["color", "vertex_color"]);
+    }
+
+    #[test]
+    fn the_memory_hints_are_wgpus_default_unless_the_switch_asks_for_memory() {
+        assert_eq!(memory_hints(false), wgpu::MemoryHints::default());
+        assert_eq!(memory_hints(true), wgpu::MemoryHints::MemoryUsage);
+        assert_eq!(memory_hints_line(false), "memory hints: Performance");
+        assert_eq!(memory_hints_line(true), "memory hints: MemoryUsage (MGE_XE_MEMORY_HINTS)");
+    }
 
     #[test]
     fn the_samples_are_the_largest_count_that_stands() {
@@ -1192,9 +1300,12 @@ mod tests {
         ] {
             // The words are here in full, not by the constant: the test fails when they change.
             assert!(
-                text.contains("In mgeXE.toml, below [runtime], change disabled = false to disabled = true."),
+                text.contains(
+                    "After the game closes, start MGEXEgui.exe. On the In-Game tab, tick \"Disable MGE in-game\", then close MGEXEgui.exe."
+                ),
                 "{text}"
             );
+            assert!(!text.contains("disabled = "), "{text}");
             assert!(text.contains("with no distant land and no MGE XE graphics"), "{text}");
             assert!(!text.contains("renderer_wgpu"), "{text}");
             assert!(!text.contains("Direct3D 9"), "{text}");
@@ -1342,13 +1453,13 @@ mod tests {
     }
 
     #[test]
-    fn a_window_without_a_format_or_a_copy_is_a_lack_of_its_backend() {
-        let all = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST;
-        assert!(window_lacks(Some(wgpu::TextureFormat::Bgra8Unorm), all).is_empty());
-        let lacks = window_lacks(None, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    fn a_window_without_a_format_or_a_draw_is_a_lack_of_its_backend() {
+        let draw = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        assert!(window_lacks(Some(wgpu::TextureFormat::Bgra8Unorm), draw).is_empty());
+        let lacks = window_lacks(None, wgpu::TextureUsages::COPY_DST);
         assert_eq!(lacks.len(), 2);
         assert!(lacks[0].contains("the surface offers none"));
-        assert!(lacks[1].contains("COPY_DST"));
+        assert!(lacks[1].contains("RENDER_ATTACHMENT"));
     }
 
     #[test]
@@ -1452,6 +1563,11 @@ mod tests {
                 "stage {stage}"
             );
         }
+        // The tangents of W767 take the 15th location, the last (verdict 1022 N1).
+        assert_eq!(
+            locations, most,
+            "the next value between the stages needs a decision of its own"
+        );
     }
 
     /// Tier C binds a texture and a sampler for each stage beside the shader's own. The request
@@ -1751,7 +1867,7 @@ mod tests {
         });
         let read = device.counted_buffer(&wgpu::BufferDescriptor {
             label: Some("the pixels"),
-            size: 256,
+            size: wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -1785,7 +1901,7 @@ mod tests {
                 buffer: &read,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(256),
+                    bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
                     rows_per_image: None,
                 },
             },

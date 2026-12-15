@@ -120,7 +120,15 @@ impl Player {
             // The game made its renderer again: the live loop makes the back buffer again at
             // the next frame's start; a replay keeps the size of its first record.
             tag::SIZE => self.size = (word(data, HEADER_WIDTH_AT), word(data, HEADER_HEIGHT_AT)),
-            tag::TEXTURE => self.renderer.texture(data),
+            tag::TEXTURE => {
+                let handle = word(data, 0);
+                let made_before = self.renderer.made_level_kinds.contains_key(&handle);
+                self.renderer.texture(data);
+                let made_now = self.renderer.made_level_kinds.contains_key(&handle);
+                if made_now && !made_before && self.renderer.is_pinned(handle) {
+                    self.texture_made_late(handle);
+                }
+            }
             tag::TEXTURE_UPDATE => self.renderer.texture_update(data),
             tag::SHOT => self.shots.push(String::from_utf8_lossy(data).into_owned()),
             tag::MARK => self.mark(&String::from_utf8_lossy(data)),
@@ -133,7 +141,7 @@ impl Player {
                         "gamma ramp: a look-up table for the window; red 64 -> {}, 128 -> {}, 192 -> {} (of 65535)",
                         ramp[64], ramp[128], ramp[192]
                     ),
-                    None => println!("gamma ramp: the identity; the window takes the plain copy"),
+                    None => println!("gamma ramp: the identity; the output pass has the identity table"),
                 }
             }
             tag::EXTENSION if data.len() >= 4 => {
@@ -191,6 +199,13 @@ impl Player {
                 }
             }
             tag::TEXTURE_GONE => self.renderer.texture_gone(word(data, 0)),
+            // `tag::needed` checked that the record holds its 4 words.
+            tag::TEXTURE_COMPANIONS => {
+                let base = word(data, 0);
+                let pinned = self.renderer.is_pinned(base);
+                self.renderer
+                    .texture_companions(base, [word(data, 4), word(data, 8), word(data, 12)], pinned);
+            }
             tag::MATERIAL_GONE => {
                 self.gone_materials.push(word(data, 0));
                 self.gone_materials_new = true;
@@ -198,6 +213,9 @@ impl Player {
             tag::MATERIAL if data.len() >= 4 => {
                 if let Some(parsed) = material::Material::parse(&data[4..]) {
                     let handle = word(data, 0);
+                    if let Some(bump) = parsed.bump_texture() {
+                        self.renderer.mark_bump(bump);
+                    }
                     if !self.renderer.materials.contains_key(&handle) {
                         self.changed("new material");
                     }
@@ -604,7 +622,7 @@ impl Player {
         let renderer = &mut self.renderer;
         // The samples of the targets of the draw: the pass that draws it opens later.
         let samples = if self.target.is_none() { renderer.samples } else { 1 };
-        let pipeline = renderer.screen_pipeline(samples);
+        let pipeline = renderer.screen_pipeline(samples, crate::pass_target(self.target.is_some()));
         let clock = ticks::Clock::now();
         let buffer = renderer.device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("screen draw"),
@@ -886,6 +904,34 @@ impl Player {
             .collect()
     }
 
+    /// A texture that got made levels after slots of the table pinned its handle: its record came
+    /// after the instances that draw it (a capture that starts with a purge of the textures). The
+    /// slots took their samplers without the rule of a point stage over made levels
+    /// (`sky_read::level_filter`, verdict 1019), so the instances whose material names the
+    /// texture go into the table again, as for a geometry sent again. A pass of a shape record is
+    /// made at each draw, and needs nothing.
+    fn texture_made_late(&mut self, handle: u32) {
+        let materials = &self.renderer.materials;
+        let names_texture = |material: u32| {
+            materials.get(&material).is_some_and(|m| {
+                m.maps
+                    .iter()
+                    .chain([&m.environment, &m.fog_map])
+                    .any(|map| map.texture == handle)
+            })
+        };
+        let late: Vec<(u32, Retained)> = self
+            .instances
+            .iter()
+            .filter(|(_, r)| r.flags & INSTANCE_BLOCK != 0 && names_texture(r.material))
+            .map(|(id, r)| (*id, *r))
+            .collect();
+        for (id, r) in late {
+            self.retained_insert(id, &r);
+            self.retained.counts.refreshed_for_texture += 1;
+        }
+    }
+
     /// An instance record: into the table, by its id.
     /// `move_check`: the id and the values of an `INSTANCE_MOVE` record just before.
     pub(crate) fn instance(&mut self, data: &[u8], move_check: Option<(u32, Retained)>) {
@@ -1120,6 +1166,8 @@ impl Player {
         let mut facts = self.world_facts(true);
         facts.view_key = key;
         facts.samples = self.target_samples();
+        facts.target = crate::pass_target(self.target.is_some());
+        facts.target_format = self.renderer.pass_format(facts.target);
         Box::new(facts)
     }
 
@@ -1333,8 +1381,27 @@ impl Player {
         // the frame's plan, the extension's classes and its sky have seen it.
         self.stream.shape_keeps = material::draw_keeps_picture(flags, &m, colours[13], derived.passes.len());
         let sky = self.renderer.sky_filter(self.stream.object_class);
+        // A draw into the back buffer outside the UI scene is a use of the made levels that it
+        // reads (the W762 design 4.8); `draw` drops a draw into another target.
+        let scene_kind = if self.target.is_some() {
+            self.target_plan.scene_kind
+        } else {
+            self.plan.scene_kind
+        };
+        let uses_levels = self.stream.back_buffer && scene_kind != scene::SCENE_UI;
         for pass in 0..derived.passes.len() {
-            let state = Pass::new(&derived, pass, &m, &self.renderer.textures, effects, sky);
+            let state = Pass::new(
+                &derived,
+                pass,
+                &m,
+                &self.renderer.textures,
+                &self.renderer.made_level_kinds,
+                effects,
+                sky,
+            );
+            if uses_levels {
+                self.renderer.note_uses(&state);
+            }
             // The flag 128: the draw goes into the picture of the character with the Code
             // Patch, which draws a pass that blends in a way of its own. The alpha of the
             // material is the last of its colours.
@@ -1421,7 +1488,17 @@ impl Player {
             return false;
         };
         let sky = self.renderer.sky_filter(class);
-        let pass = Pass::new(derived, 0, m, &self.renderer.textures, effects, sky);
+        let pass = Pass::new(
+            derived,
+            0,
+            m,
+            &self.renderer.textures,
+            &self.renderer.made_level_kinds,
+            effects,
+            sky,
+        );
+        // A held shape is a draw of the world: a use of the made levels that it reads.
+        self.renderer.note_uses(&pass);
         let facts = DrawFacts {
             class,
             blend_enable: pass.blend[0] != 0,

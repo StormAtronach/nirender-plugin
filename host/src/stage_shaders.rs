@@ -53,11 +53,11 @@
 //! a variant do not go to the list, and a change of the variant drops them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::hash::{Hash, Hasher};
+use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use crate::data::{DrawData, PipelineKey, STAGES};
+use crate::data::{DrawData, PipelineKey, STAGES, TARGET_SCENE, TARGET_TEXTURE};
 
 /// The most stage keys of a session; a draw of a key past them takes the uber-shader.
 pub(crate) const MAX_KEYS: usize = 256;
@@ -67,7 +67,9 @@ const LIST_HEADER: &str = "numidium stage pipelines";
 /// key's shade bits have [`crate::NO_LIGHTS_BIT`]. 4: the key has the add bit (`adds`). 5: the
 /// key has the flat and the plane bits, and its shade bits have the sky bits 4 and 8 (W300). 6:
 /// the key has 8 stages (W20). The area bit 8192 (W632, [`crate::AREA_READ_BIT`]) is in the shade
-/// word; a line of format 6 written before it reads as before, so the format does not change.
+/// word; a line of format 6 written before it reads as before, so the format does not change. The
+/// same holds for the PBR bit 4096 (W755, [`crate::PBR_BIT`]), and for the pipeline key's target
+/// (W766) in word 20, where a line written before it has 0, the target of the scene.
 const LIST_FORMAT: u32 = 6;
 /// The frames between two writes of a changed list.
 const SAVE_FRAMES: u32 = 600;
@@ -96,11 +98,16 @@ const UBER: PipelineKey = PipelineKey {
     stencil: [0; 7],
     color_write: 0,
     samples: FRAME_SAMPLES,
+    target: TARGET_SCENE,
     stages: 0,
     debug: 0,
 };
 /// The base of a key of [`UBER_SET`] that draws into a texture of the game: one sample.
-const TEXTURE: PipelineKey = PipelineKey { samples: 1, ..UBER };
+const TEXTURE: PipelineKey = PipelineKey {
+    samples: 1,
+    target: TARGET_TEXTURE,
+    ..UBER
+};
 /// The stencil states of [`UBER_SET`], in Direct3D's numbers: enable, fail, depth fail, pass, function, mask, write
 /// mask. The test always passes and the pass replaces the value.
 const STENCIL_WRITE: [u32; 7] = [1, 1, 1, 3, 8, u32::MAX, u32::MAX];
@@ -180,7 +187,8 @@ const UBER_SET: [PipelineKey; 48] = [
 /// extension's shade (1 the extension shades, 2, the sky's [`SKY_BITS`], 16, 32 the sun's
 /// shadow, 128 the light for each pixel, 512, and this crate's [`crate::CLOUDS_HOOK_BIT`], 1024:
 /// the clouds with the extension's colour, [`crate::PARTICLE_HOOK_BIT`], 2048: a particle with
-/// the extension's colour, [`crate::AREA_READ_BIT`], 8192: stage 0 reads a sky map with W632's
+/// the extension's colour, [`crate::PBR_BIT`], 4096: the draw reads its PBR maps (W755),
+/// [`crate::AREA_READ_BIT`], 8192: stage 0 reads a sky map with W632's
 /// read, and [`crate::NO_LIGHTS_BIT`], 32768: no light loop). A draw of the retained table also takes
 /// the bits of its kind from the scene (`draw_counts_w`): those stay values of the frame, but
 /// for the sky's bits. The key keeps the bits in a `u16`.
@@ -194,6 +202,7 @@ const SHADE_BITS: u32 = 1
     | crate::CLOUDS_HOOK_BIT
     | crate::PARTICLE_HOOK_BIT
     | crate::AREA_READ_BIT
+    | crate::PBR_BIT
     | crate::NO_LIGHTS_BIT;
 /// The sky's bits of `counts.w`: 4 the dome, 8 the shadow of a moon. Only the stream sets them
 /// (`stream::sky_bits`). The scene's bits of a table's kind never have them (`retained::apply_shade`
@@ -582,11 +591,10 @@ pub fn stage_rewrite_refusals(world_source: &str) -> Vec<String> {
     kinds().into_iter().map(|(kind, _)| format!("{kind}: {refusal}")).collect()
 }
 
-/// The hash of a text, for the list's check that it was written for this world shader.
+/// The hash of a text, for the list's check that it was written for this world shader. A list of
+/// another hash is still read: its keys are made again (verdict 1002).
 fn text_hash(text: &str) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
+    rustc_hash::FxBuildHasher.hash_one(text)
 }
 
 fn pipeline_words(key: &PipelineKey) -> Vec<u32> {
@@ -598,6 +606,7 @@ fn pipeline_words(key: &PipelineKey) -> Vec<u32> {
     words.extend(key.stencil);
     words.push(key.color_write);
     words.push(key.samples);
+    words.push(key.target);
     words
 }
 
@@ -616,7 +625,9 @@ fn pipeline_from_words(words: &[u32]) -> Option<PipelineKey> {
         stencil: words[11..18].try_into().ok()?,
         color_write: words[18],
         samples: words[19],
-        // Word 20 is the place of the stage key's id, which the list does not keep.
+        // Word 20 was the place of the stage key's id, which the list does not keep, with 0 in
+        // it: a line written before the target reads as a key of the scene.
+        target: words[20],
         stages: 0,
         // The list keeps no variant.
         debug: 0,
@@ -1068,7 +1079,7 @@ impl StageShaders {
                 key.samples
             };
             let key = PipelineKey { samples, ..key };
-            // With one sample for the frame, a key of the frame equals a key of a texture.
+            // A key goes once.
             if self.uber_set.contains(&key) {
                 continue;
             }
@@ -1502,7 +1513,6 @@ impl StageShaders {
         for (pipeline, stage) in entries {
             let words: Vec<String> = pipeline_words(pipeline)
                 .into_iter()
-                .chain([0])
                 .chain(stage.words())
                 .map(|w| w.to_string())
                 .collect();
@@ -1756,6 +1766,9 @@ mod tests {
         assert!(shader.contains(&format!("\nconst SKY_BITS: u32 = {SKY_BITS}u;\n")));
         let light_facts = 4 | 16 | crate::ADDS_BIT;
         assert!(shader.contains(&format!("\nconst LIGHT_FACT_BITS: u32 = {light_facts}u;\n")));
+        assert!(shader.contains(&format!("\nconst PBR_BIT: u32 = {}u;\n", crate::PBR_BIT)));
+        assert!(shader.contains(&format!("\nconst PBR_NORMAL: u32 = {}u;\n", crate::PBR_NORMAL)));
+        assert!(shader.contains(&format!("\nconst PBR_GREEN_FLIP: u32 = {}u;\n", crate::PBR_GREEN_FLIP)));
     }
 
     /// Every stage key shares one module, whatever its facts and codes (W530 step 2); the general
@@ -1832,7 +1845,7 @@ mod tests {
     #[test]
     fn both_paths_of_fs_call_one_step() {
         let shader = include_str!("shader.wgsl");
-        let fs_start = shader.find("@fragment\nfn fs(").expect("fs");
+        let fs_start = shader.find("\nfn fs_body(").expect("fs_body");
         let fs = &shader[fs_start..fs_start + shader[fs_start..].find("\n}\n").expect("the end of fs")];
         assert_eq!(fs.matches("stage_step(").count(), STAGES + 1, "{fs}");
         for stage in 0..STAGES {
@@ -1873,7 +1886,7 @@ mod tests {
     #[test]
     fn the_key_takes_the_facts_of_the_record() {
         let mut data = DrawData::zeroed();
-        data.counts[3] = 1 | 4 | 32 | 4096;
+        data.counts[3] = 1 | 4 | 32 | 64;
         data.flags = [1, 1, 0, 0];
         data.light_range[3] = 4 | 1 | crate::ADDS_BIT;
         let key = StageKey::of(&data).unwrap();
@@ -1881,7 +1894,7 @@ mod tests {
             (key.shade, key.lit, key.normal, key.scene, key.adds, key.flat, key.plane),
             (1 | 4 | 32, 1, 1, true, true, false, false)
         );
-        // A bit outside SHADE_BITS (4096) does not split a key.
+        // A bit outside SHADE_BITS (64) does not split a key.
         let mut other = data;
         other.counts[3] = 1 | 4 | 32;
         assert_eq!(StageKey::of(&other), Some(key));
@@ -2218,7 +2231,7 @@ mod tests {
     #[test]
     fn fs_reads_the_texels_only_in_the_reads_and_the_stage_steps() {
         let shader = include_str!("shader.wgsl");
-        let fs_start = shader.find("@fragment\nfn fs(").expect("fs");
+        let fs_start = shader.find("\nfn fs_body(").expect("fs_body");
         let fs = &shader[fs_start..fs_start + shader[fs_start..].find("\n}\n").expect("the end of fs")];
         let reads: Vec<String> = (0..STAGES).map(|stage| format!("    texels[{stage}] = ")).collect();
         let mut read_lines = 0;
@@ -2258,7 +2271,7 @@ mod tests {
         assert_eq!(StageKey::from_words(&own.words()), Some(own));
         // A bit outside SHADE_BITS is not a key of this build.
         let mut words = stage.words();
-        words[2] |= 4096;
+        words[2] |= 64;
         assert_eq!(StageKey::from_words(&words), None);
         // The add bit is a flag: another value is not a key of this build.
         let mut words = stage.words();
@@ -2281,11 +2294,11 @@ mod tests {
             stencil: [0; 7],
             color_write: 7,
             samples: 1,
+            target: TARGET_SCENE,
             stages: 0,
             debug: 0,
         };
-        let mut words = pipeline_words(&pipeline);
-        words.push(0);
+        let words = pipeline_words(&pipeline);
         assert_eq!(pipeline_from_words(&words), Some(pipeline));
     }
 
@@ -2321,9 +2334,8 @@ mod tests {
             let pipeline = pipeline_from_words(&words[..21]).expect(line);
             let key = StageKey::from_words(&words[21..]).expect(line);
             assert_eq!(key.shade as u32 & crate::AREA_READ_BIT, 0, "{line}");
-            // The list writes 0 in the place of the stage key's id (`StageShaders::save`).
+            // The old list wrote 0 in the place of the target (`StageShaders::save`).
             let mut again = pipeline_words(&pipeline);
-            again.push(0);
             again.extend(key.words());
             assert_eq!(again, words, "{line}");
         }
@@ -2498,6 +2510,7 @@ mod tests {
             stencil: [0; 7],
             color_write: 7,
             samples: 1,
+            target: TARGET_SCENE,
             stages,
             debug,
         }
@@ -2507,8 +2520,7 @@ mod tests {
     /// normal play.
     #[test]
     fn the_list_words_keep_no_variant() {
-        let mut words = pipeline_words(&pipeline_key(0, view_id::LIGHTS));
-        words.push(0);
+        let words = pipeline_words(&pipeline_key(0, view_id::LIGHTS));
         assert_eq!(pipeline_from_words(&words), Some(pipeline_key(0, 0)));
     }
 
@@ -2694,8 +2706,7 @@ mod tests {
                     key.samples
                 };
                 let key = PipelineKey { samples, ..key };
-                let mut words = pipeline_words(&key);
-                words.push(0);
+                let words = pipeline_words(&key);
                 assert_eq!(pipeline_from_words(&words), Some(key));
             }
         }
@@ -2742,7 +2753,7 @@ mod tests {
     }
 
     #[test]
-    fn with_one_sample_a_key_of_the_frame_that_equals_a_key_of_a_texture_goes_once() {
+    fn with_one_sample_a_key_of_the_frame_and_a_key_of_a_texture_stay_apart() {
         let (mut shaders, job_receiver) = live_shaders();
         shaders.send_uber_set(1);
         let keys: Vec<PipelineKey> = job_receiver.try_iter().map(|job| job.key).collect();
@@ -2750,6 +2761,10 @@ mod tests {
         assert_eq!(keys.len(), resolved.len());
         assert_eq!(keys.iter().copied().collect::<HashSet<_>>(), resolved);
         assert!(keys.iter().all(|key| key.samples == 1));
+        // The two targets have their own formats (`Renderer::pass_format`), so a key of the frame
+        // and a key of a texture with equal states are two pipelines.
+        assert!(keys.iter().any(|key| key.target == TARGET_SCENE));
+        assert!(keys.iter().any(|key| key.target == TARGET_TEXTURE));
     }
 
     #[test]
@@ -2925,7 +2940,7 @@ mod tests {
         });
         let read = device.counted_buffer(&wgpu::BufferDescriptor {
             label: Some("the pixel"),
-            size: 256,
+            size: wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -2992,7 +3007,7 @@ mod tests {
                     buffer: &read,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(256),
+                        bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
                         rows_per_image: None,
                     },
                 },

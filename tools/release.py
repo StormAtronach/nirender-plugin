@@ -17,7 +17,8 @@ The steps:
    `plugin_dir`, mgeHost64's path dependency); from a worktree it stops. A crate from a git
    repository that is not on `ALLOWED_GIT_REPOSITORIES` in a packaged Cargo.lock (`PACKAGED_LOCKS`:
    this repository's two and the MGE XE repository's) stops the release, with the package, its
-   source and the way out (D1049: no release ships on the egui fork pin).
+   source and the way out (D1049). The exception is `ALLOWED_GIT_PACKAGES`: the 6 crates of the
+   egui fork at one commit, which ship as a known issue (D1172: the owner, 2026-12-10, release 0.6.0).
 2. `tools/checks.py all --strict` runs the content checks of both repositories (a check
    whose repository is not on this machine is a failure, not a skip); `tools/docs.py`
    checks the doc comments of the plugin, the host crate and the helper (no broken link).
@@ -179,6 +180,15 @@ ALLOWED_GIT_REPOSITORIES = (
     "https://github.com/gwihlidal/meshopt-rs",
     "https://github.com/DGriffin91/obvhs",
 )
+# The single packages that ship from a repository off the list: (repository, commit, package name). The match is
+# exact: another commit, another package of the repository or another repository still stops the release. The egui
+# fork pin of W723 ships as a known issue (D1172, the owner, 2026-12-10, release 0.6.0: "The wgpu 31 versioning
+# issues of the dependencies can go as known issues"; for this release it replaces D1082); the notes name it. Remove
+# these lines when egui on crates.io supports wgpu 31 (the wgpu 31 page, section 11.1, "The way back").
+EGUI_FORK = "https://github.com/M0Rf30/egui"
+EGUI_FORK_COMMIT = "919318047be52750242306255afcc20126c56cd9"
+ALLOWED_GIT_PACKAGES = tuple(
+    (EGUI_FORK, EGUI_FORK_COMMIT, name) for name in ("ecolor", "egui", "egui-wgpu", "emath", "epaint", "epaint_default_fonts"))
 
 
 def status_entries(porcelain_z):
@@ -237,6 +247,11 @@ def git_repository(source):
     return url[:-len(".git")] if url.endswith(".git") else url
 
 
+def git_commit(source):
+    """The commit of a Cargo.lock git source: its fragment (#<commit>), which Cargo writes in full; "" without one."""
+    return source.split("#", 1)[1] if "#" in source else ""
+
+
 def lock_packages(lock_text):
     """(name, version, source) of each [[package]] of a Cargo.lock; the source is "" for a package of the workspace."""
     packages = []
@@ -248,14 +263,19 @@ def lock_packages(lock_text):
 
 def git_source_problems(lock_name, lock_text):
     """One line for each package of the lock whose git source is from a repository that is not on
-    ALLOWED_GIT_REPOSITORIES (D1049). The match is exact, not by prefix, and not by rev."""
+    ALLOWED_GIT_REPOSITORIES (D1049) and is not one of ALLOWED_GIT_PACKAGES. The repository match is exact, not by
+    prefix, and not by rev; a single package matches by its repository, its commit and its name."""
     problems = []
     for name, version, source in lock_packages(lock_text):
-        if not source.startswith("git+") or git_repository(source) in ALLOWED_GIT_REPOSITORIES:
+        if not source.startswith("git+"):
+            continue
+        repository = git_repository(source)
+        if repository in ALLOWED_GIT_REPOSITORIES or (repository, git_commit(source), name) in ALLOWED_GIT_PACKAGES:
             continue
         problems.append(
             "%s: the package %s %s comes from the git source %s, whose repository is not on the allow list "
-            "(ALLOWED_GIT_REPOSITORIES in tools/release.py); no release ships on it. The way out: the crate's release "
+            "(ALLOWED_GIT_REPOSITORIES in tools/release.py) and that is not one of ALLOWED_GIT_PACKAGES; no release "
+            "ships on it. The way out: the crate's release "
             "on crates.io, or a commit of a repository on the list (the wgpu 31 page, section 11.1, \"The way back\")"
             % (lock_name, name, version, source))
     return problems
@@ -1270,14 +1290,24 @@ def test_git_source_guard():
     allowed += package("tes3", "0.0.2", "git+https://github.com/Greatness7/tes3.git#0123456789abcdef0123456789abcdef01234567")
     assert git_source_problems("render-link Cargo.lock", allowed) == []
 
-    # The W723 lock: the egui fork pin. It refuses, with one line for each package, which names the package, its
-    # source and the way out.
-    w723 = allowed + package("egui", "0.38.0", fork) + package("egui-wgpu", "0.38.0", fork)
-    problems = git_source_problems("render-link Cargo.lock", w723)
-    assert len(problems) == 2, problems
-    assert problems[0].startswith("render-link Cargo.lock: the package egui 0.38.0 comes from the git source " + fork), problems[0]
-    assert "ALLOWED_GIT_REPOSITORIES" in problems[0] and "section 11.1" in problems[0] and "crates.io" in problems[0], problems[0]
-    assert "egui-wgpu 0.38.0" in problems[1], problems[1]
+    # The W723 lock: the 6 crates of the egui fork pin, which ship as a known issue (ALLOWED_GIT_PACKAGES). They pass.
+    assert git_commit(fork) == "919318047be52750242306255afcc20126c56cd9" and git_commit("git+https://x/y") == ""
+    fork_crates = ("ecolor", "egui", "egui-wgpu", "emath", "epaint", "epaint_default_fonts")
+    w723 = allowed + "".join(package(name, "0.38.0", fork) for name in fork_crates)
+    assert git_source_problems("render-link Cargo.lock", w723) == []
+
+    # The fork at another commit, another crate of the fork, and the fork's crates under another URL refuse, with one
+    # line for each package, which names the package, its source and the way out.
+    other_commit = "git+https://github.com/M0Rf30/egui?rev=0123456789abcdef0123456789abcdef01234567#0123456789abcdef0123456789abcdef01234567"
+    refused = w723 + package("egui", "0.38.1", other_commit) + package("egui_extras", "0.38.0", fork)
+    refused += package("egui", "0.38.0", "git+https://github.com/m0rf30/egui?rev=9193180#919318047be52750242306255afcc20126c56cd9")
+    problems = git_source_problems("render-link Cargo.lock", refused)
+    assert len(problems) == 3, problems
+    assert problems[0].startswith("render-link Cargo.lock: the package egui 0.38.1 comes from the git source " + other_commit), problems[0]
+    assert "ALLOWED_GIT_REPOSITORIES" in problems[0] and "ALLOWED_GIT_PACKAGES" in problems[0], problems[0]
+    assert "section 11.1" in problems[0] and "crates.io" in problems[0], problems[0]
+    assert "egui_extras 0.38.0" in problems[1], problems[1]
+    assert "github.com/m0rf30/egui" in problems[2], problems[2]
 
     # emilk/egui is not on the list either (the page keeps it off), with or without ".git".
     for source in ("git+https://github.com/emilk/egui?rev=daf857d1#daf857d1", "git+https://github.com/emilk/egui.git#daf857d1"):
@@ -1459,7 +1489,7 @@ def main():
         stop("origin of the MGE XE repository has the tag %s already: set a new version in Cargo.toml" % mge_tag, args.dry_run)
     for repo, source_paths in ((PLUGIN, PLUGIN_SOURCES), (args.mge, MGE_SOURCES)):
         clean_and_pushed(repo, source_paths, args.dry_run)
-    # No release ships a crate from a git repository off the allow list (D1049: the egui fork pin).
+    # No release ships a crate from a git repository off the allow list (D1049), except ALLOWED_GIT_PACKAGES.
     lock_roots = {"nirender-plugin": PLUGIN, "render-link": args.mge}
     for repo_name, lock_path in PACKAGED_LOCKS:
         with open(os.path.join(lock_roots[repo_name], lock_path), encoding="utf-8") as lock:

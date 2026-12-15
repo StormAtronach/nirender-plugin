@@ -8,8 +8,8 @@ This guide has the other ways to install, the details, the settings, the upgrade
 
 ### Root Builder
 
-Root Builder is an add-on for Mod Organizer 2. When a program that Mod Organizer 2 starts begins, Root Builder
-copies each mod's `Root` folder into the Morrowind folder. When the program closes, it removes the files again. Get
+Root Builder is an add-on for Mod Organizer 2. When Mod Organizer 2 starts a program, Root Builder copies each
+mod's `Root` folder into the Morrowind folder. When the program closes, Root Builder removes the files again. Get
 Root Builder from its [Nexus Mods page](https://www.nexusmods.com/skyrimspecialedition/mods/31720). The page is in
 the Skyrim Special Edition section, but Root Builder also works with Morrowind.
 
@@ -18,8 +18,9 @@ game-folder files into the Morrowind folder yourself.
 
 ### What is in the archive
 
-The main archive is a complete MGE XE G7 with the new renderer. It replaces your MGE XE. Install the whole archive:
-the renderer plugin (`akulakhan.dll`) and `numidium.exe` must come from the same one. Its files go into two places.
+The main archive is a complete MGE XE G7 with the new renderer. It replaces your MGE XE. Install the whole archive,
+because the renderer plugin (`akulakhan.dll`) and `numidium.exe` must come from the same archive. Its files go into
+two places.
 
 The Morrowind folder, the one with `Morrowind.exe`, gets:
 
@@ -128,7 +129,7 @@ these seven give no post shader.
   - the draw distance 7 cells;
   - per-pixel lighting on;
   - the post shaders SSAO S_A, Sunshafts and Bloom S_A.
-- A file that you have keeps your values. A file without a shader chain gets this chain.
+- An existing `mgeXE.toml` keeps your values. If it has no shader chain, it gets this chain.
 
 ### The distant land
 
@@ -149,17 +150,17 @@ minutes. The checkbox for this is
 
 ### The graphics API in use
 
-Open `nirender-host.log`. Find the line that starts with `adapter:`. It names the graphics card and the API:
-`Vulkan` or `Dx12` (Direct3D 12). The line has this form: `adapter: <card> (Dx12, driver <driver version>)`.
+Open `nirender-host.log`. Find the line that starts with `adapter:`. It names the graphics card and the API,
+`Vulkan` or `Dx12` (Direct3D 12). The line has the form `adapter: <card> (Dx12, driver <driver version>)`.
 
 ## Settings you can change
 
 ### On the Graphics tab of MGEXEgui.exe
 
 - **Windowed mode.** Off gives fullscreen. On runs the game in a window. A fullscreen game is a borderless window on
-  its own monitor. Alt-Tab leaves it and comes back. A fullscreen game that is not the foreground window waits:
-  click it, or Alt-Tab to it. With a game resolution below the monitor's, the renderer scales the picture to the
-  whole monitor and keeps its aspect. Where the two aspects differ, black bars fill the rest.
+  its own monitor. Alt-Tab leaves it and comes back. A fullscreen game that is not the foreground window waits
+  until you click it or Alt-Tab to it. With a game resolution below the monitor's, the renderer scales the picture
+  to the whole monitor and keeps its aspect. Where the two aspects differ, black bars fill the rest.
 - **Borderless.** With Windowed mode on, the window has no border. It has the size of the resolution, and it goes
   on the Monitor at the place that "Window location" sets. It fills the monitor only at the monitor's own
   resolution. It is on in a new install.
@@ -181,24 +182,24 @@ Edit `mgeXE.toml` only when the game and `MGEXEgui.exe` are closed. [Where your 
 says which file to edit.
 
 - The new renderer is on by default. You do not have to set anything.
-- `renderer_backend` chooses the graphics API that the renderer tries first: `"auto"` (the default), `"vulkan"`
-  or `"dx12"`. If the first API fails, the renderer tries the other one. With `"auto"`, it tries Vulkan first.
-  [The graphics API in use](#the-graphics-api-in-use) says how to see the API in use.
+- `renderer_backend` chooses the graphics API that the renderer tries first. The values are `"auto"` (the default),
+  `"vulkan"` and `"dx12"`. If the first API fails, the renderer tries the other one. With `"auto"`, it tries Vulkan
+  first. [The graphics API in use](#the-graphics-api-in-use) says how to see the API in use.
 - An old `mgeXE.toml` can have `renderer_wgpu = false`. This build ignores it, so it does not turn the renderer
   off. `mgeXE.log` has a warning about the unknown key. MGE XE removes the key when it saves the file.
-- `disabled` turns all of MGE XE off. See
-  [Turn MGE XE off and on again](TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).
+- `disabled` turns all of MGE XE off. Change it only with the checkbox "Disable MGE in-game" of `MGEXEgui.exe`,
+  not by hand. See [Turn MGE XE off and on again](TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).
 
 ### In the game
 
 Open the mod configuration menu, select "MGE XE", then "Open settings window".
 
 - The Rendering page has the shader list. Click a shader's name to switch it on or off.
-- "Parameters" opens a shader's settings. A change shows at once. Some shaders keep their parameters, for example
-  Eternal Shine: about 1 s after a change, the menu saves it into the file `<shader>.values.toml` beside the
-  shader. The parameters of MGE XE's own shaders are not saved. The "Save" button does not save parameters.
-- The "(renderer)" rows open the renderer's own settings for water, lights, statics, shadow and grass. These
-  changes are not saved.
+- "Parameters" opens a shader's values. A change shows at once. Some shaders, such as Eternal Shine and Point Glow,
+  keep their settings in the file `<shader name>.values.toml` beside the shader, and the settings come back at the
+  next start. Under Mod Organizer 2, the file is in its overwrite folder. The other values are not saved, and the
+  "Save" button does not save them either. The "(renderer)" rows open the renderer's own settings for water, lights,
+  statics, shadow and grass. These are not saved either.
 - "Save" writes the menu's settings into `mgeXE.toml`.
 
 ## Where your files are
@@ -225,16 +226,16 @@ program closes, Root Builder does two things:
 Edit `mgeXE.toml` where it is, when the game and `MGEXEgui.exe` are closed. At the next start, Root Builder copies
 it into the Morrowind folder.
 
-The saves (`.ess` files) are in the `Saves` folder of the Morrowind folder. A Mod Organizer 2 profile can keep its
-own saves. Then they are in the `saves` folder of the profile. The profiles are in the `profiles` folder of Mod
+The saves (`.ess` files) are in the `Saves` folder of the Morrowind folder. If a Mod Organizer 2 profile keeps its
+own saves, they are in the `saves` folder of the profile. The profiles are in the `profiles` folder of Mod
 Organizer 2.
 
 ## Upgrade
 
 ### From an earlier test build
 
-- From v0.2.11 or later, with Mod Organizer 2: delete the content of the mod. Then put the new files in as at the
-  install. With Root Builder, that is step 5 of [Install and first start](../README.md#install-and-first-start).
+- From v0.2.11 or later, with Mod Organizer 2: delete the content of the mod. Then put the new files in as you did at
+  the install. With Root Builder, that is step 5 of [Install and first start](../README.md#install-and-first-start).
   Without Root Builder, it is steps 5 and 6 of
   [Install with Mod Organizer 2, without Root Builder](#install-with-mod-organizer-2-without-root-builder).
 - From v0.2.11 or later, without a mod manager: extract the whole archive over the old files.
@@ -247,9 +248,10 @@ Organizer 2.
 
 ### From MGE XE 0.19 or an older MGE XE G7
 
-See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or on GitHub:
-<https://github.com/StormAtronach/MGE-XE-G7/blob/feature/wgpu-renderer/README.md>. This build does not need the
-`d3d9.dll` (DXVK) of older MGE XE G7 releases. If it is in the Morrowind folder, delete it.
+See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or in
+[the MGE XE G7 readme on GitHub](https://github.com/StormAtronach/MGE-XE-G7/blob/feature/wgpu-renderer/README.md).
+This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases. If it is in the Morrowind folder,
+delete it.
 
 ## Uninstall
 
@@ -262,7 +264,7 @@ See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or on GitHub:
    copy back.
 3. If your old MGE XE is a mod, tick it again. If it was in the Morrowind folder, put back the old files that you
    copied before the install.
-4. The places of [Where your files are](#where-your-files-are) can still hold `mgeXE.toml`, the logs and the
+4. The folders in [Where your files are](#where-your-files-are) can still hold `mgeXE.toml`, the logs and the
    captures.
 
 ### Without a mod manager
@@ -273,7 +275,7 @@ See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or on GitHub:
    - the readme and license files of the archive, also `MGE XE Renderer Reference.md` (in older builds,
      `MGE XE Renderer Readme.md`);
    - the `nirender docs` folder;
-   - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1`, the log of the run before;
+   - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1` file, the log of the run before;
    - `nirender.log` (from an older build), `mgeXE-shaders.txt`, `mgeXE-last-start.toml` and the
      `nirender-captures` folder.
 2. `MWSE.dll`: put your copy back, or run `MWSE-Update.exe` to get the public MWSE back.

@@ -273,6 +273,14 @@ impl<K: Clone + Eq + std::hash::Hash> BucketTable<K> {
     }
 }
 
+/// The textures that a slot can pin ([`Slot::pinned`]): one for each stage, and the two PBR maps.
+const PINNED: usize = STAGES + 2;
+
+/// The pinned slots of a slot for the next frame ([`Player::retained_settle_late`]): the texture
+/// and the sampler slots of each stage, and the slots of the normal map and the spec map of a
+/// draw with [`crate::PBR_BIT`] (0 for none).
+type LateSlots = ([[u32; 2]; STAGES], [u32; 2]);
+
 /// One pass of one instance: a record and an instance of the segments.
 struct Slot {
     #[allow(dead_code)]
@@ -309,8 +317,9 @@ struct Slot {
     /// an instance, read by the rule of a unit.
     fog_map: bool,
     /// The texture handles the slot pinned ([`Renderer::pin_texture`]), one use each: their
-    /// uses go when the slot goes.
-    pinned: [u32; STAGES],
+    /// uses go when the slot goes. The stages' textures, then the normal map and the spec map of
+    /// a draw with [`crate::PBR_BIT`] (W755).
+    pinned: [u32; PINNED],
     /// A skinned slot: the first of the bones of its instance in the table's palette (its
     /// instance carries it to the shader), or [`NO_BONES`].
     bones_first: u32,
@@ -403,13 +412,11 @@ pub struct RetainedCounts {
     pub rebases: u32,
     pub kind_changes: u32,
     /// The world runs of the slots (W554, W587): the runs made, the world's lights that moved,
-    /// came or went, the tests of such a light against a slot, the compactions of the runs,
-    /// the frames that pointed every slot again, and the lights the cap left out of the runs
-    /// of the slots lit for each vertex.
+    /// came or went, the tests of such a light against a slot, the frames that pointed every
+    /// slot again, and the lights the cap left out of the runs of the slots lit for each vertex.
     pub vertex_world_rebuilds: u64,
     pub vertex_world_changed_lights: u64,
     pub vertex_world_tests: u64,
-    pub vertex_world_compactions: u32,
     pub vertex_world_repoints: u32,
     pub vertex_world_dropped: u64,
     /// Of the runs made, those of the slots lit for each pixel (W587), the lights the cap left
@@ -417,8 +424,20 @@ pub struct RetainedCounts {
     pub pixel_world_runs: u64,
     pub pixel_world_dropped: u64,
     pub pixel_world_most: u32,
+    /// The list of the light runs (W711, verdict 1043 C4): its growths and its size; over the
+    /// uploads of the list, the most end of the ranges in use with the live units of that
+    /// upload, the upload with the largest end for its live units (end, live), and the uploads
+    /// whose end passed 4 x live + 1024.
+    pub light_list_grows: u32,
+    pub light_list_size: u32,
+    pub light_list_end_most: [u32; 2],
+    pub light_list_worst: [u32; 2],
+    pub light_list_past_bound: u32,
     /// The slots made again for a geometry sent again under its handle (a live shape).
     pub refreshed: u64,
+    /// The instances put into the table again for a texture that got made levels after their
+    /// slots pinned it (`Player::texture_made_late`).
+    pub refreshed_for_texture: u64,
     /// The `INSTANCE_BONES` records taken, and the skinned slots not drawn because their
     /// bones had not come.
     pub bone_records: u64,
@@ -438,6 +457,24 @@ pub struct RetainedCounts {
     pub upload_seconds: f64,
     /// The repeats between the draw calls of a view, and the time of [`draw_retained`].
     pub joins: JoinCounts,
+}
+
+impl RetainedCounts {
+    /// Notes an upload of the list of the light runs: its end, its live units and its size
+    /// (verdict 1043 C4). The worst upload has the largest end for its live units.
+    fn note_light_list(&mut self, end: u32, live: u32, size: u32) {
+        self.light_list_size = size;
+        if end > self.light_list_end_most[0] {
+            self.light_list_end_most = [end, live];
+        }
+        let [worst_end, worst_live] = self.light_list_worst;
+        if u64::from(end) * u64::from(worst_live.max(1)) > u64::from(worst_end) * u64::from(live.max(1)) {
+            self.light_list_worst = [end, live];
+        }
+        if u64::from(end) > 4 * u64::from(live) + 1024 {
+            self.light_list_past_bound += 1;
+        }
+    }
 }
 
 /// Runs of two or more draw calls in a row that one call could draw.
@@ -671,11 +708,15 @@ pub struct RetainedSet {
     light_values: Vec<LightData>,
     light_dirty: Vec<u32>,
     /// The runs of light indexes of the slots: `light_indexes[first..first + count]` are
-    /// slots of `light_values`.
+    /// slots of `light_values`. Each run has a range of `light_runs` and stays there until it
+    /// is given back (W711): the list has holes, and a run that is made again moves no other
+    /// run. `light_indexes` has the size of `light_runs`.
     light_indexes: Vec<u32>,
-    light_indexes_live: usize,
+    light_runs: crate::ranges::Ranges,
+    /// The engine's run of each instance, which all its slots share.
+    engine_runs: HashMap<u32, std::ops::Range<u32>>,
     light_indexes_dirty: bool,
-    /// The keys of the lights of each instance, for the runs after a compaction.
+    /// The keys of the lights of each instance, for its run when its record comes again.
     keys_of: HashMap<u32, Vec<u32>>,
     /// The lights of the world that are on (`WORLD_LIGHTS`): their keys. Each has a slot in
     /// `light_values`, which is the light buffer of the world mode.
@@ -694,8 +735,9 @@ pub struct RetainedSet {
     world_moves: Vec<(Option<crate::lights::PlacedLight>, Option<crate::lights::PlacedLight>)>,
     /// The slots whose world run is to be made at the next refresh.
     world_stale: Vec<u32>,
-    world_indexes_live: usize,
     world_in_reach: Vec<usize>,
+    /// The indexes of a run while it is made, before it gets its range.
+    run_scratch: Vec<u32>,
     /// The ambient light of each instance's own effect state (the lights record), the
     /// `D3DRS_AMBIENT` of its draws: the shader multiplies it by the scene's `ambient_scale`.
     /// An instance without one takes the scene's ambient at its insert.
@@ -710,7 +752,7 @@ pub struct RetainedSet {
     /// The slots that draw a stage from a slot of the frame in the frame they were made,
     /// with the pinned texture and sampler slots of each stage for the next frame
     /// ([`Player::retained_settle_late`]).
-    late: Vec<(u32, [[u32; 2]; STAGES])>,
+    late: Vec<(u32, LateSlots)>,
     /// The generations of the record and instance buffers the segments were written into.
     record_generation: u32,
     instance_generation: u32,
@@ -821,7 +863,8 @@ impl RetainedSet {
             light_values: Vec::new(),
             light_dirty: Vec::new(),
             light_indexes: Vec::new(),
-            light_indexes_live: 0,
+            light_runs: crate::ranges::Ranges::new(0),
+            engine_runs: HashMap::new(),
             light_indexes_dirty: false,
             keys_of: HashMap::new(),
             world_keys: Vec::new(),
@@ -830,8 +873,8 @@ impl RetainedSet {
             world_kept: HashMap::new(),
             world_moves: Vec::new(),
             world_stale: Vec::new(),
-            world_indexes_live: 0,
             world_in_reach: Vec::new(),
+            run_scratch: Vec::new(),
             ambient_of: HashMap::new(),
             dirty: Vec::new(),
             moved: Vec::new(),
@@ -880,17 +923,17 @@ impl RetainedSet {
     pub fn remove(&mut self, id: u32) -> Vec<u32> {
         let mut pinned = Vec::new();
         self.claimed.remove(&id);
+        if let Some(run) = self.engine_runs.remove(&id) {
+            self.light_runs.give(run);
+        }
         let Some(slots) = self.by_id.remove(&id) else { return pinned };
         for slot in slots {
             if let Some(taken) = self.slots[slot as usize].take() {
                 self.bucket_table.give(taken.bucket);
                 self.ranges_total -= taken.ranges.len();
                 self.refresh_cull(slot);
-                self.light_indexes_live = self
-                    .light_indexes_live
-                    .saturating_sub(self.keys_of.get(&id).map_or(0, |keys| keys.len()));
-                if let Some([_, count]) = taken.world_run {
-                    self.world_indexes_live = self.world_indexes_live.saturating_sub(count as usize);
+                if let Some([first, count]) = taken.world_run {
+                    self.light_runs.give(first..first + count);
                 }
                 pinned.extend(taken.pinned.iter().copied().filter(|&h| h != 0));
                 for entry in taken.effect_entries {
@@ -1657,6 +1700,31 @@ impl RetainedSet {
         }));
     }
 
+    /// The point lights of the world that are on, for the extension's lights (W788): the values
+    /// of `shaded` (the table's lights as the extension shaded them for the main view, by slot;
+    /// a list of another length, made before the table's lights changed, gives the values of the
+    /// records); the positions relative to `origin`, the origin of the extension's scene
+    /// (absolute without one). Empty when the set has no point light.
+    pub(crate) fn world_point_lights(&self, shaded: &[LightData], origin: Option<[f64; 3]>) -> Vec<LightData> {
+        let values = if shaded.len() == self.light_values.len() {
+            shaded
+        } else {
+            &self.light_values
+        };
+        let from = self.light_origin().unwrap_or([0.0; 3]);
+        let to = origin.unwrap_or([0.0; 3]);
+        self.world_light_slots()
+            .into_iter()
+            .map(|slot| {
+                let mut light = values[slot as usize];
+                for axis in 0..3 {
+                    light.position[axis] = (light.position[axis] as f64 + from[axis] - to[axis]) as f32;
+                }
+                light
+            })
+            .collect()
+    }
+
     /// The line source `lights` of the debug views: a sphere for each point light of the world
     /// that is on, at its absolute place from the game's record (`known`), with the reach that
     /// the draws use (W587). A light with an end (the extension's fade, in `shaded`: the
@@ -1776,17 +1844,22 @@ impl RetainedSet {
         if !self.by_id.contains_key(&id) {
             return;
         }
-        let old = self.keys_of.insert(id, keys.to_vec()).map_or(0, |keys| keys.len());
-        self.light_indexes_live = self.light_indexes_live + keys.len() - old;
-        let first = self.light_indexes.len() as u32;
-        let mut count = 0;
+        self.keys_of.insert(id, keys.to_vec());
+        // The new run takes its own range; the old one is free after it. The slots' world runs
+        // hold copies of the engine's run, and each slot is made stale below.
+        let mut run = std::mem::take(&mut self.run_scratch);
+        run.clear();
         for &key in keys {
             if let Some(slot) = self.light_slot(key, known) {
-                self.light_indexes.push(slot);
-                count += 1;
+                run.push(slot);
             }
         }
-        self.light_indexes_dirty = true;
+        let range = self.put_light_run(&run);
+        self.run_scratch = run;
+        let (first, count) = (range.start, range.end - range.start);
+        if let Some(old) = self.engine_runs.insert(id, range) {
+            self.light_runs.give(old);
+        }
         let slots = self.by_id.get(&id).cloned().unwrap_or_default();
         for slot in slots {
             if let Some(s) = self.slots[slot as usize].as_mut() {
@@ -1804,50 +1877,25 @@ impl RetainedSet {
             self.world_stale_slot(slot);
             self.point_slot(slot);
         }
-        self.compact_when_due(known);
     }
 
-    /// The runs that went away stay in the list until it is twice the live runs: then all runs
-    /// are made again.
-    fn compact_when_due(&mut self, known: &HashMap<u32, [u8; 104]>) {
-        let live = self.light_indexes_live + self.world_indexes_live;
-        if self.light_indexes.len() > 2 * live + 1024 {
-            self.compact_light_runs(known);
-        }
-    }
-
-    fn compact_light_runs(&mut self, known: &HashMap<u32, [u8; 104]>) {
-        let ids: Vec<u32> = self.keys_of.keys().copied().collect();
-        self.light_indexes.clear();
-        self.light_indexes_live = 0;
-        for id in ids {
-            let keys = self.keys_of.get(&id).cloned().unwrap_or_default();
-            self.light_indexes_live += keys.len();
-            let first = self.light_indexes.len() as u32;
-            let mut count = 0;
-            for key in keys {
-                if let Some(slot) = self.light_slot(key, known) {
-                    self.light_indexes.push(slot);
-                    count += 1;
-                }
+    /// Puts a run into `light_indexes` at a range of its own, and returns the range. The list
+    /// grows when no free range holds the run ([`crate::ranges::Ranges::grow_for`]): the
+    /// ranges in use stay where they are.
+    fn put_light_run(&mut self, run: &[u32]) -> std::ops::Range<u32> {
+        let len = run.len() as u32;
+        let range = match self.light_runs.take(len) {
+            Some(range) => range,
+            None => {
+                let size = self.light_runs.grow_for(len);
+                self.light_indexes.resize(size as usize, 0);
+                self.counts.light_list_grows += 1;
+                self.light_runs.take(len).expect("the grown list holds the run")
             }
-            for slot in self.by_id.get(&id).cloned().unwrap_or_default() {
-                if let Some(s) = self.slots[slot as usize].as_mut() {
-                    let count = if s.no_lights { 0 } else { count };
-                    s.engine_run = [first, count];
-                    // The world runs are gone with the old list: the refresh makes them again.
-                    s.world_run = None;
-                }
-                if self.world_kinds() != 0 {
-                    self.world_stale.push(slot);
-                }
-                self.point_slot(slot);
-            }
-        }
-        self.world_indexes_live = 0;
-        self.counts.vertex_world_compactions += 1;
-        self.all_dirty = true;
-        self.light_indexes_dirty = true;
+        };
+        self.light_indexes[range.start as usize..range.end as usize].copy_from_slice(run);
+        self.light_indexes_dirty |= len != 0;
+        range
     }
 
     /// The world run of the slot is stale: it is made at the next refresh when its kind takes a
@@ -1855,8 +1903,8 @@ impl RetainedSet {
     /// when its kind does.
     fn world_stale_slot(&mut self, slot: u32) {
         let Some(s) = self.slots[slot as usize].as_mut() else { return };
-        if let Some([_, count]) = s.world_run.take() {
-            self.world_indexes_live = self.world_indexes_live.saturating_sub(count as usize);
+        if let Some([first, count]) = s.world_run.take() {
+            self.light_runs.give(first..first + count);
         }
         if self.world_kinds() != 0 {
             self.world_stale.push(slot);
@@ -1894,21 +1942,22 @@ impl RetainedSet {
     /// world light that moved, came or went makes stale the runs whose slot bound meets its old
     /// or its new sphere. The same refresh serves both: a new bound, a new engine run, a new
     /// slot and a moved light make a run stale whatever its kind.
-    pub fn refresh_world_runs(&mut self, vertex_kinds: u8, pixel_kinds: u8, known: &HashMap<u32, [u8; 104]>) {
+    pub fn refresh_world_runs(&mut self, vertex_kinds: u8, pixel_kinds: u8) {
         if (vertex_kinds, pixel_kinds) != (self.vertex_kinds, self.pixel_kinds) {
             // No move is noted while no kind takes the world runs: every run is made again.
             self.vertex_kinds = vertex_kinds;
             self.pixel_kinds = pixel_kinds;
             self.world_stale.clear();
             self.world_moves.clear();
-            self.world_indexes_live = 0;
             self.counts.vertex_world_repoints += 1;
             let kinds = self.world_kinds();
             for slot in 0..self.slots.len() as u32 {
                 let Some(s) = self.slots[slot as usize].as_mut() else {
                     continue;
                 };
-                s.world_run = None;
+                if let Some([first, count]) = s.world_run.take() {
+                    self.light_runs.give(first..first + count);
+                }
                 if s.takes_world_run(kinds) {
                     self.world_stale.push(slot);
                 }
@@ -1954,7 +2003,6 @@ impl RetainedSet {
             }
             let pixel = s.takes_world_run(self.pixel_kinds);
             let (engine, bound) = (s.engine_run, s.bound);
-            let first = self.light_indexes.len() as u32;
             // The engine's run stays in front (W554 addendum 17): its point lights are the
             // engine's choice for the instance, also those beyond this slot's bound.
             let own = engine[0] as usize..(engine[0] + engine[1]) as usize;
@@ -1971,9 +2019,13 @@ impl RetainedSet {
                 bound[3],
                 &mut in_reach,
             );
-            self.light_indexes.extend_from_within(own);
-            self.light_indexes.extend(in_reach.iter().map(|&i| placed[i].slot));
-            let count = self.light_indexes.len() as u32 - first;
+            let mut run = std::mem::take(&mut self.run_scratch);
+            run.clear();
+            run.extend_from_slice(&self.light_indexes[own]);
+            run.extend(in_reach.iter().map(|&i| placed[i].slot));
+            let range = self.put_light_run(&run);
+            self.run_scratch = run;
+            let (first, count) = (range.start, range.end - range.start);
             if pixel {
                 self.counts.pixel_world_runs += 1;
                 self.counts.pixel_world_dropped += dropped as u64;
@@ -1981,16 +2033,13 @@ impl RetainedSet {
             } else {
                 self.counts.vertex_world_dropped += dropped as u64;
             }
-            self.world_indexes_live += count as usize;
             if let Some(s) = self.slots[slot as usize].as_mut() {
                 s.world_run = Some([first, count]);
             }
             self.point_slot(slot);
             self.counts.vertex_world_rebuilds += 1;
-            self.light_indexes_dirty = true;
         }
         self.world_in_reach = in_reach;
-        self.compact_when_due(known);
     }
 
     /// Keeps the place and the reach of a world light from its record, and notes a move when
@@ -2344,6 +2393,11 @@ impl Renderer {
         }
     }
 
+    /// A slot of the table pinned the texture (`pin_texture`).
+    pub fn is_pinned(&self, handle: u32) -> bool {
+        self.pinned_index.contains_key(&handle)
+    }
+
     /// A slot of the sampler array of the frame that a sampler state keeps.
     pub fn pin_sampler(&mut self, values: [u32; 5]) -> u32 {
         if let Some(slot) = self.pinned_samplers.iter().position(|(v, _)| *v == values) {
@@ -2575,11 +2629,18 @@ impl Renderer {
                 self.light_index_capacity = set.light_indexes.len().next_power_of_two();
                 self.light_index_buffer = light_index_buffer(&self.device, self.light_index_capacity);
             }
-            if !set.light_indexes.is_empty() {
-                self.queue
-                    .write_buffer(&self.light_index_buffer, 0, bytemuck::cast_slice(&set.light_indexes));
+            // No run is past the end of the last range in use (W711): a new buffer gets all of
+            // them too.
+            let (end, live) = (set.light_runs.end(), set.light_runs.live());
+            if end != 0 {
+                self.queue.write_buffer(
+                    &self.light_index_buffer,
+                    0,
+                    bytemuck::cast_slice(&set.light_indexes[..end as usize]),
+                );
             }
             set.light_indexes_dirty = false;
+            set.counts.note_light_list(end, live, set.light_runs.size());
         }
         // The bones of the skinned instances, in the space of the set: all of them in one
         // write when one changed (the actors in view send theirs each frame).
@@ -2724,6 +2785,7 @@ pub fn draw_retained(
         let bucket = &set.buckets[b];
         let mut key = bucket.key;
         key.samples = view.samples;
+        key.target = pass_target(view.target.is_some());
         if view.force_depth_test {
             key.depth = [1, key.depth[1], 4];
         }
@@ -3148,7 +3210,7 @@ impl Player {
     /// hold. After `pin_into_frame`.
     pub(super) fn retained_settle_late(&mut self) {
         let set = &mut self.retained;
-        for (slot, pinned_slots) in set.late.drain(..) {
+        for (slot, (pinned_slots, pbr_slots)) in set.late.drain(..) {
             let Some(s) = set.slots.get_mut(slot as usize).and_then(Option::as_mut) else {
                 continue;
             };
@@ -3157,6 +3219,7 @@ impl Player {
                 slots[0] = texture;
                 slots[1] = sampler;
             }
+            s.data.pbr[..2].copy_from_slice(&pbr_slots);
             set.dirty.push(slot);
         }
     }
@@ -3261,6 +3324,7 @@ impl Player {
                     0,
                     &m,
                     &self.renderer.textures,
+                    &self.renderer.made_level_kinds,
                     effects.as_ref(),
                     // The claim is never for the sky (above).
                     None,
@@ -3280,7 +3344,17 @@ impl Player {
         let mut slots = Vec::new();
         let sky = self.renderer.sky_filter(r.class);
         for pass in 0..derived.passes.len() {
-            let p = Pass::new(&derived, pass, &m, &self.renderer.textures, effects.as_ref(), sky);
+            let p = Pass::new(
+                &derived,
+                pass,
+                &m,
+                &self.renderer.textures,
+                &self.renderer.made_level_kinds,
+                effects.as_ref(),
+                sky,
+            );
+            // The table draws the world: its slot is a use of the made levels that it reads.
+            self.renderer.note_uses(&p);
             let key = PipelineKey {
                 fvf,
                 stride,
@@ -3302,6 +3376,7 @@ impl Player {
                 // A draw of the table goes into the pass of the game; a view in another pass
                 // sets the samples of that pass (`RetainedView::samples`).
                 samples: self.renderer.samples,
+                target: TARGET_SCENE,
                 stages: 0,
                 debug: 0,
             };
@@ -3350,7 +3425,7 @@ impl Player {
             if r.geometry == crate::dump_wanted() {
                 println!("key dump retained table: fvf {} stride {} topology {} blend {:?} depth {:?} cull {} fill {} color_write {} stencil {:?} reference {} textures {:?} samplers {:?} stages {} passes {} ranges {:?} base {}", key.fvf, key.stride, key.topology, key.blend, key.depth, key.cull, key.fill, key.color_write, key.stencil, stencil[2], handles, sampler_values, data.counts[1], derived.passes.len(), ranges, base_vertex);
             }
-            let mut pinned = [0u32; STAGES];
+            let mut pinned = [0u32; PINNED];
             // The pinned slots of the stages, and whether one of them is not in the arrays of
             // the frame yet: then this frame draws the stage from a slot of the frame, and
             // the next frame puts the pinned slots back (`retained_settle_late`).
@@ -3380,6 +3455,43 @@ impl Player {
                     self.renderer.counts.pinned_late += 1;
                 }
                 data.stage_mut(stage).slots = [texture, sampler, 0, 0];
+            }
+            // The PBR maps of stage 0's texture (W755), pinned as the stages' textures are. The
+            // table of the maps is empty without the switch `MGE_XE_PBR`.
+            data.pbr = [0; 4];
+            let mut pbr_slots = [0u32; 2];
+            let maps = (pin_stages != 0 && !self.renderer.companions.is_empty())
+                .then(|| self.renderer.pbr_maps(&data, handles[0]))
+                .flatten();
+            if let Some([normal, spec, flags]) = maps {
+                let mut frame_slots = [0u32; 2];
+                for (i, handle) in [normal, spec].into_iter().enumerate() {
+                    let slot = self.renderer.pin_texture(handle);
+                    if slot != 0 {
+                        pinned[STAGES + i] = handle;
+                    }
+                    pbr_slots[i] = slot;
+                    frame_slots[i] = slot;
+                    if !self.renderer.texture_slot_in_frame(slot) {
+                        frame_slots[i] = self.renderer.frame_texture_slot(handle);
+                        late = true;
+                        self.renderer.counts.pinned_late += 1;
+                    }
+                }
+                // A full room gives no slot for the spec map: no PBR light. The normal map's
+                // use goes with the slot, as the other pinned textures' do.
+                if pbr_slots[1] != 0 {
+                    let flags = if pbr_slots[0] == 0 {
+                        flags & !crate::PBR_NORMAL
+                    } else {
+                        flags
+                    };
+                    data.pbr = [frame_slots[0], frame_slots[1], flags, 0];
+                    data.counts[3] |= crate::PBR_BIT;
+                    self.renderer.counts.pbr_draws += 1;
+                } else {
+                    pbr_slots = [0; 2];
+                }
             }
             // The stages of the texture effects name their entries: one value for each effect.
             let mut effect_entries = Vec::new();
@@ -3432,7 +3544,7 @@ impl Player {
             // A late entry of an earlier instance in this slot has no meaning now.
             set.late.retain(|&(s, _)| s != slot);
             if late {
-                set.late.push((slot, pinned_slots));
+                set.late.push((slot, (pinned_slots, pbr_slots)));
             }
             // A skinned instance keeps its range of bones when it is made again; its bound
             // comes with the bones that the plugin sends after the instance record.
@@ -3665,14 +3777,28 @@ impl Player {
     /// frame ([`Extension::shade_table`]), and the values the shade gives the scene; the lights
     /// unshaded when the extension does not shade.
     pub(super) fn shade_table_main(&mut self, view: &[f32; 16]) -> (Vec<LightData>, Option<TableShade>) {
-        let mut lights = self.retained.light_values.clone();
-        let mut shade = None;
-        if self.parameters.as_ref().is_some_and(|p| p.shade) {
-            if let Some(extension) = self.extension.as_mut() {
-                // The kinds of a slot (`slot_kind`) are those of `TABLE_KINDS`.
-                shade = Some(extension.shade_table(view, &mut lights, &TABLE_KINDS));
+        match self.extension.take() {
+            Some(mut extension) => {
+                let shaded = self.shade_table_by(extension.as_mut(), view);
+                self.extension = Some(extension);
+                shaded
             }
+            None => (self.retained.light_values.clone(), None),
         }
+    }
+
+    /// [`Self::shade_table_main`] by an extension that the caller holds (taken out of
+    /// `self.extension` for its call).
+    pub(super) fn shade_table_by(
+        &self,
+        extension: &mut dyn Extension,
+        view: &[f32; 16],
+    ) -> (Vec<LightData>, Option<TableShade>) {
+        let mut lights = self.retained.light_values.clone();
+        let shade = self.parameters.as_ref().is_some_and(|p| p.shade).then(|| {
+            // The kinds of a slot (`slot_kind`) are those of `TABLE_KINDS`.
+            extension.shade_table(view, &mut lights, &TABLE_KINDS)
+        });
         (lights, shade)
     }
 
@@ -4444,7 +4570,7 @@ mod list_tests {
             sorted: false,
             alpha_test: false,
             fog_map: false,
-            pinned: [0; STAGES],
+            pinned: [0; PINNED],
             bones_first: NO_BONES,
             bones_needed: 0,
             no_lights: false,
@@ -4471,6 +4597,7 @@ mod list_tests {
             stencil: [0; 7],
             color_write: 0,
             samples: 1,
+            target: TARGET_SCENE,
             stages: 0,
             debug: 0,
         };
@@ -5391,7 +5518,7 @@ mod list_tests {
         let known = HashMap::from([(LIGHT, world_light(NEAR_S, 400.0))]);
         set.rebase(Some([150000.0, -90000.0, 2000.0]), &known, &mut []);
         set.set_world_lights(&[LIGHT], &known);
-        set.refresh_world_runs(vertex_kinds, pixel_kinds, &known);
+        set.refresh_world_runs(vertex_kinds, pixel_kinds);
         assert_eq!(set.counts.vertex_world_rebuilds, 2);
         assert_eq!(world_run_lights(&set, 0), [set.light_slot_of[&LIGHT]]);
         assert!(world_run_lights(&set, 1).is_empty());
@@ -5407,9 +5534,9 @@ mod list_tests {
     }
 
     /// The runs that a refresh with the set's own kinds makes.
-    fn rebuilds_after(set: &mut RetainedSet, known: &HashMap<u32, [u8; 104]>) -> u64 {
+    fn rebuilds_after(set: &mut RetainedSet) -> u64 {
         let before = set.counts.vertex_world_rebuilds;
-        set.refresh_world_runs(set.vertex_kinds, set.pixel_kinds, known);
+        set.refresh_world_runs(set.vertex_kinds, set.pixel_kinds);
         set.counts.vertex_world_rebuilds - before
     }
 
@@ -5418,29 +5545,29 @@ mod list_tests {
         let (mut set, mut known) = world_set();
         let t_run = set.slots[1].as_ref().unwrap().world_run;
         // The null: no change rebuilds nothing.
-        assert_eq!(rebuilds_after(&mut set, &known), 0);
+        assert_eq!(rebuilds_after(&mut set), 0);
         // The same bytes again: no change.
         set.light_changed(LIGHT, &known[&LIGHT]);
-        assert_eq!(rebuilds_after(&mut set, &known), 0);
+        assert_eq!(rebuilds_after(&mut set), 0);
         // Moved by 200 toward S: S only.
         known.insert(LIGHT, world_light([150100.0, -90000.0, 2000.0], 400.0));
         set.light_changed(LIGHT, &known[&LIGHT]);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         assert_eq!(set.slots[1].as_ref().unwrap().world_run, t_run);
         // Only the radius changes: S again.
         known.insert(LIGHT, world_light([150100.0, -90000.0, 2000.0], 300.0));
         set.light_changed(LIGHT, &known[&LIGHT]);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
     }
 
     #[test]
     fn a_new_bound_rebuilds_its_slot_only() {
-        let (mut set, known) = world_set();
+        let (mut set, _) = world_set();
         set.set_bones(1, 1, [150010.0, -90000.0, 2000.0, 60.0], &[0u8; BONE_BYTES]);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         // The same bound again rebuilds nothing.
         set.set_bones(1, 1, [150010.0, -90000.0, 2000.0, 60.0], &[0u8; BONE_BYTES]);
-        assert_eq!(rebuilds_after(&mut set, &known), 0);
+        assert_eq!(rebuilds_after(&mut set), 0);
     }
 
     /// Addendum 11: a rebase writes `light_values` again, and rebuilds no run.
@@ -5450,7 +5577,7 @@ mod list_tests {
         let slot = set.light_slot_of[&LIGHT] as usize;
         let before = set.light_values[slot].position;
         assert!(set.rebase(Some([150001.0, -90000.0, 2000.0]), &known, &mut []));
-        assert_eq!(rebuilds_after(&mut set, &known), 0);
+        assert_eq!(rebuilds_after(&mut set), 0);
         // The null: the light's values changed, so a rule on `light_values` would rebuild.
         assert_ne!(set.light_values[slot].position, before);
     }
@@ -5481,12 +5608,12 @@ mod list_tests {
     fn a_light_that_leaves_the_set_leaves_the_runs() {
         let (mut set, known) = world_set();
         set.set_world_lights(&[], &known);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         assert!(world_run_lights(&set, 0).is_empty());
         // The null: a rule that compares only the given keys leaves the light in S's run.
-        let (mut set, known) = world_set();
+        let (mut set, _) = world_set();
         set.world_keys.clear();
-        assert_eq!(rebuilds_after(&mut set, &known), 0);
+        assert_eq!(rebuilds_after(&mut set), 0);
         assert_eq!(world_run_lights(&set, 0), [set.light_slot_of[&LIGHT]]);
     }
 
@@ -5502,40 +5629,40 @@ mod list_tests {
         known.insert(9, world_light([151000.0, -89000.0, 2000.0], 400.0));
         // They are world lights too, as in the game; they reach no slot.
         set.set_world_lights(&[LIGHT, 8, 9], &known);
-        assert_eq!(rebuilds_after(&mut set, &known), 0);
+        assert_eq!(rebuilds_after(&mut set), 0);
         set.set_lights(1, &[8], None, &known);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         let (seven, eight) = (set.light_slot_of[&LIGHT], set.light_slot_of[&8]);
         assert_eq!(world_run_lights(&set, 0), [eight, seven]);
         // A new lights record of the instance: 9 in place of 8.
         set.set_lights(1, &[9], None, &known);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         assert_eq!(world_run_lights(&set, 0), [set.light_slot_of[&9], seven]);
         // An own light that is also in reach is in the run once.
         set.set_lights(1, &[LIGHT], None, &known);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         assert_eq!(world_run_lights(&set, 0), [seven]);
         // The null: a move of the own light 9 beyond the bound is noted but makes nothing stale
         // (the test of a move is by place), so the lights record is the path that carries it.
         set.set_lights(1, &[9], None, &known);
-        rebuilds_after(&mut set, &known);
+        rebuilds_after(&mut set);
         let changed = set.counts.vertex_world_changed_lights;
         known.insert(9, world_light([151100.0, -89000.0, 2000.0], 400.0));
         set.light_changed(9, &known[&9]);
-        assert_eq!(rebuilds_after(&mut set, &known), 0);
+        assert_eq!(rebuilds_after(&mut set), 0);
         assert_eq!(set.counts.vertex_world_changed_lights, changed + 1);
         assert_eq!(world_run_lights(&set, 0), [set.light_slot_of[&9], seven]);
     }
 
     #[test]
     fn a_slot_points_at_its_engine_run_without_the_vertex_kinds() {
-        let (mut set, known) = world_set();
+        let (mut set, _) = world_set();
         set.slots[0].as_mut().unwrap().engine_run = [0, 0];
-        set.refresh_world_runs(0, 0, &known);
+        set.refresh_world_runs(0, 0);
         assert_eq!(set.slots[0].as_ref().unwrap().data.light_range[0..2], [0, 0]);
         // Back on: the runs are made again.
         let before = set.counts.vertex_world_rebuilds;
-        set.refresh_world_runs(0xFF, 0, &known);
+        set.refresh_world_runs(0xFF, 0);
         assert_eq!(set.counts.vertex_world_rebuilds - before, 2);
     }
 
@@ -5552,31 +5679,87 @@ mod list_tests {
         // A moved light: S only.
         known.insert(LIGHT, world_light([150100.0, -90000.0, 2000.0], 400.0));
         set.light_changed(LIGHT, &known[&LIGHT]);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         // A new bound: its slot only.
         set.set_bones(1, 1, [150010.0, -90000.0, 2000.0, 60.0], &[0u8; BONE_BYTES]);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         // A new engine run, in front of the world's lights; an own light in reach once.
         known.insert(8, world_light([151000.0, -90000.0, 2000.0], 400.0));
         set.set_world_lights(&[LIGHT, 8], &known);
-        rebuilds_after(&mut set, &known);
+        rebuilds_after(&mut set);
         set.set_lights(1, &[8], None, &known);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         let (seven, eight) = (set.light_slot_of[&LIGHT], set.light_slot_of[&8]);
         assert_eq!(world_run_lights(&set, 0), [eight, seven]);
         set.set_lights(1, &[LIGHT], None, &known);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         assert_eq!(world_run_lights(&set, 0), [seven]);
         // A new slot, as `retained_insert` makes it: the slot, then its stale run.
         put(&mut set, 3);
         set.world_stale_slot(2);
-        assert_eq!(rebuilds_after(&mut set, &known), 1);
+        assert_eq!(rebuilds_after(&mut set), 1);
         // The null: without the pixel kinds no run is made, and S points at its engine's run.
         let engine = set.slots[0].as_ref().unwrap().engine_run;
-        set.refresh_world_runs(0, 0, &known);
+        set.refresh_world_runs(0, 0);
         assert!(set.slots[0].as_ref().unwrap().world_run.is_none());
         assert_eq!(set.slots[0].as_ref().unwrap().data.light_range[0..2], engine[..]);
-        assert_eq!(rebuilds_after(&mut set, &known), 0);
+        assert_eq!(rebuilds_after(&mut set), 0);
+    }
+
+    /// The keys of the lights of a slot's world run.
+    fn world_run_keys(set: &RetainedSet, slot: usize) -> Vec<u32> {
+        let key_of: HashMap<u32, u32> = set.light_slot_of.iter().map(|(&key, &at)| (at, key)).collect();
+        world_run_lights(set, slot).iter().map(|at| key_of[at]).collect()
+    }
+
+    /// W711, verdict 1043 C3: each path that drops a run or makes it again gives its range back.
+    /// After 50 rounds of new lights records and a moved light, and a change of the kinds, the
+    /// runs equal those of a set made at once with the last state, and the list stays at the
+    /// size of the live runs. After the removal of every instance no range is in use.
+    #[test]
+    fn the_light_runs_give_their_ranges_back() {
+        let lights = |known: &mut HashMap<u32, [u8; 104]>, nine: f32| {
+            known.insert(8, world_light([151000.0, -90000.0, 2000.0], 400.0));
+            known.insert(9, world_light([nine, -90000.0, 2000.0], 400.0));
+        };
+        let (mut set, mut known) = world_set();
+        lights(&mut known, 150200.0);
+        set.set_world_lights(&[LIGHT, 8, 9], &known);
+        let mut last: &[u32] = &[];
+        for round in 0..50u32 {
+            last = match round % 3 {
+                0 => &[8],
+                1 => &[9, LIGHT],
+                _ => &[],
+            };
+            set.set_lights(1, last, None, &known);
+            set.set_lights(2, &[9], None, &known);
+            lights(&mut known, 150200.0 + (round % 5) as f32 * 50.0);
+            set.light_changed(9, &known[&9]);
+            rebuilds_after(&mut set);
+        }
+        set.refresh_world_runs(0, 0xFF);
+        set.refresh_world_runs(0xFF, 0);
+        let (mut fresh, mut fresh_known) = world_set();
+        lights(&mut fresh_known, 150200.0 + 4.0 * 50.0);
+        fresh.set_world_lights(&[LIGHT, 8, 9], &fresh_known);
+        fresh.set_lights(1, last, None, &fresh_known);
+        fresh.set_lights(2, &[9], None, &fresh_known);
+        rebuilds_after(&mut fresh);
+        for slot in 0..2 {
+            assert_eq!(world_run_keys(&set, slot), world_run_keys(&fresh, slot), "slot {slot}");
+        }
+        assert_eq!(world_run_keys(&set, 0), [9, LIGHT]);
+        // The null of the size: the 50 rounds made more than 16 runs, each of one index or more,
+        // so a list that only appends is larger than 16.
+        assert!(set.counts.vertex_world_rebuilds > 16);
+        assert!(set.light_runs.size() <= 16, "size {}", set.light_runs.size());
+        assert!(set.light_runs.live() > 0);
+        let _ = set.remove(1);
+        let _ = set.remove(2);
+        assert!(set.light_runs.is_empty());
+        assert_eq!(set.light_runs.live(), 0);
+        assert!(set.engine_runs.is_empty());
     }
 
     /// W323 2b, the line source `bounds`: the main view keeps its drawn slots only while the
@@ -6161,6 +6344,7 @@ mod join_tests {
             stencil: [0; 7],
             color_write: 0,
             samples: 1,
+            target: TARGET_SCENE,
             stages: 0,
             debug: 0,
         }

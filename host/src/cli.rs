@@ -193,6 +193,13 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
         }
     };
     let mut player = Player::new(renderer);
+    // A replay makes all the queued mip levels in each frame (`MadeLevels::drain`), so that its
+    // pictures do not depend on the frames since a texture's load; `MGE_XE_MADE_LEVELS=budget`
+    // keeps the live budget, for the timing of the budget arm (W762 M1).
+    player.renderer.made_levels.drain = crate::switches::switches().made_levels_all != Some(false);
+    // A fixed cap of a frame's temporaries, not the device's free memory, which changes from run
+    // to run (verdict 1032, addendum 2).
+    player.renderer.made_levels.fixed_cap = Some(crate::made_levels::TEMPORARY_CAP);
     // The filter of the extension's settings, as in the live mode; the argument is for a test.
     player.renderer.anisotropy = option(&args, "--anisotropy")
         .and_then(|text| text.parse().ok())
@@ -207,11 +214,15 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
         player.extension = Some(extension);
     }
     let device = player.renderer.device.clone();
+    // The back buffer of the replay has the scene's format; its pictures come from the 8-bit
+    // point.
+    let point = Rc::clone(&player.point);
+    let blue_first = crate::picture::blue_first(point.format());
     let target = target_texture(
         &device,
         width,
         height,
-        wgpu::TextureFormat::Rgba8Unorm,
+        player.renderer.scene_format,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
     );
     let depth = target_texture(
@@ -247,7 +258,8 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
                 let this_one = pictured(frame);
                 player.end_frame(|encoder| {
                     if this_one {
-                        read = Some(copy_picture(&device, encoder, &target, width, height));
+                        let picture = point.through(&device, encoder, &target);
+                        read = Some(copy_picture(&device, encoder, &picture, width, height));
                     }
                 });
                 if let Some((buffer, row)) = read {
@@ -256,7 +268,7 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
                     } else {
                         format!("{}-{:05}.png", args[2], frame)
                     };
-                    save_picture(&device, &buffer, row, width, height, false, &path);
+                    save_picture(&device, &buffer, row, width, height, blue_first, &path);
                     buffer.unmap();
                 }
                 if let Some(digest) = player.retained.take_digest() {

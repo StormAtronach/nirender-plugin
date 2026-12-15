@@ -901,6 +901,18 @@ class TextRead:
             del self.by_run[run]
 
 
+class NotAnswered(LookupError):
+    """A question to a loaded Evidence that the read did not answer, as it was not asked inside `recording()`. A folder
+    or a file that appears between the recording plan and the second plan (a set build, a new run, a new dump) gives
+    one, and so does a question that a code path forgot to record. A caller catches it only around the one question
+    about the thing that it listed; that thing stays, with `not_answered_line`."""
+
+
+def not_answered_line(path):
+    """The line of a set, run or dump that the read of the evidence did not answer for: it stays."""
+    return "not answered by the read of the evidence (it appeared during the cleaning), and it stays: %s" % path
+
+
 class Evidence:
     """What the docs, the notes, the accepted baselines and the commit messages name, and the runs of the keep list.
 
@@ -1044,7 +1056,7 @@ class Evidence:
             return False
         self.check_read()
         if self.text is None:
-            raise LookupError("the read of the evidence did not answer %r: ask it inside recording() before read()" % word)
+            raise NotAnswered("the read of the evidence did not answer %r: ask it inside recording() before read()" % word)
         self.answers[word] = word in self.read_text({word})[0].found
         return self.answers[word]
 
@@ -1390,8 +1402,8 @@ def self_test_cites_word():
     try:
         loaded.cites_word("f96")
         raise AssertionError("a question that the read did not answer must raise")
-    except LookupError:
-        pass
+    except NotAnswered as error:
+        assert isinstance(error, LookupError) and "'f96'" in str(error), error
 
 
 def self_test_common():

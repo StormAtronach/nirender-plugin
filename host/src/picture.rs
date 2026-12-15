@@ -26,6 +26,11 @@ impl DepthTarget {
     }
 }
 
+/// True when the pixels of a texture of `format` are blue first (a BGRA format).
+pub(crate) fn blue_first(format: wgpu::TextureFormat) -> bool {
+    matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb)
+}
+
 /// The size of a texture that the game draws into: each side the size that the game asked
 /// for, cut to `largest`, the device's largest side of a 2D texture. A larger texture is an
 /// error of the device, and each submission whose commands use it is lost whole, the frame's
@@ -105,7 +110,7 @@ pub(crate) fn copy_picture(
 ) -> (wgpu::Buffer, usize) {
     // A read of the picture is a request of its frame, with a buffer of its own.
     crate::objects::changed("a picture");
-    let row = (width as usize * 4).next_multiple_of(256);
+    let row = (width as usize * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize);
     let buffer = device.counted_buffer(&wgpu::BufferDescriptor {
         label: Some("picture read"),
         size: (row * height as usize) as u64,

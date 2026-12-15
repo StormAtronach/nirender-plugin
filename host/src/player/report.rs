@@ -77,6 +77,9 @@ impl Player {
         self.mark_passes = passes;
         self.mark_named = named;
         println!("  {}", self.renderer.held_line());
+        if let Some(line) = self.renderer.pbr_line() {
+            println!("  {line}");
+        }
         if let Some(file) = crate::switches::switches()
             .held_dump
             .as_deref()
@@ -137,6 +140,16 @@ impl Player {
             c.geometry_bad,
             c.geometry_short
         );
+        if c.tangent_geometries != 0 {
+            println!(
+                "tangents: {} geometries, {} vertices, {} vertices with no tangent, {} split corners, {:.1} ms",
+                c.tangent_geometries,
+                c.tangent_vertices,
+                c.tangent_none,
+                c.tangent_split,
+                crate::ticks::duration(c.tangent_ticks).as_secs_f64() * 1000.0
+            );
+        }
         println!(
             "material: {} records; {} records of any tag shorter than their tag needs, refused",
             c.material_records, c.short_records
@@ -151,6 +164,9 @@ impl Player {
             );
         }
         println!("{}", self.renderer.held_line());
+        if let Some(line) = self.renderer.pbr_line() {
+            println!("{line}");
+        }
         println!("{}", self.renderer.stage_shaders.report());
         println!("{}", self.renderer.stage_shaders.facts_report());
         println!("{}", self.renderer.stage_shaders.uber_set_report());
@@ -236,12 +252,16 @@ impl Player {
         );
         let r = &self.retained.counts;
         println!(
-            "retained: {} instances in {} slots and {} buckets ({} places for buckets); {} drawn ({} sorted blends), {} culled, {} skipped waiting for their bones, {} stale bucket entries skipped, {} calls in {} views; {} moved in place, {} made again for a geometry sent again; {} without a geometry, {} without a material; the origin moved {} times to the camera's place and {} times with a change of the scene's kind",
-            r.instances, r.slots, r.buckets, r.bucket_places, r.drawn, r.sorted, r.culled, r.without_bones, r.stale_bucket_entries, r.calls, r.views, r.moves, r.refreshed, r.no_geometry, r.no_material, r.rebases, r.kind_changes
+            "retained: {} instances in {} slots and {} buckets ({} places for buckets); {} drawn ({} sorted blends), {} culled, {} skipped waiting for their bones, {} stale bucket entries skipped, {} calls in {} views; {} moved in place, {} made again for a geometry sent again, {} instances again for a texture with made levels after them; {} without a geometry, {} without a material; the origin moved {} times to the camera's place and {} times with a change of the scene's kind",
+            r.instances, r.slots, r.buckets, r.bucket_places, r.drawn, r.sorted, r.culled, r.without_bones, r.stale_bucket_entries, r.calls, r.views, r.moves, r.refreshed, r.refreshed_for_texture, r.no_geometry, r.no_material, r.rebases, r.kind_changes
         );
         println!(
-            "retained vertex world: {} world runs made, {} world lights moved, came or went, {} tests of them against a slot, {} lights left out by the cap, {} compactions, {} times every slot pointed again",
-            r.vertex_world_rebuilds, r.vertex_world_changed_lights, r.vertex_world_tests, r.vertex_world_dropped, r.vertex_world_compactions, r.vertex_world_repoints
+            "retained vertex world: {} world runs made, {} world lights moved, came or went, {} tests of them against a slot, {} lights left out by the cap, {} times every slot pointed again",
+            r.vertex_world_rebuilds, r.vertex_world_changed_lights, r.vertex_world_tests, r.vertex_world_dropped, r.vertex_world_repoints
+        );
+        println!(
+            "retained light runs: a list of {} indexes, grown {} times; the most end {} with {} live; the largest end for its live units {} with {} live; {} uploads with the end past 4 x live + 1024",
+            r.light_list_size, r.light_list_grows, r.light_list_end_most[0], r.light_list_end_most[1], r.light_list_worst[0], r.light_list_worst[1], r.light_list_past_bound
         );
         println!(
             "retained pixel world: {} of the world runs for slots lit for each pixel, {} lights left out of them by the cap, the most in one run {}",
@@ -408,6 +428,17 @@ impl Player {
             "lights for the extension: {:.1} for each frame",
             c.extension_lights as f64 / c.frames.max(1) as f64
         );
+        let world = &c.extension_world;
+        let per_build = |n: u64| n as f64 / world.frames.max(1) as f64;
+        println!(
+            "point lights of the world for the extension: {:.1} kept for each build (at most {}), {:.1} outside the view, {:.1} past the cap of {}; {} builds with no set of the world's lights kept the draws' lights",
+            per_build(world.kept),
+            world.most,
+            per_build(world.outside),
+            per_build(world.over_cap),
+            crate::lights::EXTENSION_WORLD_CAP,
+            c.extension_without_set
+        );
         println!(
             "copies for the extension: {:.2} of the picture and {:.2} of the depth for each frame",
             c.picture_copies as f64 / c.frames.max(1) as f64,
@@ -466,6 +497,9 @@ impl Player {
             "texture levels written again {}, not written {}; textures with a block format made as pixels {}",
             c.texture_updates, c.texture_updates_lost, c.textures_decoded
         );
+        println!("{}", self.renderer.made_levels.report_line());
+        println!("{}", self.renderer.made_levels.frame_line());
+        println!("{}", self.renderer.made_levels.census_line());
         println!("sky map filter: {}", self.renderer.sky_map_filter.name());
         for (reason, count) in &c.lost_reasons {
             println!("  not written: {reason}: {count}");
@@ -539,7 +573,7 @@ impl Player {
         }
         let influences = self.renderer.influences.report();
         println!(
-            "geometry pools: {:.1} MB of vertices in {} buffers of {:.0} MB in all, {:.1} MB of indexes in {} buffers of {:.0} MB in all, {} bytes of bone influences in a buffer of {} bytes that grew {} times",
+            "geometry pools: {:.1} MB of vertices in {} buffers of {:.0} MB in all, {:.1} MB of indexes in {} buffers of {:.0} MB in all, {} bytes of bone influences in a buffer of {} bytes that grew {} times, {} vertex and {} index ranges of another buffer given back and ignored",
             self.renderer.vertex_pool.used as f64 / 1e6,
             self.renderer.vertex_pool.chunks(),
             self.renderer.vertex_pool.capacity() as f64 / 1e6,
@@ -548,7 +582,9 @@ impl Player {
             self.renderer.index_pool.capacity() as f64 / 1e6,
             influences.0,
             influences.1,
-            influences.2
+            influences.2,
+            self.renderer.vertex_pool.ignored_gives,
+            self.renderer.index_pool.ignored_gives
         );
         for (format, count) in &c.texture_formats {
             println!("texture format {format:#x} not made: {count}");

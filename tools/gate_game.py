@@ -22,8 +22,14 @@ the game: else the maker stops, because the helper reads a texture that it does 
 symbolic link stops the maker with the reason: it never copies the game's files in place of a link. A folder of
 that name from an earlier round (a round that crashed) is removed first.
 
-check: `Data Files`, `shaders`, `XEshaders` and `Textures` are real folders; each pinned file is a real file there
-with its md5; each texture that a pinned post file names is in the folder's `Textures`; no real file of the folder
+make can also put PLACED textures (W800; `read_placed`, the form of tools/instance-textures.txt): each at its own path
+under `Textures`, such as `grass/az/foo.dds`, for the textures that the distant land asks for and that the game folder
+does not hold (the grass of a mod). Each folder on the path of a placed file is a real folder, at every depth, and links
+each entry of the game's folder of that path (one level at each level), so a placed file is never written through a
+link into the game. A placed path that the game holds is refused (it would hide the game's file).
+
+check: `Data Files`, `shaders`, `XEshaders` and `Textures` are real folders; each pinned file and each placed texture
+is a real file there with its md5, with no link on its path; each texture that a pinned post file names is in the folder's `Textures`; no real file of the folder
 has a path under the game folder; and no pinned name has the stem of a post file (.wgsl) in
 `Data Files/shaders/XEshaders` of a --set (rule 4.2: the game folder comes before the set in `data_places`, so a
 pinned file would hide that set's file). validate_retained.py runs it with the sets of its stage before the replays.
@@ -54,6 +60,7 @@ TEXTURE_LINE = "//! texture:"
 CHANGE_HINT = "a new line in gate-packs.txt and a planned change in the gate list"
 MISSING_HINT = ("the helper reads a texture that it does not find as black. Pin it: a keep copy on E: and a line in "
                 "gate-packs.txt with the chain name, the keep path and the md5")
+PLACED_HINT = "a new keep copy and its line in the list of the placed textures, and a planned change of the stage"
 
 
 class GateGameError(Exception):
@@ -202,6 +209,55 @@ def pinned_textures(entries, read=read_keep):
     return textures
 
 
+def place_parts(place):
+    """The folder names and the file name of a placed texture's path under `Textures`."""
+    return place.split("/")
+
+
+def read_placed(path):
+    """The placed textures: [(path under Textures, keep copy, md5)]. A path is relative, split by "/", with no empty, "."
+    or ".." part; it ends with the file name of its keep copy, a full path on E:. Raises ValueError with the line of a
+    fault."""
+    entries = []
+    with open(path, encoding="utf-8") as file:
+        for number, line in enumerate(file, 1):
+            line = line.rstrip("\r\n")
+            if not line.strip() or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) != 3:
+                raise ValueError("%s:%d: a line is the path under Textures, the keep copy and the md5, split by tabs: %r"
+                                 % (path, number, line))
+            place, keep_path, md5 = parts
+            if len(md5) != 32 or any(c not in "0123456789abcdef" for c in md5):
+                raise ValueError("%s:%d: %r is not an md5 (32 small hex digits)" % (path, number, md5))
+            names = place_parts(place)
+            if "\\" in place or ":" in place or any(name in ("", ".", "..") for name in names):
+                raise ValueError("%s:%d: the path %r is not a relative path under Textures split by \"/\"" % (path, number, place))
+            if not os.path.isabs(keep_path):
+                raise ValueError("%s:%d: the keep copy %s is not a full path" % (path, number, keep_path))
+            if os.path.basename(keep_path.replace("\\", "/")).lower() != names[-1].lower():
+                raise ValueError("%s:%d: the path %s does not end with the file name of its keep copy %s" % (path, number, place, keep_path))
+            if any(place.lower() == other.lower() for other, _, _ in entries):
+                raise ValueError("%s:%d: the path %s is in the list two times" % (path, number, place))
+            entries.append((place, keep_path, md5))
+    return entries
+
+
+def placed_textures(entries, read=read_keep):
+    """[(path under Textures, bytes)] of the placed textures, read from their keep copies. Raises GateGameError for
+    another md5."""
+    textures = []
+    for place, keep_path, md5 in entries:
+        data = read(keep_path)
+        found = md5_of(data)
+        if found != md5:
+            raise GateGameError("the keep copy %s of the placed texture %s has md5 %s, and the list pins %s. A changed "
+                                "texture is %s" % (keep_path, place, found, md5, PLACED_HINT))
+        textures.append((place, data))
+    return textures
+
+
 def entry_names(folder):
     """The names of the entries of a folder in small letters; none when it is not there."""
     return {name.lower() for name in os.listdir(folder)} if os.path.isdir(folder) else set()
@@ -216,9 +272,10 @@ def game_textures(game):
     return None
 
 
-def texture_problems(files, textures, game):
-    """The faults of the textures before a make, as lines: a pinned texture with the name of a texture of the game,
-    and a texture that a pinned post file names and that is neither pinned nor a texture of the game."""
+def texture_problems(files, textures, game, placed=()):
+    """The faults of the textures before a make, as lines: a pinned or placed texture with the path of a texture of the
+    game, a placed path that is also a pinned name, and a texture that a pinned post file names and that is neither
+    pinned, placed nor a texture of the game."""
     problems = []
     source = game_textures(game)
     present = entry_names(source) if source else set()
@@ -226,6 +283,12 @@ def texture_problems(files, textures, game):
     for name in sorted(pinned & present):
         problems.append("the pinned texture %s has the name of a texture of the game in %s: it would hide the game's file"
                         % (name, source))
+    for place, _ in placed:
+        if place.lower() in pinned:
+            problems.append("the placed texture %s is also a pinned texture of a post file" % place)
+        elif source and os.path.lexists(os.path.join(source, *place_parts(place))):
+            problems.append("the placed texture %s is a texture of the game in %s: it would hide the game's file" % (place, source))
+    pinned |= {place.lower() for place, _ in placed}
     for post, data in files:
         for texture in header_textures(data):
             if texture.lower() in pinned:
@@ -270,10 +333,69 @@ def link_entries(source, target, skip):
             link(os.path.join(source, name), os.path.join(target, name))
 
 
-def make(folder, game, files, textures=()):
-    """The gate game folder of `game` with the pinned post `files` [(chain name, bytes)] and the pinned `textures`
-    [(file name, bytes)]. A folder of that name from an earlier round is removed first. On a fault the made part is
-    removed, and GateGameError says why."""
+def find_entry(folder, name):
+    """The path of the entry `name` of `folder` in any case; None when the folder or the entry is not there."""
+    if folder is None or not os.path.isdir(folder):
+        return None
+    for entry in os.listdir(folder):
+        if entry.lower() == name.lower():
+            return os.path.join(folder, entry)
+    return None
+
+
+def link_free(path, top):
+    """A fault line when `path` or a folder between `top` and it is a link or a junction; None when none is."""
+    here = path
+    while True:
+        if is_link(here):
+            return "%s is a link: the maker writes no file through a link" % here
+        if os.path.normcase(os.path.normpath(here)) == os.path.normcase(os.path.normpath(top)):
+            return None
+        parent = os.path.dirname(here)
+        if parent == here:
+            return "%s is not under %s" % (path, top)
+        here = parent
+
+
+def real_folder(target, source, name):
+    """The real folder `name` in the real folder `target`, for a placed file. The maker linked the game's entry of that
+    name (in `source`, the game's folder of the same path, or None): the link goes, and the folder is real and links each
+    entry of the game's folder, one level. Returns (the folder, the game's folder of it or None)."""
+    game_folder = find_entry(source, name)
+    if game_folder is not None and not os.path.isdir(game_folder):
+        raise GateGameError("the placed path needs a folder %s, and the game has a file of that name: %s" % (name, game_folder))
+    here = find_entry(target, name) or os.path.join(target, name)
+    if is_link(here):
+        remove_link(here)
+    if not os.path.isdir(here):
+        if game_folder is not None:
+            link_entries(game_folder, here, skip=())
+        else:
+            os.makedirs(here)
+    return here, game_folder
+
+
+def place(textures_folder, game_textures_folder, placed, top):
+    """Writes each placed texture [(path under Textures, bytes)] at its path, in real folders."""
+    for path, data in placed:
+        names = place_parts(path)
+        target, source = textures_folder, game_textures_folder
+        for name in names[:-1]:
+            target, source = real_folder(target, source, name)
+        file_path = os.path.join(target, names[-1])
+        problem = link_free(file_path, top)
+        if problem:
+            raise GateGameError(problem)
+        if os.path.lexists(file_path):
+            raise GateGameError("the placed texture %s is there already: %s" % (path, file_path))
+        with open(file_path, "wb") as file:
+            file.write(data)
+
+
+def make(folder, game, files, textures=(), placed=()):
+    """The gate game folder of `game` with the pinned post `files` [(chain name, bytes)], the pinned `textures`
+    [(file name, bytes)] and the `placed` textures [(path under Textures, bytes)]. A folder of that name from an
+    earlier round is removed first. On a fault the made part is removed, and GateGameError says why."""
     checked_name(folder)
     if os.path.lexists(folder):
         print("gate game folder: %s is there from an earlier round: removed first" % folder, flush=True)
@@ -281,7 +403,7 @@ def make(folder, game, files, textures=()):
     if any(name.lower() == "shaders" for name in os.listdir(os.path.join(game, DATA))):
         raise GateGameError("%s has a shaders folder: the gate folder links no shaders of the game, and its files would be "
                             "missing from the replays; tell the Architect" % os.path.join(game, DATA))
-    problems = texture_problems(files, textures, game)
+    problems = texture_problems(files, textures, game, placed)
     if problems:
         raise GateGameError("; ".join(problems))
     try:
@@ -303,6 +425,7 @@ def make(folder, game, files, textures=()):
         for name, data in textures:
             with open(os.path.join(target, name), "wb") as file:
                 file.write(data)
+        place(target, source, placed, folder)
     except BaseException:
         remove(folder)
         raise
@@ -313,8 +436,8 @@ def under(path, folder):
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
-def check(folder, game, entries, sets):
-    """The faults of a gate game folder, as lines; [] when it is right."""
+def check(folder, game, entries, sets, placed=()):
+    """The faults of a gate game folder, as lines; [] when it is right. `placed` is the list of `read_placed`."""
     problems = []
     data = os.path.join(folder, DATA)
     shaders = os.path.join(data, POST_FOLDER[0])
@@ -335,6 +458,16 @@ def check(folder, game, entries, sets):
             found = md5_of(file.read())
         if found != md5:
             problems.append("the pinned file %s has md5 %s, not the list's %s" % (path, found, md5))
+    for place_path, _keep, md5 in placed:
+        path = os.path.join(textures, *place_parts(place_path))
+        problem = link_free(path, folder) or (None if os.path.lexists(path) else "the placed texture %s is missing" % path)
+        if problem:
+            problems.append(problem)
+            continue
+        with open(path, "rb") as file:
+            found = md5_of(file.read())
+        if found != md5:
+            problems.append("the placed texture %s has md5 %s, not the list's %s" % (path, found, md5))
     for name, _path, _md5 in posts_of(entries):
         path = os.path.join(posts, *name.split("/")) + ".wgsl"
         if not os.path.isfile(path):
@@ -587,7 +720,134 @@ def self_test():
         except GateGameError as error:
             assert "shaders folder" in str(error), error
         assert not os.path.lexists(folder)
+        self_test_placed(scratch)
     print("gate_game self-test: passed")
+
+
+def write_file(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as file:
+        file.write(data)
+
+
+def self_test_placed(scratch):
+    """The placed textures (W800; verdict 1136 C1): real folders at every depth, never a write through a link."""
+    keep = os.path.join(scratch, "placed-keep")
+    write_file(os.path.join(keep, "grass", "az", "Blade.dds"), b"blade")
+    listed = os.path.join(scratch, "placed.txt")
+    line = "grass/az/Blade.dds\t%s\t%s\n" % (os.path.join(keep, "grass", "az", "Blade.dds"), md5_of(b"blade"))
+    with open(listed, "w", encoding="utf-8") as file:
+        file.write("# a comment\n" + line)
+    entries = read_placed(listed)
+    assert entries == [("grass/az/Blade.dds", os.path.join(keep, "grass", "az", "Blade.dds"), md5_of(b"blade"))], entries
+    placed = placed_textures(entries)
+    assert placed == [("grass/az/Blade.dds", b"blade")], placed
+    try:
+        placed_textures(entries, lambda _path: b"other")
+        raise AssertionError("a changed placed texture passed")
+    except GateGameError as error:
+        assert PLACED_HINT in str(error), error
+    full = os.path.join(keep, "grass", "az", "Blade.dds")
+    for bad in ("../x/Blade.dds\t%s\t%s\n" % (full, md5_of(b"blade")), "grass\\az\\Blade.dds\t%s\t%s\n" % (full, md5_of(b"blade")),
+                "grass//Blade.dds\t%s\t%s\n" % (full, md5_of(b"blade")), "C:/grass/Blade.dds\t%s\t%s\n" % (full, md5_of(b"blade")),
+                "grass/az/Other.dds\t%s\t%s\n" % (full, md5_of(b"blade")), "grass/az/Blade.dds\tkeep/Blade.dds\t%s\n" % md5_of(b"blade"),
+                "grass/az/Blade.dds\t%s\tnot-an-md5\n" % full, line + line.upper().replace(md5_of(b"blade").upper(), md5_of(b"blade"))):
+        with open(listed, "w", encoding="utf-8") as file:
+            file.write(bad)
+        try:
+            read_placed(listed)
+            raise AssertionError("a bad placed line passed: %r" % bad)
+        except ValueError:
+            pass
+    # The real list reads.
+    real = os.path.join(HERE, "instance-textures.txt")
+    if os.path.isfile(real):
+        assert read_placed(real), "instance-textures.txt is empty"
+
+    def game_with(name, layout):
+        game = os.path.join(scratch, name)
+        write_file(os.path.join(game, DATA, "Morrowind.esm"), b"esm")
+        for path, data in layout:
+            write_file(os.path.join(game, DATA, TEXTURES, *path.split("/")), data)
+        return game
+
+    def made(game):
+        folder = os.path.join(scratch, NAME_START + "placed")
+        make(folder, game, [], [], placed)
+        assert check(folder, game, [], [], entries) == [], check(folder, game, [], [], entries)
+        textures = os.path.join(folder, DATA, TEXTURES)
+        with open(os.path.join(textures, "grass", "az", "Blade.dds"), "rb") as file:
+            assert file.read() == b"blade"
+        for path in (textures, os.path.join(textures, "grass"), os.path.join(textures, "grass", "az")):
+            assert os.path.isdir(path) and not is_link(path), "%s is not a real folder" % path
+        return folder, textures
+
+    # 1. The game has no grass folder.
+    game = game_with("placed-game-1", [("tx_a.dds", b"a")])
+    folder, textures = made(game)
+    assert is_link(os.path.join(textures, "tx_a.dds"))
+    remove(folder)
+    assert not os.path.isdir(os.path.join(game, DATA, TEXTURES, "grass")), "the maker wrote into the game"
+    # 2. The game has grass/ but no az/: its other entries stay links.
+    game = game_with("placed-game-2", [("grass/other.dds", b"o")])
+    folder, textures = made(game)
+    assert is_link(os.path.join(textures, "grass", "other.dds"))
+    remove(folder)
+    assert sorted(os.listdir(os.path.join(game, DATA, TEXTURES, "grass"))) == ["other.dds"], "the maker wrote into the game"
+    # 3. The game has grass/az with other files: they stay links, and the game's folder is unchanged.
+    game = game_with("placed-game-3", [("grass/az/other.dds", b"o"), ("grass/az/deeper/x.dds", b"x")])
+    folder, textures = made(game)
+    assert is_link(os.path.join(textures, "grass", "az", "other.dds")) and is_link(os.path.join(textures, "grass", "az", "deeper"))
+    remove(folder)
+    assert sorted(os.listdir(os.path.join(game, DATA, TEXTURES, "grass", "az"))) == ["deeper", "other.dds"]
+    assert os.path.isfile(os.path.join(game, DATA, TEXTURES, "grass", "az", "deeper", "x.dds"))
+    # The game holds the placed path: refused, as it would hide the game's file.
+    game = game_with("placed-game-4", [("grass/az/blade.dds", b"game's")])
+    try:
+        make(os.path.join(scratch, NAME_START + "placed"), game, [], [], placed)
+        raise AssertionError("a placed texture that hides the game's file passed")
+    except GateGameError as error:
+        assert "would hide the game's file" in str(error), error
+    assert not os.path.lexists(os.path.join(scratch, NAME_START + "placed")), "the maker left a part"
+    # 4. A link planted on the path is refused, and the folder behind it is unchanged. It holds no file of the placed
+    # name, so only the link check can stop the write.
+    outside = os.path.join(scratch, "placed-outside")
+    write_file(os.path.join(outside, "sentinel.dds"), b"outside")
+    game = game_with("placed-game-5", [])
+    folder = os.path.join(scratch, NAME_START + "placed")
+    real_real_folder = globals()["real_folder"]
+
+    def planting(target, source, name):
+        here, game_folder = real_real_folder(target, source, name)
+        if name == "az":
+            os.rmdir(here)
+            os.symlink(outside, here, target_is_directory=True)
+        return here, game_folder
+    globals()["real_folder"] = planting
+    try:
+        make(folder, game, [], [], placed)
+        raise AssertionError("a write through a planted link passed")
+    except GateGameError as error:
+        assert "is a link" in str(error), error
+    finally:
+        globals()["real_folder"] = real_real_folder
+    assert os.listdir(outside) == ["sentinel.dds"], "the maker wrote through the link: %s" % os.listdir(outside)
+    with open(os.path.join(outside, "sentinel.dds"), "rb") as file:
+        assert file.read() == b"outside", "the maker changed the file behind the link"
+    assert not os.path.lexists(folder), "the maker left a part"
+    # The check finds a link on the path, a changed file and a missing file.
+    folder, textures = made(game)
+    az = os.path.join(textures, "grass", "az")
+    with open(os.path.join(az, "Blade.dds"), "wb") as file:
+        file.write(b"changed")
+    assert any("not the list's" in line for line in check(folder, game, [], [], entries))
+    os.remove(os.path.join(az, "Blade.dds"))
+    assert any("is missing" in line for line in check(folder, game, [], [], entries))
+    os.rmdir(az)
+    os.symlink(outside, az, target_is_directory=True)
+    assert any("is a link" in line for line in check(folder, game, [], [], entries))
+    remove(folder)
+    assert os.listdir(outside) == ["sentinel.dds"], "the remover went through the planted link"
 
 
 def main():
@@ -598,6 +858,7 @@ def main():
     ap.add_argument("--render-link", help="make: the render-link tree that has the commit of the set")
     ap.add_argument("--game-dir", help="the game folder to link (replay.py's default without it)")
     ap.add_argument("--list", default=LIST, help="the pinned files (tools/gate-packs.txt)")
+    ap.add_argument("--placed", help="the placed textures (the form of tools/instance-textures.txt); none without it")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
     if args.self_test:
@@ -611,13 +872,15 @@ def main():
             print("gate game folder: removed %s" % args.folder, flush=True)
             return 0
         entries = read_list(args.list)
+        placed = read_placed(args.placed) if args.placed else []
         game = args.game_dir or default_game()
         if args.action == "make":
             if not args.set or not args.render_link:
                 ap.error("make takes --set and --render-link")
             commit = render_link_commit(args.set[0])
-            make(args.folder, game, pinned_files(entries, args.render_link, commit), pinned_textures(entries))
-        problems = check(args.folder, game, entries, args.set)
+            make(args.folder, game, pinned_files(entries, args.render_link, commit), pinned_textures(entries),
+                 placed_textures(placed))
+        problems = check(args.folder, game, entries, args.set, placed)
         if problems:
             for line in problems:
                 print("  FAIL " + line, flush=True)
@@ -625,6 +888,8 @@ def main():
         print("gate game folder: %s, links to %s; of %s, the pinned post files: %s; the pinned textures: %s" % (
             args.folder, game, os.path.basename(args.list), ", ".join(name for name, _, _ in posts_of(entries)),
             ", ".join(texture_name(entry) for entry in textures_of(entries)) or "none"), flush=True)
+        if placed:
+            print("gate game folder: %d placed textures of %s" % (len(placed), os.path.basename(args.placed)), flush=True)
         return 0
     except (GateGameError, ValueError) as error:
         print("  FAIL %s" % error, flush=True)

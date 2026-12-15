@@ -57,7 +57,8 @@ pub struct SceneView<'a> {
     pub queue: &'a wgpu::Queue,
     /// For the command buffers of the extension: [`FrameCommands::defer`].
     pub commands: &'a FrameCommands,
-    /// The formats of the targets of the pass.
+    /// The format of the colour target of the pass: the scene format, or for a view into a
+    /// texture of the game, the 8-bit format of the game's textures.
     pub target_format: wgpu::TextureFormat,
     pub depth_format: wgpu::TextureFormat,
     pub target_size: (u32, u32),
@@ -258,9 +259,17 @@ impl FrameParameters {
 }
 
 /// The lights of the world of a frame, for an extension that lights what it draws as the
-/// draws of the game are lit ([`FrameParameters::lights`]). The lights are those of the draws
-/// after [`Extension::shade`], one copy of each light, binned into clusters of their own: tiles
-/// of the picture by slices of the view depth of the game.
+/// draws of the game are lit ([`FrameParameters::lights`]), binned into clusters of their own:
+/// tiles of the picture by slices of the view depth of the game. One copy of each light, with
+/// the values after the extension's shade:
+///
+/// - the point and spot lights of the set of the world's lights (`WORLD_LIGHTS`: the lights that
+///   are on in the active cells) whose sphere meets the view: the near plane and the side
+///   planes, no far plane (the post chain draws over the distant land). The nearest to the eye
+///   first, at most 64 (`EXTENSION_WORLD_CAP` of the crate's module `lights`; W788);
+/// - the directional lights of the draws;
+/// - in a frame with no set of the world's lights (no light events of MWSE): the lights of the
+///   draws.
 ///
 /// - `lights`: an array of [`LightData`] (storage). A position is relative to `origin`.
 /// - `clusters` (uniform, 64 bytes): `grid: vec4u` (tiles across, tiles down, slices; w 2),
@@ -505,10 +514,14 @@ pub struct VertexLayout {
 
 impl VertexLayout {
     /// The layout of a format with no blend weights. [`None`] for one that the renderer does not
-    /// draw, or that has blend weights.
+    /// draw, or that has blend weights. The tangent of a geometry with tangents is after the
+    /// parts here, inside `stride` (W767): the layout leaves it out.
     pub(crate) fn of(fvf: u32, stride: u32) -> Option<VertexLayout> {
         let attributes = attributes(fvf, stride)?;
-        if attributes.iter().any(|a| a.location >= 7) {
+        if attributes
+            .iter()
+            .any(|a| a.location >= 7 && a.location != crate::tangents::TANGENT_LOCATION)
+        {
             return None;
         }
         let at = |location: u32| attributes.iter().find(|a| a.location == location).map(|a| a.offset);
@@ -616,6 +629,15 @@ pub trait Extension {
     /// order). The renderer asks one time, when it is made; `MGE_XE_TABLE_ORDER` overrides it
     /// for a test.
     fn table_order(&self) -> Option<crate::TableOrder> {
+        None
+    }
+
+    /// The GPU time in ms of a frame's made mip levels, from the settings of the extension
+    /// (W770): where the fill of a frame stops (`made_levels::Limit::Time`); 0 for the fixed
+    /// budget of blocks in each frame. [`None`] for an extension without such a setting (the
+    /// default time). The renderer asks one time, when it is made; `MGE_XE_MADE_LEVELS_MS`
+    /// overrides it for a test.
+    fn made_levels_ms(&self) -> Option<f64> {
         None
     }
 

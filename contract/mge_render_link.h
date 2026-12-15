@@ -224,6 +224,10 @@
 // Flags of a texture description.
 // The game can change the pixels of the texture later.
 #define MGE_LINK_TEXTURE_DYNAMIC 0x00000001u
+// The texture is a normal map of a PBR pack.
+#define MGE_LINK_TEXTURE_NORMAL_MAP 0x00000002u
+// The texture is a spec map of a PBR pack.
+#define MGE_LINK_TEXTURE_SPEC_MAP 0x00000004u
 
 // Flags of a draw.
 // The draw comes from the sorted queue of the accumulator.

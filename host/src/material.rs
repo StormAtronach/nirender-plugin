@@ -214,6 +214,13 @@ impl Material {
         self.maps[index as usize]
     }
 
+    /// The texture in the bump slot, if the record has a bump map: its texels are data, and its
+    /// made levels are `Rgba8Unorm` (`Renderer::mark_bump`, verdict 1017).
+    pub fn bump_texture(&self) -> Option<u32> {
+        let map = self.maps[BUMP];
+        (map.present && map.texture != 0).then_some(map.texture)
+    }
+
     /// The values of a bump stage for the shader: the four of the bump matrix, then the scale and
     /// the offset of the luminance, which the record has from the bump map.
     pub fn stage_bump(&self) -> [f32; 6] {
@@ -1177,6 +1184,22 @@ mod stage_bump_tests {
         let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
         let material = Material::parse(&bytes).unwrap();
         assert_eq!(material.stage_bump(), [1.0, 2.0, 3.0, 4.0, 0.5, 0.25]);
+    }
+
+    /// Verdict 1017: the role of a bump map comes from its slot. The texture of slot 5 is the bump
+    /// map; the same texture in the base slot, or a slot 5 that is not present, is none.
+    #[test]
+    fn the_bump_map_is_the_texture_of_the_bump_slot() {
+        let with = |slot: usize, present: u32| {
+            let mut words = [0u32; WORDS];
+            words[8 + slot * MAP_WORDS] = 0x3251;
+            words[8 + slot * MAP_WORDS + 4] = present;
+            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            Material::parse(&bytes).unwrap()
+        };
+        assert_eq!(with(BUMP, 1).bump_texture(), Some(0x3251));
+        assert_eq!(with(BUMP, 0).bump_texture(), None, "a slot that is not present");
+        assert_eq!(with(BASE, 1).bump_texture(), None, "the base slot");
     }
 }
 

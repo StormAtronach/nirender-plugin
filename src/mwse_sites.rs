@@ -20,15 +20,20 @@
 //! `unreached` when the bytes before it can make it an operand (68, B8 to BF, C7): the safe side.
 //!
 //! The rules, in this order; the first that applies decides:
-//! 1. The function has no port (census only): the place is listed, never failed.
+//! 1. The function has no port in the plugin that runs in the game (census only): the place is
+//!    listed, never failed. The ports of the modules that a test build leaves out count
+//!    (`ports::port_name_at`).
 //! 2. ENTRY, the place is the function's entry: it fails unless the baseline has it.
 //! 3. HEAD, inside the bytes that the detour steals: it passes only at the `call` or `jmp` of a
 //!    32-bit target that the head compare lets change (`hook::head_matches`), when a port serves
-//!    the site or a known patch covers it.
-//! 4. BODY, past the stolen bytes: it passes when a known patch, a served site or a port that
-//!    runs the whole engine function covers it, or when it is an aligned value (`data`) that is
-//!    the address of one of MWSE's count lock sites (`count_locks::is_site`: MWSE's table of
-//!    those sites, which the census covers); else it fails unless the baseline has it.
+//!    the site or a followed place (an operand, or the bytes of a known patch) covers it.
+//! 4. BODY, past the stolen bytes: it passes when a port that runs the whole engine function
+//!    covers it, or when it is an aligned value (`data`) that is the address of one of MWSE's
+//!    count lock sites (`count_locks::is_site`: MWSE's table of those sites, which the census
+//!    covers). Else it passes when a served site, an operand that a port reads or the known
+//!    bytes of a patch of MWSE itself cover it, and the known bytes of another mod's patch (MGE
+//!    XE, the Code Patch) do not (W795): the port follows those bytes only, not a patch of MWSE
+//!    in any form. Else it fails unless the baseline has it.
 //!
 //! A baseline line is the value, the instruction form and its count: a new form or a higher
 //! count of a value fails until it is reviewed.
@@ -803,7 +808,7 @@ pub fn function_of(value: u32) -> Option<&'static Func> {
 
 /// The place of `value` in `func`, and the port's name when the function has one.
 pub fn place(func: &Func, value: u32) -> (Place, Option<&'static str>) {
-    let Some(port) = ports::all().find(|port| port.addr == func.ea) else {
+    let Some(port) = ports::port_name_at(func.ea) else {
         return (Place::CensusOnly, None);
     };
     let offset = value as usize - func.ea;
@@ -814,13 +819,22 @@ pub fn place(func: &Func, value: u32) -> (Place, Option<&'static str>) {
     } else {
         Place::Body
     };
-    (place, Some(port.name))
+    (place, Some(port))
 }
 
 /// True when a port follows a patch at `value`: a known patch covers it, or a port calls the
 /// target that is in memory at that call site.
 pub fn followed(value: u32) -> bool {
     ports::followed_range(value as usize) || ports::serves_site(value as usize)
+}
+
+/// True when the known bytes of a patch of another mod than MWSE cover `value`
+/// ([`ports::other_mods_patch_range`]). A port follows those bytes only, so in the body of a
+/// port an MWSE value there passes only by the count lock table, a port that runs the whole
+/// engine function, or the baseline (W795). The known patches of MWSE itself pass as any
+/// followed place.
+fn in_other_mods_patch(value: u32) -> bool {
+    ports::other_mods_patch_range(value as usize)
 }
 
 /// True when `value`, held as `form`, is an entry of MWSE's table of count lock sites: an aligned
@@ -911,7 +925,13 @@ pub fn check(pe: &[u8], baseline: &[Reviewed], followed: impl Fn(u32) -> bool) -
                 "in the stolen bytes of {}: the detour will refuse the renderer",
                 port.unwrap_or("?")
             )),
-            Place::Body if followed(value) || ports::wraps_engine(func.ea) || lock_site || reviewed => None,
+            Place::Body if ports::wraps_engine(func.ea) || lock_site || reviewed => None,
+            Place::Body if followed(value) && !in_other_mods_patch(value) => None,
+            Place::Body if in_other_mods_patch(value) => Some(format!(
+                "in the body of {}, in the known bytes of another mod's patch: the port follows those bytes only, \
+                 and the baseline does not have it",
+                port.unwrap_or("?")
+            )),
             Place::Body => Some(format!(
                 "in the body of {}: no port follows a patch there, and the baseline does not have it",
                 port.unwrap_or("?")
@@ -1507,6 +1527,89 @@ mod tests {
     }
 
     #[test]
+    fn the_count_lock_site_at_mge_xes_upload_patch_passes_by_the_count_lock_table() {
+        // 0x6BFD3B: an exact count lock site of MWSE (W791), and the place of MGE XE's texture
+        // upload patch, which the port of `texture_link` follows. A test build leaves that module
+        // out, and the check still sees the port (W795). MWSE's table holds the address as an
+        // aligned value, and the census covers its lock there.
+        const SITE: u32 = 0x6BFD3B;
+        let func = function_of(SITE).unwrap();
+        assert_eq!(func.name, "NiDX8SourceTextureData_static::Create");
+        assert_eq!(
+            place(func, SITE),
+            (Place::Body, Some("NiDX8SourceTextureData_static::Create"))
+        );
+        assert!(count_lock_site(SITE, Form::Data) && in_other_mods_patch(SITE));
+        assert!(!ports::wraps_engine(func.ea));
+
+        let table = made_up_pe(&[0xC3], &le(SITE), &[]);
+        let report = check(&table, &[], followed);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
+    fn a_value_in_the_bytes_of_a_known_patch_fails_in_every_form() {
+        // 0x6BFD3E: inside MGE XE's texture upload patch at 0x6BFD3B, and no count lock site.
+        // The port follows MGE XE's bytes only, so an MWSE patch there refuses the renderer at
+        // the census (the round of MWSE c198ff6f58, W795).
+        const VALUE: u32 = 0x6BFD3E;
+        assert_eq!(place(function_of(VALUE).unwrap(), VALUE).0, Place::Body);
+        assert!(followed(VALUE) && in_other_mods_patch(VALUE) && !count_lock_site(VALUE, Form::Data));
+
+        let table = made_up_pe(&[0xC3], &le(VALUE), &[]);
+        let report = check(&table, &[], followed);
+        assert_eq!(report.failures.len(), 1, "{:?}", report.lines);
+        assert!(
+            report.failures[0].contains("0x6bfd3e, NiDX8SourceTextureData_static::Create+0x2ee, data x1"),
+            "{}",
+            report.failures[0]
+        );
+        assert!(
+            report.failures[0].contains("the known bytes of another mod's patch"),
+            "{}",
+            report.failures[0]
+        );
+
+        let push = made_up_pe(&code(&[&[0x68], &le(VALUE), &[0xC3]]), &[], &[]);
+        let report = check(&push, &[], followed);
+        assert_eq!(report.failures.len(), 1, "{:?}", report.lines);
+        assert!(report.failures[0].contains("push x1"), "{}", report.failures[0]);
+
+        // The baseline passes it, as any reviewed value.
+        let reviewed = Reviewed {
+            value: VALUE,
+            form: Form::Push,
+            count: 1,
+        };
+        assert!(check(&push, &[reviewed], followed).failures.is_empty());
+    }
+
+    #[test]
+    fn a_value_in_the_known_bytes_of_a_patch_of_mwse_passes_in_the_body() {
+        // 0x6ACF1F: MWSE's skinning flag patch in `NiDX8Renderer::RenderShape`. MWSE gives the
+        // address to its patch helper as a push; the port follows MWSE's own bytes there.
+        const VALUE: u32 = 0x6ACF1F;
+        assert_eq!(place(function_of(VALUE).unwrap(), VALUE).0, Place::Body);
+        assert!(followed(VALUE) && !in_other_mods_patch(VALUE));
+        let push = made_up_pe(&code(&[&[0x68], &le(VALUE), &[0xC3]]), &[], &[]);
+        let report = check(&push, &[], followed);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
+    fn an_operand_that_a_port_reads_passes_in_the_body() {
+        // 0x6A9AEE: inside an operand that a port reads from memory (`Followed::Operand`), in
+        // the body of a port: the port uses any value there.
+        const VALUE: u32 = 0x6A9AEE;
+        let func = function_of(VALUE).unwrap();
+        assert_eq!(place(func, VALUE).0, Place::Body);
+        assert!(followed(VALUE) && !in_other_mods_patch(VALUE));
+        let push = made_up_pe(&code(&[&[0x68], &le(VALUE), &[0xC3]]), &[], &[]);
+        let report = check(&push, &[], followed);
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+    }
+
+    #[test]
     fn a_baseline_line_needs_a_reason_and_a_missing_value_is_stale() {
         assert!(parse_baseline("0x6a9e10 push 2").is_err());
         let lines = parse_baseline("# a comment\n0x6a9e10 push 2 the expected callee of the call at 0x6A9D83\n").unwrap();
@@ -1599,23 +1702,23 @@ mod tests {
     #[test]
     fn count_locks_are_present_when_every_site_is_data() {
         let sites = count_lock_values();
-        assert_eq!(sites.len(), 40);
+        assert_eq!(sites.len(), 57);
         let probe = count_locks_of(&made_up_pe(&[0xC3], &data_of(&sites), &[]));
         assert!(probe.present() && !probe.blocks(), "{probe:?}");
         assert_eq!(
             probe.line(),
-            "feature: count locks: present (40 of 40 count lock sites in the data of MWSE.dll)"
+            "feature: count locks: present (57 of 57 count lock sites in the data of MWSE.dll)"
         );
     }
 
     #[test]
     fn count_locks_are_missing_with_no_site() {
         let probe = count_locks_of(&made_up_pe(&[0xC3], &data_of(&[0x6A9D83]), &[]));
-        assert!(probe.blocks() && probe.missing.len() == 40, "{probe:?}");
+        assert!(probe.blocks() && probe.missing.len() == 57, "{probe:?}");
         assert!(
             probe
                 .line()
-                .starts_with("MISSING: count locks: 0 of 40 count lock sites in the data of MWSE.dll, missing 0x6fe39f, ")
+                .starts_with("MISSING: count locks: 0 of 57 count lock sites in the data of MWSE.dll, missing 0x6fe39f, ")
                 && probe.line().ends_with(", ...: the plugin needs it"),
             "{}",
             probe.line()
@@ -1630,7 +1733,7 @@ mod tests {
         assert!(probe.blocks() && probe.missing == vec![gone], "{probe:?}");
         assert!(
             probe.line().contains(&format!(
-                "39 of 40 count lock sites in the data of MWSE.dll, missing {gone:#x}:"
+                "56 of 57 count lock sites in the data of MWSE.dll, missing {gone:#x}:"
             )),
             "{}",
             probe.line()
@@ -1645,7 +1748,7 @@ mod tests {
             .chain([0xC3])
             .collect();
         let probe = count_locks_of(&made_up_pe(&pushes, &[], &[]));
-        assert!(probe.blocks() && probe.missing.len() == 40, "{probe:?}");
+        assert!(probe.blocks() && probe.missing.len() == 57, "{probe:?}");
     }
 
     #[test]

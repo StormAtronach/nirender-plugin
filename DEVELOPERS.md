@@ -59,11 +59,11 @@ feature/wgpu-renderer; the tools expect its worktree next to this repo as
   side in `host/src/engine/views.rs`. A mod asks for the parts of MGE XE in a view that it
   draws itself with `mge.camera.setViewOptions` (`src/view_options.rs`); with
   `intoTextures` the options are the camera's default for each texture it draws into (D93).
-- The count writes: MWSE locks the reference count writes of the engine's objects at 40
-  sites (its setting `LockReferenceCounts`, W329), and the Rust ports change counts
-  atomically (risk 56). The census knows MWSE's locks at those sites (`src/count_locks.rs`)
+- The count writes: MWSE locks the reference count writes of the engine's objects at 57
+  sites (its setting `LockReferenceCounts`, W329; the 41st site W719; the 16 exact sites
+  W791), and the Rust ports change counts atomically (risk 56). The census knows MWSE's locks at those sites (`src/count_locks.rs`)
   and does not count them as another mod's change. The plugin's log says once whether the
-  sites hold MWSE's locks: `count locks: 40 of 40 count sites hold MWSE's lock (...)`, or
+  sites hold MWSE's locks: `count locks: 57 of 57 count sites hold MWSE's lock (...)`, or
   `count locks: the count sites are not locked (...)`.
 - The pass report (`host/src/pass_report.rs`, W341 step A): the helper's log says which parts
   of a frame ran, and which did not run and why. It is always on, and no draw reads it. The
@@ -198,8 +198,17 @@ The run:
   sample counts of multisampling and the formats' capabilities stay those of the real card.
 - `MGE_XE_MEMORY_MINUTES=<n>`: the helper's log gets a memory report at the first frame and
   then every n minutes, as `memory:` lines: the GPU memory of wgpu's allocator by the kind of
-  object (the label, its numbers as `#`), and the counts of wgpu's objects; 0 or unset, none.
-  For a long run (risk 43).
+  object (the label, its numbers as `#`), the counts of wgpu's objects, the size of each
+  grow-only buffer with its peak need since the last report, and the game's textures by their
+  larger side; 0 or unset, none. For a long run (risk 43).
+- `MGE_XE_GPU_BUDGET_MB=<n>`: the helper takes n MiB as the budget of GPU memory in place of the
+  driver's Vulkan budget, for the check of a small card on a large one (W719). The use stays the
+  driver's. Everything that reads the budget takes it: the statics' cap, the views and the made
+  levels. Without a Vulkan budget (Direct3D 12, or a driver without `VK_EXT_memory_budget`) it
+  does nothing. The log says `gpu budget:` at the start.
+- `MGE_XE_MEMORY_HINTS=performance|memory`: the memory hints of the helper's device.
+  `performance` (the default): wgpu's large blocks. `memory`: `MemoryUsage`, smaller blocks with
+  less free space in them. The log says `memory hints:` at the start.
 - `MGE_XE_BOX_SECONDS=<n>`: a message box of the plugin, of the helper or of MGE XE's
   d3d8.dll closes itself after n seconds, and its text is in that part's log as `box:` lines
   (always); unset or 0, the box waits for the click. The runner sets 5.
@@ -364,9 +373,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   `AutoNoVsync`).
 - `MGE_XE_WINDOW=game`: the surface goes on the window of the game itself, not on a child
   window of it: for an A/B of the mouse's lag.
-- `MGE_XE_CHILD_TAB=1`: the child window gets a tab of the taskbar, as winit gives each new
-  window; unset or `0`: no tab. A temporary switch for the A/B of W730 (a fullscreen window
-  that a start from Mod Organizer moved to 0, 0); the arm that loses goes.
 - `MGE_XE_WATCHDOG=0`: no watchdog of the frame thread in the helper (`host/src/watchdog.rs`):
   for a test of the plugin's own limit, the allowance plus 5 s, on a helper that reads no record.
   It also turns off the limit of the request of the device (30 s, then the box "The graphics
@@ -377,6 +383,66 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   the start: after 30 s the helper's box names the backend and the step, and the helper ends
   with the exit code 21.
 - `MGE_XE_CORES=0`: the threads of the helper are left to the scheduler.
+- `MGE_XE_PBR=1`: PBR lighting (W755), off by default. The plugin reads the PBR maps of each
+  texture with a file (`<name>_nh.dds` or `<name>_n.dds`, and `<name>_spec.dds`, as the PBR
+  texture packs name them; `src/pbr_maps.rs`) and sends them in `TEXTURE_COMPANIONS` records.
+  The helper lights a draw whose base texture has a spec map with the PBR path of the extension
+  (`PBR_BIT`). Every spec map counts as a PBR map (the owner's D1118). Both the game and a replay
+  read the switch: a replay of a capture with the maps and without the switch draws as before.
+  With PBR materials, a shadow removes the sun's light; the shadow colour of a shadow shader mod
+  acts only on draws without PBR maps.
+- `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
+  way. It is for the test of the sign (W755 T5).
+- `MGE_XE_NO_MADE_LEVELS=1`: the helper makes no mip levels. Without it, a block texture (DXT1,
+  DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
+  its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
+  draws its level 0 until its levels are made at the start of later frames, within a GPU time
+  of each frame (W770, `MGE_XE_MADE_LEVELS_MS`); a replay makes all of them in each frame. The
+  levels stay in
+  the block format: a filter of the texture's role (a colour in linear light, a normal map
+  renormalized, a spec map as stored) into an `Rgba16Float` level, then the block encoder of
+  block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
+  transparent texel keeps its one level. The counts file has the line `made mip levels: ...`.
+  The levels of 64 texels or less (the tail of a texture) are made in one batch for many textures
+  (W762; `host/src/made_levels/tail.rs`): one compute pass with one workgroup for each texture,
+  one encoder dispatch for each block format, and one copy for each level.
+  The made levels of a texture start at its first use (W762): a draw outside the UI scene with a
+  stage that reads its levels (a filter between levels). A texture that only the UI draws, or
+  only a stage with a point filter, gets no levels made; a texture that a slot of the table
+  pins at its load starts at once. The line `made mip levels: ...` counts the textures that
+  waited for a use.
+- `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). `budget`:
+  the time budget (below), also in a replay. `all`: all the queued levels in each frame, also in
+  the live game (the arm "all at once"). Without it, the live game keeps the budget and a replay
+  makes all: the owner's default after W762 M2 and M3. The line `made mip levels: ...` names the
+  arm.
+- `MGE_XE_MADE_LEVELS_MS=<ms>` (above 0; not set: 0.5): the GPU time of a frame's made levels
+  where the budget stops (W770; `host/src/made_levels/clock.rs`). A pair of time stamps goes
+  around each of the two parts of a frame's made levels: the per-level path and the tail
+  batches. Each part has prices over its last 16 readings: ms per level and ms per encoded block
+  of the per-level path, ms per tail of the batches. A level costs the larger of the price of a
+  level and the price of its blocks. The fill stops where the prices of the frame's work
+  pass the target less a margin (2 standard deviations of the error of the last 16 timed frames,
+  over the square root of 5), and inside the reach of each part (2 times its most levels, blocks
+  or tails in a reading; the blocks never under `BLOCKS_PER_FRAME`). The first level or tail of a
+  frame always runs. Before the first reading of the batches a tail costs the price of a level;
+  before the first reading of the per-level path its levels stop at `BLOCKS_PER_FRAME` blocks; on
+  a device with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
+  readings in a row, the whole fill does. The line `made mip levels: ...` says which, and gives
+  the readings of each part, the frames above the target, the prices, the margin and the reach.
+- `MGE_XE_MADE_LEVELS_FRAMES=1`: a log line for each reading of the GPU time of the made levels
+  (W770 M4): the frame, its levels and tails with their blocks, the predicted and the measured
+  ms, the frame of the reading, the time of each part, and the limit of the frame's fill (the
+  aim, the margin, the prices and the reach). A measuring switch.
+- `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
+  takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
+  between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
+  softness test of the made levels (W755 test 8): a replay at anisotropy 1 with and without it
+  shows the share of the linear filter between levels. A test switch only.
+- `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha, the blend
+  factor) to 1/255 after its store clamp (W766, test T1: it shows how much of the difference of the float scene the blends make).
+  The shader rounds before the blend; the store of an 8-bit scene rounds after it, so a blended
+  draw can still differ. A test switch only; W766's commit 9 removes it.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit

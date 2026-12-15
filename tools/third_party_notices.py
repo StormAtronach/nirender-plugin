@@ -10,13 +10,22 @@ crate in the registry or in a git checkout. Only the normal dependencies count: 
 serves the build or the tests only (a build dependency, a dev dependency) is not in a program.
 The license files beside the manifest (LICENSE*, COPYING*, NOTICE*, UNLICENSE, and the font
 licenses in a `fonts` folder) go into the file, each distinct text once, and each crate
-names its texts. A crate without a license file gets the standard text of its license id
-with its authors, or the Apache-2.0 text of another crate; a crate with neither stops the
-run and names itself. The output is sorted and carries no date. The roots are `mgeHost64`
+names its texts. A crate from a git source names the repository and the commit that the lock
+pins, and its own repository URL when that differs (the egui fork pin, D1172). A crate
+without a license file gets the standard text of its license id with its authors (CC0-1.0:
+the text alone, as it has no copyright line), or the Apache-2.0 text of another crate; a crate with neither stops the run and names itself. The
+output is sorted and carries no date. The roots are `mgeHost64`
 (numidium.exe) and `MGEXEgui` by default; `d3d8` and `dinput8` have a subset of the same
 crates.
 
 `release.py` runs it and puts the file into the archive as THIRD-PARTY-NOTICES.txt.
+
+The sources that are no crate are fixed entries (`shader_sources`): the WGSL of
+block_compression, which numidium.exe holds as text (the submodule
+third_party/block_compression of this repository, W755), and the WGSL port of Khronos PBR
+Neutral, the tone curve `khronos_pbr_neutral` (the folder third_party/khronos_pbr_neutral of
+the MGE XE repository, W765). Their license files go into the file the same way; an entry
+without a license file stops the run.
 """
 import argparse
 import hashlib
@@ -94,7 +103,158 @@ DISTRIBUTING THE SOFTWARE BE LIABLE FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER 
 CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
 THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 """
-STANDARD = {"MIT": MIT, "Zlib": ZLIB, "BSL-1.0": BSL}
+# CC0-1.0 has no copyright line, so its text is the same for each crate. The text is
+# https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt (hexf-parse, W711).
+CC0 = """Creative Commons Legal Code
+
+CC0 1.0 Universal
+
+    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE
+    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN
+    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS
+    INFORMATION ON AN "AS-IS" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES
+    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS
+    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM
+    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED
+    HEREUNDER.
+
+Statement of Purpose
+
+The laws of most jurisdictions throughout the world automatically confer
+exclusive Copyright and Related Rights (defined below) upon the creator
+and subsequent owner(s) (each and all, an "owner") of an original work of
+authorship and/or a database (each, a "Work").
+
+Certain owners wish to permanently relinquish those rights to a Work for
+the purpose of contributing to a commons of creative, cultural and
+scientific works ("Commons") that the public can reliably and without fear
+of later claims of infringement build upon, modify, incorporate in other
+works, reuse and redistribute as freely as possible in any form whatsoever
+and for any purposes, including without limitation commercial purposes.
+These owners may contribute to the Commons to promote the ideal of a free
+culture and the further production of creative, cultural and scientific
+works, or to gain reputation or greater distribution for their Work in
+part through the use and efforts of others.
+
+For these and/or other purposes and motivations, and without any
+expectation of additional consideration or compensation, the person
+associating CC0 with a Work (the "Affirmer"), to the extent that he or she
+is an owner of Copyright and Related Rights in the Work, voluntarily
+elects to apply CC0 to the Work and publicly distribute the Work under its
+terms, with knowledge of his or her Copyright and Related Rights in the
+Work and the meaning and intended legal effect of CC0 on those rights.
+
+1. Copyright and Related Rights. A Work made available under CC0 may be
+protected by copyright and related or neighboring rights ("Copyright and
+Related Rights"). Copyright and Related Rights include, but are not
+limited to, the following:
+
+  i. the right to reproduce, adapt, distribute, perform, display,
+     communicate, and translate a Work;
+ ii. moral rights retained by the original author(s) and/or performer(s);
+iii. publicity and privacy rights pertaining to a person's image or
+     likeness depicted in a Work;
+ iv. rights protecting against unfair competition in regards to a Work,
+     subject to the limitations in paragraph 4(a), below;
+  v. rights protecting the extraction, dissemination, use and reuse of data
+     in a Work;
+ vi. database rights (such as those arising under Directive 96/9/EC of the
+     European Parliament and of the Council of 11 March 1996 on the legal
+     protection of databases, and under any national implementation
+     thereof, including any amended or successor version of such
+     directive); and
+vii. other similar, equivalent or corresponding rights throughout the
+     world based on applicable law or treaty, and any national
+     implementations thereof.
+
+2. Waiver. To the greatest extent permitted by, but not in contravention
+of, applicable law, Affirmer hereby overtly, fully, permanently,
+irrevocably and unconditionally waives, abandons, and surrenders all of
+Affirmer's Copyright and Related Rights and associated claims and causes
+of action, whether now known or unknown (including existing as well as
+future claims and causes of action), in the Work (i) in all territories
+worldwide, (ii) for the maximum duration provided by applicable law or
+treaty (including future time extensions), (iii) in any current or future
+medium and for any number of copies, and (iv) for any purpose whatsoever,
+including without limitation commercial, advertising or promotional
+purposes (the "Waiver"). Affirmer makes the Waiver for the benefit of each
+member of the public at large and to the detriment of Affirmer's heirs and
+successors, fully intending that such Waiver shall not be subject to
+revocation, rescission, cancellation, termination, or any other legal or
+equitable action to disrupt the quiet enjoyment of the Work by the public
+as contemplated by Affirmer's express Statement of Purpose.
+
+3. Public License Fallback. Should any part of the Waiver for any reason
+be judged legally invalid or ineffective under applicable law, then the
+Waiver shall be preserved to the maximum extent permitted taking into
+account Affirmer's express Statement of Purpose. In addition, to the
+extent the Waiver is so judged Affirmer hereby grants to each affected
+person a royalty-free, non transferable, non sublicensable, non exclusive,
+irrevocable and unconditional license to exercise Affirmer's Copyright and
+Related Rights in the Work (i) in all territories worldwide, (ii) for the
+maximum duration provided by applicable law or treaty (including future
+time extensions), (iii) in any current or future medium and for any number
+of copies, and (iv) for any purpose whatsoever, including without
+limitation commercial, advertising or promotional purposes (the
+"License"). The License shall be deemed effective as of the date CC0 was
+applied by Affirmer to the Work. Should any part of the License for any
+reason be judged legally invalid or ineffective under applicable law, such
+partial invalidity or ineffectiveness shall not invalidate the remainder
+of the License, and in such case Affirmer hereby affirms that he or she
+will not (i) exercise any of his or her remaining Copyright and Related
+Rights in the Work or (ii) assert any associated claims and causes of
+action with respect to the Work, in either case contrary to Affirmer's
+express Statement of Purpose.
+
+4. Limitations and Disclaimers.
+
+ a. No trademark or patent rights held by Affirmer are waived, abandoned,
+    surrendered, licensed or otherwise affected by this document.
+ b. Affirmer offers the Work as-is and makes no representations or
+    warranties of any kind concerning the Work, express, implied,
+    statutory or otherwise, including without limitation warranties of
+    title, merchantability, fitness for a particular purpose, non
+    infringement, or the absence of latent or other defects, accuracy, or
+    the present or absence of errors, whether or not discoverable, all to
+    the greatest extent permissible under applicable law.
+ c. Affirmer disclaims responsibility for clearing rights of other persons
+    that may apply to the Work or any use thereof, including without
+    limitation any person's Copyright and Related Rights in the Work.
+    Further, Affirmer disclaims responsibility for obtaining any necessary
+    consents, permissions or other rights required for any use of the
+    Work.
+ d. Affirmer understands and acknowledges that Creative Commons is not a
+    party to this document and has no duty or obligation with respect to
+    this CC0 or use of the Work.
+"""
+STANDARD = {"MIT": MIT, "Zlib": ZLIB, "BSL-1.0": BSL, "CC0-1.0": CC0}
+BLOCK_COMPRESSION = os.path.join("third_party", "block_compression")
+KHRONOS_PBR_NEUTRAL = os.path.join("third_party", "khronos_pbr_neutral")
+
+
+def shader_sources(plugin=PLUGIN, mge=MGE):
+    """The fixed entries: the sources inside the programs that are no crate, each with the folder of its license file
+    and its commit. The tree of `plugin` pins block_compression; the port of Khronos PBR Neutral in the MGE XE tree
+    `mge` names its commit in its README."""
+    pin = subprocess.run(["git", "-C", plugin, "ls-files", "-s", "--", BLOCK_COMPRESSION.replace("\\", "/")],
+                         capture_output=True, text=True).stdout.split()
+    return [{
+        "name": "block_compression (WGSL shaders, MIT)",
+        "version": "commit %s" % (pin[1][:8] if len(pin) > 1 else "not pinned"),
+        "license": "MIT",
+        "authors": "Nils Hasenbanck, Intel Corporation",
+        "from": "https://github.com/hasenbanck/block_compression",
+        "folder": os.path.join(plugin, BLOCK_COMPRESSION),
+        "in": "numidium.exe: the encoder of the mip levels that the helper makes",
+    }, {
+        "name": "Khronos PBR Neutral (WGSL port, Apache-2.0)",
+        "version": "commit 180b1a7b",
+        "license": "Apache-2.0",
+        "authors": "Copyright 2024 The Khronos Group, Inc.",
+        "from": "https://github.com/KhronosGroup/ToneMapping",
+        "folder": os.path.join(mge, KHRONOS_PBR_NEUTRAL),
+        "in": "numidium.exe: the tone curve khronos_pbr_neutral",
+    }]
 
 
 def metadata(mge):
@@ -157,8 +317,30 @@ def license_ids(expression):
     return [t.strip("() ") for t in expression.replace(" OR ", "|").replace(" AND ", "|").replace("/", "|").split("|")]
 
 
-def notices(meta, roots):
-    """The text of the notices file."""
+def plain_url(url):
+    """A repository URL without a last slash and a last ".git", so that two spellings of one repository compare equal."""
+    url = url.rstrip("/")
+    return url[:-len(".git")] if url.endswith(".git") else url
+
+
+def source_of(package):
+    """Where the crate's code came from. A crate from a git source names the repository and the commit that the lock
+    file pins, as the build took the code from there; when the crate's own `repository` is another URL (a fork of
+    it, or a folder of it), that URL follows in brackets. Another crate names its `repository`, else its source."""
+    source = package["source"]
+    if not source.startswith("git+"):
+        return package.get("repository") or source
+    url = plain_url(source[len("git+"):].split("#", 1)[0].split("?", 1)[0])
+    commit = source.split("#", 1)[1] if "#" in source else ""
+    where = "%s at commit %s" % (url, commit) if commit else url
+    named = package.get("repository")
+    if named and plain_url(named) != url:
+        where += " (the crate names %s)" % named
+    return where
+
+
+def notices(meta, roots, fixed=()):
+    """The text of the notices file: the crates of `roots`, then the fixed entries `fixed` (`shader_sources`)."""
     packages = reachable(meta, roots)
     texts = {}  # the hash of a text: (its number, the text)
 
@@ -198,6 +380,14 @@ def notices(meta, roots):
             unknown.append("%s %s (%s, %s)" % (p["name"], p["version"], expression or "no license named", os.path.dirname(p["manifest_path"])))
     if unknown:
         raise SystemExit("no license file and no standard text for: " + "; ".join(unknown))
+    # The fixed entries: their own license files only.
+    fixed_rows = []
+    for entry in fixed:
+        files = license_files(entry["folder"])
+        if not files:
+            raise SystemExit("no license file for %s in %s: a submodule that is not checked out, or an MGE XE tree "
+                             "from before the entry" % (entry["name"], entry["folder"]))
+        fixed_rows.append((entry, [number_of(read_text(path)) for path in files], [os.path.basename(path) for path in files]))
     out = []
     out.append("THIRD-PARTY NOTICES\n")
     out.append("The programs of this archive built from Rust (numidium.exe, MGEXEgui.exe, d3d8.dll, dinput8.dll)")
@@ -210,10 +400,16 @@ def notices(meta, roots):
     out.append("THE CRATES\n")
     for p in packages:
         numbers, names = rows[p["id"]]
-        where = p.get("repository") or p["source"]
+        where = source_of(p)
         out.append("%s %s\n  license: %s\n  authors: %s\n  from: %s\n  texts: %s (%s)" % (
             p["name"], p["version"], p.get("license") or "not named in the crate", ", ".join(p.get("authors") or []) or "not named",
             where, ", ".join(str(n) for n in numbers), ", ".join(names)))
+    if fixed_rows:
+        out.append("\nOTHER SOURCES (no crate)\n")
+        for entry, numbers, names in fixed_rows:
+            out.append("%s %s\n  license: %s\n  authors: %s\n  from: %s\n  in: %s\n  texts: %s (%s)" % (
+                entry["name"], entry["version"], entry["license"], entry["authors"], entry["from"], entry["in"],
+                ", ".join(str(n) for n in numbers), ", ".join(names)))
     out.append("\nTHE LICENSE TEXTS\n")
     for number, text in sorted(texts.values()):
         out.append("=" * 78)
@@ -265,6 +461,17 @@ def self_test():
         assert "two-files 1.0.0\n  license: MIT OR Apache-2.0\n  authors: A. Author\n  from: registry+x\n  texts: 1, 2 (LICENSE-APACHE, LICENSE-MIT)" in text, text
         assert "Copyright (c) B. Author" in text and "the mit text of two-files" in text, text
         assert text == notices(meta, ["app"]), "the output is not deterministic"
+
+        # A git crate names the repository and the commit of its source; the crate's own other URL follows.
+        fork = "git+https://github.com/M0Rf30/egui?rev=919318047be52750242306255afcc20126c56cd9#919318047be52750242306255afcc20126c56cd9"
+        egui = {"source": fork, "repository": "https://github.com/emilk/egui"}
+        assert source_of(egui) == ("https://github.com/M0Rf30/egui at commit 919318047be52750242306255afcc20126c56cd9"
+                                   " (the crate names https://github.com/emilk/egui)"), source_of(egui)
+        tes3 = {"source": "git+https://github.com/Greatness7/tes3.git#bf6aa1af", "repository": "https://github.com/Greatness7/tes3/"}
+        assert source_of(tes3) == "https://github.com/Greatness7/tes3 at commit bf6aa1af", source_of(tes3)
+        assert source_of({"source": "git+https://x.org/y.git#abc", "repository": None}) == "https://x.org/y at commit abc"
+        assert source_of({"source": "registry+x", "repository": "https://r"}) == "https://r"
+        assert source_of({"source": "registry+x", "repository": None}) == "registry+x"
         meta["packages"].append(package("odd", "EUPL-1.2", [], {}))
         meta["resolve"]["nodes"][0]["deps"].append(dep("odd"))
         meta["resolve"]["nodes"].append({"id": "odd", "deps": []})
@@ -274,6 +481,47 @@ def self_test():
             assert "odd 1.0.0 (EUPL-1.2" in str(stop), stop
         else:
             raise AssertionError("a crate without a license file and without a standard text did not stop the run")
+        meta["packages"].pop(), meta["resolve"]["nodes"][0]["deps"].pop(), meta["resolve"]["nodes"].pop()
+
+        # A CC0-1.0 crate without a license file (hexf-parse, W711) gets the standard CC0 text, which names no author.
+        meta["packages"].append(package("public", "CC0-1.0", ["E. Author"], {}))
+        meta["resolve"]["nodes"][0]["deps"].append(dep("public"))
+        meta["resolve"]["nodes"].append({"id": "public", "deps": []})
+        text = notices(meta, ["app"])
+        assert "4 crates, 4 distinct license texts." in text, text
+        assert "public 1.0.0\n  license: CC0-1.0\n  authors: E. Author\n  from: registry+x\n  texts: 4 (the standard CC0-1.0 text)" in text, text
+        assert "CC0 1.0 Universal" in text and "Copyright (c) E. Author" not in text, text
+        meta["packages"].pop(), meta["resolve"]["nodes"][0]["deps"].pop(), meta["resolve"]["nodes"].pop()
+
+        # A fixed entry (W755): its LICENSE is a text of its own, after the crates; an entry whose LICENSE has the text
+        # of a crate shares that number. The null: the same meta without the entries has 3 texts.
+        shaders = os.path.join(root, "shaders")
+        os.makedirs(shaders)
+        with open(os.path.join(shaders, "LICENSE"), "w", encoding="utf-8") as out:
+            out.write("the mit text of the shaders\n")
+        entry = {"name": "shaders (WGSL, MIT)", "version": "commit 975d5fa1", "license": "MIT", "authors": "D. Author",
+                 "from": "https://example.org/shaders", "folder": shaders, "in": "numidium.exe"}
+        same = dict(entry, name="same text", folder=os.path.join(root, "two-files"))
+        text = notices(meta, ["app"], [entry])
+        assert "3 crates, 4 distinct license texts." in text, text
+        assert ("OTHER SOURCES (no crate)\n\nshaders (WGSL, MIT) commit 975d5fa1\n  license: MIT\n  authors: D. Author\n"
+                "  from: https://example.org/shaders\n  in: numidium.exe\n  texts: 4 (LICENSE)") in text, text
+        assert "the mit text of the shaders" in text, text
+        assert "3 crates, 3 distinct license texts." in notices(meta, ["app"]), "the null"
+        assert "texts: 1, 2 (LICENSE-APACHE, LICENSE-MIT)" in notices(meta, ["app"], [same]).split("OTHER SOURCES")[1]
+        # An entry without a license file (the submodule not checked out) stops the run.
+        try:
+            notices(meta, ["app"], [dict(entry, folder=os.path.join(root, "no-file"))])
+        except SystemExit as stop:
+            assert "no license file for shaders (WGSL, MIT)" in str(stop), stop
+        else:
+            raise AssertionError("an entry without a license file did not stop the run")
+        # The real entry names the pin of this tree's index.
+        real = shader_sources()[0]
+        assert real["folder"].endswith(BLOCK_COMPRESSION) and real["version"].startswith("commit "), real
+        # The port of Khronos PBR Neutral is in the MGE XE tree that the run names.
+        khronos = shader_sources(mge=root)[1]
+        assert khronos["folder"] == os.path.join(root, KHRONOS_PBR_NEUTRAL), khronos
     print("third_party_notices self-test: ok")
 
 
@@ -290,7 +538,7 @@ def main():
     if not args.out:
         ap.error("--out is required")
     roots = args.root or ["mgeHost64", "MGEXEgui"]
-    text = notices(metadata(args.mge), roots)
+    text = notices(metadata(args.mge), roots, shader_sources(mge=args.mge))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8", newline="\n") as out:
         out.write(text)

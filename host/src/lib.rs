@@ -81,6 +81,7 @@ mod replay;
 pub use replay::*;
 mod data;
 pub use data::*;
+mod made_levels;
 mod renderer;
 use renderer::*;
 mod stream;
@@ -117,8 +118,8 @@ mod stage_shaders;
 /// The request of the GPU and what a check of a shader without a GPU takes from it (the
 /// helper of MGE XE, `shader_check` of mgeHost64), and the exit code of a refusal.
 pub use request::{
-    fixed_limits, required_features, required_features_of, tier_c_shader_source, world_shader_source, world_variant_source,
-    Refusal, TextureTier, ARRAY_SAMPLERS, ARRAY_TEXTURES, SAMPLED_TEXTURES,
+    fixed_limits, required_features, required_features_of, store_wgsl, tier_c_shader_source, world_shader_source,
+    world_variant_source, Refusal, TextureTier, ARRAY_SAMPLERS, ARRAY_TEXTURES, SAMPLED_TEXTURES,
 };
 use stage_groups::{StageGroups, StageKey};
 pub use stage_shaders::stage_rewrite_refusals;
@@ -161,6 +162,10 @@ struct WorldFacts {
     values: Option<(u32, Option<[u32; 4]>)>,
     /// The samples for each pixel of the targets of the frame ([`Renderer::samples`]).
     samples: u32,
+    /// The colour target of the scene's pass ([`PipelineKey::target`]) and its format
+    /// ([`Renderer::pass_format`]).
+    target: u32,
+    target_format: wgpu::TextureFormat,
     /// The format of the depth of the frame ([`Renderer::depth_format`]).
     depth_format: wgpu::TextureFormat,
     /// The number of the frame ([`SceneView::frame`]).
@@ -196,18 +201,12 @@ impl WorldFacts {
         [self.frustum[4], self.frustum[5]]
     }
 
-    fn view<'a>(
-        &self,
-        device: &'a wgpu::Device,
-        queue: &'a wgpu::Queue,
-        commands: &'a FrameCommands,
-        target_format: wgpu::TextureFormat,
-    ) -> SceneView<'a> {
+    fn view<'a>(&self, device: &'a wgpu::Device, queue: &'a wgpu::Queue, commands: &'a FrameCommands) -> SceneView<'a> {
         SceneView {
             device,
             queue,
             commands,
-            target_format,
+            target_format: self.target_format,
             depth_format: self.depth_format,
             target_size: self.target_size,
             frame: self.frame,
@@ -431,6 +430,23 @@ pub const PARTICLE_HOOK_BIT: u32 = 1 << 11;
 /// is the same pipeline as before.
 pub const AREA_READ_BIT: u32 = 1 << 13;
 
+/// Bit 4096 of `counts.w`, set by this crate only with the switch `MGE_XE_PBR` (W755): stage 0
+/// of a lit draw multiplies (MODULATE) the texture by the light, and that texture has a spec map
+/// (`tag::TEXTURE_COMPANIONS`). The record's `pbr` names the slots of the maps
+/// ([`crate::data::DrawData::pbr`]). The fragment stage reads the maps before its branches
+/// (`pbr_read` in `shader.wgsl`), and the extension's shade lights the draw with them when it
+/// also lights it for each pixel (`draw_pbr`). A fact of the stage key: no other draw's shader
+/// reads the maps.
+pub const PBR_BIT: u32 = 1 << 12;
+
+/// Bit 4 of `pbr.z` of a draw with [`PBR_BIT`]: the draw has a normal map in `pbr.x`. Bits 1 and 2
+/// are the plugin's flags: 1 the normal map has a height in its alpha, 2 the spec map is a PBR map.
+pub const PBR_NORMAL: u32 = 4;
+
+/// Bit 8 of `pbr.z` of a draw with [`PBR_BIT`]: the green of the normal map points the other way
+/// (the switch `MGE_XE_PBR_GREEN_FLIP=1`, for the test of the sign, W755 T5).
+pub const PBR_GREEN_FLIP: u32 = 8;
+
 /// A line of WGSL that an extension puts into its text only for W317's test of a core mod that
 /// fails in the driver: each world pipeline of a text with it names a fragment entry point that
 /// the module lacks, so the pipeline fails with an error of the device, after naga.
@@ -564,6 +580,7 @@ impl Pass {
         pass: usize,
         m: &material::Material,
         textures: &FxHashMap<u32, Rc<wgpu::TextureView>>,
+        made_textures: &FxHashMap<u32, (made_levels::Block, made_levels::Role)>,
         effects: Option<&[[u32; EFFECT_STAGE_WORDS]; 2]>,
         sky: Option<SkyMapFilter>,
     ) -> Pass {
@@ -612,7 +629,8 @@ impl Pass {
             let mut sampler = material::sampler_states(clamp, filter);
             let read = sky_read::of_stage(sky, filter, index);
             if let Some(view) = textures.get(&st.texture) {
-                sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), read);
+                let made = made_textures.contains_key(&st.texture);
+                sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), made, read);
             }
             if index == 0 && st.texture != 0 {
                 first_read = read.filter(|read| read.code() != 0);
@@ -676,6 +694,8 @@ pub mod objects;
 mod overlay;
 pub mod pass_report;
 mod pool;
+pub mod ranges;
+mod tangents;
 mod ticks;
 
 /// The scheduling of this program on Windows. The thread of the frames goes to the cores of
@@ -786,8 +806,14 @@ type SmallArrays = (Rc<wgpu::BindGroup>, Rc<FxHashMap<u32, u32>>);
 
 struct Renderer {
     device: Rc<wgpu::Device>,
-    /// The format of the picture that the pipelines draw into.
-    target_format: wgpu::TextureFormat,
+    /// The format of the scene: the back buffer, the targets of the frame and the picture
+    /// copies. The game and extension pipelines draw into it.
+    scene_format: wgpu::TextureFormat,
+    /// The format of the output: the window's picture and the replay's pictures.
+    output_format: wgpu::TextureFormat,
+    /// The 8-bit format of what the game reads as bytes: the game's render textures and its
+    /// pixel copies and reads.
+    texture_format: wgpu::TextureFormat,
     /// The present modes of the window.
     present_modes: Vec<wgpu::PresentMode>,
     /// The anisotropic filter that MGE XE forces, for a comparison with its picture. 1 for the
@@ -835,6 +861,9 @@ struct Renderer {
     record_count: usize,
     record_written: usize,
     record_extras: usize,
+    /// The most bytes of records that a frame needed since the last memory report, before the
+    /// cut to `record_limit` (`upload_records`).
+    record_peak: gpu::Peak,
     /// The instances of the frame on the GPU (`upload_instances`), and the copies made while
     /// the frame draws (`append_instances`), from the end of the room.
     instance_len: usize,
@@ -928,6 +957,16 @@ struct Renderer {
     decoded: std::collections::HashSet<u32>,
     /// The textures themselves, for a write of a level later.
     texture_objects: FxHashMap<u32, (wgpu::Texture, u32)>,
+    /// The jobs that make the levels of one-level block textures, and their counts.
+    made_levels: made_levels::MadeLevels,
+    /// The block format and the role of each texture with made levels, for a new job after a
+    /// write of level 0.
+    made_level_kinds: FxHashMap<u32, (made_levels::Block, made_levels::Role)>,
+    /// The `Rgba8Unorm` texture of made levels of a bump map (`made_levels::Storage::Rgba8`), whose
+    /// view the handle has. `texture_objects` keeps the texture of the game's blocks.
+    rgba8_levels: FxHashMap<u32, wgpu::Texture>,
+    /// The textures in the bump slot of a material (`Renderer::mark_bump`).
+    bump_textures: FxHashSet<u32>,
     white: Rc<wgpu::TextureView>,
     /// The resources of the extension for the frame: bind group 0 of each draw.
     frame_layout: wgpu::BindGroupLayout,
@@ -974,6 +1013,10 @@ struct Renderer {
     /// The textures freed in this frame, with their view at the free: they go at the start of
     /// the next frame (`Renderer::drop_gone_textures`).
     gone_textures: Vec<(u32, Rc<wgpu::TextureView>)>,
+    /// The PBR maps of the base textures (`tag::TEXTURE_COMPANIONS`, W755), only with the switch
+    /// `MGE_XE_PBR`: by the base's handle, the handle of its normal map (0 for none), the handle
+    /// of its spec map, and the plugin's flags. An entry goes with the base's `TEXTURE_GONE`.
+    pub(crate) companions: FxHashMap<u32, [u32; 3]>,
     vertex_pool: pool::Pool,
     index_pool: pool::Pool,
     retired: Vec<pool::Range>,
@@ -981,6 +1024,8 @@ struct Renderer {
     /// The bone influences of the shapes that the game skins in software.
     influences: influences::Influences,
     retired_influences: Vec<influences::ListRange>,
+    /// Whether the geometries get tangents: the switch `MGE_XE_PBR`.
+    make_tangents: bool,
     /// The number of the frame, 1 for the first: a geometry keeps the frame of its last draw
     /// (`Geometry::drawn_in`).
     geometry_frame: u32,
@@ -1004,7 +1049,7 @@ struct Renderer {
     instance_capacity: usize,
     /// For a draw in screen coordinates: the pipeline for each sample count, the layout of
     /// its group, and its sampler.
-    screen_pipelines: HashMap<u32, wgpu::RenderPipeline>,
+    screen_pipelines: HashMap<(u32, u32), wgpu::RenderPipeline>,
     screen_layout: Option<wgpu::BindGroupLayout>,
     screen_sampler: Option<wgpu::Sampler>,
     counts: Counts,
@@ -1103,6 +1148,9 @@ struct Player {
     depth: Option<Rc<wgpu::TextureView>>,
     /// The texture of `color`, for a read of its pixels. It stays after the frame.
     back_buffer: Option<wgpu::Texture>,
+    /// The 8-bit point: each read of the back buffer's pixels reads it through this pass
+    /// ([`gamma::EightBitPoint`]). Shared with the readers of the live mode and of a replay.
+    point: Rc<gamma::EightBitPoint>,
     /// With more than one sample: the view of the back buffer, which the pass resolves its
     /// colour into, and the multisampled colour and depth targets that `color` and `depth`
     /// view. [`None`] with one sample. See `multisample.rs`.
@@ -1469,6 +1517,19 @@ mod tests {
         // indexes) have no layout for a held draw.
         assert!(VertexLayout::of(0x4 | 0x40, 20).is_none());
         assert!(VertexLayout::of(0xC | 0x1000 | 0x10, 40).is_none());
+        // A geometry with tangents (W767): the pool's stride, the game's parts at their places,
+        // and no part for the tangent at its end.
+        let layout = VertexLayout::of(0x2 | 0x10 | 0x40 | 0x200 | crate::tangents::FVF_TANGENTS, 48).unwrap();
+        assert_eq!(
+            layout,
+            VertexLayout {
+                stride: 48,
+                position: 0,
+                normal: Some(12),
+                color: Some(24),
+                coordinates: vec![28, 36]
+            }
+        );
     }
 
     #[test]

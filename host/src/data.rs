@@ -9,8 +9,14 @@ use super::*;
 /// The geometry of a shape from a `GEOMETRY` record: resident buffers, keyed by the
 /// geometry data of the game. See `geometry_stream` of the plugin.
 pub(crate) struct Geometry {
+    /// The format and the stride of the vertices in the pool: those of the record, or with
+    /// [`crate::tangents::FVF_TANGENTS`] and [`crate::tangents::TANGENT_BYTES`] more for a
+    /// geometry with tangents (W767). The draws, the morphs and the held draws read these.
     pub(crate) fvf: u32,
     pub(crate) stride: u32,
+    /// The stride of the record's vertices, as the game sends them: the bound and the moves of
+    /// the influences read the record with it. It is `stride` for a geometry with no tangents.
+    pub(crate) game_stride: u32,
     /// The number of entries of the index list.
     pub(crate) entries: u32,
     /// The lengths of the strips, or empty for a triangle list.
@@ -274,6 +280,10 @@ pub struct DrawData {
     /// A plane in the space of the world of the draw: a pixel on its negative side is not
     /// drawn. All 0: no plane.
     pub clip_plane: [f32; 4],
+    /// The PBR maps of a draw with [`crate::PBR_BIT`] (W755): the slot of the normal map, the
+    /// slot of the spec map, the flags ([`crate::PBR_NORMAL`] and the plugin's), and the stage of
+    /// the base map (0). All 0 for another draw.
+    pub pbr: [u32; 4],
     /// The stages after the first `RECORD_STAGES`: not in the record.
     pub later: LaterStages,
 }
@@ -359,7 +369,8 @@ impl DrawData {
     }
 }
 
-/// The shader for a draw in screen coordinates: the colour of the vertex times the texture.
+/// The shader for a draw in screen coordinates: the colour of the vertex times the texture,
+/// through the store of "mge" (`request::store_wgsl`, which its users add).
 pub(crate) const SCREEN_SHADER: &str = "
 struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f, @location(1) uv: vec2f }
 @group(0) @binding(0) var picture: texture_2d<f32>;
@@ -368,7 +379,7 @@ struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f, @loc
     return Out(position, color, uv);
 }
 @fragment fn fs(in: Out) -> @location(0) vec4f {
-    return in.color * textureSample(picture, picture_sampler, in.uv);
+    return mge_xe_store(in.color * textureSample(picture, picture_sampler, in.uv));
 }
 ";
 
@@ -440,6 +451,23 @@ pub(crate) fn sum_except(times: &[u64; TIME_COUNT], skip: usize) -> u64 {
     times.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, t)| *t).sum()
 }
 
+/// [`PipelineKey::target`] of a draw into the scene: the back buffer and the other targets of
+/// the frame, in the scene format.
+pub(crate) const TARGET_SCENE: u32 = 0;
+/// [`PipelineKey::target`] of a draw into a texture that the game or an extension draws into,
+/// in the 8-bit format that the game reads as bytes.
+pub(crate) const TARGET_TEXTURE: u32 = 1;
+
+/// The [`PipelineKey::target`] of a pass: [`TARGET_TEXTURE`] for a texture, else
+/// [`TARGET_SCENE`].
+pub(crate) fn pass_target(in_texture: bool) -> u32 {
+    if in_texture {
+        TARGET_TEXTURE
+    } else {
+        TARGET_SCENE
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct PipelineKey {
     pub(crate) fvf: u32,
@@ -457,6 +485,9 @@ pub(crate) struct PipelineKey {
     /// The samples for each pixel of the targets of the pass: [`Renderer::samples`] for the
     /// targets of the frame, 1 for a texture that the game or an extension draws into.
     pub(crate) samples: u32,
+    /// The colour target of the pass: [`TARGET_SCENE`] or [`TARGET_TEXTURE`]. The two have
+    /// their own formats ([`crate::Renderer::pass_format`]).
+    pub(crate) target: u32,
     /// The id of the draw's stage key (`crate::stage_shaders`): the fragment shader made for
     /// its stage state, or 0 for the world shader's own `fs` (the uber-shader).
     pub(crate) stages: u32,
@@ -613,6 +644,17 @@ pub(crate) struct Counts {
     /// Freed textures whose handle had a new texture by the start of the next frame: the new
     /// one stays.
     pub(crate) textures_gone_replaced: u64,
+    /// The `TEXTURE_COMPANIONS` records (W755): taken with the switch `MGE_XE_PBR`, ignored
+    /// without it, and taken for a base that a slot of the table had pinned already (such a slot
+    /// has no PBR maps until its instance is made again).
+    pub(crate) pbr_records: u64,
+    pub(crate) pbr_records_ignored: u64,
+    pub(crate) pbr_after_pin: u64,
+    /// The draws with [`crate::PBR_BIT`] (the slots of the table counted when they are made),
+    /// and the draws whose stage 0 had a spec map but did not take the bit: not lit, a stage 0
+    /// that does not multiply the texture by the light, or a map not held (with tier C, every one).
+    pub(crate) pbr_draws: u64,
+    pub(crate) pbr_refused: u64,
     /// The `GEOMETRY_GONE` records: of a geometry held here, and of none or of another unique
     /// id (a data never drawn, or a later data at the same address).
     pub(crate) geometries_gone: u64,
@@ -693,6 +735,15 @@ pub(crate) struct Counts {
     /// The records of a known geometry with the same layout that a draw of the same frame
     /// named already: written into new ranges.
     pub(crate) geometry_drawn_in_frame: u32,
+    /// The tangents of the vertices (W767): the geometries that got them, their vertices,
+    /// the vertices of no triangle with an area (no tangent; the pixel takes the frame of the
+    /// derivatives), the corners whose tangent the Mikkelsen method split from the vertex's
+    /// first, and the time of the work, in ticks.
+    pub(crate) tangent_geometries: u32,
+    pub(crate) tangent_vertices: u64,
+    pub(crate) tangent_none: u64,
+    pub(crate) tangent_split: u64,
+    pub(crate) tangent_ticks: u64,
     /// The `GEOMETRY_UV` records: with the state of the vertices just sent, with a new state,
     /// and those of a geometry not held (or of another unique id).
     pub(crate) uv_bases: u32,
@@ -896,6 +947,12 @@ pub(crate) struct Counts {
     pub(crate) cluster_drops: [crate::lights::ClusterDrops; 3],
     /// The lights of the frames for the extension ([`FrameLights`]).
     pub(crate) extension_lights: u64,
+    /// The point lights of the world for the extension: kept, outside the view, past the cap
+    /// (W788).
+    pub(crate) extension_world: crate::lights::ViewCullSums,
+    /// The builds of the extension's lights with no set of the world's lights: they kept the
+    /// noted lights.
+    pub(crate) extension_without_set: u32,
     /// The frames with more clustered lights than a mask of a draw has bits.
     pub(crate) cluster_frames_many: u32,
     /// The GPU time of the render passes and of the frame's encoders' commands, in
@@ -1031,7 +1088,9 @@ pub(crate) const FRAME_RESERVE: usize = 256;
 
 pub(crate) const SAMPLER_CAP: u32 = 64;
 
-/// The arguments of one indexed indirect draw, as `multi_draw_indexed_indirect` reads them.
+/// The arguments of one indexed indirect draw, as `multi_draw_indexed_indirect` reads them: the
+/// fields of [`wgpu::util::DrawIndexedIndirectArgs`], in its order. This type is `Pod`, so the
+/// frame's list goes to the GPU in one cast; wgpu's type gives the bytes of one value only.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct IndirectArgs {
@@ -1042,9 +1101,9 @@ pub(crate) struct IndirectArgs {
     pub(crate) first_instance: u32,
 }
 
-pub(crate) const ARGS_SIZE: usize = core::mem::size_of::<IndirectArgs>();
+pub(crate) const ARGS_SIZE: usize = core::mem::size_of::<wgpu::util::DrawIndexedIndirectArgs>();
 
-const _: () = assert!(ARGS_SIZE == 20);
+const _: () = assert!(core::mem::size_of::<IndirectArgs>() == ARGS_SIZE);
 
 /// The size of a buffer of the pools of the game's geometry.
 pub(crate) const VERTEX_CHUNK: u64 = 64 << 20;
@@ -1057,7 +1116,28 @@ mod tests {
 
     #[test]
     fn the_screen_shader_is_valid_wgsl() {
-        crate::assert_wgsl("screen draw", &SCREEN_SHADER);
+        crate::assert_wgsl("screen draw", &format!("{SCREEN_SHADER}{}", crate::request::store_wgsl()));
+    }
+
+    /// [`IndirectArgs`] has the fields of wgpu's indexed indirect arguments in their order: five
+    /// different values give the same bytes (W771, verdict 1039 C1).
+    #[test]
+    fn the_indirect_args_have_the_bytes_of_wgpus_args() {
+        let ours = IndirectArgs {
+            index_count: 1,
+            instance_count: 2,
+            first_index: 3,
+            base_vertex: -4,
+            first_instance: 5,
+        };
+        let wgpus = wgpu::util::DrawIndexedIndirectArgs {
+            index_count: 1,
+            instance_count: 2,
+            first_index: 3,
+            base_vertex: -4,
+            first_instance: 5,
+        };
+        assert_eq!(bytemuck::bytes_of(&ours), wgpus.as_bytes());
     }
 
     /// The world shader's `Draw` is the record that [`DrawData`] writes: the same size, and
@@ -1092,7 +1172,7 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(RECORD_SIZE, 1712, "the record of a draw of 6 stages");
+        assert_eq!(RECORD_SIZE, 1728, "the record of a draw of 6 stages");
     }
 
     /// A draw of more than [`RECORD_STAGES`] stages writes its record with the index of its
@@ -1129,7 +1209,7 @@ mod tests {
         assert!(!data.overflows());
         let mut bytes = Vec::new();
         data.frame_records(&mut bytes);
-        assert_eq!(bytes.len(), RECORD_SIZE, "a draw of 6 stages writes one record of 1712 bytes");
+        assert_eq!(bytes.len(), RECORD_SIZE, "a draw of 6 stages writes one record of 1728 bytes");
     }
 
     /// W125: the most of a frame keeps the frame with the most writes and the frame with the most

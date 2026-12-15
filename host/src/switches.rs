@@ -39,6 +39,38 @@ pub(crate) struct Switches {
     /// [`crate::NO_LIGHTS_BIT`], and its shader keeps the light loop. On by default; the switch
     /// is for a diagnostic.
     pub(crate) zero_light_key: bool,
+    /// `MGE_XE_PBR=1`: the PBR maps of a texture (`tag::TEXTURE_COMPANIONS`, W755) go into the
+    /// draws whose base map has them, and those draws take [`crate::PBR_BIT`]. Off by default:
+    /// the helper then ignores the record, and no draw has the bit.
+    pub(crate) pbr: bool,
+    /// `MGE_XE_PBR_GREEN_FLIP=1`: the green of each normal map points the other way
+    /// ([`crate::PBR_GREEN_FLIP`]), for the test of the sign (W755 T5).
+    pub(crate) pbr_green_flip: bool,
+    /// `MGE_XE_NO_MADE_LEVELS=1`: a texture with one level keeps it (`made_levels`, W755), for
+    /// the replay test of the levels that the helper makes. A test switch only.
+    pub(crate) no_made_levels: bool,
+    /// `MGE_XE_MADE_LEVELS=budget|all` (W762): `budget` keeps the block budget of each frame
+    /// also in a replay, `all` makes all the queued levels in each frame also in the live game
+    /// (`made_levels::MadeLevels::drain`, the arm "all at once" of the design's 4.6). Unset,
+    /// [`None`]: the live game keeps the budget and a replay makes all, the owner's default after
+    /// W762 M2 and M3.
+    pub(crate) made_levels_all: Option<bool>,
+    /// `MGE_XE_MADE_LEVELS_MS=<ms>` (W770): the GPU time of the made levels of a frame where the
+    /// fill stops (`made_levels::Limit::Time`). Unset: [`crate::made_levels::TARGET_MS`].
+    pub(crate) made_levels_ms: Option<f64>,
+    /// `MGE_XE_MADE_LEVELS_FRAMES=1` (W770 M4): a log line for each reading of the GPU time of
+    /// the made levels: the frame, its levels and tails, the predicted and the measured ms, the
+    /// delay, the time of each part and the limit of the frame. Off by default.
+    pub(crate) made_levels_frames: bool,
+    /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
+    /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
+    /// test 8). A test switch only.
+    pub(crate) mip_nearest: bool,
+    /// `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha) to 1/255
+    /// after its store clamp (`request::store_wgsl`), for T1 of W766. The shader rounds before
+    /// the blend; the store of an 8-bit scene rounds after it, so a blended draw can still
+    /// differ. A test switch only; W766's commit 9 removes it.
+    pub(crate) round_draws: bool,
     /// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
     pub(crate) draw_dump: u32,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
@@ -96,10 +128,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_WINDOW=game`: the surface goes on the window of the game itself, not on a
     /// child window of it: for an A/B of the mouse's lag.
     pub(crate) game_window: bool,
-    /// `MGE_XE_CHILD_TAB=1`: the child window gets a tab of the taskbar, as winit gives each
-    /// new window; unset or `0`: no tab. A temporary switch for the A/B of W730 (a fullscreen
-    /// window that a start from Mod Organizer moved to 0, 0); the arm that loses goes (D126).
-    pub(crate) child_tab: bool,
     /// `MGE_XE_WATCHDOG=0`: no watchdog of the frame thread and no limit of the request of the
     /// device ([`crate::watchdog`]): for a test of the plugin's own limit on a stalled helper.
     pub(crate) watchdog: bool,
@@ -131,6 +159,14 @@ pub(crate) struct Switches {
     /// ([`crate::gpu::memory_lines`]) at the first frame and then every n minutes; 0 or unset:
     /// none. For a long run (risk 43).
     pub(crate) memory_minutes: u32,
+    /// `MGE_XE_GPU_BUDGET_MB=<n>`: the budget of GPU memory is n MiB in place of the driver's,
+    /// for the check of a small card on a large one (W719); the use stays the driver's
+    /// ([`crate::gpu::apply_budget_switch`]). Without a Vulkan budget it does nothing.
+    pub(crate) gpu_budget_mib: Option<u64>,
+    /// `MGE_XE_MEMORY_HINTS=memory`: the device asks for [`wgpu::MemoryHints::MemoryUsage`],
+    /// smaller blocks of the allocator, for the measurement W1 of W719; unset or `performance`:
+    /// [`wgpu::MemoryHints::Performance`].
+    pub(crate) memory_usage_hints: bool,
     /// `NIRENDER_OBJECTS_WARN_ALL=1`: each steady frame that makes GPU objects gives its
     /// warning line ([`crate::objects`]). Unset: the first 10 such frames and then each 600th.
     pub(crate) objects_warn_all: bool,
@@ -147,6 +183,16 @@ impl Switches {
             world_lights: read.choice("MGE_XE_LIGHTS", &["world", "engine"]) != Some("engine"),
             blind_light_key: read.on("NIRENDER_BLIND_LIGHT_KEY") != Some(false),
             zero_light_key: read.on("NIRENDER_ZERO_LIGHT_KEY") != Some(false),
+            pbr: read.on("MGE_XE_PBR") == Some(true),
+            pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
+            no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
+            made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
+            made_levels_ms: read.parsed("MGE_XE_MADE_LEVELS_MS", "a number of ms above 0", |value| {
+                value.parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0)
+            }),
+            made_levels_frames: read.on("MGE_XE_MADE_LEVELS_FRAMES") == Some(true),
+            mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
+            round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {
                     u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()
@@ -183,7 +229,6 @@ impl Switches {
                     _ => AutoNoVsync,
                 }),
             game_window: read.choice("MGE_XE_WINDOW", &["game", "child"]) == Some("game"),
-            child_tab: read.on("MGE_XE_CHILD_TAB") == Some(true),
             watchdog: read.on("MGE_XE_WATCHDOG") != Some(false),
             request_stall: read
                 .choice("MGE_XE_REQUEST_STALL", &["instance", "surface", "adapter", "device"])
@@ -210,6 +255,10 @@ impl Switches {
                 }
             }),
             memory_minutes: read.number("MGE_XE_MEMORY_MINUTES").unwrap_or(0),
+            gpu_budget_mib: read.parsed("MGE_XE_GPU_BUDGET_MB", "a number of MiB above 0", |v| {
+                v.trim().parse::<u64>().ok().filter(|mib| *mib > 0)
+            }),
+            memory_usage_hints: read.choice("MGE_XE_MEMORY_HINTS", &["performance", "memory"]) == Some("memory"),
             objects_warn_all: read.on("NIRENDER_OBJECTS_WARN_ALL") == Some(true),
         };
         read.report();

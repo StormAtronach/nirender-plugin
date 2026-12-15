@@ -131,8 +131,7 @@ impl Player {
         // The world runs of the slots go up with the records. The shade of this frame and its
         // clusters come after the upload, so the kinds come from the last frame's.
         let (vertex_kinds, pixel_kinds) = (self.vertex_kinds(), self.pixel_kinds());
-        self.retained
-            .refresh_world_runs(vertex_kinds, pixel_kinds, &self.renderer.lights_known);
+        self.retained.refresh_world_runs(vertex_kinds, pixel_kinds);
         self.renderer.retained_upload(&mut self.retained);
         // A new shape can make the segment grow in any frame. The uploads below write the frame's
         // records and instances again, at the new place.
@@ -655,6 +654,8 @@ impl Player {
             target_size: self.size_of_target(),
             frame: self.renderer.counts.frames as u64,
             samples: self.renderer.samples,
+            target: TARGET_SCENE,
+            target_format: self.renderer.scene_format,
             depth_format: self.renderer.depth_format,
             origin: self.stream.origin,
             frustum: self.stream.frustum,
@@ -681,13 +682,9 @@ impl Player {
     pub(crate) fn ask_frame(&mut self) {
         let Some(mut extension) = self.extension.take() else { return };
         let facts = self.world_facts(true);
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let scene = facts.view(&device, &queue, &commands, format);
+        let scene = facts.view(&device, &queue, &commands);
         pass_report::main_view();
         let clock = ticks::Clock::now();
         let parameters = extension.frame(&scene);
@@ -716,13 +713,9 @@ impl Player {
     /// Gives the extension its call at the start of the world. See [`Extension::before_world`].
     pub(crate) fn start_world(&mut self, facts: &WorldFacts) {
         let Some(mut extension) = self.extension.take() else { return };
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let scene = facts.view(&device, &queue, &commands, format);
+        let scene = facts.view(&device, &queue, &commands);
         let part = self.part_begin("before the world (extension: terrain, distant statics, glows)");
         self.begin_pass();
         let clear_depth = match self.pass.as_mut() {
@@ -730,6 +723,7 @@ impl Player {
                 let world = std::mem::take(&mut self.world_draws);
                 let mut replayer = Replayer {
                     renderer: &mut self.renderer,
+                    target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
                 };
@@ -777,13 +771,9 @@ impl Player {
     pub(crate) fn start_tier_view(&mut self, facts: &WorldFacts, parts: Additions) {
         let _view = pass_report::in_view(facts.view_key.kind);
         let Some(mut extension) = self.extension.take() else { return };
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let scene = facts.view(&device, &queue, &commands, format);
+        let scene = facts.view(&device, &queue, &commands);
         // One name for each view: its kind and its slot, so that its GPU span and its CPU time
         // (`view_times`) say whose cost they are.
         let name = stamps::name(&format!(
@@ -797,6 +787,7 @@ impl Player {
                 let world = std::mem::take(&mut self.world_draws);
                 let mut replayer = Replayer {
                     renderer: &mut self.renderer,
+                    target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
                 };
@@ -831,13 +822,9 @@ impl Player {
     pub(crate) fn end_tier_view(&mut self, facts: &WorldFacts, parts: Additions) {
         let _view = pass_report::in_view(facts.view_key.kind);
         let Some(mut extension) = self.extension.take() else { return };
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let scene = facts.view(&device, &queue, &commands, format);
+        let scene = facts.view(&device, &queue, &commands);
         let name = stamps::name(&format!(
             "extension: the full tier at the end of place {} (grass)",
             facts.view_key.place.map_or(-1, i32::from)
@@ -848,6 +835,7 @@ impl Player {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
                 renderer: &mut self.renderer,
+                target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
             };
@@ -881,13 +869,9 @@ impl Player {
             self.extension = Some(extension);
             return;
         };
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands, format);
+        let mut scene = facts.view(&device, &queue, &commands);
         scene.picture = picture.as_ref();
         scene.depth = depth.as_ref();
         let name = stamps::name(&format!(
@@ -1059,19 +1043,16 @@ impl Player {
     /// Gives the extension its call at the end of the world scene. See [`Extension::after_world`].
     pub(crate) fn end_world(&mut self, facts: &WorldFacts) {
         let Some(mut extension) = self.extension.take() else { return };
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands, format);
+        let mut scene = facts.view(&device, &queue, &commands);
         let part = self.part_begin("after the world (extension: grass)");
         self.begin_pass();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
                 renderer: &mut self.renderer,
+                target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
             };
@@ -1194,13 +1175,9 @@ impl Player {
         }
         let Some(mut extension) = self.extension.take() else { return };
         let (picture, depth) = self.copy_for(extension.reads(ReadingCall::Held(&self.taken)), world_depth_now, names);
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands, format);
+        let mut scene = facts.view(&device, &queue, &commands);
         let before_depth = self
             .before_depth
             .as_ref()
@@ -1209,7 +1186,7 @@ impl Player {
         scene.picture = picture.as_ref();
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts);
+        self.build_extension_lights(facts, extension.as_mut());
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         let part = self.part_begin("held draws (extension: caustics, water volumes, far water)");
@@ -1218,6 +1195,7 @@ impl Player {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
                 renderer: &mut self.renderer,
+                target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
             };
@@ -1241,13 +1219,9 @@ impl Player {
         let names = ("picture: a held draw in place", "depth: a held draw in place");
         pass_report::on_request(&[names.0, names.1]);
         let (picture, depth) = self.copy_for(extension.reads(ReadingCall::HeldInPlace(held)), false, names);
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands, format);
+        let mut scene = facts.view(&device, &queue, &commands);
         let before_depth = self
             .before_depth
             .as_ref()
@@ -1256,7 +1230,7 @@ impl Player {
         scene.picture = picture.as_ref();
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts);
+        self.build_extension_lights(facts, extension.as_mut());
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         self.begin_pass();
@@ -1264,6 +1238,7 @@ impl Player {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
                 renderer: &mut self.renderer,
+                target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
             };
@@ -1280,20 +1255,41 @@ impl Player {
 
     /// The lights for the extension, binned for the view that it draws with, once in a frame:
     /// a held draw in place can come before the held draws, or be the only one.
-    fn build_extension_lights(&mut self, facts: &WorldFacts) {
-        let renderer = &mut self.renderer;
-        if !renderer.extension_lights.built {
-            renderer.extension_lights.build(
-                &renderer.device,
-                &renderer.queue,
-                &self.frame_lights,
-                facts.view,
-                facts.projection,
-                facts.depth_range(),
-                self.frame_size,
-                &mut renderer.counts,
-            );
+    ///
+    /// The point lights are those of the set of the world's lights whose sphere meets the view
+    /// (W788), with the values of the table's shade of this frame. A frame with no shade of the
+    /// table yet (a table that drew nothing) gets one shade by `extension` here.
+    fn build_extension_lights(&mut self, facts: &WorldFacts, extension: &mut dyn Extension) {
+        if self.renderer.extension_lights.built {
+            return;
         }
+        let world = self.retained.has_world_lights().then(|| {
+            let kept = (self.table_shaded.as_ref().map(|(lights, _)| lights)).or(self.lights_drawn.as_ref());
+            let made;
+            let shaded = match kept {
+                Some(lights) => lights,
+                None => {
+                    made = self.shade_table_by(extension, &facts.view).0;
+                    &made
+                }
+            };
+            crate::lights::WorldPointLights {
+                lights: self.retained.world_point_lights(shaded, facts.origin),
+                origin: facts.origin,
+            }
+        });
+        let renderer = &mut self.renderer;
+        renderer.extension_lights.build(
+            &renderer.device,
+            &renderer.queue,
+            &self.frame_lights,
+            world,
+            facts.view,
+            facts.projection,
+            facts.depth_range(),
+            self.frame_size,
+            &mut renderer.counts,
+        );
     }
 
     /// Keeps the picture of the frame as it is now, for [`Extension::blend`].
@@ -1555,13 +1551,9 @@ impl Player {
         reads.depth |= !line_sources.is_empty();
         let world_depth_kept = self.world_depth_view().is_some();
         let (picture, depth) = self.copy_for(reads, world_depth_kept, ("picture: the post chain", "depth: the post chain"));
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands, format);
+        let mut scene = facts.view(&device, &queue, &commands);
         let before_depth = self
             .before_depth
             .as_ref()
@@ -1570,7 +1562,7 @@ impl Player {
         scene.picture = picture.as_ref();
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts);
+        self.build_extension_lights(facts, extension.as_mut());
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         // The extension writes the picture with one sample: the back buffer, which the pass
@@ -1641,10 +1633,12 @@ impl Player {
                 match self
                     .back_buffer
                     .as_ref()
-                    .filter(|source| !request.with_ui && source.usage().contains(wgpu::TextureUsages::COPY_SRC))
+                    .filter(|source| !request.with_ui && source.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING))
                 {
                     Some(source) => {
-                        let (buffer, row) = copy_picture(&device, encoder, source, source.width(), source.height());
+                        // Through the 8-bit point, as every read of the back buffer.
+                        let point = self.point.through(&device, encoder, source);
+                        let (buffer, row) = copy_picture(&device, encoder, &point, source.width(), source.height());
                         self.early_pictures
                             .push((buffer, row, source.width(), source.height(), request.path));
                     }
@@ -1684,13 +1678,9 @@ impl Player {
         let names = ("picture: a class of draws", "depth: a class of draws");
         pass_report::on_request(&[names.0, names.1]);
         let (picture, depth) = self.copy_for(extension.reads(ReadingCall::Class(class)), false, names);
-        let (device, queue, format) = (
-            self.renderer.device.clone(),
-            self.renderer.queue.clone(),
-            self.renderer.target_format,
-        );
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands, format);
+        let mut scene = facts.view(&device, &queue, &commands);
         let before_depth = self
             .before_depth
             .as_ref()
@@ -1704,6 +1694,7 @@ impl Player {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
                 renderer: &mut self.renderer,
+                target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
             };
@@ -1737,6 +1728,7 @@ impl Player {
         let samples = self.pass_samples;
         let mut replayer = Replayer {
             renderer: &mut self.renderer,
+            target: pass_target(self.pass_target.is_some()),
             kept: &world[range],
             instances: &self.frame_instances,
         };
