@@ -1120,13 +1120,16 @@ def slot_tool():
 
 def check_build_slot(load_slot=slot_tool):
     """The build slot, before the True Water build (verdict 1206 R1): the slot hook sees release.py's command line, not
-    the CMake build that it starts. A slot tool that does not load refuses the build; the slot tool's own refusal is a
-    SystemExit."""
+    the CMake build that it starts. It is a plain build, so it asks the slot tool's "build" rule (a place of this
+    session, or a free one), as the hook does for a compile; slot.refuse_build_tool asks the "replay" rule, which needs
+    the whole build side. A slot tool that does not load or does not answer refuses the build, and so does a refusal."""
     try:
         slot = load_slot()
+        found = slot.refusal("build", slot.session_id()) if slot.enforcing() else None
     except Exception as error:  # noqa: BLE001 - no slot check, no build
-        raise SystemExit("the slot tool did not load, and the True Water build does not start: %s" % error) from None
-    slot.refuse_build_tool(sys.argv[0])
+        raise SystemExit("the slot check did not answer, and the True Water build does not start: %s" % error) from None
+    if found is not None:
+        raise SystemExit("Refused by the slot check: release.py's True Water build: %s\n%s" % (found.text, slot.help_for(found)))
 
 
 def mwse_from_set(folder, stage, dry_run=False):
@@ -1230,26 +1233,44 @@ def test_outside_parts():
     def broken():
         raise ImportError("no slot.py")
 
+    class Refusal:
+        text = "the build slot is held by Bob"
+
     class Slot:
-        def __init__(self, refusal):
-            self.refusal, self.asked = refusal, []
+        def __init__(self, found, enforced=True, fault=None):
+            self.found, self.enforced, self.fault, self.asked = found, enforced, fault, []
 
-        def refuse_build_tool(self, script):
-            self.asked.append(script)
-            if self.refusal:
-                raise SystemExit(self.refusal)
+        def enforcing(self):
+            return self.enforced
 
-    for load, wanted in ((broken, "the slot tool did not load, and the True Water build does not start: no slot.py"),
-                         (lambda: Slot("Refused by the slot check: release.py: the build slot is held by Bob"), "Refused by the slot check")):
+        def session_id(self):
+            return "s1"
+
+        def refusal(self, kind, session):
+            self.asked.append((kind, session))
+            if self.fault:
+                raise self.fault
+            return self.found
+
+        def help_for(self, found):
+            return "wait for the slot"
+
+    for load, wanted in ((broken, "the slot check did not answer, and the True Water build does not start: no slot.py"),
+                         (lambda: Slot(None, fault=ValueError("corrupt state")), "the slot check did not answer, and the True Water build does not start: corrupt state"),
+                         (lambda: Slot(Refusal()), "Refused by the slot check: release.py's True Water build: the build slot is held by Bob\nwait for the slot")):
         try:
             check_build_slot(load)
         except SystemExit as stop_:
-            assert str(stop_).startswith(wanted), stop_
+            assert str(stop_) == wanted, stop_
         else:
             raise AssertionError("the slot check let the build go on: %s" % wanted)
+    # The plain build rule, not the replay rule (one place, not the whole build side).
     allowed = Slot(None)
     check_build_slot(lambda: allowed)
-    assert allowed.asked == [sys.argv[0]], allowed.asked
+    assert allowed.asked == [("build", "s1")], allowed.asked
+    off = Slot(Refusal(), enforced=False)
+    check_build_slot(lambda: off)
+    assert off.asked == [], off.asked
     # SOURCES.txt: the parts of --set and --true-water get their lines, and the packs theirs only when the archive has them.
     parts = [("MWSE.dll", "https://github.com/o/MWSE", "39bd507b"), (TRUE_WATER_NAME, "https://github.com/o/wv", "208499f")]
     text = sources_text("u", "m", "p", "v1", "c", parts)
