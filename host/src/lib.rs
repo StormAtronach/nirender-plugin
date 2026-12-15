@@ -570,7 +570,7 @@ struct PassStage {
 struct Pass {
     /// Blend on, source, destination.
     blend: [u32; 3],
-    stages: [PassStage; 8],
+    stages: [PassStage; STAGES],
     /// The alpha test in place of that of the material (on, function, reference), and the
     /// colour channels that the draw writes (D3DCOLORWRITEENABLE: red 1, green 2, blue 4,
     /// alpha 8): for the draws of the Code Patch into the picture of the character.

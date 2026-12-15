@@ -1008,7 +1008,6 @@ pub(crate) struct Counts {
     pub(crate) textures_decoded: u32,
     pub(crate) texture_formats: HashMap<u32, u32>,
     pub(crate) missing_textures: u32,
-    pub(crate) more_stages: u32,
     /// The most lights that a draw had.
     pub(crate) most_lights: u32,
     pub(crate) coordinate_work: u32,
