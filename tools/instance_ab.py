@@ -27,7 +27,8 @@ white textures ("distant statics: N textures are white"), or says that it printe
 
 `run` replays the capture with the base, with the build under test and with the base again, in that order, each with
 `--frames-at`. Each picture of the build under test must equal the picture of the base or be within one brightness step
-of it (`picture_diff.one_step`, W704, the owner's D871: a line of its own, and never called equal). The second replay of
+of it (`picture_diff.one_step`, W704, the owner's D871: a line of its own, and never called equal), or within the noise
+limit of the owner's D1337 (at most 10 changed pixels, largest difference 2; W851; `picture_step`). The second replay of
 the base is the null test, with the same rule (W800, the owner's ruling of 2026-12-14 on a pixel of frame 29 that is not
 the same in two replays): each picture of the base must equal its picture of the second replay or be within one
 brightness step of it, with a line of its own; a larger difference, or another hash line, is "noise", and the stage
@@ -393,11 +394,26 @@ def picture_compare(a, b):
     return "%.2f %% different, mean %.3f, largest %d" % (numbers["different"] * 100, numbers["mean"], numbers.get("largest", 0))
 
 
+NOISE_PIXELS = 10
+NOISE_LEVELS = 2
+
+
 def picture_step(a, b):
-    """The text of two pictures within one brightness step, else None: the shared rule of W704."""
+    """The text of two pictures within one brightness step (the shared rule of W704), or within the noise limit of the
+    owner's D1337 (at most NOISE_PIXELS changed pixels, largest difference at most NOISE_LEVELS; W851), else None. Such
+    a picture passes with a line of its own, and it is never called equal."""
     import picture_diff
 
-    return picture_diff.one_step(a, b)
+    within = picture_diff.one_step(a, b)
+    if within:
+        return within
+    numbers = picture_diff.compare(picture_diff.load(a), picture_diff.load(b))
+    if "problem" in numbers:
+        return None
+    changed = round(numbers["different"] * numbers["pixels"])
+    if 0 < changed <= NOISE_PIXELS and numbers["largest"] <= NOISE_LEVELS:
+        return "within the noise limit of D1337: %d changed pixels, largest difference %d" % (changed, numbers["largest"])
+    return None
 
 
 def replay(stage, folder, build, out, tag):
@@ -619,6 +635,14 @@ def self_test_one_step(run, root, hashed, other_hash):
 
     for steps, pixels, picture in cases:
         line = "       p-00029.png: within one brightness step: %d changed pixels, largest difference 1" % pixels
+        if abs(steps) == 2 and pixels <= NOISE_PIXELS:
+            # D1337 (W851): up to NOISE_PIXELS pixels at up to NOISE_LEVELS levels pass in both comparisons.
+            line = "       p-00029.png: within the noise limit of D1337: %d changed pixels, largest difference 2" % pixels
+            code, said = stage(picture)
+            assert code == PASS and line in said and "1 pictures equal to the base, 1 more within one brightness step" in said, said
+            code, said = stage(again=picture)
+            assert code == PASS and "       the base against itself: " + line[len("       "):] in said, said
+            continue
         code, said = stage(picture)
         if steps == 0:
             assert code == PASS and "PASS g pictures equal to the base, and the base equal to itself" in said and "brightness step" not in " ".join(said), said
