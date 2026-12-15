@@ -82,13 +82,17 @@ pub unsafe fn install() {
     }
     use crate::mwse_native::{subscribe, NATIVE_EVENT_FRAME_STARTED};
     if let Err(error) = subscribe(NATIVE_EVENT_FRAME_STARTED, started) {
-        crate::log!("pacing: {error}: no pacing of the game to the helper");
+        crate::log!(
+            "pacing: {error}: no pacing of the game to {}",
+            crate::own_device::host_program()
+        );
         INSTALLED.finish(false);
         return;
     }
     INSTALLED.finish(true);
     crate::log!(
-        "pacing: the game waits for the helper at the start of each frame (MWSE event 8), lead {} us",
+        "pacing: the game waits for {} at the start of each frame (MWSE event 8), lead {} us",
+        crate::own_device::host_program(),
         lead_us()
     );
 }

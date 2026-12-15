@@ -442,7 +442,7 @@ pub fn accept_header(header: &[u8], reader: &str) -> Result<Writer, String> {
         format!("writes the stream format {}", writer.format)
     };
     Err(format!(
-        "The parts of the wgpu renderer of MGE XE do not match.\n\
+        "The parts of Numidium, the renderer of MGE XE, do not match.\n\
          akulakhan.dll ({}) {writes}.\n\
          {reader} reads the stream format {STREAM_FORMAT}.\n\
          Install akulakhan.dll, numidium.exe and d3d8.dll from one archive.",

@@ -39,7 +39,10 @@ pub unsafe fn install() {
     if let Err(error) =
         crate::mwse_native::subscribe(crate::mwse_native::NATIVE_EVENT_ACCUMULATOR_FINISHED, accumulator_finished)
     {
-        crate::log!("queue flush: {error}: the helper places the flush as before");
+        crate::log!(
+            "queue flush: {error}: {} places the flush as before",
+            crate::own_device::host_program()
+        );
         INSTALLED.finish(false);
         return;
     }

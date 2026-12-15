@@ -835,7 +835,7 @@ impl Ring {
         if crate::stream_format::helper_too_old(ending, allowance, read, self.frame_before)
             && self.head_word(crate::stream_format::RING_ALLOWANCE) == 0
         {
-            crate::log!("stream: the host program read a whole frame and wrote no allowance word: it is older than this plugin, and files of different builds are mixed; it is ended");
+            crate::log!("stream: {} read a whole frame and wrote no allowance word: it is older than akulakhan.dll, and files of different builds are mixed; it is ended", crate::own_device::host_program());
             crate::own_device::end_host(crate::stream_format::EXIT_HELPER_TOO_OLD);
             self.ended = true;
             return true;
@@ -843,12 +843,12 @@ impl Ring {
         match verdict {
             Verdict::Wait => return false,
             Verdict::NotAnswering(limit) => {
-                crate::log!("stream: the host program read no record for {limit} s while records waited (its allowance {allowance} s); it is ended");
+                crate::log!("stream: {} read no record for {limit} s while records waited (its allowance {allowance} s); it is ended", crate::own_device::host_program());
                 crate::failure::not_answering_after(limit);
                 crate::own_device::end_host(crate::stream_format::EXIT_NOT_ANSWERING);
             }
             Verdict::EndingLate(code) => {
-                crate::log!("stream: the helper's dump did not finish in {} s (it announced the exit code {code:#x}); it is ended with that code", crate::stream_format::ENDING_SECONDS);
+                crate::log!("stream: the dump of {} did not finish in {} s (it announced the exit code {code:#x}); it is ended with that code", crate::own_device::host_program(), crate::stream_format::ENDING_SECONDS);
                 crate::own_device::end_host(code);
             }
         }
@@ -993,7 +993,7 @@ unsafe fn ask_pixels(lock: &DeviceLock, texture: u32) -> Option<(u32, u32)> {
         && (state(lock)?.reply.as_ref()?.base as *const u32).read_volatile() == request - 1
     {
         HELPER_SILENT.store(false, Ordering::Relaxed);
-        crate::log!("stream: the host program answers the pixel reads again");
+        crate::log!("stream: {} answers the pixel reads again", crate::own_device::host_program());
     }
     // The helper runs the frame's work so far before it answers: a flush of the views. No
     // return comes between the flush and the record, so the table flushes only when the
@@ -1012,7 +1012,7 @@ unsafe fn ask_pixels(lock: &DeviceLock, texture: u32) -> Option<(u32, u32)> {
             return None;
         }
         if ticks() - start > REPLY_WAIT_SECONDS * ticks_per_second() {
-            crate::log!("stream: no answer to the pixel read {request} of the texture {texture:#x}; the next reads do not wait until the host program answers again");
+            crate::log!("stream: no answer to the pixel read {request} of the texture {texture:#x}; the next reads do not wait until {} answers again", crate::own_device::host_program());
             HELPER_SILENT.store(true, Ordering::Relaxed);
             return None;
         }
@@ -1116,7 +1116,7 @@ pub unsafe fn tile_pixels(ticket: u32) -> Option<(u32, u32, &'static [u8])> {
         (slot.add(TILE_HEIGHT) as *const u32).read_volatile(),
     );
     if HELPER_SILENT.swap(false, Ordering::Relaxed) {
-        crate::log!("stream: the host program answers the tile reads again");
+        crate::log!("stream: {} answers the tile reads again", crate::own_device::host_program());
     }
     let size = width as usize * height as usize * 4;
     if size > TILE_BYTES {
@@ -1141,7 +1141,10 @@ pub unsafe fn wait_tile(ticket: u32) -> Option<(u32, u32, &'static [u8])> {
             return None;
         }
         if ticks() - start > REPLY_WAIT_SECONDS * ticks_per_second() {
-            crate::log!("stream: no pixels for the map tile read {ticket}; the next reads do not wait until the host program answers again");
+            crate::log!(
+                "stream: no pixels for the map tile read {ticket}; the next reads do not wait until {} answers again",
+                crate::own_device::host_program()
+            );
             HELPER_SILENT.store(true, Ordering::Relaxed);
             return None;
         }
@@ -1893,12 +1896,13 @@ pub unsafe fn stop() {
         Some(Sink::File(mut out)) => s.failed |= out.flush().is_err(),
         Some(Sink::Ring(mut ring)) => {
             crate::log!(
-                "stream: the game waited {:.1} ms in all for room in the ring, and {:.1} ms in all for the host program at the ends of the frames; it woke the host program {} times; its {} waits for a read of the host program ended by the host program's event {} times",
+                "stream: the game waited {:.1} ms in all for room in the ring, and {:.1} ms in all for {program} at the ends of the frames; it woke {program} {} times; its {} waits for a read of {program} ended by the event of {program} {} times",
                 ring.waited as f64 * 1000.0 / ticks_per_second() as f64,
                 ring.paced as f64 * 1000.0 / ticks_per_second() as f64,
                 ring.wakes.iter().sum::<u64>(),
                 ring.read_waits,
-                ring.read_wakes
+                ring.read_wakes,
+                program = crate::own_device::host_program()
             );
             if let Some(batch) = ring.wake_batch {
                 let wakes = ring.wakes;
@@ -2283,10 +2287,11 @@ unsafe fn write_record(tag: u32, parts: &[&[u8]], file_only: bool) {
         Some(Sink::Ring(ring)) => {
             if !ring.push(tag, parts) {
                 if let Some(code) = ring.announced_refusal() {
-                    crate::log!("stream: the host program announced its refusal (exit code {code}) and reads no more; the stream ends when it has ended, and the game goes on with no picture until the box of the host program closes it");
+                    crate::log!("stream: {program} announced its refusal (exit code {code}) and reads no more; the stream ends when it has ended, and the game goes on with no picture until the box of {program} closes it", program = crate::own_device::host_program());
                 } else {
                     crate::log!(
-                        "stream: the host program ended, or the plugin ended it, while the ring was full; the stream ends"
+                        "stream: {} ended, or akulakhan.dll ended it, while the ring was full; the stream ends",
+                        crate::own_device::host_program()
                     );
                 }
                 s.failed = true;

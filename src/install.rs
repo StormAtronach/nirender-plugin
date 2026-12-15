@@ -93,7 +93,7 @@ pub unsafe fn census(hooked: bool) -> usize {
         let port = ports::all().find(|p| p.addr == change.func.ea);
         changed.push(change.func.ea);
         let jump = if change.own_jump_changed {
-            " (the plugin's jump at the entry is changed by another module)"
+            " (the jump of akulakhan.dll at the entry is changed by another module)"
         } else {
             ""
         };
@@ -150,9 +150,9 @@ pub fn code_changed() -> bool {
 /// What a refusal leaves to the game: the end of the sentence of the refusal's log line.
 fn refusal_outcome() -> &'static str {
     if code_changed() {
-        "the plugin changed the game's code, so MGE XE closes the game"
+        "akulakhan.dll changed the game's code, so MGE XE closes the game"
     } else {
-        "nothing of the plugin is in the game's code, so the game runs on its own Direct3D 8"
+        "nothing of akulakhan.dll is in the game's code, so the game runs on its own Direct3D 8"
     }
 }
 
@@ -240,7 +240,7 @@ pub fn refuse_without_ports() -> bool {
         return false;
     }
     let message = refuse(
-        "no port is installed when the game asks for its Direct3D 8: the Lua side of the plugin did not run (see MWSE.log)"
+        "no port is installed when the game asks for its Direct3D 8: the Lua mod of Numidium (MWSE\\mods\\nirender) did not run (see MWSE.log)"
             .to_string(),
     );
     crate::log!("{message}");
