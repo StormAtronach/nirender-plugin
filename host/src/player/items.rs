@@ -689,7 +689,8 @@ impl Player {
         pass_report::main_view();
         let clock = ticks::Clock::now();
         let parameters = extension.frame(&scene);
-        self.scene_clamp.on = !self.renderer.tone_at_end;
+        self.scene_clamp.global = self.renderer.tone_at_end;
+        self.scene_clamp.on = !self.renderer.tone_at_end || !switches().no_global_clamp;
         let clusters = &mut self.renderer.clusters;
         clusters.on = clusters.forced.unwrap_or(parameters.clustered_lights);
         clusters.world = switches().world_lights || parameters.world_lights;

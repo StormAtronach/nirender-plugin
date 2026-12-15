@@ -7,8 +7,9 @@
 //! A test switch of a replay only (`MGE_XE_T4_COUNTS=<file>`, [`crate::switches`]); commit 10 of
 //! W766 removes it with this file. Before each such draw the player closes the pass, so the back
 //! buffer holds the scene (with more than one sample, the resolve of the pass is the back
-//! buffer); a compute pass counts the pixels with any channel above 1 in the box, into
-//! one slot of a storage buffer for each counted draw; the pass opens again with the scene kept.
+//! buffer); a compute pass counts the pixels with any channel above 1 in the box, and those with
+//! the alpha above 1, with the largest values, into one slot of a storage buffer for each counted
+//! draw; the pass opens again with the scene kept.
 //! At the end of a frame the slots are read, and the file gets one line for each draw with a
 //! count above 0.
 
@@ -45,6 +46,11 @@ const SLOTS: u32 = 4096;
 /// The size of one box in the buffer of the boxes: a dynamic offset steps by 256 bytes.
 const BOX_STRIDE: u64 = 256;
 
+/// The bytes of one slot in the buffer of the counts: the count and the bits of the largest
+/// channel above 1, then the same for the alpha alone (a clamp of the alpha only, W766 verdict
+/// 1167 N2, leaves the colour above 1).
+const WORDS: u64 = 16;
+
 const SHADER: &str = "
 struct Box { least: vec2u, most: vec2u, slot: u32 }
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -58,7 +64,14 @@ fn count(@builtin(global_invocation_id) id: vec3u) {
     }
     let colour = textureLoad(scene, pixel, 0);
     if any(colour > vec4f(1.0)) {
-        atomicAdd(&counts[box.slot], 1u);
+        atomicAdd(&counts[box.slot * 4u], 1u);
+        // The largest channel: a float above 1 keeps its order as a u32.
+        let most = max(max(colour.r, colour.g), max(colour.b, colour.a));
+        atomicMax(&counts[box.slot * 4u + 1u], bitcast<u32>(most));
+    }
+    if colour.a > 1.0 {
+        atomicAdd(&counts[box.slot * 4u + 2u], 1u);
+        atomicMax(&counts[box.slot * 4u + 3u], bitcast<u32>(colour.a));
     }
 }
 ";
@@ -165,8 +178,8 @@ impl T4Counter {
             layout,
             pipeline,
             boxes: buffer("t4 boxes", u64::from(SLOTS) * BOX_STRIDE, U::UNIFORM | U::COPY_DST),
-            counts: buffer("t4 counts", u64::from(SLOTS) * 4, U::STORAGE | U::COPY_DST | U::COPY_SRC),
-            read: buffer("t4 read", u64::from(SLOTS) * 4, U::COPY_DST | U::MAP_READ),
+            counts: buffer("t4 counts", u64::from(SLOTS) * WORDS, U::STORAGE | U::COPY_DST | U::COPY_SRC),
+            read: buffer("t4 read", u64::from(SLOTS) * WORDS, U::COPY_DST | U::MAP_READ),
             counted: Vec::new(),
             over: 0,
             frame_blends: Default::default(),
@@ -248,7 +261,7 @@ impl T4Counter {
         if self.counted.is_empty() {
             return;
         }
-        encoder.copy_buffer_to_buffer(&self.counts, 0, &self.read, 0, self.counted.len() as u64 * 4);
+        encoder.copy_buffer_to_buffer(&self.counts, 0, &self.read, 0, self.counted.len() as u64 * WORDS);
     }
 
     /// After the submit: reads the counts, writes a line for each draw above 0 and the frame's
@@ -258,25 +271,27 @@ impl T4Counter {
         use std::io::Write;
         let counted = std::mem::take(&mut self.counted);
         let over = std::mem::take(&mut self.over);
-        let mut counts = vec![0u32; counted.len()];
+        // The count and the largest channel above 1 of each slot, then those of the alpha.
+        let mut counts = vec![(0u32, 0.0f32, 0u32, 0.0f32); counted.len()];
         if !counted.is_empty() {
-            let slice = self.read.slice(..counted.len() as u64 * 4);
+            let slice = self.read.slice(..counted.len() as u64 * WORDS);
             slice.map_async(wgpu::MapMode::Read, |result| result.expect("the counts map"));
             device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
-            for (at, word) in slice
+            for (at, words) in slice
                 .get_mapped_range()
                 .expect("the counts")
-                .as_chunks::<4>()
+                .as_chunks::<16>()
                 .0
                 .iter()
                 .enumerate()
             {
-                counts[at] = u32::from_le_bytes(*word);
+                let word = |index: usize| u32::from_le_bytes(words[index * 4..index * 4 + 4].try_into().expect("4 bytes"));
+                counts[at] = (word(0), f32::from_bits(word(1)), word(2), f32::from_bits(word(3)));
             }
             self.read.unmap();
         }
         let mut above = 0;
-        for (draw, &count) in counted.iter().zip(&counts) {
+        for (draw, &(count, most, alpha_count, alpha_most)) in counted.iter().zip(&counts) {
             let total = self.totals.entry([draw.blend[1], draw.blend[2]]).or_default();
             total.0 += 1;
             if count == 0 {
@@ -287,7 +302,7 @@ impl T4Counter {
             total.2 += u64::from(count);
             let _ = writeln!(
                 self.file,
-                "frame {} draw {} {} blend src {} dst {} texture {} name {} box {:?} from {} above 1: {count}",
+                "frame {} draw {} {} blend src {} dst {} texture {} name {} box {:?} from {} above 1: {count}, largest {most:.3}; alpha above 1: {alpha_count}, largest {alpha_most:.3}",
                 draw.frame,
                 draw.draw,
                 draw.kind,
@@ -746,8 +761,15 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "t4 counts: 1 samples for each pixel", "{text}");
         for (at, (name, pixels)) in boxes.into_iter().enumerate() {
+            // The largest channel: r is 2 in boxes a and b, the alpha 4 in box c. The alpha is
+            // above 1 in box c only, in all its 64 pixels.
+            let (largest, alpha) = if name == "c" {
+                ("4.000", "64, largest 4.000")
+            } else {
+                ("2.000", "0, largest 0.000")
+            };
             let want = format!(
-                "frame 7 draw {at} engine blend src 5 dst 6 texture 0 name {name} box {pixels:?} from test above 1: {}",
+                "frame 7 draw {at} engine blend src 5 dst 6 texture 0 name {name} box {pixels:?} from test above 1: {}, largest {largest}; alpha above 1: {alpha}",
                 expected[at]
             );
             assert_eq!(lines[1 + at], want, "{text}");

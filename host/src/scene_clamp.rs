@@ -13,6 +13,14 @@
 //! The clamp is the blend operation Min with a source of 1 on all four channels: it needs no copy
 //! of the scene, no pass break and no read of the scene in a shader. With more than one sample, it
 //! clamps each sample, as the 8-bit store did.
+//!
+//! In a global tone mode (the Architect's ruling of section 3, step 7) a value above 1 is light,
+//! and most readers keep it. Only a reader whose factors give a wrong value over a destination
+//! above 1 ([`global_clamp_channels`]) gets the clamp, and only over its own box: every draw can
+//! store more than 1 there, the draws with no blend too, so the whole scene counts as dirty and
+//! no rectangle is kept. A reader of the destination's alpha only gets a clamp of the alpha only.
+//! The test switch `MGE_XE_GLOBAL_CLAMP=0` turns that clamp off, for the count of T4 and the
+//! pictures of T5.
 
 use crate::bound::Sphere;
 use crate::objects::Create;
@@ -73,6 +81,32 @@ pub(crate) fn needs_clamp(blend: Blend) -> bool {
         let adds_destination = FACTORS[dst] == wgpu::BlendFactor::One && !source_reads(src);
         reads && !adds_destination
     })
+}
+
+/// In a global tone mode, the channels to clamp before a reader: [`None`] for a reader that keeps
+/// the light. A factor that reads the destination gives a wrong value over a destination above 1:
+/// - InvDestColor as either factor (1 - d is negative) and DestColor as the destination factor
+///   (d x d): all four channels;
+/// - else DestAlpha, InvDestAlpha and SrcAlphaSat as either factor (the alpha is coverage, not
+///   light): the alpha only, so the colour above 1 under the draw stays.
+///
+/// DestColor as the source factor is s x d, linear in d: the caustics keep their light. A blend
+/// that [`known_components`] cannot judge gets all four channels.
+pub(crate) fn global_clamp_channels(blend: Blend) -> Option<wgpu::ColorWrites> {
+    use wgpu::BlendFactor::*;
+    let state = blend?;
+    let Some(components) = known_components(state) else {
+        return Some(wgpu::ColorWrites::ALL);
+    };
+    let colour = |(src, dst): (usize, usize)| FACTORS[src] == OneMinusDst || matches!(FACTORS[dst], OneMinusDst | Dst);
+    let alpha = |index: usize| matches!(FACTORS[index], DstAlpha | OneMinusDstAlpha | SrcAlphaSaturated);
+    if components.iter().any(|&pair| colour(pair)) {
+        Some(wgpu::ColorWrites::ALL)
+    } else if components.iter().any(|&(src, dst)| alpha(src) || alpha(dst)) {
+        Some(wgpu::ColorWrites::ALPHA)
+    } else {
+        None
+    }
 }
 
 /// The factors of Direct3D 8's blend, in the order of its values 1 to 11 (Zero to SrcAlphaSat).
@@ -243,21 +277,33 @@ fn fs() -> @location(0) vec4f {
 }
 ";
 
+/// A clamp to draw: its pixels `[left, top, right, bottom]` (the right and the bottom outside)
+/// and the channels that it clamps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Clamp {
+    pub(crate) rectangle: [u32; 4],
+    pub(crate) channels: wgpu::ColorWrites,
+}
+
 /// The lazy clamp of the scene for a player: the frame's dirty rectangle, the pipelines of the
 /// clamp, the facts of the frame for the boxes of the table, and the frame's counts.
 pub(crate) struct SceneClamp {
     module: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
-    /// The pipelines of the clamp, made at their first use: one for each number of samples.
-    pipelines: Vec<(u32, wgpu::RenderPipeline)>,
+    /// The pipelines of the clamp, made at their first use: one for each number of samples and
+    /// set of channels.
+    pipelines: Vec<((u32, wgpu::ColorWrites), wgpu::RenderPipeline)>,
     scene_format: wgpu::TextureFormat,
     depth_format: wgpu::TextureFormat,
     dirty: Dirty,
     /// The view and the projection of the main view's table draws in this frame (the facts of the
     /// frame), for the boxes of the table's buckets.
     pub(crate) view: Option<([f32; 16], [f32; 16])>,
-    /// The clamp runs: false when the extension tones the scene at the end of the frame
-    /// ([`crate::Extension::tone_at_end`]), where the scene keeps its values above 1.
+    /// The extension tones the scene at the end of the frame ([`crate::Extension::tone_at_end`]):
+    /// the scene keeps its values above 1, and only the readers of [`global_clamp_channels`] get
+    /// the clamp, over their own box.
+    pub(crate) global: bool,
+    /// The clamp runs: false only with the test switch `MGE_XE_GLOBAL_CLAMP=0` in a global mode.
     pub(crate) on: bool,
 }
 
@@ -273,17 +319,36 @@ struct Dirty {
 
 impl Dirty {
     /// See [`SceneClamp::before`].
-    fn before(&mut self, blend: Blend, pixels: [u32; 4]) -> Option<[u32; 4]> {
+    fn before(&mut self, blend: Blend, pixels: [u32; 4]) -> Option<Clamp> {
         let clamp = self.rectangle.filter(|&dirty| needs_clamp(blend) && meet(dirty, pixels));
         if let Some(rectangle) = clamp {
             self.rectangle = None;
-            self.clamps += 1;
-            self.clamped_pixels += u64::from(rectangle[2] - rectangle[0]) * u64::from(rectangle[3] - rectangle[1]);
+            self.count(rectangle);
         }
         if produces_above_1(blend) {
             self.rectangle = Some(self.rectangle.map_or(pixels, |dirty| union(dirty, pixels)));
         }
-        clamp
+        clamp.map(|rectangle| Clamp {
+            rectangle,
+            channels: wgpu::ColorWrites::ALL,
+        })
+    }
+
+    /// See [`SceneClamp::before`], in a global tone mode: the reader's own box and the channels of
+    /// [`global_clamp_channels`]. No rectangle is kept.
+    fn before_global(&mut self, blend: Blend, pixels: [u32; 4]) -> Option<Clamp> {
+        let channels = global_clamp_channels(blend)?;
+        self.count(pixels);
+        Some(Clamp {
+            rectangle: pixels,
+            channels,
+        })
+    }
+
+    /// Counts a clamp of `rectangle`.
+    fn count(&mut self, rectangle: [u32; 4]) {
+        self.clamps += 1;
+        self.clamped_pixels += u64::from(rectangle[2] - rectangle[0]) * u64::from(rectangle[3] - rectangle[1]);
     }
 }
 
@@ -311,39 +376,46 @@ impl SceneClamp {
             depth_format,
             dirty: Dirty::default(),
             view: None,
+            global: false,
             on: true,
         }
     }
 
-    /// Before a draw into the scene with `blend` over `pixels`: the rectangle
-    /// to clamp before the draw, when the draw reads the destination there and the rectangle holds
-    /// a producer's box. The draw's box joins the rectangle when the draw is a producer.
-    /// [`None`] at all times when the clamp is off ([`SceneClamp::on`]).
-    pub(crate) fn before(&mut self, blend: Blend, pixels: [u32; 4]) -> Option<[u32; 4]> {
+    /// Before a draw into the scene with `blend` over `pixels`: the clamp of the rectangle, on all
+    /// four channels, when the draw reads the destination there and the rectangle holds a
+    /// producer's box. The draw's box joins the rectangle when the draw is a producer.
+    /// In a global tone mode ([`SceneClamp::global`]): the clamp of `pixels` on the channels of
+    /// [`global_clamp_channels`]. [`None`] at all times when the clamp is off
+    /// ([`SceneClamp::on`]).
+    pub(crate) fn before(&mut self, blend: Blend, pixels: [u32; 4]) -> Option<Clamp> {
         if !self.on {
             return None;
+        }
+        if self.global {
+            return self.dirty.before_global(blend, pixels);
         }
         self.dirty.before(blend, pixels)
     }
 
-    /// Draws the clamp of `rectangle` into `pass` on the scene of `size` with `samples` samples.
-    /// It sets its own pipeline, the whole target as the viewport and the rectangle as the
-    /// scissor, and puts the scissor back to the whole target. The caller gives the pass its
-    /// viewport again and forgets its bound state.
+    /// Draws `clamp` into `pass` on the scene of `size` with `samples` samples. It sets its own
+    /// pipeline, the whole target as the viewport and the clamp's rectangle as the scissor, and
+    /// puts the scissor back to the whole target. The caller gives the pass its viewport again and
+    /// forgets its bound state.
     pub(crate) fn draw(
         &mut self,
         device: &wgpu::Device,
         pass: &mut wgpu::RenderPass<'_>,
-        rectangle: [u32; 4],
+        clamp: Clamp,
         size: (u32, u32),
         samples: u32,
     ) {
+        let rectangle = clamp.rectangle;
         let right = rectangle[2].min(size.0);
         let bottom = rectangle[3].min(size.1);
         if rectangle[0] >= right || rectangle[1] >= bottom {
             return;
         }
-        let pipeline = self.pipeline(device, samples);
+        let pipeline = self.pipeline(device, samples, clamp.channels);
         pass.set_pipeline(pipeline);
         pass.set_viewport(0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0);
         pass.set_scissor_rect(rectangle[0], rectangle[1], right - rectangle[0], bottom - rectangle[1]);
@@ -351,9 +423,13 @@ impl SceneClamp {
         pass.set_scissor_rect(0, 0, size.0, size.1);
     }
 
-    /// The pipeline of the clamp for `samples` samples.
-    fn pipeline(&mut self, device: &wgpu::Device, samples: u32) -> &wgpu::RenderPipeline {
-        if let Some(at) = self.pipelines.iter().position(|(made_for, _)| *made_for == samples) {
+    /// The pipeline of the clamp for `samples` samples that writes `channels`.
+    fn pipeline(&mut self, device: &wgpu::Device, samples: u32, channels: wgpu::ColorWrites) -> &wgpu::RenderPipeline {
+        if let Some(at) = self
+            .pipelines
+            .iter()
+            .position(|(made_for, _)| *made_for == (samples, channels))
+        {
             return &self.pipelines[at].1;
         }
         let _long = crate::LongStep::begin();
@@ -397,13 +473,13 @@ impl SceneClamp {
                     format: self.scene_format,
                     // Min takes the factors One (WebGPU's rule): min(1, destination).
                     blend: Some(wgpu::BlendState { color: MIN, alpha: MIN }),
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: channels,
                 })],
             }),
             multiview_mask: None,
             cache: None,
         });
-        self.pipelines.push((samples, pipeline));
+        self.pipelines.push(((samples, channels), pipeline));
         &self.pipelines.last().expect("the pipeline").1
     }
 
@@ -437,8 +513,8 @@ impl crate::Player {
             },
             None => [0, 0, size.0, size.1],
         };
-        if let Some(rectangle) = self.scene_clamp.before(crate::d3d::blend_state(key.blend), pixels) {
-            self.clamp_scene(rectangle, size);
+        if let Some(clamp) = self.scene_clamp.before(crate::d3d::blend_state(key.blend), pixels) {
+            self.clamp_scene(clamp, size);
         }
     }
 
@@ -489,12 +565,12 @@ impl crate::Player {
                 (_, None) => Some(([0, 0, size.0, size.1], "no view of the frame: the whole target")),
             };
             let mut changed = false;
-            if let Some(rectangle) =
+            if let Some(this_clamp) =
                 pixels.and_then(|(pixels, _)| clamp.before(crate::d3d::blend_state(bucket.key.blend), pixels))
             {
                 if let Some(pass) = slot.as_mut() {
                     flush(pass, renderer);
-                    clamp.draw(&renderer.device, pass, rectangle, size, samples);
+                    clamp.draw(&renderer.device, pass, this_clamp, size, samples);
                     if let Some(viewport) = viewport {
                         viewport.apply(pass);
                     }
@@ -528,8 +604,8 @@ impl crate::Player {
     /// in the pass that is open when the blend pass reads values above 1.
     pub(crate) fn clamp_before_blend_pass(&mut self, blend: Blend) {
         let Some(parts) = self.clamp_parts() else { return };
-        if let Some(rectangle) = self.scene_clamp.before(blend, parts.pixels(None)) {
-            self.clamp_scene(rectangle, parts.size);
+        if let Some(clamp) = self.scene_clamp.before(blend, parts.pixels(None)) {
+            self.clamp_scene(clamp, parts.size);
         }
     }
 
@@ -547,10 +623,10 @@ impl crate::Player {
         })
     }
 
-    /// Clamps `rectangle` of the scene of `size` in the pass on the game's targets, after the run
-    /// that is open; a pass on them begins when none is open. The pass then has its viewport
-    /// again and no known bound state.
-    pub(crate) fn clamp_scene(&mut self, rectangle: [u32; 4], size: (u32, u32)) {
+    /// Draws `clamp` on the scene of `size` in the pass on the game's targets, after the run that
+    /// is open; a pass on them begins when none is open. The pass then has its viewport again and
+    /// no known bound state.
+    pub(crate) fn clamp_scene(&mut self, clamp: Clamp, size: (u32, u32)) {
         if !self.pass_wanted() {
             self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
         }
@@ -558,7 +634,7 @@ impl crate::Player {
         self.end_run();
         let samples = self.pass_samples;
         let Some(pass) = self.pass.as_mut() else { return };
-        self.scene_clamp.draw(&self.renderer.device, pass, rectangle, size, samples);
+        self.scene_clamp.draw(&self.renderer.device, pass, clamp, size, samples);
         self.forget_bound();
         self.apply_viewport();
     }
@@ -604,11 +680,11 @@ impl<'a> ClampSplit<'a> {
         blend: Blend,
         pixels: Option<[u32; 4]>,
     ) {
-        let Some(rectangle) = self.clamp.before(blend, self.parts.pixels(pixels)) else {
+        let Some(clamp) = self.clamp.before(blend, self.parts.pixels(pixels)) else {
             return;
         };
         self.clamp
-            .draw(&renderer.device, pass, rectangle, self.parts.size, self.parts.samples);
+            .draw(&renderer.device, pass, clamp, self.parts.size, self.parts.samples);
         if let Some(viewport) = self.parts.viewport {
             viewport.apply(pass);
         }
@@ -804,9 +880,10 @@ mod tests {
 
     /// The clamp on the GPU (the brief's section 6, the tests): a scene of 0.8 gets One with One of
     /// 0.5 (a stored 1.3), then SrcAlpha with OneMinusSrcAlpha of (0, alpha 0.5). With the clamp
-    /// the result is 0.5; the null, the same draws without the clamp, gives 0.65, and so does the
-    /// clamp when it is off (a global tone mode, W766 commit 6). Two One with One
-    /// draws in a row get no clamp between them: 1.8 is stored, and the SDR function gives 1.
+    /// the result is 0.5; the null, the same draws without the clamp, gives 0.65, and so does a
+    /// global tone mode, where the alpha blend keeps the light. Two One with One draws in a row
+    /// get no clamp between them: 1.8 is stored, and the SDR function gives 1. A reader of the
+    /// global list gets the clamp in both modes (the values in the test's comments).
     #[test]
     #[ignore = "needs a GPU"]
     fn the_clamp_gives_a_reader_a_destination_of_1() {
@@ -890,9 +967,10 @@ mod tests {
                 texture_binding_view_dimension: None,
             })
         };
-        // Runs the draws (`with_clamp`: through the clamp's rectangle; `on`: the clamp's switch,
-        // false in a global tone mode) and returns the red of a pixel, and the clamps.
-        let run = |draws: &[([f32; 4], u32, u32)], with_clamp: bool, on: bool| -> (f32, u32) {
+        // Runs the draws (`with_clamp`: through the clamp's rectangle; `global`: a global tone
+        // mode; `on`: the clamp's switch, false with MGE_XE_GLOBAL_CLAMP=0) and returns the red of
+        // a pixel, and the clamps.
+        let run = |draws: &[([f32; 4], u32, u32)], with_clamp: bool, global: bool, on: bool| -> (f32, u32) {
             use wgpu::TextureUsages as U;
             let scene = texture(scene_format, U::RENDER_ATTACHMENT | U::COPY_SRC);
             let depth = texture(depth_format, U::RENDER_ATTACHMENT);
@@ -901,6 +979,7 @@ mod tests {
                 depth.counted_view(&Default::default()),
             );
             let mut clamp = SceneClamp::new(&device, scene_format, depth_format);
+            clamp.global = global;
             clamp.on = on;
             let pipelines: Vec<_> = draws
                 .iter()
@@ -937,9 +1016,9 @@ mod tests {
                     multiview_mask: None,
                 });
                 for (&(_, src, dst), pipeline) in draws.iter().zip(&pipelines) {
-                    if let Some(rectangle) = clamp.before(key([1, src, dst]), [0, 0, size.0, size.1]) {
+                    if let Some(this_clamp) = clamp.before(key([1, src, dst]), [0, 0, size.0, size.1]) {
                         if with_clamp {
-                            clamp.draw(&device, &mut pass, rectangle, size, 1);
+                            clamp.draw(&device, &mut pass, this_clamp, size, 1);
                         }
                     }
                     pass.set_pipeline(pipeline);
@@ -976,22 +1055,154 @@ mod tests {
         let add = ([0.5, 0.5, 0.5, 0.0], 2, 2);
         let blend = ([0.0, 0.0, 0.0, 0.5], 5, 6);
         let near = |value: f32, want: f32| (value - want).abs() < 0.002;
-        let (fixed, clamps) = run(&[add, blend], true, true);
+        let (fixed, clamps) = run(&[add, blend], true, false, true);
         assert!(near(fixed, 0.5) && clamps == 1, "with the clamp: {fixed}, {clamps} clamps");
-        let (null, _) = run(&[add, blend], false, true);
+        let (null, _) = run(&[add, blend], false, false, true);
         assert!(near(null, 0.65), "the null, without the clamp: {null}");
-        // A global tone mode (W766 commit 6): the clamp is off, the reader sees 1.3.
-        let (global, clamps) = run(&[add, blend], true, false);
+        // A global tone mode: the alpha blend keeps the light, the reader sees 1.3.
+        let (global, clamps) = run(&[add, blend], true, true, true);
         assert!(
             near(global, 0.65) && clamps == 0,
-            "a global tone mode: {global}, {clamps} clamps"
+            "a global tone mode, the alpha blend: {global}, {clamps} clamps"
         );
-        let (twice, clamps) = run(&[add, add], true, true);
+        let (twice, clamps) = run(&[add, add], true, false, true);
         assert!(
             near(twice, 1.8) && clamps == 0,
             "two additive draws: {twice}, {clamps} clamps"
         );
         assert_eq!(twice.min(1.0), 1.0, "the SDR function's clamp");
+        // A reader of the list in a global tone mode (the Architect's ruling of section 3, step
+        // 7): InvDestColor with InvSrcColor of 0.25 over a stored 1.5 gives 0.25 x (1 - 1) + 1 x
+        // 0.75 = 0.75 with the clamp. The null, without the clamp: 0.25 x (1 - 1.5) + 1.5 x 0.75
+        // = 1.0; the switch MGE_XE_GLOBAL_CLAMP=0 gives the null too.
+        let bright = ([0.7, 0.7, 0.7, 0.0], 2, 2);
+        let inverse = ([0.25, 0.25, 0.25, 0.25], 10, 4);
+        let (fixed, clamps) = run(&[bright, inverse], true, true, true);
+        assert!(
+            near(fixed, 0.75) && clamps == 1,
+            "a global reader with the clamp: {fixed}, {clamps} clamps"
+        );
+        let (null, _) = run(&[bright, inverse], false, true, true);
+        assert!(near(null, 1.0), "the null, a global reader without the clamp: {null}");
+        let (off, clamps) = run(&[bright, inverse], true, true, false);
+        assert!(near(off, 1.0) && clamps == 0, "the switch off: {off}, {clamps} clamps");
+        // "mge" clamps the same reader too.
+        let (mge, clamps) = run(&[bright, inverse], true, false, true);
+        assert!(near(mge, 0.75) && clamps == 1, "\"mge\": {mge}, {clamps} clamps");
+        // A reader of the destination's alpha only (Zero with DestAlpha: d x da) over a colour of
+        // 1.5 and an alpha of 1.7 (verdict 1167 N2): a global tone mode clamps the alpha only and
+        // gives 1.5 x 1 = 1.5; without the clamp 1.5 x 1.7 = 2.55; "mge" clamps all four channels
+        // and gives 1 x 1 = 1.
+        let bright_alpha = ([0.7, 0.7, 0.7, 0.7], 2, 2);
+        let alpha_reader = ([0.0; 4], 1, 7);
+        let (fixed, clamps) = run(&[bright_alpha, alpha_reader], true, true, true);
+        assert!(
+            near(fixed, 1.5) && clamps == 1,
+            "a global reader of the alpha with the clamp: {fixed}, {clamps} clamps"
+        );
+        let (null, _) = run(&[bright_alpha, alpha_reader], false, true, true);
+        assert!((null - 2.55).abs() < 0.01, "the null, a global reader of the alpha: {null}");
+        let (mge, clamps) = run(&[bright_alpha, alpha_reader], true, false, true);
+        assert!(
+            near(mge, 1.0) && clamps == 1,
+            "\"mge\", the reader of the alpha: {mge}, {clamps} clamps"
+        );
+    }
+
+    /// The readers of a global tone mode that need the clamp, and its channels, for all 11 x 11
+    /// pairs of Direct3D 8's factors (the Architect's ruling of section 3, step 7; verdict 1167 N1
+    /// and N2): a pair is on the list when a factor is InvDestColor (10), DestAlpha (7),
+    /// InvDestAlpha (8) or SrcAlphaSat (11), or the destination factor is DestColor (9). The clamp
+    /// writes all four channels when a factor is InvDestColor or the destination factor is
+    /// DestColor, else the alpha only.
+    #[test]
+    fn the_readers_of_a_global_mode_are_those_of_the_ruling() {
+        use wgpu::ColorWrites as W;
+        let either = [7, 8, 10, 11];
+        for src in 1..=11 {
+            for dst in 1..=11 {
+                let colour = src == 10 || dst == 10 || dst == 9;
+                let alpha = either.contains(&src) || either.contains(&dst);
+                let want = match (colour, alpha) {
+                    (true, _) => Some(W::ALL),
+                    (false, true) => Some(W::ALPHA),
+                    (false, false) => None,
+                };
+                assert_eq!(global_clamp_channels(key([1, src, dst])), want, "src {src} dst {dst}");
+            }
+        }
+        // The pairs of the count of T4 in "khronos_pbr_neutral": the list with its channels, and
+        // those that keep their light (a weighted sum of the destination, DestColor as the source
+        // factor).
+        for [src, dst] in [[3, 7], [7, 6], [9, 7], [11, 6], [8, 4]] {
+            assert_eq!(
+                global_clamp_channels(key([1, src, dst])),
+                Some(W::ALPHA),
+                "alpha: src {src} dst {dst}"
+            );
+        }
+        for [src, dst] in [[6, 9], [8, 10], [10, 1], [10, 4], [10, 6], [10, 10]] {
+            assert_eq!(
+                global_clamp_channels(key([1, src, dst])),
+                Some(W::ALL),
+                "all: src {src} dst {dst}"
+            );
+        }
+        for [src, dst] in [[5, 6], [5, 2], [2, 2], [1, 3], [9, 2], [9, 3], [9, 5], [9, 6]] {
+            assert_eq!(global_clamp_channels(key([1, src, dst])), None, "kept: src {src} dst {dst}");
+        }
+        // No blend, and a blend of another form (the safe side: all four channels).
+        assert_eq!(global_clamp_channels(key([0, 10, 4])), None);
+        let subtract = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Subtract,
+        };
+        assert_eq!(
+            global_clamp_channels(Some(wgpu::BlendState {
+                color: subtract,
+                alpha: subtract
+            })),
+            Some(W::ALL)
+        );
+        // The caustics: DestColor with SrcColor, the alpha a replace. They keep their light.
+        let caustics = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Dst,
+                dst_factor: wgpu::BlendFactor::Src,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
+        assert_eq!(global_clamp_channels(Some(caustics)), None);
+    }
+
+    /// In a global tone mode a reader of the list clamps its own box, every time; other blends
+    /// clamp nothing and no rectangle is kept.
+    #[test]
+    fn a_global_reader_clamps_its_own_box() {
+        let mut dirty = Dirty::default();
+        // An additive draw and an alpha blend over it: no clamp, no rectangle.
+        assert_eq!(dirty.before_global(key([1, 2, 2]), [0, 0, 10, 10]), None);
+        assert_eq!(dirty.before_global(key([1, 5, 6]), [0, 0, 10, 10]), None);
+        assert_eq!(dirty.rectangle, None);
+        // A reader of the list: its own box, also with no producer before it.
+        let own = |channels| {
+            Some(Clamp {
+                rectangle: [2, 3, 6, 8],
+                channels,
+            })
+        };
+        assert_eq!(
+            dirty.before_global(key([1, 10, 4]), [2, 3, 6, 8]),
+            own(wgpu::ColorWrites::ALL)
+        );
+        assert_eq!(
+            dirty.before_global(key([1, 7, 6]), [2, 3, 6, 8]),
+            own(wgpu::ColorWrites::ALPHA)
+        );
+        assert_eq!((dirty.clamps, dirty.clamped_pixels), (2, 40));
+        assert_eq!(dirty.rectangle, None);
     }
 
     /// The lazy rectangle: producers join it, a reader that meets it clamps it whole and empties
@@ -1005,13 +1216,19 @@ mod tests {
         // An alpha blend elsewhere: no clamp.
         assert_eq!(dirty.before(key([1, 5, 6]), [40, 40, 50, 50]), None);
         // An alpha blend inside the union, not inside either box: the whole union.
-        assert_eq!(dirty.before(key([1, 5, 6]), [12, 12, 14, 14]), Some([0, 0, 30, 30]));
+        let all = |rectangle| {
+            Some(Clamp {
+                rectangle,
+                channels: wgpu::ColorWrites::ALL,
+            })
+        };
+        assert_eq!(dirty.before(key([1, 5, 6]), [12, 12, 14, 14]), all([0, 0, 30, 30]));
         assert_eq!((dirty.clamps, dirty.clamped_pixels), (1, 900));
         // The rectangle is empty now.
         assert_eq!(dirty.before(key([1, 5, 6]), [0, 0, 30, 30]), None);
         // A reader that is a producer too: the clamp first, then its own box.
         assert_eq!(dirty.before(key([1, 2, 2]), [0, 0, 4, 4]), None);
-        assert_eq!(dirty.before(key([1, 2, 6]), [2, 2, 8, 8]), Some([0, 0, 4, 4]));
+        assert_eq!(dirty.before(key([1, 2, 6]), [2, 2, 8, 8]), all([0, 0, 4, 4]));
         assert_eq!(dirty.rectangle, Some([2, 2, 8, 8]));
     }
 
