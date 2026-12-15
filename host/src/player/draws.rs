@@ -113,26 +113,6 @@ impl Player {
             new_run = true;
         }
         renderer.counts.pipeline_runs += new_run as u32;
-        // `MGE_XE_RUNS_DUMP=1`: a line for each draw, for a study of the runs offline.
-        if renderer.runs_dump {
-            println!(
-                "run frame {} pipeline {:?} stencil {} world {} class {} scene {} blend {:?} depth {:?} textures {:?} samplers {:?} vertices {:?} indexes {:?} range {:?} instances {:?}",
-                renderer.counts.frames,
-                Rc::as_ptr(&pipeline),
-                draw.stencil_reference,
-                draw.world as u8,
-                draw.class,
-                if self.target.is_some() { self.target_plan.scene_kind } else { self.plan.scene_kind },
-                draw.key.blend,
-                draw.key.depth,
-                draw.texture_handles,
-                (0..STAGES).map(|stage| draw.data.stage(stage).slots[1]).collect::<Vec<_>>(),
-                Rc::as_ptr(&draw.vertices),
-                Rc::as_ptr(&draw.indexes),
-                draw.range,
-                instances
-            );
-        }
         self.bound.set(pass, 0, &renderer.frame_group);
         if !self.pass_arrays.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &arrays)) {
             pass.set_bind_group(1, &*arrays, &[]);
@@ -421,9 +401,6 @@ impl Player {
             debug: 0,
         };
         let stencil_reference = stencil[2];
-        if self.stream.shape.geometry == crate::dump_wanted() {
-            println!("key dump record path: fvf {} stride {} topology {} blend {:?} depth {:?} cull {} fill {} color_write {} stencil {:?} reference {} textures {:?} samplers {:?} stages {} passes {} range {}+{} base {}", key.fvf, key.stride, key.topology, key.blend, key.depth, key.cull, key.fill, key.color_write, key.stencil, stencil_reference, pass.stages.iter().map(|s| s.texture).collect::<Vec<_>>(), pass.stages.iter().map(|s| s.sampler).collect::<Vec<_>>(), pass.stages.len(), derived.passes.len(), first_index, indexes, self.stream.shape.geometry);
-        }
         // The buffers of the geometry record of the shape.
         let frame = renderer.geometry_frame;
         let Some((vertex_buffer, index_buffer, base_vertex, geometry_first, particles, model_bound)) = renderer
@@ -485,11 +462,6 @@ impl Player {
         if let Some(uv) = renderer.geometries.get(&self.stream.shape.geometry).and_then(|g| g.uv) {
             crate::uv_animation::compose(&mut draw_data, &uv);
         }
-        crate::draw_dump("record path", self.stream.shape.geometry, &draw_data);
-        if self.stream.shape.geometry == crate::dump_wanted() {
-            let (first, count) = (draw_data.light_range[0] as usize, draw_data.light_range[1] as usize);
-            crate::light_dump("record path", &self.frame_lights[first..first + count]);
-        }
         let mut shaded = false;
         let mut shade_facts = None;
         let mut draw_lights = DrawLights::default();
@@ -507,7 +479,6 @@ impl Player {
                     particles,
                 };
                 draw_lights = extension.shade(&mut draw_data, &mut self.frame_lights[first..first + count], &facts);
-                crate::draw_dump("record path, shaded", self.stream.shape.geometry, &draw_data);
                 shaded = true;
                 shade_facts = Some(facts);
                 renderer.counts.caster_shaded += u32::from(caster);

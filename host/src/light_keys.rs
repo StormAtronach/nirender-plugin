@@ -56,7 +56,7 @@ mod tests {
     use super::*;
 
     /// A lit draw of the material way with a black diffuse and ambient colour and 8 lights:
-    /// the particle draw of the NIF test level's 080 (W304b, `MGE_XE_DRAW_DUMP` of copy D6).
+    /// the particle draw of the NIF test level's 080 (W304b, a draw dump of copy D6).
     fn blind() -> DrawData {
         let mut data = DrawData::zeroed();
         data.flags = [1, 1, 1, 0];

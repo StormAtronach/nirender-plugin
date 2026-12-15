@@ -320,30 +320,6 @@ impl Player {
             if !matches!(item, Item::Draw(_)) {
                 self.end_run();
                 self.forget_bound();
-                if self.renderer.runs_dump {
-                    let kind = match &item {
-                        Item::Target(_) => "target",
-                        Item::Clear(..) => "clear",
-                        Item::Viewport(_) => "viewport",
-                        Item::Screen(_) => "screen",
-                        Item::WorldStart(_) => "world-start",
-                        Item::TierStart(..) => "tier-start",
-                        Item::TierEnd(..) => "tier-end",
-                        Item::TierPost(..) => "tier-post",
-                        Item::MainView(_) => "main-view",
-                        Item::WorldEnd(_) => "world-end",
-                        Item::SortedBlends(_) => "sorted-blends",
-                        Item::ViewPlaces(..) => "view-places",
-                        Item::ViewSorted(_) => "view-sorted",
-                        Item::HeldHere(..) => "held",
-                        Item::Replace(..) => "replace",
-                        Item::Post(_) => "post",
-                        Item::FirstPersonDepth(_) => "first-person-depth",
-                        Item::ShadowCastersDepth => "shadow-casters-depth",
-                        Item::Draw(_) => unreachable!(),
-                    };
-                    println!("run frame {} barrier {kind}", self.renderer.counts.frames);
-                }
             }
             match item {
                 Item::Target(target) => {

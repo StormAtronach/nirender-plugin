@@ -71,8 +71,6 @@ pub(crate) struct Switches {
     /// the blend; the store of an 8-bit scene rounds after it, so a blended draw can still
     /// differ. A test switch only; W766's commit 9 removes it.
     pub(crate) round_draws: bool,
-    /// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
-    pub(crate) draw_dump: u32,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
     pub(crate) gpu_time: bool,
     /// `MGE_XE_LOAD_WATCH=1`: a log line for each frame around a load ([`crate::load_watch`]),
@@ -81,11 +79,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
     /// (`crate::stage_shaders`); the world shader's own `fs` draws every draw. On by default.
     pub(crate) stage_shaders: bool,
-    /// `MGE_XE_RUNS_DUMP=1`: the runs of the table of each frame.
-    pub(crate) runs_dump: bool,
-    /// `MGE_XE_HELD_DUMP=<folder>`: a mark whose text starts with `held dump ` writes the
-    /// held geometries to a file in that folder (`Player::write_held_dump`, W723 step B).
-    pub(crate) held_dump: Option<PathBuf>,
     /// `MGE_XE_INDIRECT=0`: one draw call for each retained draw, no indirect runs: it rules
     /// the indirect runs out when a picture is wrong, and goes around a driver's fault in them.
     pub(crate) indirect: bool,
@@ -193,17 +186,9 @@ impl Switches {
             made_levels_frames: read.on("MGE_XE_MADE_LEVELS_FRAMES") == Some(true),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
-            draw_dump: read
-                .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {
-                    u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()
-                })
-                .unwrap_or(0),
             gpu_time: read.on("MGE_XE_GPU_TIME") == Some(true),
             load_watch: read.on("MGE_XE_LOAD_WATCH") == Some(true),
             stage_shaders: read.on("MGE_XE_STAGE_SHADERS") != Some(false),
-            runs_dump: read.on("MGE_XE_RUNS_DUMP") == Some(true),
-            // An empty value is off: it would name the working folder.
-            held_dump: path("MGE_XE_HELD_DUMP").filter(|folder| !folder.as_os_str().is_empty()),
             indirect: read.on("MGE_XE_INDIRECT") != Some(false),
             array_cap: read.number::<u32>("MGE_XE_ARRAY_CAP"),
             record_limit: read.number::<usize>("MGE_XE_RECORD_LIMIT").map(|n| n.max(1024)),

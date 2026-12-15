@@ -316,43 +316,6 @@ pub(crate) fn flush_run(
     run_args.clear();
 }
 
-/// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of the draw data of each draw of
-/// that geometry, on the path it takes, for a comparison of the two paths.
-pub(crate) fn dump_wanted() -> u32 {
-    switches().draw_dump
-}
-
-/// The first line of the held dump ([`Renderer::held_dump`]): the names of its columns.
-pub(crate) const HELD_DUMP_HEADER: &str =
-    "serial\tunique\tvertices\tentries\tkind\tfvf\tbones_needed\tparticles\tdrawn_in\tframe";
-
-/// The lights of a draw of the dumped geometry, one line each: the position, the diffuse,
-/// the attenuation and the range.
-pub(crate) fn light_dump(path: &str, lights: &[LightData]) {
-    for (i, l) in lights.iter().enumerate() {
-        println!(
-            "light dump {path} {i}: type {} position {:?} diffuse {:?} ambient {:?} attenuation {:?} range {} radius {}",
-            l.position[3],
-            &l.position[..3],
-            &l.diffuse[..3],
-            &l.ambient[..3],
-            &l.attenuation[..3],
-            l.direction[3],
-            l.cone[2]
-        );
-    }
-}
-
-pub(crate) fn draw_dump(path: &str, geometry: u32, data: &DrawData) {
-    let wanted = dump_wanted();
-    if wanted == 0 || geometry != wanted {
-        return;
-    }
-    let words: &[u32] = bytemuck::cast_slice(bytemuck::bytes_of(data));
-    let text: Vec<String> = words.iter().map(|w| format!("{w:08x}")).collect();
-    println!("draw dump {path} geometry {wanted:#x}: {}", text.join(" "));
-}
-
 /// The records of the draws of a frame.
 pub(crate) fn record_buffer(device: &wgpu::Device, records: usize) -> wgpu::Buffer {
     device.counted_buffer(&wgpu::BufferDescriptor {
@@ -903,7 +866,6 @@ impl Renderer {
             bound_lines: [0; 2],
             queue,
             shader,
-            runs_dump: switches().runs_dump,
             indirect: switches().indirect,
             indirect_buffer: Rc::new(first_indirect),
             indirect_capacity: RECORDS_AT_FIRST,
@@ -2599,35 +2561,6 @@ impl Renderer {
         crate::gpu::texture_sizes_line(&classes, (self.targets.len(), rendered))
     }
 
-    /// The lines of the held dump (`MGE_XE_HELD_DUMP`, W723 step B): the header, then one line
-    /// for each held geometry in the order of the plugin's serials, tab-separated. A script joins
-    /// them with the census of the game's scene graphs by the unique id. `vertices` is a count
-    /// of vertices ([`Geometry::vertices`]), not bytes; `frame` is the frame of the dump, in the
-    /// count of `drawn_in` (0 there: never drawn).
-    pub(crate) fn held_dump(&self) -> Vec<String> {
-        let mut serials: Vec<u32> = self.geometries.keys().copied().collect();
-        serials.sort_unstable();
-
-        let mut lines = Vec::with_capacity(serials.len() + 1);
-        lines.push(HELD_DUMP_HEADER.to_string());
-        for serial in serials {
-            let geometry = &self.geometries[&serial];
-            let unique = geometry.unique.map_or_else(|| "-".to_string(), |id| id.to_string());
-            let kind = if geometry.strips.is_empty() { "list" } else { "strips" };
-            lines.push(format!(
-                "{serial}\t{unique}\t{}\t{}\t{kind}\t{:#x}\t{}\t{}\t{}\t{}",
-                geometry.vertices(),
-                geometry.entries,
-                geometry.fvf,
-                geometry.bones_needed,
-                u8::from(geometry.particles),
-                geometry.drawn_in,
-                self.geometry_frame
-            ));
-        }
-        lines
-    }
-
     /// The geometry of a particle system for this frame, from the particles of its shape
     /// record: four vertices for each particle, a quad that faces the camera, as
     /// `NiDX8Renderer::RenderPoints` writes them (the position, the normal 0.3, the
@@ -3583,65 +3516,6 @@ mod array_change_tests {
 
         assert_eq!(renderer.frame_sampler_slot(states), slot);
         assert_eq!(crate::objects::take_noted_change(), None);
-    }
-}
-
-#[cfg(test)]
-mod held_dump_tests {
-    use super::*;
-
-    /// A `GEOMETRY` record as [`Renderer::geometry`] reads it: the handle, the unique id, a word
-    /// that it does not read, the fvf, the stride, the vertices, the index entries, the strips,
-    /// then the lengths of the strips (to a multiple of 4 bytes), the vertices and the indexes.
-    fn record(handle: u32, unique: u32, fvf: u32, stride: u32, vertices: u32, strips: &[u16]) -> Vec<u8> {
-        let entries: u32 = if strips.is_empty() {
-            vertices
-        } else {
-            strips.iter().map(|&n| u32::from(n)).sum()
-        };
-        let mut bytes: Vec<u8> = [handle, unique, 0, fvf, stride, vertices, entries, strips.len() as u32]
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
-        bytes.extend(strips.iter().flat_map(|length| length.to_le_bytes()));
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
-        for vertex in 0..vertices {
-            let floats = (stride / 4) as usize;
-            bytes.extend((0..floats).flat_map(|i| (vertex as f32 + i as f32).to_le_bytes()));
-        }
-        bytes.extend((0..entries as u16).flat_map(|index| index.to_le_bytes()));
-        bytes
-    }
-
-    /// A renderer with a list of 3 vertices (36 bytes) and a strip of 5 (160 bytes) dumps two
-    /// lines after the header, in the order of the serials: the vertices are counts, not bytes.
-    /// Needs a GPU: `cargo test -p nirender-host -- --ignored held_dump --test-threads=1`.
-    #[test]
-    #[ignore = "needs a GPU"]
-    fn held_dump_the_vertices_of_a_list_and_of_strips_are_counts() {
-        let (mut renderer, _) = Renderer::new(
-            wgpu::Backends::all(),
-            None,
-            wgpu::TextureFormat::Rgba8Unorm,
-            crate::extension::extension_shaders(None),
-            0,
-            1,
-        )
-        .expect("a device");
-        // D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1: 32 bytes. D3DFVF_XYZ: 12 bytes.
-        assert!(!renderer.geometry(&record(9, 90, 0x112, 32, 5, &[5])));
-        assert!(!renderer.geometry(&record(7, 70, 0x002, 12, 3, &[])));
-        assert_eq!(renderer.counts.geometry_bad, 0);
-
-        let lines = renderer.held_dump();
-        assert_eq!(
-            lines,
-            [
-                HELD_DUMP_HEADER,
-                "7\t70\t3\t3\tlist\t0x2\t0\t0\t0\t1",
-                "9\t90\t5\t5\tstrips\t0x112\t0\t0\t0\t1",
-            ]
-        );
     }
 }
 

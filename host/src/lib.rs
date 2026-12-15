@@ -880,8 +880,6 @@ struct Renderer {
     /// the frame draws (`append_instances`), from the end of the room.
     instance_len: usize,
     instance_extras: usize,
-    /// `MGE_XE_RUNS_DUMP=1`: a line for each draw of a pass, for a study of the runs.
-    runs_dump: bool,
     /// The draws of a run (one pipeline, one stencil reference, the buffers of one chunk) as
     /// one indirect call. `MGE_XE_INDIRECT=0` draws them one by
     /// one. The buffer of the arguments of the frame's draws, its room (arguments), and how
