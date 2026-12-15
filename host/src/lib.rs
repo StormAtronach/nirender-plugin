@@ -1335,6 +1335,9 @@ struct Player {
     world_depth: Option<DepthTarget>,
     world_depth_kept: bool,
     world_depth_projection: Option<[f32; 16]>,
+    /// The depth view of the frame's depth for the blend pass with one sample (W820): kept, so
+    /// that a steady frame makes no view and the blend's group stays.
+    blend_depth: gpu::KeptView,
     /// The depth of the frame before and after a late sorted run, and the pass that puts what
     /// the run wrote into the copy of the world depth ([`late_depth`]).
     late_before: Option<DepthTarget>,
