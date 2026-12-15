@@ -24,7 +24,6 @@ use core::ffi::c_void;
 use std::ffi::OsStr;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::log_pipe::ExitLines;
@@ -176,33 +175,6 @@ static PROGRAM: OnceLock<Vec<u16>> = OnceLock::new();
 /// The seconds that the stall dump may take: then the program ends without it (the dump
 /// writer can wait for a lock that the suspended frame thread holds, \[I\]).
 const STALL_DUMP_SECONDS: u32 = 10;
-/// For the test of the plugin's limit on a dump that hangs ([`hold_next_dump`]): the next
-/// crash path holds where its dump would be.
-static HOLD_DUMP: AtomicBool = AtomicBool::new(false);
-
-/// The next crash of this program holds for good where its dump would be, after its log lines
-/// and the announcement of its exit, as a dump that a held loader stops does. For a test only
-/// (the tune command `crash panic hold` of MGE XE): the plugin must end the program after
-/// `stream_format::ENDING_SECONDS` with the announced code.
-pub fn hold_next_dump() {
-    HOLD_DUMP.store(true, Ordering::Release);
-}
-
-/// Holds this thread for good when [`hold_next_dump`] asked for it. A dump that hangs has
-/// suspended the watchdog's thread too, so the hold disarms the watchdog: else it would end
-/// the program after its limit with the code 30, and the test would not reach the plugin's
-/// limit.
-fn hold_if_asked() {
-    if HOLD_DUMP.load(Ordering::Acquire) {
-        crate::watchdog::disarm();
-        crate::log_pipe::write_direct(b"crash: the dump is held (a test: hold_next_dump); the plugin ends this program\n");
-        loop {
-            // SAFETY: a plain sleep.
-            unsafe { Sleep(u32::MAX) };
-        }
-    }
-}
-
 /// The exit code that an unhandled exception gives the process: its code, when the record is
 /// there.
 ///
@@ -263,7 +235,6 @@ pub(crate) fn install(dump: PathBuf) {
         for line in backtrace() {
             lines.line(&format!("  {line}"));
         }
-        hold_if_asked();
         let dump = match DUMP.get() {
             Some(path) => write_dump_here(path).map(|()| path.as_path()),
             None => Err("no path for it: the crash data was not installed".to_string()),
@@ -342,7 +313,6 @@ unsafe extern "system" fn filter(pointers: *mut ExceptionPointers) -> i32 {
     for line in backtrace() {
         lines.line(&format!("  {line}"));
     }
-    hold_if_asked();
     let dump = match DUMP.get() {
         Some(path) => write_dump_at(path, GetCurrentThreadId(), pointers).map(|()| path.as_path()),
         None => Err("no path for it: the crash data was not installed".to_string()),
@@ -1085,13 +1055,6 @@ pub(crate) mod tests {
             assert_eq!(exit_of_exception(&record), Some(0xC000_0005));
             assert_eq!(exit_of_exception(core::ptr::null()), None);
         }
-    }
-
-    #[test]
-    fn no_dump_is_held_without_the_test_ask() {
-        // Without hold_next_dump the check returns at once (the test would hang, not fail).
-        assert!(!HOLD_DUMP.load(Ordering::Acquire));
-        hold_if_asked();
     }
 
     #[test]
