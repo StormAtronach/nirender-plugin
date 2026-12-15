@@ -46,9 +46,10 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
 ### For players
 
 - **Shorter frames in a measured test.** On 2026-11-23 we measured the arrival in Narsis with a test build of that
-  date, the release's default settings and 12 runs. The PC had an NVIDIA GeForce RTX 5070 and an Intel Core
-  i7-14700KF. The mean frame took 4.26 ms with this renderer and 5.89 ms with MGE XE on Direct3D 9: 28 % less. The
-  slowest 1 % of the frames took 15.92 ms against 17.78 ms: 10 % less. This is one place on one PC.
+  date, the release's default settings (the distant land made with our test settings) and 12 runs. The PC had an
+  NVIDIA GeForce RTX 5070 and an Intel Core i7-14700KF. The mean frame took 4.26 ms with this renderer and 5.89 ms
+  with MGE XE on Direct3D 9: 28 % less. The slowest 1 % of the frames took 15.92 ms against 17.78 ms: 10 % less.
+  This is one place on one PC.
 - **No light limit.** Every light in reach lights each pixel. The game's own limit of 8 lights for each object is
   gone. Per-pixel lighting is on by default.
 - **Work on the GPU.** Compute shaders choose the distant buildings to draw, for each of 6 views in each frame:
@@ -83,7 +84,7 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
   textures, and the frame's lights and weather. A `//! settings:` line names the values that a player can change,
   and the game keeps them.
 - **Hook files.** A mod can replace named WGSL functions of the water, the clouds, the grass, the shadows and the
-  particles. The particle hook is new. The renderer leaves out a broken file alone and writes the error to the log.
+  particles. The particle hook is new. The renderer skips a broken file and writes the error to the log.
 - **Water shaders** for each water surface.
 - **Shader work in the game.** A shader loads again when you save its file. The Parameters window changes its
   values, and a compile error names the line of the file.
