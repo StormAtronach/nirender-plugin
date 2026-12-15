@@ -2184,6 +2184,12 @@ def keep_holds(slots, what, slot, log):
     return True
 
 
+def stages_line(stages):
+    """The first line of a round's log, after "== " (W845): the number of the round's stages and their names, in the
+    order the round runs them. The slot status box of the docs (slot_status_box.py) reads it for its "n of N"."""
+    return "stages (%d): %s" % (len(stages), ", ".join(name for name, _, _ in stages))
+
+
 def run_round(slots, stages, what, log_path, no_wait, baseline=None):
     """The stages of one round with the slots of `round_slot` held, released on every exit path: a failing stage, an
     exception and Ctrl-C. A round of both with build work before its first stage of the game runs in two phases (W617,
@@ -2209,6 +2215,8 @@ def run_round(slots, stages, what, log_path, no_wait, baseline=None):
     try:
         with contextlib.ExitStack() as stack:
             log = stack.enter_context(open(log_path, "w", encoding="utf-8", errors="replace"))
+            log.write("== %s\n" % stages_line(stages))
+            log.flush()
             if held["now"] == "both":
                 stack.enter_context(game_hold_noted(slots))
             if two_phases:
@@ -5320,6 +5328,10 @@ def self_test():
             with open(round_log, encoding="utf-8") as log:
                 text = log.read()
             assert "== phase A: the whole build side taken at" in text and "== phase B: the game slot taken at once at" in text, text
+            # W845: the first line names the stages in their order, and the search of a hand pass for the first stage
+            # that did not pass does not take it for one.
+            assert text.startswith("== stages (2): build work, %s\n" % INSTANCE_STAGE), text[:200]
+            assert ROUND_NOT_PASSED.search(text) is None, text
             assert holders() == [], "a pass of two phases releases both"
             with open(os.path.join(state, "history.log"), encoding="utf-8") as history:
                 renews = [line for line in history if "renew" in line and "merge_step: x a1a1a1a1a1" in line]
