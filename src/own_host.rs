@@ -1575,7 +1575,7 @@ pub unsafe fn direct_call(index: u32, arguments: &[u32]) -> u32 {
 pub unsafe fn take_over() {
     crate::link_client::set_host(&TABLE);
     ACTIVE.store(true, Ordering::Relaxed);
-    crate::log!("own host: the plugin answers the calls of the render link from now on");
+    crate::log!("own host: akulakhan.dll answers the calls of the render link from now on");
 }
 
 /// One line with the device methods that this host took, for the log.
@@ -1612,10 +1612,11 @@ pub unsafe fn report() -> String {
         ));
     }
     format!(
-        "own host: {} pixel reads from the host program, {} failed, by target size:{sizes} {} reads from the kept pixels; device calls without a call of the link, taken and not done:{text}",
+        "own host: {} pixel reads from {program}, {} failed, by target size:{sizes} {} reads from the kept pixels; device calls without a call of the link, taken and not done:{text}",
         *PIXEL_READS.get(&lock),
         *FAILED_READS.get(&lock),
         *CACHED_READS.get(&lock),
+        program = crate::own_device::host_program(),
     )
 }
 

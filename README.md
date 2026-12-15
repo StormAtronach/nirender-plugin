@@ -140,7 +140,7 @@ Root Builder does and where to get it. Without Root Builder, or without a mod ma
 12. Close `MGEXEgui.exe`. When it closes, it saves your other settings into `mgeXE.toml`.
 13. Start `Morrowind.exe` from Mod Organizer 2. Always start `MGEXEgui.exe` and the game from Mod Organizer 2.
 14. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
-    shows "Last start: wgpu" and the time of that start.
+    shows "Last start: Numidium (wgpu)" and the time of that start.
 
 [The first start: the details](docs/INSTALL.md#the-first-start-the-details) has the other checks, and the line that
 names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-are) says where Root Builder puts

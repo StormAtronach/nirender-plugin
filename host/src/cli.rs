@@ -90,8 +90,11 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
         return;
     }
     if args.len() < 3 {
-        eprintln!("use: nirender-host <capture file> <picture.png> [--backend vulkan|dx12] [--frame N | --frames-at N,M,...] [--marks-every N]");
-        eprintln!("     nirender-host --live <name of the shared memory> [--backend vulkan|dx12] [--frames N] [--shot picture.png]");
+        let program = live::program_name();
+        eprintln!("use: {program} <capture file> <picture.png> [--backend vulkan|dx12] [--frame N | --frames-at N,M,...] [--marks-every N]");
+        eprintln!(
+            "     {program} --live <name of the shared memory> [--backend vulkan|dx12] [--frames N] [--shot picture.png]"
+        );
         std::process::exit(2);
     }
     let file = std::fs::read(&args[1]).expect("the capture file");

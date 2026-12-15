@@ -1242,7 +1242,7 @@ impl ApplicationHandler for App {
             return self.start(super::WindowTarget::Game(handle));
         }
         let mut attributes = Window::default_attributes()
-            .with_title("nirender host")
+            .with_title("Numidium")
             .with_inner_size(PhysicalSize::new(self.size.0, self.size.1))
             .with_resizable(false)
             .with_active(false);
@@ -1754,7 +1754,7 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
     // difference ends this program: the plugin reads the exit code and shows no second box.
     let reader = format!("{} ({})", program_name(), reader_build(extension.as_deref()));
     match super::stream_format::accept_header(&data, &reader) {
-        Ok(writer) => println!("stream format {}, the plugin {}", writer.format, writer.build_id),
+        Ok(writer) => println!("stream format {}, akulakhan.dll {}", writer.format, writer.build_id),
         Err(message) => super::gpu::refuse(
             super::stream_format::EXIT_STREAM_FORMAT,
             &message,

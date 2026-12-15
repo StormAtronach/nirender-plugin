@@ -39,7 +39,7 @@ extern "system" {
 type MessageBoxTimeout = unsafe extern "system" fn(isize, *const u16, *const u16, u32, u16, u32) -> i32;
 
 /// The caption of the box, and the name of its window for the switch that closes it.
-const CAPTION: &str = "MGE XE";
+const CAPTION: &str = "Numidium";
 /// The seconds that the Lua side has after `found` to ask for the state, before the box goes
 /// up without a save (the mod of the plugin is missing).
 const LUA_WAIT_SECONDS: i64 = 3;
@@ -185,7 +185,7 @@ impl Cause {
             Cause::Stalled(seconds) => format!("stalled for {seconds} s (exit code {EXIT_STALLED})"),
             Cause::StalledOnDisk(seconds) => format!("stalled for {seconds} s while the disk held its writes; another program can keep the disk busy (exit code {EXIT_STALLED_DISK})"),
             Cause::NotAnswering(seconds) => format!("did not answer for {seconds} s (exit code {EXIT_NOT_ANSWERING})"),
-            Cause::TooOld => format!("is an older build than the plugin: install akulakhan.dll, numidium.exe and d3d8.dll from one archive (exit code {EXIT_HELPER_TOO_OLD})"),
+            Cause::TooOld => format!("is an older build than akulakhan.dll: install akulakhan.dll, numidium.exe and d3d8.dll from one archive (exit code {EXIT_HELPER_TOO_OLD})"),
             Cause::LostDevice => "lost its graphics device".to_string(),
             Cause::NotStarted(kind) => format!("did not start: {}", kind.why(windows_error_text)),
         }
@@ -221,7 +221,8 @@ pub fn found(cause: Cause) {
         return;
     }
     crate::log!(
-        "failure: the host program {}; the game is saved, then the message box",
+        "failure: {} {}; the game is saved, then the message box",
+        crate::own_device::host_program(),
         cause.word()
     );
     *failure = Some(Failure {
@@ -276,9 +277,10 @@ pub fn after_present() {
 /// after its first ask; else `None`.
 fn lua_late(found_at: i64, asked_at: i64, now: i64, second: i64) -> Option<&'static str> {
     if asked_at == 0 {
-        (now - found_at >= LUA_WAIT_SECONDS * second).then_some("without the mod of the plugin")
+        (now - found_at >= LUA_WAIT_SECONDS * second).then_some("without the Lua mod of Numidium (MWSE\\mods\\nirender)")
     } else {
-        (now - asked_at >= LUA_ANSWER_SECONDS * second).then_some("because the mod of the plugin did not answer")
+        (now - asked_at >= LUA_ANSWER_SECONDS * second)
+            .then_some("because the Lua mod of Numidium (MWSE\\mods\\nirender) did not answer")
     }
 }
 
@@ -288,7 +290,7 @@ fn take_box(now: &str) -> Option<String> {
     let mut failure = FAILURE.lock().unwrap();
     let failure = failure.as_mut().filter(|failure| !failure.box_shown)?;
     failure.box_shown = true;
-    Some(box_text(failure.cause, now))
+    Some(box_text(failure.cause, now, &crate::own_device::host_program()))
 }
 
 /// Shows the box (the failure-path design, section 5.1): each line of its text goes into the
@@ -386,30 +388,33 @@ fn now_line(save: Option<&str>, why: Option<&str>) -> String {
     }
 }
 
-/// The text of the box: WHAT, WHY, NOW, WHERE (the failure-path design, section 5).
-fn box_text(cause: Cause, now: &str) -> String {
+/// The text of the box: WHAT, WHY, NOW, WHERE (the failure-path design, section 5). `program`
+/// is the file name of the host program (`own_device::host_program`).
+fn box_text(cause: Cause, now: &str, program: &str) -> String {
     if let Cause::NotStarted(kind) = cause {
-        return not_started_box_text(kind, now, windows_error_text);
+        return not_started_box_text(kind, now, program, windows_error_text);
     }
+    // The minidump has the name of the program (`host/src/crash.rs`, `dump_path`).
+    let dump = std::path::Path::new(program).with_extension("dmp");
     format!(
-        "The wgpu renderer of MGE XE (numidium.exe) has stopped.\n\
+        "Numidium, the renderer of MGE XE ({program}), has stopped.\n\
          It {}.\n\n\
          {now}\n\n\
-         The folder of the game has the details: the logs nirender-host.log, mgeXE.log (its lines \
-         that start with \"nirender: \") and mgeHost64.log, and the minidump numidium.dmp after a crash \
-         of the renderer.",
-        cause.word()
+         The folder of the game has the details: the logs nirender-host.log and mgeXE.log (its lines \
+         that start with \"akulakhan.dll: \"), and the minidump {} after a crash of the renderer.",
+        cause.word(),
+        dump.display()
     )
 }
 
 /// The box of a helper that did not start (the start-without-probe design, section 3.2): no
 /// helper ran, so its logs and its minidump do not exist; the plugin's lines are in mgeXE.log.
-fn not_started_box_text(kind: NotStarted, now: &str, windows_text: impl Fn(u32) -> String) -> String {
+fn not_started_box_text(kind: NotStarted, now: &str, program: &str, windows_text: impl Fn(u32) -> String) -> String {
     format!(
-        "The wgpu renderer of MGE XE (numidium.exe) did not start.\n\
+        "Numidium, the renderer of MGE XE ({program}), did not start.\n\
          {}\n\n\
          {now}\n\n\
-         mgeXE.log in the folder of the game has the details (its lines that start with \"nirender: \").",
+         mgeXE.log in the folder of the game has the details (its lines that start with \"akulakhan.dll: \").",
         kind.why(windows_text)
     )
 }
@@ -425,11 +430,11 @@ mod tests {
         let windows = |error: u32| format!("text of {error}");
         let now = now_line(None, Some("with no game loaded"));
         assert_eq!(
-            not_started_box_text(NotStarted::NotCreated(32), &now, windows),
-            "The wgpu renderer of MGE XE (numidium.exe) did not start.\n\
+            not_started_box_text(NotStarted::NotCreated(32), &now, "numidium.exe", windows),
+            "Numidium, the renderer of MGE XE (numidium.exe), did not start.\n\
              Windows could not start it: text of 32 (error 32). Another program can hold the file, a virus scanner for example.\n\n\
              No save was possible with no game loaded. Close this box: the game closes. Start it again.\n\n\
-             mgeXE.log in the folder of the game has the details (its lines that start with \"nirender: \")."
+             mgeXE.log in the folder of the game has the details (its lines that start with \"akulakhan.dll: \")."
         );
         assert!(NotStarted::NoProgram.why(windows).starts_with("The program is not there."));
         assert!(NotStarted::NoRing.why(windows).starts_with("Windows gave no shared memory"));
@@ -476,11 +481,20 @@ mod tests {
 
     #[test]
     fn the_box_has_the_four_parts() {
-        let text = box_text(Cause::Stalled(5), &now_line(Some("MGE XE autosave 2026-10-27 12:00"), None));
-        assert!(text
-            .starts_with("The wgpu renderer of MGE XE (numidium.exe) has stopped.\nIt stalled for 5 s (exit code 30).\n\n"));
+        let text = box_text(
+            Cause::Stalled(5),
+            &now_line(Some("MGE XE autosave 2026-10-27 12:00"), None),
+            "numidium.exe",
+        );
+        assert!(text.starts_with(
+            "Numidium, the renderer of MGE XE (numidium.exe), has stopped.\nIt stalled for 5 s (exit code 30).\n\n"
+        ));
         assert!(text.contains("The game was saved as \"MGE XE autosave 2026-10-27 12:00\". Close this box: the game closes. Start it again and load the save."));
         assert!(text.ends_with("the minidump numidium.dmp after a crash of the renderer."));
+        // The harness starts nirender-host.exe: the box names that program and its minidump.
+        let harness = box_text(Cause::Stalled(5), "", "nirender-host.exe");
+        assert!(harness.starts_with("Numidium, the renderer of MGE XE (nirender-host.exe), has stopped."));
+        assert!(harness.ends_with("the minidump nirender-host.dmp after a crash of the renderer."));
         assert_eq!(
             now_line(None, Some("in this state")),
             "No save was possible in this state. Close this box: the game closes. Start it again."
@@ -533,12 +547,15 @@ mod tests {
         let second = 1000;
         // No ask: late after 3 s from the cause.
         assert_eq!(lua_late(0, 0, 2_900, second), None);
-        assert_eq!(lua_late(0, 0, 3_000, second), Some("without the mod of the plugin"));
+        assert_eq!(
+            lua_late(0, 0, 3_000, second),
+            Some("without the Lua mod of Numidium (MWSE\\mods\\nirender)")
+        );
         // An ask at 1 s: late 15 s after it, whatever the time of the cause.
         assert_eq!(lua_late(0, 1_000, 15_900, second), None);
         assert_eq!(
             lua_late(0, 1_000, 16_000, second),
-            Some("because the mod of the plugin did not answer")
+            Some("because the Lua mod of Numidium (MWSE\\mods\\nirender) did not answer")
         );
     }
 }

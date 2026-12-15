@@ -59,7 +59,10 @@ pub unsafe fn install() {
         crate::mwse_native::NATIVE_OVERRIDE_CAMERA_ROOT_CULL_SHOW,
         click_cull_show as *const () as usize,
     ) {
-        crate::log!("world walk: {error}: the helper finds the world's start as before");
+        crate::log!(
+            "world walk: {error}: {} finds the world's start as before",
+            crate::own_device::host_program()
+        );
         INSTALLED.finish(false);
         return;
     }

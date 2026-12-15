@@ -277,7 +277,7 @@ CAUSE_MARKS = ("no detour on ", " cannot run as Rust", "(PORT LOCKED")
 
 
 def refusal_of(lines):
-    """The reason for the run to stop when `lines` (the plugin's lines, without "nirender: ") hold a
+    """The reason for the run to stop when `lines` (the plugin's lines, without their prefix) hold a
     refusal of the renderer: the cause lines before it, then the refusal line; else None."""
     for index, line in enumerate(lines):
         if any(mark in line for mark in REFUSAL_MARKS):
@@ -463,7 +463,7 @@ class Run:
             whole = new[:new.rfind(b"\n") + 1]
             text = whole.decode("utf-8", errors="replace").splitlines()
             # Only the lines of a refusal and of its cause are kept.
-            text = [line[len(common.PLUGIN_PREFIX):] if line.startswith(common.PLUGIN_PREFIX) else line for line in text]
+            text = [line if common.plugin_text(line) is None else common.plugin_text(line) for line in text]
             lines = lines + [line for line in text if any(mark in line for mark in marks)]
             self._seen[path] = (offset + len(whole), lines)
         kept = [line for _, lines in self._seen.values() for line in lines]

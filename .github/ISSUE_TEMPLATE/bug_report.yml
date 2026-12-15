@@ -1,5 +1,5 @@
 name: Bug report
-description: A crash, a hang, a wrong picture or a missing object with the wgpu renderer
+description: A crash, a hang, a wrong picture or a missing object with Numidium
 title: "[bug] "
 labels: ["bug"]
 body:
@@ -18,16 +18,16 @@ body:
     id: archive
     attributes:
       label: The archive you installed
-      description: The name of the 7z file, for example `MGE-XE-G7-v0.21.0-nirender-v0.3.2.7z`.
-      placeholder: MGE-XE-G7-v0.21.0-nirender-v0.3.2.7z
+      description: The name of the 7z file, for example `MGE-XE-G7-v0.21.0-nirender-v0.6.0.7z`.
+      placeholder: MGE-XE-G7-v0.21.0-nirender-v0.6.0.7z
     validations:
       required: true
   - type: input
     id: versions
     attributes:
       label: The versions from the logs
-      description: 'The line of `mgeXE.log` that starts with `nirender: nirender v`, and the line of `nirender-host.log` that starts with `nirender-host v` (the Morrowind folder).'
-      placeholder: "nirender v0.3.2; nirender-host v0.1.0, numidium v0.21.0"
+      description: 'The line of `mgeXE.log` that starts with `akulakhan.dll: nirender v`, and the line of `nirender-host.log` that starts with `nirender-host v` (the Morrowind folder).'
+      placeholder: "nirender v0.6.0; nirender-host v0.1.0, numidium v0.21.0"
     validations:
       required: true
   - type: input
@@ -65,7 +65,7 @@ body:
     id: files
     attributes:
       label: The files
-      description: 'Attach them to this report (drag them into the text box below). At least `mgeXE.log` (it has the plugin''s lines, which start with `nirender: `) and `nirender-host.log`. All of them are in the Morrowind folder; with Mod Organizer 2 and Root Builder they are in `overwrite\Root` of the instance after the game has ended. The logs and the dump attach as they are; zip `mgeXE.toml` and a save (`.ess`) before you attach them, since GitHub does not take those file types.'
+      description: 'Attach them to this report (drag them into the text box below). At least `mgeXE.log` (it has the lines of akulakhan.dll, which start with `akulakhan.dll: `) and `nirender-host.log`. All of them are in the Morrowind folder; with Mod Organizer 2 and Root Builder they are in `overwrite\Root` of the instance after the game has ended. The logs and the dump attach as they are; zip `mgeXE.toml` and a save (`.ess`) before you attach them, since GitHub does not take those file types.'
       options:
         - label: "`mgeXE.log`"
         - label: "`MWSE.log`"

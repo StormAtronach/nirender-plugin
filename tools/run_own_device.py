@@ -1081,7 +1081,7 @@ def self_test_plugin_evidence():
         assert "the record of the run: akulakhan.dll absent" in lines and "MWSE.log: the stand-in table" in lines, lines
         # Each proof alone fails the run.
         assert plugin_evidence(folder, {42}, 4)[1]
-        write("mgeXE.log", "nirender: install: 313 ports installed\n")
+        write("mgeXE.log", "akulakhan.dll: install: 313 ports installed\n")
         assert plugin_evidence(folder, set(), 4)[1]
         os.remove(os.path.join(folder, "mgeXE.log"))
         write("MWSE.log", "[nirender] ERROR: akulakhan.dll is loaded in a run whose spec asks for no plugin\n")
@@ -1350,8 +1350,10 @@ def self_test_checks():
     # The line of the case of a --plain-case run (W462): the fall-back, or the close after a refusal; not the wgpu line.
     fall_back = "!! wgpu renderer: not in use, MWSE refused the event 3. The game runs on its own Direct3D 8"
     assert plain_case_line([">> Using the wgpu renderer: no Direct3D device", fall_back + "\n"]) == fall_back
-    close = "!! wgpu renderer: the plugin refused after it changed the game's code (x). MGE XE closes the game with the exit code 12"
+    close = "!! wgpu renderer: akulakhan.dll refused after it changed the game's code (x). MGE XE closes the game with the exit code 12"
     assert plain_case_line([close]) == close
+    old_close = "!! wgpu renderer: the plugin refused after it changed the game's code (x). MGE XE closes the game with the exit code 12"
+    assert plain_case_line([old_close]) == old_close
     assert plain_case_line([">> Using the wgpu renderer: no Direct3D device", "-- runtime.disabled: the game runs on its own Direct3D 8"]) is None
 
     # The close case passes without DONE only with both facts: MGE XE's close line and the game's exit code 12.
@@ -2197,7 +2199,7 @@ def self_test_live_mge_log():
 def self_test_refusal_guard():
     """W490: a log that goes or that another program holds while Run.refusal reads it does not end the run. The call
     gives no reason, and the next call reads the lines it missed. A log that is gone is not fresh."""
-    line = "nirender: install: the renderer is refused for this session (see the census above)\n"
+    line = "akulakhan.dll: install: the renderer is refused for this session (see the census above)\n"
     with tempfile.TemporaryDirectory() as folder:
         saved = (session.MGE_LOGS, session.RESULTS)
         session.RESULTS = folder
@@ -2221,7 +2223,7 @@ def self_test_refusal_guard():
                 finally:
                     del session.open
             reason = run.refusal()
-            assert reason == "the plugin refused the renderer: " + line.strip()[len("nirender: "):], reason
+            assert reason == "the plugin refused the renderer: " + line.strip()[len("akulakhan.dll: "):], reason
             assert not session.modified_after(os.path.join(folder, "gone.log"), 0), "a log that is gone is fresh"
         finally:
             session.MGE_LOGS, session.RESULTS = saved
@@ -3221,7 +3223,8 @@ def self_test():
         own.write("own device: from the file\n")
     assert session.common.plugin_lines(folder) == ["own device: from the file"]
     with open(os.path.join(folder, "mgeXE.log"), "w", encoding="utf-8", newline="") as mge:
-        mge.write("MGE-XE G7\r\nnirender: own device: made\r\nnirender: MISMATCH a call\r\n>> Using the wgpu renderer\r\n")
+        # The prefix since W812, and the prefix of the older builds.
+        mge.write("MGE-XE G7\r\nakulakhan.dll: own device: made\r\nnirender: MISMATCH a call\r\n>> Using the wgpu renderer\r\n")
     assert session.common.plugin_lines(folder) == ["own device: made", "MISMATCH a call"], session.common.plugin_lines(folder)
     with open(os.path.join(folder, "mgeXE.log"), "w", encoding="utf-8") as mge:
         mge.write("MGE-XE G7 without the plugin's lines\n")
@@ -3691,7 +3694,12 @@ def fallback_of_run(wgpu, stopped, progress):
 
 # The lines of MGE XE (render-link d3d8/cpp/mge/session.cpp) that a --plain-case run must show: the fall-back to the
 # plain game, or the close after the plugin's refusal with its detours in (the exit code 12, GAME_EXIT_PLUGIN_REFUSED).
-PLAIN_CASE_MARKS = ("!! wgpu renderer: not in use,", "!! wgpu renderer: the plugin refused after it changed the game's code")
+PLAIN_CASE_MARKS = (
+    "!! wgpu renderer: not in use,",
+    "!! wgpu renderer: akulakhan.dll refused after it changed the game's code",
+    # The line of the builds before W812.
+    "!! wgpu renderer: the plugin refused after it changed the game's code",
+)
 
 
 def plain_case_line(lines):

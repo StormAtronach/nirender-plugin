@@ -567,7 +567,7 @@ fn show_box_then_end(text: &str, code: u32) -> ! {
     }
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let text = wide(text);
-    let caption = wide("MGE XE");
+    let caption = wide("Numidium");
     // No owner window: MB_TOPMOST keeps the box above the game's window.
     let flags = MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST;
     let seconds = crate::switches().box_seconds;
