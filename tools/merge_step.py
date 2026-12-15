@@ -5971,6 +5971,7 @@ class Train:
         self.hold = {"now": None}
         self.failed = None
         self.log = None
+        self.not_run = False
 
 
 class TrainStop(Exception):
@@ -6175,13 +6176,15 @@ def train_round(args, repo):
         if code != 1 or train.hold["now"] is None or len(points) < 3:
             return code
         why = split_refusal(args, kind, entries, repo)
+        if train.not_run:
+            why = "its first failure, %s, is NOT RUN, which is no verdict of a merge" % train.failed
         if why:
             say("the train is not split: %s" % why)
             return code
         first = train.failed
         def run(index, base_index):
             commit = points[index]
-            train.failed, train.log = None, None
+            train.failed, train.log, train.not_run = None, None, False
             if commit == tip:
                 outcome = merge_round(args, repo, commit, points[base_index], train)
             else:
@@ -6190,6 +6193,8 @@ def train_round(args, repo):
             # Only a round that ran its stages tells about the merge: a refusal before them, or a lost slot, is no verdict.
             if outcome not in (0, 1) or train.log is None:
                 raise TrainStop("the split stops: the round of %s ended with exit code %d before a verdict of its stages" % (commit[:10], outcome))
+            if train.not_run:
+                raise TrainStop("the split stops: the round of %s did not run its stage %s (NOT RUN), which is no verdict of the merge" % (commit[:10], train.failed))
             return outcome == 0, train.failed
 
         changed = (lambda index: tools_changed_after(repo, points, index)) if kind == "plugin" else (lambda index: [])
@@ -6463,6 +6468,8 @@ def merge_round(args, repo, commit, base, train=None):
     if train:
         train.failed = first_failed(stages, results)
         train.log = log_path
+        # A first failure that is NOT RUN (a hold that lapsed, a set that was not made) is no verdict of the code.
+        train.not_run = any(name == train.failed and word == NOT_RUN_WORD for name, word, _ in STAGE_WORDS)
     say(summary)
     for line in NOT_DEPLOYED:
         say(line)
