@@ -768,7 +768,7 @@ impl Player {
         self.color = None;
         self.depth = None;
         self.back_view = None;
-        self.scene_clamp.end_frame();
+        self.renderer.counts.scene_clamps += self.scene_clamp.end_frame();
         if let Some(mut encoder) = self.encoder.take() {
             before_submit(&mut encoder);
             let renderer = &mut self.renderer;

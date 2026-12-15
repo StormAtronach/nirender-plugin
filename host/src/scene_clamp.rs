@@ -315,6 +315,29 @@ struct Dirty {
     /// The clamps of the frame and their pixels.
     clamps: u32,
     clamped_pixels: u64,
+    /// Of those, the clamps before a resolve ([`Dirty::before_resolve`]) and their pixels.
+    resolve_clamps: u32,
+    resolve_pixels: u64,
+}
+
+/// The clamps of a frame ([`SceneClamp::end_frame`]) or of a run.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ClampCounts {
+    /// All clamps and their pixels.
+    pub(crate) clamps: u64,
+    pub(crate) pixels: u64,
+    /// Of those, the clamps before a resolve and their pixels.
+    pub(crate) at_resolve: u64,
+    pub(crate) at_resolve_pixels: u64,
+}
+
+impl std::ops::AddAssign for ClampCounts {
+    fn add_assign(&mut self, other: ClampCounts) {
+        self.clamps += other.clamps;
+        self.pixels += other.pixels;
+        self.at_resolve += other.at_resolve;
+        self.at_resolve_pixels += other.at_resolve_pixels;
+    }
 }
 
 impl Dirty {
@@ -348,17 +371,20 @@ impl Dirty {
     /// See [`SceneClamp::before_resolve`].
     fn before_resolve(&mut self) -> Option<Clamp> {
         let rectangle = self.rectangle.take()?;
-        self.count(rectangle);
+        self.resolve_clamps += 1;
+        self.resolve_pixels += self.count(rectangle);
         Some(Clamp {
             rectangle,
             channels: wgpu::ColorWrites::ALL,
         })
     }
 
-    /// Counts a clamp of `rectangle`.
-    fn count(&mut self, rectangle: [u32; 4]) {
+    /// Counts a clamp of `rectangle`; returns its pixels.
+    fn count(&mut self, rectangle: [u32; 4]) -> u64 {
+        let pixels = u64::from(rectangle[2] - rectangle[0]) * u64::from(rectangle[3] - rectangle[1]);
         self.clamps += 1;
-        self.clamped_pixels += u64::from(rectangle[2] - rectangle[0]) * u64::from(rectangle[3] - rectangle[1]);
+        self.clamped_pixels += pixels;
+        pixels
     }
 }
 
@@ -501,12 +527,16 @@ impl SceneClamp {
         &self.pipelines.last().expect("the pipeline").1
     }
 
-    /// The end of a frame: the rectangle and the facts go; returns the frame's clamps and their
-    /// pixels.
-    pub(crate) fn end_frame(&mut self) -> (u32, u64) {
+    /// The end of a frame: the rectangle and the facts go; returns the frame's clamps.
+    pub(crate) fn end_frame(&mut self) -> ClampCounts {
         self.view = None;
         let dirty = std::mem::take(&mut self.dirty);
-        (dirty.clamps, dirty.clamped_pixels)
+        ClampCounts {
+            clamps: u64::from(dirty.clamps),
+            pixels: dirty.clamped_pixels,
+            at_resolve: u64::from(dirty.resolve_clamps),
+            at_resolve_pixels: dirty.resolve_pixels,
+        }
     }
 }
 
@@ -988,7 +1018,7 @@ mod tests {
         // Runs the draws (`with_clamp`: through the clamp's rectangle; `global`: a global tone
         // mode; `on`: the clamp's switch, false with MGE_XE_GLOBAL_CLAMP=0) and returns the red of
         // a pixel, and the clamps.
-        let run = |draws: &[([f32; 4], u32, u32)], with_clamp: bool, global: bool, on: bool| -> (f32, u32) {
+        let run = |draws: &[([f32; 4], u32, u32)], with_clamp: bool, global: bool, on: bool| -> (f32, u64) {
             use wgpu::TextureUsages as U;
             let scene = texture(scene_format, U::RENDER_ATTACHMENT | U::COPY_SRC);
             let depth = texture(depth_format, U::RENDER_ATTACHMENT);
@@ -1068,7 +1098,7 @@ mod tests {
             let bytes = slice.get_mapped_range().expect("the pixels");
             let red = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
             drop(bytes);
-            (red, clamp.end_frame().0)
+            (red, clamp.end_frame().clamps)
         };
         let add = ([0.5, 0.5, 0.5, 0.0], 2, 2);
         let blend = ([0.0, 0.0, 0.0, 0.5], 5, 6);
@@ -1214,7 +1244,7 @@ mod tests {
         };
         // Runs the draw (`with_clamp`: the clamp before the resolve) and returns the red of the
         // resolved pixel and the clamps.
-        let run = |with_clamp: bool| -> (f32, u32) {
+        let run = |with_clamp: bool| -> (f32, u64) {
             use wgpu::TextureUsages as U;
             let scene = texture(scene_format, U::RENDER_ATTACHMENT, samples);
             let depth = texture(depth_format, U::RENDER_ATTACHMENT, samples);
@@ -1289,7 +1319,7 @@ mod tests {
             let bytes = slice.get_mapped_range().expect("the pixels");
             let red = half::f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
             drop(bytes);
-            (red, clamp.end_frame().0)
+            (red, clamp.end_frame().clamps)
         };
         let near = |value: f32, want: f32| (value - want).abs() < 0.002;
         let (fixed, clamps) = run(true);
@@ -1424,6 +1454,7 @@ mod tests {
         // The end of a pass with samples: the rectangle clamps whole, once.
         assert_eq!(dirty.before_resolve(), all([2, 2, 8, 8]));
         assert_eq!((dirty.clamps, dirty.clamped_pixels), (3, 952));
+        assert_eq!((dirty.resolve_clamps, dirty.resolve_pixels), (1, 36));
         assert_eq!(dirty.before_resolve(), None);
     }
 

@@ -834,6 +834,9 @@ pub(crate) struct Counts {
     /// the specular flag (the game sets `D3DRS_SPECULARENABLE`).
     pub(crate) shape_flat: u32,
     pub(crate) shape_specular: u32,
+    /// The clamps of the float scene in all frames ([`crate::scene_clamp`]), and of those the
+    /// clamps before a resolve.
+    pub(crate) scene_clamps: crate::scene_clamp::ClampCounts,
     /// The shape records with a palette of bones, and the records of particle systems.
     pub(crate) shape_skinned: u32,
     pub(crate) shape_particles: u32,
