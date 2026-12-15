@@ -19,7 +19,9 @@ SharedSE/LuaJIT.targets must be the bat's, and the bat's md5 goes into the part'
 the tools of its build (rustc and cargo, MSBuild, cl's version line); a copied part carries its set's record. The
 record is in no key and no name (the design's 11.7). The part plugin-test is the nirender tree's mod/ folder less the
 Lua that the release ships, below plugin-test/ of the set: the test Lua, meshes and textures that a run stages beside
-the plugin, of the plugin's commit. A tree with changes makes no set.
+the plugin, of the plugin's commit. The part render-link also holds render-link's port shaders (W821): the files below
+ports/<pack>/shaders/ of its tree, at the same paths in the set. No run stages them; deploy_rest.py places them by
+sets.port_plan. A tree with changes makes no set.
 
 Before the cargo builds, `cargo metadata --locked` checks the Cargo.lock of the nirender tree and of the render-link
 tree (W768). A lock that does not fit its tree stops the set before cargo writes a lock, and the line names the fix: a
@@ -138,6 +140,8 @@ LUAJIT_TARGETS = "SharedSE/LuaJIT.targets"
 LUAJIT_OUT = os.path.join("deps", "rubic0n", "src")
 # The parts that come out of the cargo builds and the dist.
 CARGO_PARTS = {"plugin", "plugin-lua", "render-link", "numidium"}
+# The key of a folder that the commit does not have (Builder.tree).
+ABSENT_TREE = "none"
 # The pdbs of the MWSE part: (path in the set, the pdb in the tree).
 MWSE_PDBS = (("MWSE.dll", os.path.join(MWSE_BUILT, "MWSE.pdb")),)
 NOTE_SECONDS = 60
@@ -329,7 +333,9 @@ def part_keys(commits, tree, patch_md5s):
     - plugin (the DLL): the nirender commit; its build reads nothing outside nirender.
     - plugin-lua: the nirender commit, and render-link's xtask/, which picks the nirender Lua files of the dist
       (`collect_plugin`). So an xtask change makes new Lua files and keeps the plugin's bytes.
-    - render-link: its commit, and nirender's contract/ (d3d8/build.rs includes mge_render_link.h from it).
+    - render-link: its commit, and nirender's contract/ (d3d8/build.rs includes mge_render_link.h from it). Also the
+      git tree of its own ports/ (W821; ABSENT_TREE for a commit without it): the part holds the port shaders, and a set
+      made before W821, which has none, must not give its part to a new set of the same commit.
     - numidium: the render-link and the nirender commits (the host crate is a path dependency).
     - mwse: the MWSE commit (its submodules are part of it).
     - luajit (lua51.dll): the commit of deps/rubic0n that the MWSE commit names and the git blob of
@@ -344,7 +350,8 @@ def part_keys(commits, tree, patch_md5s):
     return {
         "plugin": {"nirender": marked("nirender")},
         "plugin-lua": {"nirender": marked("nirender"), "render-link xtask": tree_of("render-link", "xtask")},
-        "render-link": {"render-link": marked("render-link"), "nirender contract": tree_of("nirender", "contract")},
+        "render-link": {"render-link": marked("render-link"), "nirender contract": tree_of("nirender", "contract"),
+                        "render-link ports": tree_of("render-link", sets.PORTS)},
         "numidium": {"render-link": marked("render-link"), "nirender": marked("nirender")},
         "mwse": {"mwse": marked("mwse")},
         "luajit": {"mwse rubic0n": tree_of("mwse", "deps/rubic0n"), "mwse LuaJIT.targets": tree_of("mwse", LUAJIT_TARGETS)},
@@ -424,6 +431,22 @@ def luajit_parameter_fault(targets_text, bat_text):
         return "the LuaJIT build parameter of LuaJIT.targets (%s) is not the one of build_luajit.bat (%s): no set is made" % (
             in_targets.group(1).strip(), in_bat.group(1).strip())
     return None
+
+
+def port_files_below(ports):
+    """{path in the set: source file} of the port shaders (W821) of render-link's folder `ports`: the files below the
+    shaders/ folder of each pack, as ports/<pack>/shaders/<path> (sets.PORT_RE). The other files of a pack (a NOTE.txt,
+    a LICENSE.txt) and of ports/ itself (the README) are not shaders and stay out. The bytes are the checkout's:
+    ports/.gitattributes gives each .wgsl LF line ends in every checkout."""
+    files = {}
+    if not os.path.isdir(ports):
+        return files
+    for pack in sorted(os.listdir(ports)):
+        shaders = os.path.join(ports, pack, "shaders")
+        if os.path.isdir(shaders):
+            for path, source in files_below(shaders, skip_pdb=False).items():
+                files["%s/%s/shaders/%s" % (sets.PORTS, pack, path)] = source
+    return files
 
 
 def built_parts(stage, mwse, luajit=None):
@@ -677,12 +700,19 @@ class Trees:
             git(self.trees[repo], "apply", "-R", "--whitespace=nowarn", patch_file)
 
     def tree(self, repo, commit, folder):
-        """The git tree of `folder` of `repo` at `commit`."""
+        """The git tree of `folder` of `repo` at `commit`, or ABSENT_TREE when the commit has no such folder (a
+        render-link commit from before its ports/, W821)."""
+        if git_code(SOURCE_REPOS[repo], "cat-file", "-e", "%s:%s" % (commit, folder)) != 0:
+            return ABSENT_TREE
         return git(SOURCE_REPOS[repo], "rev-parse", "%s:%s" % (commit, folder))
 
     def mod_folder(self):
         """The mod folder of the nirender tree: the source of the part plugin-test."""
         return os.path.join(self.trees["nirender"], "mod")
+
+    def ports_folder(self):
+        """The ports folder of the render-link tree: the source of the port shaders of the part render-link (W821)."""
+        return os.path.join(self.trees["render-link"], sets.PORTS)
 
     def has_file(self, repo, commit, path):
         """True when `path` is a file of `repo` at `commit`."""
@@ -1215,6 +1245,8 @@ def make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, se
             mwse = builder.build_mwse() if "mwse" in to_build else None
             luajit = builder.build_luajit() if "luajit" in to_build else None
             built = built_parts(stage, mwse, luajit)
+            if "render-link" in to_build:
+                built["render-link"].update(port_files_below(builder.ports_folder()))
             files = {}
             for part in sets.PARTS:
                 if found[part]:
@@ -1365,6 +1397,16 @@ class FakeBuilder:
             if not os.path.isfile(os.path.join(mod, *path.split("/"))):
                 sets.write(os.path.join(mod, *path.split("/")), path.encode())
         return mod
+
+    def ports_folder(self):
+        """A ports folder as render-link's: a pack with a shader, a subfolder and a note, a pack with a core-mods file and
+        a license, and the README of ports/ (W821)."""
+        ports = os.path.join(self.scratch, "fake-ports")
+        for path in ("README.md", "P1 - wgpu shaders/shaders/XEshaders/Bloom.wgsl", "P1 - wgpu shaders/shaders/XEshaders/Sub/B.wgsl",
+                     "P1 - wgpu shaders/NOTE.txt", "P2 - wgpu shaders/shaders/core-mods/XE Mod Grass.wgsl", "P2 - wgpu shaders/LICENSE.txt"):
+            if not os.path.isfile(os.path.join(ports, *path.split("/"))):
+                sets.write(os.path.join(ports, *path.split("/")), path.encode())
+        return ports
 
     def build_luajit(self):
         self.luajit_builds += 1
@@ -1775,6 +1817,28 @@ def self_test():
         mod_files = {path.lower() for path in files_below(builder.mod_folder())}
         assert {MOD_LUA.lower() + name for name in shipped} | staged_tests == mod_files, (shipped, staged_tests, mod_files)
         assert second["parts"]["plugin-test"]["from"] == os.path.basename(first)
+        # W821: the port shaders are in the part render-link, below ports/: only the files below each pack's shaders/,
+        # subfolders too, and not a pack's note or license or the README of ports/. A copied part keeps them.
+        ports = sorted(path for path in manifest["files"] if path.lower().startswith(sets.PORTS + "/"))
+        assert ports == ["ports/P1 - wgpu shaders/shaders/XEshaders/Bloom.wgsl", "ports/P1 - wgpu shaders/shaders/XEshaders/Sub/B.wgsl",
+                         "ports/P2 - wgpu shaders/shaders/core-mods/XE Mod Grass.wgsl"], ports
+        assert all(sets.part_of(path) == "render-link" for path in ports) and sets.placing_faults(manifest) == []
+        assert second["parts"]["render-link"]["from"] == os.path.basename(first)
+        assert all(second["files"][path] == manifest["files"][path] for path in ports)
+        # The part's key names the tree of ports/; a set of the same commit made before W821 has no such key entry and
+        # gives no part (the null: the whole key finds one of the two sets made so far).
+        key = manifest["parts"]["render-link"]["key"]
+        assert key["render-link ports"] == "c" * 40, key
+        assert sets.find_part(root, "render-link", key, sets.KIND_USUAL) is not None
+        before_w821 = {name: tree for name, tree in key.items() if name != "render-link ports"}
+        assert sets.find_part(root, "render-link", before_w821, sets.KIND_USUAL) is None
+        assert port_files_below(os.path.join(scratch, "no-ports")) == {}
+        # The real tree of a folder, and ABSENT_TREE for a folder that the commit does not have (a render-link commit
+        # from before its ports/).
+        if os.path.isdir(SOURCE_REPOS["nirender"]):
+            trees = Trees(os.path.join(scratch, "key-trees"))
+            assert trees.tree("nirender", "HEAD", "no-such-folder-w821") == ABSENT_TREE
+            assert re.fullmatch("[0-9a-f]{40}", trees.tree("nirender", "HEAD", "tools"))
         # The luajit part (the design's 11.2): built for the first set, with the bat's md5 in its record; the second
         # set's MWSE commit names the same rubic0n commit and LuaJIT.targets, so lua51.dll is copied, byte for byte,
         # with its record.
