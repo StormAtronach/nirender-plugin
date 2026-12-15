@@ -278,7 +278,7 @@ fn a_panic_after_a_lost_device_ends_with_the_code_of_the_loss() {
         let panic = ended.sink.find("panic: ").unwrap();
         assert!(named < panic, "{name}: the line of the loss comes first");
         assert!(!ended.sink.contains(not), "{name}: '{not}' in the log");
-        assert!(!ended.sink.contains("minidump"), "{name}: a line of a minidump");
+        assert!(!ended.sink.contains("minidump: "), "{name}: a line of a minidump");
         assert!(!ended.dumped, "{name}: a minidump");
     }
 }

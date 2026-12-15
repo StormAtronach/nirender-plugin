@@ -735,7 +735,7 @@ fn close_window(_window: isize, _lines: &mut ExitLines) {}
 /// `lines`, then [`exit_now`] with [`EXIT_DEVICE_LOST`](crate::stream_format::EXIT_DEVICE_LOST),
 /// which drains the log pipe first. No minidump: the cause is the driver, and no DLL detach then
 /// runs in a lost driver. The caller announced the code before its lines (`live::announce_exit`).
-pub fn end_lost(mut lines: ExitLines) -> ! {
+pub(crate) fn end_lost(mut lines: ExitLines) -> ! {
     let code = crate::stream_format::EXIT_DEVICE_LOST;
     lines.line(&format!(
         "gpu: the device is lost: the end with the exit code {code}, no minidump"
