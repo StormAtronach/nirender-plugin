@@ -40,6 +40,8 @@ pub(crate) const CLASS_SUN_GLARE: u32 = 8;
 const _: () = assert!(CLASS_SUN_GLARE == CLASS_SKY_LAST);
 /// The water plane of the game: not a thing of the world (the extension draws its water).
 pub(crate) const CLASS_WATER_PLANE: u32 = 10;
+/// The land: the shapes under the engine's WorldLandscape root (the plugin's `CLASS_LANDSCAPE`).
+pub(crate) const CLASS_LANDSCAPE: u32 = 11;
 
 /// A scene of the world camera: the world, the sorted blends, the water.
 pub(crate) fn world_camera(kind: u32) -> bool {

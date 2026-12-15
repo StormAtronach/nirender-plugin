@@ -1021,6 +1021,7 @@ mod tests {
             sorted: crate::retained::Sorted::Only,
             samples: 1,
             split: None,
+            land: false,
         };
         player.split_kept.push((view, vec![(0, 0, 0, 0)]));
         player.phase_world = true;

@@ -335,6 +335,29 @@ pub struct Derived {
 }
 
 impl Derived {
+    /// Whether the passes are the engine's blend of the land (W811, verdict 1198 L1): pass 0 is
+    /// one stage of the base map with no blend, and each later pass is one stage of a decal map
+    /// with the blend of blend slot 1 (SRCALPHA, INVSRCALPHA) and no alpha test. Every land shape
+    /// of the 5 captures of the gate has this form, with 0 or 1 later pass. Only a land shape of
+    /// this form gets a land variant (`retained::LandRole`).
+    pub fn land_layers(&self) -> bool {
+        let Some((first, later)) = self.passes.split_first() else {
+            return false;
+        };
+        // The first two decals are maps 6 and 7; the decals after them come past the 8 maps.
+        let is_decal = |source: u32| {
+            source == source_of_map(DECAL0) || source == source_of_map(DECAL0 + 1) || source >= SOURCE_PAST_THE_MAPS
+        };
+        let base = matches!(first.as_slice(), [stage] if stage.source == source_of_map(BASE))
+            && self.blends.first().is_some_and(|blend| blend[0] == 0);
+        let layers = later.iter().enumerate().all(|(index, stages)| {
+            matches!(stages.as_slice(), [stage] if is_decal(stage.source))
+                && self.blends.get(index + 1) == Some(&template_blend(1))
+                && self.alpha_tests.get(index + 1).is_some_and(|test| test[0] == 0)
+        });
+        base && layers
+    }
+
     /// The diffuse, emissive and ambient sources of a draw: 1 is the vertex colour, and 0 the
     /// material, as in `D3DMATERIALCOLORSOURCE`. A draw without vertex colours has only the
     /// material. Where the engine leaves the state of the draw before ([`Derived::sources`]),
@@ -1269,5 +1292,79 @@ mod keeps_picture_tests {
         let mut words = fader();
         words[1] &= !BLEND;
         assert!(!keeps_picture(&parse(&words), 0.0));
+    }
+}
+
+#[cfg(test)]
+mod land_layers_tests {
+    use super::*;
+
+    /// One pass of one stage of the map `source`.
+    fn pass(source: u32) -> Vec<Stage> {
+        vec![Stage {
+            texture: 1,
+            color: [4, 2, 0],
+            alpha: [2, 2, 0],
+            set: 0,
+            source,
+            clamp: 3,
+            filter: 2,
+        }]
+    }
+
+    /// The passes of a land shape as the 5 captures of the gate have them (W811, verdict 1198 L1):
+    /// the base map with no blend, then `decals` decal layers that blend by their alpha.
+    fn land(decals: &[u32]) -> Derived {
+        let mut passes = vec![pass(source_of_map(BASE))];
+        passes.extend(decals.iter().map(|&source| pass(source)));
+        let count = passes.len();
+        let mut blends = vec![template_blend(1); count];
+        blends[0] = [0; 3];
+        Derived {
+            passes,
+            blends,
+            alpha_tests: vec![[0; 3]; count],
+            ..Derived::default()
+        }
+    }
+
+    /// The forms of the captures are land layers: the base alone, and the base with a decal of
+    /// map 6, map 7 or a map past the 8.
+    #[test]
+    fn the_captured_land_forms_are_land_layers() {
+        assert!(land(&[]).land_layers());
+        assert!(land(&[source_of_map(DECAL0)]).land_layers());
+        assert!(land(&[source_of_map(DECAL0 + 1), SOURCE_PAST_THE_MAPS]).land_layers());
+    }
+
+    /// Another form (L1's "other form", counted as `land_other_forms`) gets no variant: no pass,
+    /// a first pass that blends or is not the base map, a later pass that is no decal, adds, has
+    /// an alpha test or has two stages.
+    #[test]
+    fn another_form_is_not_land_layers() {
+        let decal = source_of_map(DECAL0);
+        assert!(!Derived::default().land_layers(), "no pass");
+
+        let mut blended_base = land(&[]);
+        blended_base.blends[0] = template_blend(1);
+        assert!(!blended_base.land_layers(), "a base that blends");
+
+        let mut glow_first = land(&[]);
+        glow_first.passes[0] = pass(source_of_map(GLOW));
+        assert!(!glow_first.land_layers(), "a first pass of the glow map");
+
+        assert!(!land(&[source_of_map(GLOW)]).land_layers(), "a glow layer");
+
+        let mut adds = land(&[decal]);
+        adds.blends[1] = template_blend(0);
+        assert!(!adds.land_layers(), "a layer that adds");
+
+        let mut tested = land(&[decal]);
+        tested.alpha_tests[1] = [1, 5, 128];
+        assert!(!tested.land_layers(), "a layer with an alpha test");
+
+        let mut two_stages = land(&[decal]);
+        two_stages.passes[1].extend(pass(decal));
+        assert!(!two_stages.land_layers(), "a layer of two stages");
     }
 }

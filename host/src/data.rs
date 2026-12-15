@@ -284,6 +284,10 @@ pub struct DrawData {
     /// slot of the spec map, the flags ([`crate::PBR_NORMAL`] and the plugin's), and the stage of
     /// the base map (0). All 0 for another draw.
     pub pbr: [u32; 4],
+    /// The land variant of a land shape ([`crate::LAND_BIT`], W811): the shape's own square of
+    /// 512 units, `floor(x / 512)` and `floor(y / 512)` of its bound's centre in the world, then
+    /// 0 and 0. All 0 for another draw.
+    pub land: [i32; 4],
     /// The stages after the first `RECORD_STAGES`: not in the record.
     pub later: LaterStages,
 }
@@ -1172,7 +1176,7 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(RECORD_SIZE, 1728, "the record of a draw of 6 stages");
+        assert_eq!(RECORD_SIZE, 1744, "the record of a draw of 6 stages");
     }
 
     /// A draw of more than [`RECORD_STAGES`] stages writes its record with the index of its
