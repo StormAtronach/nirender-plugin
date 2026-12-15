@@ -30,8 +30,19 @@
 //! - A child of a subcell node that is not an `NiGeometry` (a mod or a tool can attach one):
 //!   the walk skips it and counts it.
 //!
+//! The walk runs only on a trigger (design 10.5). Each frame the plugin reads a key of the 9
+//! entries: the loading flags, the cell, the land render slot and its land (36 words). It walks
+//! when the key differs from the last frame's, when the last walk's outcome differed from the
+//! walk before it (until two walks in a row agree: the engine sets the land textures from cell
+//! paths that can run in a later frame, `DataHandler::sub_48E150` \[I\]), or when the last walk
+//! found a square with no renderer data. A texture that changes with no cell change (a new
+//! renderer data, or a change by Lua) reaches the grid only at the next cell change. Until then
+//! the grid keeps the old handle; a handle that the helper no longer holds is "no land" there,
+//! counted, never white.
+//!
 //! A capture that starts sends the last grid again ([`reset`]).
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::gen::layouts::{
@@ -60,8 +71,13 @@ const LOADED: u32 = 1;
 /// The subcell nodes of a slot, and the shapes of a subcell node.
 const SUBCELLS: usize = 16;
 const SHAPES: usize = 16;
-/// The frames of the walk's time that the report keeps.
+/// The frames of the read's time that the report keeps.
 const TIMES_KEPT: usize = 300;
+/// The walks whose time the report keeps.
+const WALKS_KEPT: usize = 8;
+/// The fewest frames from a walk to the next walk when the only trigger is a square with no
+/// renderer data (verdict 1186, C1).
+const NO_DATA_FRAMES: u64 = 16;
 
 /// One shape of a land slot: the centre of its world bound and its texture handle (0 for a
 /// base map with no renderer data).
@@ -177,27 +193,128 @@ struct State {
     not_shapes_last: u32,
     /// The most such children in one walk.
     not_shapes_most: u32,
-    /// The walk's time, microseconds, of the last [`TIMES_KEPT`] walks.
+    /// The time of the per-frame read of the key, microseconds, of the last [`TIMES_KEPT`]
+    /// frames.
     times: Vec<f32>,
     next_time: usize,
+    /// The walk's time, microseconds, of the last [`WALKS_KEPT`] walks, the oldest first.
+    walk_times: VecDeque<f32>,
+    /// The key of the last frame: `None` before the first frame, `Some(None)` in an interior.
+    key: Option<Option<Key>>,
+    /// The outcome of the last walk, `None` before the first walk.
+    last_outcome: Option<Option<Outcome>>,
+    /// Walk again: the last walk's outcome differed from the walk before it.
+    again_outcome: bool,
+    /// Walk again: the last walk found a square with no renderer data.
+    again_no_data: bool,
+    /// Walk again: the start of a capture file ([`reset`]).
+    again_reset: bool,
+    /// The frames read since the start, the frame of the last walk, and the frames that had a
+    /// square with no renderer data (the last walk found one).
+    frames: u64,
+    last_walk_frame: u64,
+    no_data_frames: u64,
+    /// The walks by their trigger: [`Trigger`].
+    walks_by: [u64; 4],
 }
 
-static STATE: MainCell<State> = MainCell::new(State {
-    sent: None,
-    walks: 0,
-    grids_sent: 0,
-    nones_sent: 0,
-    not_loaded: 0,
-    not_a_block: 0,
-    faults: [0; 3],
-    no_data_last: 0,
-    no_data_most: 0,
-    no_land_last: 0,
-    not_shapes_last: 0,
-    not_shapes_most: 0,
-    times: Vec::new(),
-    next_time: 0,
-});
+impl State {
+    /// Why a frame with `key` walks, or `None`: no walk.
+    fn trigger(&self, key: Option<Key>) -> Option<Trigger> {
+        if self.key != Some(key) {
+            Some(Trigger::Key)
+        } else if self.again_outcome {
+            Some(Trigger::Outcome)
+        } else if self.again_no_data && self.frames - self.last_walk_frame >= NO_DATA_FRAMES {
+            Some(Trigger::NoData)
+        } else if self.again_reset {
+            Some(Trigger::Reset)
+        } else {
+            None
+        }
+    }
+
+    /// Notes a walk's outcome, and whether it found a square with no renderer data, for the
+    /// triggers of the next frames.
+    fn note_walk(&mut self, outcome: &Option<Outcome>, no_data: bool) {
+        self.again_outcome = self.last_outcome.as_ref() != Some(outcome);
+        self.again_no_data = no_data;
+        self.last_outcome = Some(outcome.clone());
+    }
+
+    /// The state at the start: nothing sent, no frame read.
+    const NEW: State = State {
+        sent: None,
+        walks: 0,
+        grids_sent: 0,
+        nones_sent: 0,
+        not_loaded: 0,
+        not_a_block: 0,
+        faults: [0; 3],
+        no_data_last: 0,
+        no_data_most: 0,
+        no_land_last: 0,
+        not_shapes_last: 0,
+        not_shapes_most: 0,
+        times: Vec::new(),
+        next_time: 0,
+        walk_times: VecDeque::new(),
+        key: None,
+        last_outcome: None,
+        again_outcome: false,
+        again_no_data: false,
+        again_reset: false,
+        frames: 0,
+        last_walk_frame: 0,
+        no_data_frames: 0,
+        walks_by: [0; 4],
+    };
+}
+
+static STATE: MainCell<State> = MainCell::new(State::NEW);
+
+/// Why a frame walks (design 10.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    /// The key of the 9 entries differs from the last frame's.
+    Key = 0,
+    /// The last walk's outcome differed from the walk before it: walk until two agree.
+    Outcome = 1,
+    /// The last walk found a square with no renderer data.
+    NoData = 2,
+    /// The start of a capture file.
+    Reset = 3,
+}
+
+/// Each frame's key of the 9 entries: for each, its loading flags, its cell, its land render
+/// slot and the slot's land (the land only for a loaded entry, which the loader thread does not
+/// write).
+type Key = [u32; KEY_WORDS];
+const KEY_WORDS: usize = 9 * 4;
+
+/// The key of the 9 entries; `None` in an interior or without a data handler.
+///
+/// # Safety
+///
+/// On the main thread, outside a load of the main thread. The data handler is 0 or live.
+unsafe fn read_key() -> Option<Key> {
+    let data_handler: usize = rd(DATA_HANDLER, 0);
+    if data_handler == 0 || rd::<usize>(data_handler, DH::currentInteriorCell) != 0 {
+        return None;
+    }
+    let mut key = [0; KEY_WORDS];
+    for (i, words) in key.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let entry: usize = rd(data_handler, DH::arrayExteriorCellData + i * 4);
+        if entry == 0 {
+            continue;
+        }
+        let flags: u32 = rd(entry, ED::loadingFlags);
+        let slot: usize = rd(entry, ED::landscape);
+        let land: u32 = if flags == LOADED && slot != 0 { rd(slot, LD::land) } else { 0 };
+        *words = [flags, rd(entry, ED::cell), slot as u32, land];
+    }
+    Some(key)
+}
 
 /// Set at the start of the link, so that [`send`] reads the engine's memory only in the game,
 /// never in a unit test that calls `scene_begin`.
@@ -337,13 +454,12 @@ pub unsafe fn send(t: &MainThread) {
     if !INSTALLED.is_installed() || !crate::capture::recording() {
         return;
     }
+    // The read of each frame: the key of the 9 entries (design 10.5).
     let began = Instant::now();
-    let walk = read_entries(crate::capture::file_open());
-    let outcome = walk.as_ref().map(|walk| build(&walk.entries));
+    let key = read_key();
     let micros = began.elapsed().as_secs_f32() * 1e6;
 
     let mut state = STATE.get(t);
-    state.walks += 1;
     if state.times.len() < TIMES_KEPT {
         state.times.push(micros);
     } else {
@@ -351,6 +467,30 @@ pub unsafe fn send(t: &MainThread) {
         state.times[at] = micros;
     }
     state.next_time = (state.next_time + 1) % TIMES_KEPT;
+    state.frames += 1;
+    if state.again_no_data {
+        state.no_data_frames += 1;
+    }
+    let Some(trigger) = state.trigger(key) else {
+        return;
+    };
+    state.key = Some(key);
+    state.again_reset = false;
+    state.last_walk_frame = state.frames;
+    state.walks_by[trigger as usize] += 1;
+
+    // The walk, only on a trigger.
+    let began = Instant::now();
+    let walk = read_entries(crate::capture::file_open());
+    let outcome = walk.as_ref().map(|walk| build(&walk.entries));
+    let micros = began.elapsed().as_secs_f32() * 1e6;
+
+    state.walks += 1;
+    if state.walk_times.len() == WALKS_KEPT {
+        state.walk_times.pop_front();
+    }
+    state.walk_times.push_back(micros);
+    state.note_walk(&outcome, walk.as_ref().is_some_and(|walk| walk.no_data > 0));
     if let Some(walk) = &walk {
         state.not_shapes_last = walk.not_shapes;
         state.not_shapes_most = state.not_shapes_most.max(walk.not_shapes);
@@ -417,7 +557,9 @@ pub unsafe fn send(t: &MainThread) {
 /// No condition of its own: the function reads no engine memory. `t` is the proof of the main
 /// thread.
 pub unsafe fn reset(t: &MainThread) {
-    STATE.get(t).sent = None;
+    let mut state = STATE.get(t);
+    state.sent = None;
+    state.again_reset = true;
 }
 
 /// One line of the counts and of the walk's time (`nirender.landGrid()`).
@@ -433,11 +575,22 @@ pub unsafe fn report(t: &MainThread) -> String {
     let median = times.get(times.len() / 2).copied().unwrap_or(0.0);
     let most = times.last().copied().unwrap_or(0.0);
     format!(
-        "land grid: {} walks, {} grids and {} nones sent, kept the last grid {} times (not loaded) and {} times \
-         (not a 3 x 3 block), faults {} land/cell {} key outside {} key twice, squares with no renderer data {} \
-         (most {}), squares with no land {} (with the squares with no renderer data), children that are not \
-         shapes {} (most {}), walk median {:.1} us and most {:.1} us over {} walks",
+        "land grid: the read of each frame median {:.1} us and most {:.1} us over {} frames; {} walks (key {}, \
+         outcome {}, no data {}, capture start {}), the last walks {:.1?} us; frames with a square with no renderer \
+         data {}; {} grids and {} nones sent, kept the \
+         last grid {} times (not loaded) and {} times (not a 3 x 3 block), faults {} land/cell {} key outside {} key \
+         twice, squares with no renderer data {} (most {}), squares with no land {} (with the squares with no \
+         renderer data), children that are not shapes {} (most {})",
+        median,
+        most,
+        times.len(),
         state.walks,
+        state.walks_by[Trigger::Key as usize],
+        state.walks_by[Trigger::Outcome as usize],
+        state.walks_by[Trigger::NoData as usize],
+        state.walks_by[Trigger::Reset as usize],
+        state.walk_times,
+        state.no_data_frames,
         state.grids_sent,
         state.nones_sent,
         state.not_loaded,
@@ -450,9 +603,6 @@ pub unsafe fn report(t: &MainThread) -> String {
         state.no_land_last,
         state.not_shapes_last,
         state.not_shapes_most,
-        median,
-        most,
-        times.len()
     )
 }
 
@@ -569,5 +719,49 @@ mod tests {
         let mut entries = full(0, 0);
         entries[3].loaded = false;
         assert_eq!(build(&entries), Outcome::NotLoaded);
+    }
+
+    #[test]
+    fn a_frame_walks_only_on_a_trigger() {
+        let mut state = State::NEW;
+        let key = Some([1; KEY_WORDS]);
+        // The first frame, an interior too, walks: there is no key of a frame before it.
+        assert_eq!(state.trigger(None), Some(Trigger::Key));
+        state.key = Some(key);
+        assert_eq!(state.trigger(key), None);
+        let mut other = [1; KEY_WORDS];
+        other[5] = 2;
+        assert_eq!(state.trigger(Some(other)), Some(Trigger::Key));
+        assert_eq!(state.trigger(None), Some(Trigger::Key));
+        // The order of the other triggers: outcome, no data, the start of a capture.
+        state.again_reset = true;
+        assert_eq!(state.trigger(key), Some(Trigger::Reset));
+        // No renderer data alone: at most one walk in NO_DATA_FRAMES frames.
+        state.again_no_data = true;
+        state.frames = 100;
+        state.last_walk_frame = 100 - NO_DATA_FRAMES + 1;
+        assert_eq!(state.trigger(key), Some(Trigger::Reset));
+        state.last_walk_frame = 100 - NO_DATA_FRAMES;
+        assert_eq!(state.trigger(key), Some(Trigger::NoData));
+        state.again_outcome = true;
+        assert_eq!(state.trigger(key), Some(Trigger::Outcome));
+    }
+
+    #[test]
+    fn the_walks_go_on_until_two_in_a_row_agree() {
+        let mut state = State::NEW;
+        let grid = Some(build(&full(0, 0)));
+        state.note_walk(&grid, false);
+        assert!(state.again_outcome, "the first walk has no walk before it");
+        state.note_walk(&Some(Outcome::NotLoaded), false);
+        assert!(state.again_outcome);
+        state.note_walk(&grid, false);
+        assert!(state.again_outcome);
+        state.note_walk(&grid, false);
+        assert!(!state.again_outcome, "two walks in a row agree");
+        state.note_walk(&grid, true);
+        assert!(!state.again_outcome && state.again_no_data);
+        state.note_walk(&grid, false);
+        assert!(!state.again_no_data);
     }
 }
