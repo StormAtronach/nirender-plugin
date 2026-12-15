@@ -325,6 +325,12 @@ pub mod tag {
     /// none), and the flags (`pbr_maps::FLAG_*`). It follows the TEXTURE records of the three. The
     /// maps go with their texture: each map has its own [`TEXTURE_GONE`].
     pub const TEXTURE_COMPANIONS: u32 = 50;
+    /// The land grid (`land_grid`, W811). The first word is 1 for a grid: then the origin in
+    /// squares of 512 units (2 i32), then 48 x 48 texture handles of the base maps, row by row
+    /// from the origin, 0 for no land. The first word is 0 for "none", alone: the land draws as
+    /// before the grid. Sent at the start of a world scene when the grid changed, and again at
+    /// the start of a capture file.
+    pub const LAND_GRID: u32 = 51;
     /// The words of a [`TEXTURE_COMPANIONS`].
     pub const TEXTURE_COMPANIONS_WORDS: usize = 4;
 }
@@ -1545,6 +1551,7 @@ unsafe fn tee(t: &MainThread, lock: &DeviceLock, path: &str, frames: u32) -> Res
     crate::material_stream::reset(t);
     crate::effect_chain::reset(t);
     crate::light_stream::reset(t);
+    crate::land_grid::reset(t);
     crate::view_options::reset();
     crate::instance_stream::reset(t, "a capture file starts");
     if let Some(mut s) = state(&lock) {
@@ -1604,6 +1611,8 @@ pub unsafe fn tee_frames(t: &MainThread, frames: u32) -> bool {
     crate::effect_chain::reset(t);
     // The lights change in most frames: all of them again, into the frames.
     crate::light_stream::reset(t);
+    // The land grid goes again, so that the file has it before the next cell change.
+    crate::land_grid::reset(t);
     crate::instance_stream::reset(t, "a capture file that holds takes its frames");
     true
 }
@@ -2671,6 +2680,25 @@ pub unsafe fn light_gone(key: u32) {
 pub unsafe fn world_lights(keys: &[u32]) {
     let _lock = crate::sync::device_lock();
     write(tag::WORLD_LIGHTS, &[words(&[keys.len() as u32]), words(keys)]);
+}
+
+/// The land grid, or "none" for `None`. See [`tag::LAND_GRID`].
+///
+/// # Safety
+///
+/// No condition of its own: the function reads no engine memory.
+pub unsafe fn land_grid(grid: Option<([i32; 2], &[u32])>) {
+    let (first, rest) = match grid {
+        Some((origin, handles)) => {
+            let mut rest = Vec::with_capacity(2 + handles.len());
+            rest.extend_from_slice(&[origin[0] as u32, origin[1] as u32]);
+            rest.extend_from_slice(handles);
+            (1, rest)
+        }
+        None => (0, Vec::new()),
+    };
+    let _lock = crate::sync::device_lock();
+    write(tag::LAND_GRID, &[words(&[first]), words(&rest)]);
 }
 
 /// A material record. See [`tag::MATERIAL`].

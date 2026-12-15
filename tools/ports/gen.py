@@ -46,7 +46,9 @@ LAYOUT_RE = re.compile(
     # The UV controller's state for GEOMETRY_UV (2026-10-25).
     r"NiUVController$|"
     # The morph controller's targets and weights for MORPH_TARGETS and MORPH_WEIGHTS (2026-10-25).
-    r"NiMorpherController$|NiMorphData$|NiMorphData::MorphTarget$)")
+    r"NiMorpherController$|NiMorphData$|NiMorphData::MorphTarget$|"
+    # The land render slots for the land grid (W811 step 3, 2026-12-15).
+    r"DataHandler::ExteriorData$|DataHandler::LandscapeData$|Land$|Cell::ExteriorData$)")
 
 
 KEYWORDS = {"type", "super", "self", "ref", "match", "loop", "move", "fn", "mod", "use", "in", "final", "box", "priv", "enum",

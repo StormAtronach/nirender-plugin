@@ -553,6 +553,23 @@ unsafe fn device_texture(renderer: usize, texture: usize) -> u32 {
     crate::capture::stream_handle(address)
 }
 
+/// The address of the device texture of a source texture whose renderer data has one, with no
+/// call of the texture manager; `None` when the texture has no device texture yet. For the land
+/// grid (`land_grid`), which reads shapes that are not drawn: it names the textures in a capture
+/// file itself.
+///
+/// # Safety
+///
+/// On the game's thread: `texture` is a live texture of the scene graph.
+pub unsafe fn loaded_texture_address(texture: usize) -> Option<u32> {
+    let data: usize = rd(texture, NI_TEXTURE_RENDERER_DATA);
+    if data == 0 || rd::<u32>(data, 0) != VTBL_SOURCE_TEXTURE_DATA {
+        return None;
+    }
+    let address: u32 = rd(data, SOURCE_DATA_D3D_TEXTURE);
+    (address != 0).then_some(address)
+}
+
 /// The address of the device texture of a texture of the scene graph (see `device_texture`).
 unsafe fn device_texture_address(renderer: usize, texture: usize) -> u32 {
     if texture == 0 {

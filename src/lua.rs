@@ -672,6 +672,14 @@ unsafe extern "C" fn world_lights(l: LuaState) -> i32 {
     1
 }
 
+/// `nirender.landGrid()`: one line of the land grid's counts and the walk's time
+/// (`land_grid::report`), for the counts of W811 step 3 in a live session.
+unsafe extern "C" fn land_grid(l: LuaState) -> i32 {
+    let t = &MainThread::claim();
+    push_str(l, &crate::land_grid::report(t));
+    1
+}
+
 /// `nirender.retained(mode)` sets the mode of the retained instances ("off" or "gpu")
 /// and returns the mode before. Without an argument it returns the mode. Another mode
 /// changes nothing and writes a log line ([`crate::switches::bad_mode_line`]).
@@ -984,6 +992,7 @@ pub unsafe extern "C" fn luaopen_akulakhan(l: LuaState) -> i32 {
     set_fn(l, "instanceCensus", instance_census);
     set_fn(l, "retained", retained);
     set_fn(l, "worldLights", world_lights);
+    set_fn(l, "landGrid", land_grid);
     set_fn(l, "captureFrames", capture_frames);
     set_fn(l, "captureEnd", capture_end);
     set_fn(l, "stream", stream);

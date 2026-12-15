@@ -15,6 +15,7 @@ impl Player {
             by_geometry: FxHashMap::default(),
             move_check: None,
             retained: RetainedSet::new(),
+            land_grid: land_grid::LandGrid::new(),
             retained_values: None,
             fog_off_color: 0,
             table_shaded: None,
@@ -404,6 +405,12 @@ impl Player {
         if laid_out {
             self.renderer.pin_into_frame();
         }
+        // The land grid's slots before the first draw (W811).
+        let land_blend = self
+            .extension
+            .as_deref()
+            .map_or(LandBlendMode::Off, |extension| extension.land_blend());
+        self.land_grid.take_slots(&mut self.renderer, land_blend);
         self.retained_settle_late();
         self.renderer.scene_slots_used = 1;
         // The scene record of the last frame stays until the next one comes: the world's
