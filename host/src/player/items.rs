@@ -1121,10 +1121,9 @@ impl Player {
             scene.picture = picture.as_ref();
             let before = before.1.clone();
             let depth = resolved.unwrap_or_else(|| {
-                depth.texture().counted_view(&wgpu::TextureViewDescriptor {
-                    aspect: wgpu::TextureAspect::DepthOnly,
-                    ..Default::default()
-                })
+                self.blend_depth
+                    .get_aspect(depth.texture(), wgpu::TextureAspect::DepthOnly)
+                    .clone()
             });
             crate::gpu::note_other_pass("the blend pass (extension)");
             let mut pass = encoder

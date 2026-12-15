@@ -231,23 +231,39 @@ impl KeptGroup {
     }
 }
 
-/// The whole view of a texture, kept while the texture stays the same: a call with the same
-/// texture makes no view ([`crate::objects`]).
+/// The view of an aspect of a texture, kept while the texture and the aspect stay the same: a
+/// call with the same texture and aspect makes no view ([`crate::objects`]).
 #[derive(Default)]
 pub struct KeptView {
-    kept: Option<(wgpu::Texture, wgpu::TextureView)>,
+    kept: Option<(wgpu::Texture, wgpu::TextureAspect, wgpu::TextureView)>,
 }
 
 impl KeptView {
-    /// The view of `texture`: the kept one for the same texture, else a new one, which is kept.
-    /// A new view counts at the line of the caller ([`crate::objects`]).
+    /// The whole view of `texture` ([`KeptView::get_aspect`] with all its aspects).
     #[track_caller]
     pub fn get(&mut self, texture: &wgpu::Texture) -> &wgpu::TextureView {
-        if self.kept.as_ref().is_none_or(|(kept, _)| kept != texture) {
-            let view = crate::objects::CreateView::counted_view(texture, &Default::default());
-            self.kept = Some((texture.clone(), view));
+        self.get_aspect(texture, wgpu::TextureAspect::All)
+    }
+
+    /// The view of `aspect` of `texture`: the kept one for the same texture and aspect, else a
+    /// new one, which is kept. A new view counts at the line of the caller ([`crate::objects`]).
+    #[track_caller]
+    pub fn get_aspect(&mut self, texture: &wgpu::Texture, aspect: wgpu::TextureAspect) -> &wgpu::TextureView {
+        if self
+            .kept
+            .as_ref()
+            .is_none_or(|(kept, kept_aspect, _)| kept != texture || *kept_aspect != aspect)
+        {
+            let view = crate::objects::CreateView::counted_view(
+                texture,
+                &wgpu::TextureViewDescriptor {
+                    aspect,
+                    ..Default::default()
+                },
+            );
+            self.kept = Some((texture.clone(), aspect, view));
         }
-        &self.kept.as_ref().expect("a view, kept or made above").1
+        &self.kept.as_ref().expect("a view, kept or made above").2
     }
 }
 
@@ -1266,5 +1282,53 @@ mod submission_tests {
         let last = last_submission().expect("a submit was made");
         assert!(wait_for(Some(last)).is_ok());
         drop(second);
+    }
+}
+
+#[cfg(test)]
+mod kept_view_tests {
+    use super::*;
+
+    /// The kept view (W820): the same texture and aspect give the same view, as the blend pass
+    /// with one sample needs for its kept group; another aspect or another texture gives a new
+    /// one. Needs a GPU: `cargo test -p nirender-host -- --ignored kept_view`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_kept_view_stays_for_the_same_texture_and_aspect() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let depth = || {
+            crate::objects::Create::counted_texture(
+                &device,
+                &wgpu::TextureDescriptor {
+                    label: Some("kept view test"),
+                    size: wgpu::Extent3d {
+                        width: 4,
+                        height: 4,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: crate::data::DEPTH_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+            )
+        };
+        let (first, second) = (depth(), depth());
+        let mut kept = KeptView::default();
+        let depth_only = kept.get_aspect(&first, wgpu::TextureAspect::DepthOnly).clone();
+        assert!(*kept.get_aspect(&first, wgpu::TextureAspect::DepthOnly) == depth_only);
+        let whole = kept.get(&first).clone();
+        assert!(whole != depth_only, "another aspect: another view");
+        assert!(
+            *kept.get_aspect(&second, wgpu::TextureAspect::All) != whole,
+            "another texture: another view"
+        );
     }
 }

@@ -139,6 +139,7 @@ impl Player {
             post_copies: Vec::new(),
             world_depth: None,
             world_depth_kept: false,
+            blend_depth: Default::default(),
             late_before: None,
             late_after: None,
             late_depth: None,
