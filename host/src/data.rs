@@ -895,10 +895,8 @@ pub(crate) struct Counts {
     /// of the frame were full (`Player::split_slots`).
     pub(crate) split_slots_dropped: u64,
     pub(crate) view_shade_late: u64,
-    /// The views drawn by kind ([`ViewKind`]: main, picture, other screen), and the ones whose
-    /// additions have the shade ([`Additions::SHADE`]).
+    /// The views drawn by kind ([`ViewKind`]: main, picture, other screen).
     pub(crate) view_kinds: [u64; 3],
-    pub(crate) view_with_shade: u64,
     /// The scenes of a view of its own that got the call of [`Extension::view_before_world`],
     /// the ones where the extension answered that it drew (it asked for the depth to clear), and
     /// the ones with parts of the full tier that the call could not serve (no extension, no

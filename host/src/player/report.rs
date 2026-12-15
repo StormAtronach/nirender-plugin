@@ -230,8 +230,8 @@ impl Player {
             c.split_slots_dropped
         );
         println!(
-            "view kinds: of the views drawn, {} main (the world camera on a root of its own), {} pictures (a texture), {} of another screen; {} of them have the shade in their additions",
-            c.view_kinds[ViewKind::Main as usize], c.view_kinds[ViewKind::Picture as usize], c.view_kinds[ViewKind::OtherScreen as usize], c.view_with_shade
+            "view kinds: of the views drawn, {} main (the world camera on a root of its own), {} pictures (a texture), {} of another screen",
+            c.view_kinds[ViewKind::Main as usize], c.view_kinds[ViewKind::Picture as usize], c.view_kinds[ViewKind::OtherScreen as usize]
         );
         if c.tier_views != 0 || c.tier_ends != 0 || c.tier_posts != 0 || c.tier_unserved != 0 {
             println!(
