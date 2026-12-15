@@ -33,9 +33,10 @@
 //! The walk runs only on a trigger (design 10.5). Each frame the plugin reads a key of the 9
 //! entries: the loading flags, the cell, the land render slot and its land (36 words). It walks
 //! when the key differs from the last frame's, when the last walk's outcome differed from the
-//! walk before it (until two walks in a row agree: the engine sets the land textures from cell
-//! paths that can run in a later frame, `DataHandler::sub_48E150` \[I\]), or when the last walk
-//! found a square with no renderer data. A texture that changes with no cell change (a new
+//! walk before it (until two walks in a row agree: a margin; the engine sets the land textures
+//! in the frame of the grid change, `DataHandler::sub_48E150` from 0x4869A8 \[V\]), or when
+//! the last walk found a square with no renderer data (at most once in 16 frames when that is
+//! the only trigger). A texture that changes with no cell change (a new
 //! renderer data, or a change by Lua) reaches the grid only at the next cell change. Until then
 //! the grid keeps the old handle; a handle that the helper no longer holds is "no land" there,
 //! counted, never white.
