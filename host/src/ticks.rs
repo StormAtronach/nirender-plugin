@@ -15,27 +15,13 @@ static START: OnceLock<(u64, Instant)> = OnceLock::new();
 /// The counter now.
 #[inline]
 pub fn now() -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        // SAFETY: `rdtsc` reads a counter; it has no side effect and needs no feature check
-        // on x86-64.
-        unsafe { core::arch::x86_64::_rdtsc() }
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        let (_, instant) = *start();
-        instant.elapsed().as_nanos() as u64
-    }
+    // SAFETY: `rdtsc` reads a counter; it has no side effect and needs no feature check on
+    // x86-64, the only target of this crate (host/.cargo/config.toml).
+    unsafe { core::arch::x86_64::_rdtsc() }
 }
 
 fn start() -> &'static (u64, Instant) {
-    START.get_or_init(|| {
-        #[cfg(target_arch = "x86_64")]
-        let ticks = unsafe { core::arch::x86_64::_rdtsc() };
-        #[cfg(not(target_arch = "x86_64"))]
-        let ticks = 0;
-        (ticks, Instant::now())
-    })
+    START.get_or_init(|| (now(), Instant::now()))
 }
 
 /// A moment, for the time of a part: `elapsed` is the ticks since it.

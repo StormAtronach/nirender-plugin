@@ -218,15 +218,6 @@ impl Mesh {
         }
     }
 
-    fn finish(&self, tangent_of: impl Fn(usize) -> Option<u32>) -> Tangents {
-        let packed: Vec<u32> = (0..self.positions.len()).map(|v| tangent_of(v).unwrap_or(0)).collect();
-        Tangents {
-            none: packed.iter().filter(|&&t| t == 0).count() as u32,
-            packed,
-            split: 0,
-        }
-    }
-
     /// The Mikkelsen tangent space of the triangles. The crate gives a tangent for each corner
     /// of a triangle; a vertex keeps the one of its first corner.
     fn mikkelsen(&self, triangles: &[[u32; 3]]) -> Tangents {
@@ -239,10 +230,18 @@ impl Mesh {
         // The crate's error type has no value: the call cannot fail.
         let _ = bevy_mikktspace::generate_tangents(&mut faces);
         let (corners, split) = (faces.corners, faces.split);
-        let mut tangents =
-            self.finish(|v| corners[v].and_then(|(tangent, bitangent)| packed(self.normals[v], tangent, bitangent)));
-        tangents.split = split;
-        tangents
+        let vertex_tangents: Vec<u32> = (0..self.positions.len())
+            .map(|v| {
+                corners[v]
+                    .and_then(|(tangent, bitangent)| packed(self.normals[v], tangent, bitangent))
+                    .unwrap_or(0)
+            })
+            .collect();
+        Tangents {
+            none: vertex_tangents.iter().filter(|&&t| t == 0).count() as u32,
+            packed: vertex_tangents,
+            split,
+        }
     }
 }
 

@@ -349,12 +349,6 @@ pub fn gpu_time() -> bool {
     switches().gpu_time
 }
 
-/// One of the values in `allowed`: `None` when the switch is not set, or when it has another
-/// value, which the log names at once with the values allowed.
-pub fn choice<'a>(name: &str, allowed: &[&'a str]) -> Option<&'a str> {
-    read_now(|read| read.choice(name, allowed))
-}
-
 /// The value of a switch through `parse`; a value that `parse` refuses is named in the log
 /// at once with `expected`, the values that it takes.
 pub fn parsed<T>(name: &str, expected: &str, parse: impl FnOnce(&str) -> Option<T>) -> Option<T> {
@@ -470,7 +464,6 @@ mod tests {
         assert_eq!(number(&words, 0.0), 0.0);
         assert_eq!(number(&test_switch("NOT_SET"), 0.0), 0.0);
         assert_eq!(on(&words), None);
-        assert_eq!(choice(&words, &["cpu", "gpu"]), None);
         assert_eq!(text(&words).as_deref(), Some("many"));
         assert_eq!(path(&words).as_deref(), Some(std::path::Path::new("many")));
         assert_eq!(

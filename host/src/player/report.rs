@@ -495,8 +495,8 @@ impl Player {
         }
         println!("not drawn: other target {}, vertex format {}", c.other_target, c.no_layout);
         println!(
-            "not complete: draws with a texture that is not in the stream {}, more than 6 stages {}; draws with a made or moved texture coordinate {}; the most lights of a draw {}",
-            c.missing_textures, c.more_stages, c.coordinate_work, c.most_lights
+            "not complete: draws with a texture that is not in the stream {}; draws with a made or moved texture coordinate {}; the most lights of a draw {}",
+            c.missing_textures, c.coordinate_work, c.most_lights
         );
         println!(
             "texture levels written again {}, not written {}; textures with a block format made as pixels {}",

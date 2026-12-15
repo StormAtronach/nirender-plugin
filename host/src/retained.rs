@@ -283,7 +283,6 @@ type LateSlots = ([[u32; 2]; STAGES], [u32; 2]);
 
 /// One pass of one instance: a record and an instance of the segments.
 struct Slot {
-    #[allow(dead_code)]
     id: u32,
     /// The handles, the class, the flags and the colours the record was made from.
     geometry: u32,
