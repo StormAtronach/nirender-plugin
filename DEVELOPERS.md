@@ -339,6 +339,12 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   list, by its bound. A frame with no set of the world's lights (no light events of MWSE)
   keeps the draws' own lights. `engine`: the lights the engine chose for the draw's node, for
   the A/B.
+- `MGE_XE_LAND_BLEND=0` or `1`: the 4-texture ground blend of W811 off or on, over the setting
+  of the extension (`distant_land.land_blend` in MGE XE). `0` is the null arm of its tests.
+  `MGE_XE_LAND_BLEND_LINEAR=1`: the blend adds the 4 textures in linear light, not in the values
+  of the scene, for the owner's pick by eye. Both are read in `host/src/land_blend.rs`
+  (`LandBlendMode::of`). With the blend off, the helper takes no frame texture slots for the
+  land grid.
 - `NIRENDER_BLIND_LIGHT_KEY=0`: a draw lit for each pixel whose colour cannot take light (the
   diffuse and the ambient colours from the material and black) keeps its lights. On by
   default, the draw drops them (`host/src/light_keys.rs`); the picture is the same.

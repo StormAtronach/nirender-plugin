@@ -389,6 +389,17 @@ impl Player {
                 self.renderer.counts.lights_gone += 1;
                 self.retained.light_gone(word(data, 0));
             }
+            tag::LAND_GRID => {
+                // A changed grid takes its slots at once: the record comes at the start of the
+                // world scene, before the world's draws.
+                if self.land_grid.record(data) {
+                    let land_blend = self
+                        .extension
+                        .as_deref()
+                        .map_or(LandBlendMode::Off, |extension| extension.land_blend());
+                    self.land_grid.take_slots(&mut self.renderer, land_blend);
+                }
+            }
             tag::WORLD_LIGHTS if data.len() >= 4 => {
                 let count = (word(data, 0) as usize).min((data.len() - 4) / 4);
                 let keys: Vec<u32> = (0..count).map(|i| word(data, 4 + i * 4)).collect();

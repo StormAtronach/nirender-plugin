@@ -753,9 +753,10 @@ pub unsafe fn scene_begin(mt: &MainThread, kind: u32, camera: usize, route: Rout
     if kind == SCENE_WORLD && camera != 0 {
         crate::animation::note_camera(mt, camera);
     }
-    // The lights of the world go before the draws of the world.
+    // The lights of the world and the land grid go before the draws of the world.
     if kind == SCENE_WORLD {
         crate::world_lights::send(mt);
+        crate::land_grid::send(mt);
     }
 }
 

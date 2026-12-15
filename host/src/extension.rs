@@ -623,6 +623,14 @@ pub trait Extension {
         2
     }
 
+    /// The ground blend of W811, from the settings of the extension (`distant_land.land_blend`
+    /// of MGE XE, with its test switches: [`crate::LandBlendMode::of`]).
+    /// [`crate::LandBlendMode::Off`] for an extension without the setting: the land draws as
+    /// the engine's.
+    fn land_blend(&self) -> crate::LandBlendMode {
+        crate::LandBlendMode::Off
+    }
+
     /// The order of the table's unsorted draws, from the settings of the extension
     /// (`render.table_order`): the groups of the draws whose order cannot show, or the engine's
     /// order with no group; [`None`] for an extension without such a setting (the default

@@ -40,7 +40,8 @@ pub mod depth;
 mod depth_merge;
 mod gamma;
 mod land_blend;
-pub use land_blend::{land_blend, LandBlend, LAND_BLEND_WGSL};
+pub use land_blend::{land_blend, LandBlend, LandBlendMode, LAND_BLEND_WGSL};
+mod land_grid;
 mod late_depth;
 mod line_pass;
 mod live;
@@ -1117,6 +1118,8 @@ struct Player {
     /// The instances the helper draws from its table (`retained.rs`), and the ambient
     /// light and the fog of the frame for their draws (`RETAINED_SCENE`).
     retained: RetainedSet,
+    /// The land grid of the plugin's `LAND_GRID` records (W811), and its buffer.
+    land_grid: land_grid::LandGrid,
     retained_values: Option<(u32, Option<[u32; 4]>)>,
     /// The colour of the game's fog property in a scene record with the fog off; 0 when the
     /// record has no colour (no flag `SCENE_FOG_COLOR`).

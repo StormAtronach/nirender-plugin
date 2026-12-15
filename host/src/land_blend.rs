@@ -57,6 +57,41 @@ fn land_blend_mix(samples: array<vec4<f32>, 4>, weights: vec4<f32>, linear: bool
 }
 ";
 
+/// The ground blend of a session: off (the engine's base and decal), in the values of the
+/// scene, or in linear light. The extension gives it ([`crate::Extension::land_blend`]); the
+/// near land and the distant land take the one value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LandBlendMode {
+    #[default]
+    Off,
+    Gamma,
+    Linear,
+}
+
+impl LandBlendMode {
+    /// The setting (MGE XE's `distant_land.land_blend`) with the test switches over it:
+    /// `MGE_XE_LAND_BLEND=0` or `1` turns the blend off or on, and `MGE_XE_LAND_BLEND_LINEAR=1`
+    /// blends in linear light, for the owner's pick by eye.
+    pub fn of(setting: bool) -> LandBlendMode {
+        if !crate::switches::on("MGE_XE_LAND_BLEND").unwrap_or(setting) {
+            LandBlendMode::Off
+        } else if crate::switches::on("MGE_XE_LAND_BLEND_LINEAR") == Some(true) {
+            LandBlendMode::Linear
+        } else {
+            LandBlendMode::Gamma
+        }
+    }
+
+    /// The value for a land shader: 0 off, 1 the scene's values, 2 linear.
+    pub fn uniform(self) -> f32 {
+        match self {
+            LandBlendMode::Off => 0.0,
+            LandBlendMode::Gamma => 1.0,
+            LandBlendMode::Linear => 2.0,
+        }
+    }
+}
+
 /// The 4 squares of a pixel and their weights: the twin of the WGSL function `land_blend`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LandBlend {
