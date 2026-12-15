@@ -177,11 +177,26 @@ PATCH_UNVERIFIED = ("UNVERIFIED: --patch (verdict 452 B): no plain and patched p
 OUTSIDE_TREE_VARIABLES = ("CARGO_TARGET_DIR", "NIRENDER_PLUGIN_DIR")
 
 
-def build_environment(env=None):
-    """A copy of `env` (default: this process's) without OUTSIDE_TREE_VARIABLES, for the builds and the probe."""
+# The variable of the build ids (build_support/build_id.rs of both repos): a change of it runs the build scripts again,
+# so that each binary's id shows the patches of its build (W559, W848). The repos of the value: the cargo builds.
+PATCHES_VARIABLE = "BUILD_ID_PATCHES"
+PATCHES_REPOS = ("nirender", "render-link")
+
+
+def patches_value(patch_md5s):
+    """The value of PATCHES_VARIABLE for the patches `patch_md5s` ({repo: md5}): each repo of PATCHES_REPOS with the md5
+    of its patch, or "none". A plain set has a value too, so that a plain build after a patched one runs the scripts."""
+    return ";".join("%s=%s" % (repo, patch_md5s.get(repo, "none")) for repo in PATCHES_REPOS)
+
+
+def build_environment(env=None, patch_md5s=None):
+    """A copy of `env` (default: this process's) without OUTSIDE_TREE_VARIABLES, for the builds and the probe. With
+    `patch_md5s` (the builder's patches) it sets PATCHES_VARIABLE."""
     env = dict(os.environ if env is None else env)
     for name in OUTSIDE_TREE_VARIABLES:
         env.pop(name, None)
+    if patch_md5s is not None:
+        env[PATCHES_VARIABLE] = patches_value(patch_md5s)
     return env
 
 
@@ -697,6 +712,10 @@ class Trees:
         git(self.trees[repo], "apply", "--whitespace=nowarn", patch_file)
         self.applied.append((repo, patch_file))
 
+    def patch_md5s(self):
+        """{repo: md5} of the patches applied now: the value of the build ids' variable (patches_value)."""
+        return {repo: sets.md5_of(patch_file) for repo, patch_file in self.applied}
+
     def unpatch(self):
         while self.applied:
             repo, patch_file = self.applied.pop()
@@ -731,7 +750,7 @@ class Trees:
 
     def step(self, command, folder, env=None):
         self.room(" ".join(os.path.basename(part) for part in command[:2]))
-        env = build_environment(env)
+        env = build_environment(env, self.patch_md5s())
         say("building: %s in %s" % (" ".join(command), folder))
         with open(self.log, "a", encoding="utf-8") as log:
             log.write("\n$ %s\n" % " ".join(command))
@@ -873,7 +892,7 @@ class Trees:
         tree = self.trees["nirender"]
         self.room("the probe (it compiles the plugin's tests)")
         command = [sys.executable, "-I", os.path.join(tree, "tools", "check_mwse_sites.py"), "--features", "--mge", self.trees["render-link"], dll]
-        done = subprocess.run(command, cwd=tree, env=build_environment(), capture_output=True, text=True, encoding="utf-8",
+        done = subprocess.run(command, cwd=tree, env=build_environment(patch_md5s=self.patch_md5s()), capture_output=True, text=True, encoding="utf-8",
                               errors="replace", stdin=subprocess.DEVNULL)
         return done.returncode, done.stdout + done.stderr
 
@@ -2110,6 +2129,27 @@ def self_test():
         # The builds and the probe run without the variables that point outside their trees (verdict 452, A2).
         outside = {"PATH": "p", "CARGO_TARGET_DIR": "t", "NIRENDER_PLUGIN_DIR": "n"}
         assert build_environment(outside) == {"PATH": "p"} and len(outside) == 3, outside
+        # W559, W848: the builds name their patches, and a plain set names "none", so that a change between a plain and
+        # a patched build of one commit runs the build scripts again (build_support/build_id.rs).
+        assert patches_value({}) == "nirender=none;render-link=none", patches_value({})
+        assert patches_value({"render-link": "ab"}) == "nirender=none;render-link=ab"
+        assert patches_value({"nirender": "cd", "render-link": "ab", "mwse": "ef"}) == "nirender=cd;render-link=ab"
+        assert build_environment({"PATH": "p"}, {}) == {"PATH": "p", PATCHES_VARIABLE: "nirender=none;render-link=none"}
+        assert build_environment({"PATH": "p", PATCHES_VARIABLE: "old"}, {"nirender": "cd"})[PATCHES_VARIABLE] == "nirender=cd;render-link=none"
+        with tempfile.TemporaryDirectory() as folder:
+            patch_file = os.path.join(folder, "render-link.patch")
+            with open(patch_file, "w", newline="\n") as out:
+                out.write("a patch\n")
+            builder = Trees(root=folder)
+            assert builder.patch_md5s() == {}
+            builder.applied.append(("render-link", patch_file))
+            assert builder.patch_md5s() == {"render-link": sets.md5_of(patch_file)}, builder.patch_md5s()
+            # The builds get the variable of the patches applied now (Builder.step).
+            seen = []
+            builder.run = lambda command, **kw: seen.append(kw["env"]) or subprocess.CompletedProcess(command, 0)
+            builder.room = lambda what: None
+            builder.step(["cargo", "build"], folder)
+            assert seen[0][PATCHES_VARIABLE] == "nirender=none;render-link=" + sets.md5_of(patch_file), seen
         # Test 6: a tree with changes makes no set (a scratch repository and the real Trees.ready).
         repo = os.path.join(scratch, "repo")
         os.mkdir(repo)

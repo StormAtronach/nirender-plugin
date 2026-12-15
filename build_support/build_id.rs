@@ -12,6 +12,10 @@ use std::process::Command;
 /// The variable that `.cargo/config.toml` sets to the folder of the work tree.
 const TREE_VARIABLE: &str = "BUILD_ID_TREE";
 
+/// The variable that names the patches of a build: nirender-plugin's `tools/build_set.py` sets
+/// it for each build of a set, also to "none" for a set with no patch.
+const PATCHES_VARIABLE: &str = "BUILD_ID_PATCHES";
+
 /// The output of `git` with `args` in the current folder, or [`None`] when git is not there
 /// or the folder is not a repository.
 fn git(args: &[&str]) -> Option<String> {
@@ -40,8 +44,13 @@ pub fn commit() -> String {
 /// work tree is outside the tree, so cargo keeps the watched paths absolute: they name the git
 /// files of the first tree, and without the variable a build of the second tree kept the
 /// commit of the first. `tools/build_id_tree.py` of nirender-plugin tests this.
+///
+/// And it runs again when [`PATCHES_VARIABLE`] changes. A patch changes the work tree but not
+/// HEAD, so without the variable a binary that the patch does not touch kept the id of the
+/// build before: a clean id in a patched set, or `-dirty` in a plain one (W559, W848).
 pub fn watch_commit() {
     println!("cargo:rerun-if-env-changed={TREE_VARIABLE}");
+    println!("cargo:rerun-if-env-changed={PATCHES_VARIABLE}");
     let Some(git_dir) = git(&["rev-parse", "--path-format=absolute", "--git-dir"]) else {
         return;
     };
