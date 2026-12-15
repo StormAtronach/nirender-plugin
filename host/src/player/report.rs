@@ -77,7 +77,11 @@ impl Player {
         self.mark_passes = passes;
         self.mark_named = named;
         println!("  {}", self.renderer.held_line());
-        println!("  {}", self.land_grid.mark_line(self.renderer.counts.most_frame_textures));
+        println!(
+            "  {}",
+            self.land_grid
+                .mark_line(self.renderer.counts.most_frame_textures, &self.retained.counts)
+        );
         if let Some(line) = self.renderer.pbr_line() {
             println!("  {line}");
         }
