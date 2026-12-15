@@ -79,9 +79,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_SAMPLES=<n>`: the samples for each pixel of the targets of the frame (1, 2, 4
     /// or 8), over the setting of the extension: for an A/B of the multisampling.
     pub(crate) samples: Option<u32>,
-    /// `MGE_XE_DEPTH_FORMAT=24`: the depth of the frame in `Depth24PlusStencil8` even when the
-    /// adapter has `Depth32FloatStencil8`: for an A/B of the format and the test of its fallback.
-    pub(crate) depth24: bool,
     /// `MGE_XE_TABLE_ORDER=grouped|engine`: the order of the table's unsorted draws
     /// ([`crate::table_order::TableOrder`]), over the setting of the extension
     /// ([`crate::Extension::table_order`]); unset, or with a value that is not known, [`None`].
@@ -110,10 +107,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_WATCHDOG=0`: no watchdog of the frame thread and no limit of the request of the
     /// device ([`crate::watchdog`]): for a test of the plugin's own limit on a stalled helper.
     pub(crate) watchdog: bool,
-    /// `MGE_XE_REQUEST_STALL=instance|surface|adapter|device`: the request of the device sleeps
-    /// [`crate::request::STALL_SECONDS_FOR_TEST`] at the start of that step of its first
-    /// backend, for the test of the limit of a hang at the start ([`crate::watchdog::RequestWatch`]).
-    pub(crate) request_stall: Option<crate::request::RequestStep>,
     /// `NIRENDER_FORCE_GROWTH=<n>`: every n frames the retained table grows on purpose, for
     /// the test of its growth; 0 is never.
     pub(crate) force_growth: u32,
@@ -142,10 +135,6 @@ pub(crate) struct Switches {
     /// for the check of a small card on a large one (W719); the use stays the driver's
     /// ([`crate::gpu::apply_budget_switch`]). Without a Vulkan budget it does nothing.
     pub(crate) gpu_budget_mib: Option<u64>,
-    /// `MGE_XE_MEMORY_HINTS=memory`: the device asks for [`wgpu::MemoryHints::MemoryUsage`],
-    /// smaller blocks of the allocator, for the measurement W1 of W719; unset or `performance`:
-    /// [`wgpu::MemoryHints::Performance`].
-    pub(crate) memory_usage_hints: bool,
     /// `NIRENDER_OBJECTS_WARN_ALL=1`: each steady frame that makes GPU objects gives its
     /// warning line ([`crate::objects`]). Unset: the first 10 such frames and then each 600th.
     pub(crate) objects_warn_all: bool,
@@ -175,7 +164,6 @@ impl Switches {
             array_cap: read.number::<u32>("MGE_XE_ARRAY_CAP"),
             record_limit: read.number::<usize>("MGE_XE_RECORD_LIMIT").map(|n| n.max(1024)),
             samples: read.number::<u32>("MGE_XE_SAMPLES").map(|n| n.clamp(1, 8)),
-            depth24: read.choice("MGE_XE_DEPTH_FORMAT", &["24", "32"]) == Some("24"),
             table_order: read
                 .choice("MGE_XE_TABLE_ORDER", &crate::table_order::TableOrder::NAMES)
                 .map(|name| crate::table_order::TableOrder::of(Some(name))),
@@ -197,9 +185,6 @@ impl Switches {
                 }),
             game_window: read.choice("MGE_XE_WINDOW", &["game", "child"]) == Some("game"),
             watchdog: read.on("MGE_XE_WATCHDOG") != Some(false),
-            request_stall: read
-                .choice("MGE_XE_REQUEST_STALL", &["instance", "surface", "adapter", "device"])
-                .and_then(crate::request::RequestStep::from_switch),
             force_growth: read.number("NIRENDER_FORCE_GROWTH").unwrap_or(0),
             growth_shots: read.text("NIRENDER_GROWTH_SHOTS"),
             force_segment_growth: read.number("NIRENDER_FORCE_SEGMENT_GROWTH").unwrap_or(0),
@@ -225,7 +210,6 @@ impl Switches {
             gpu_budget_mib: read.parsed("MGE_XE_GPU_BUDGET_MB", "a number of MiB above 0", |v| {
                 v.trim().parse::<u64>().ok().filter(|mib| *mib > 0)
             }),
-            memory_usage_hints: read.choice("MGE_XE_MEMORY_HINTS", &["performance", "memory"]) == Some("memory"),
             objects_warn_all: read.on("NIRENDER_OBJECTS_WARN_ALL") == Some(true),
         };
         read.report();

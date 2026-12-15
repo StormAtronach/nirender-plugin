@@ -206,9 +206,6 @@ The run:
   driver's. Everything that reads the budget takes it: the statics' cap, the views and the made
   levels. Without a Vulkan budget (Direct3D 12, or a driver without `VK_EXT_memory_budget`) it
   does nothing. The log says `gpu budget:` at the start.
-- `MGE_XE_MEMORY_HINTS=performance|memory`: the memory hints of the helper's device.
-  `performance` (the default): wgpu's large blocks. `memory`: `MemoryUsage`, smaller blocks with
-  less free space in them. The log says `memory hints:` at the start.
 - `MGE_XE_BOX_SECONDS=<n>`: a message box of the plugin, of the helper or of MGE XE's
   d3d8.dll closes itself after n seconds, and its text is in that part's log as `box:` lines
   (always); unset or 0, the box waits for the click. The runner sets 5.
@@ -254,9 +251,6 @@ The A/B:
   table's copy differ from the words at the draw (the effects with a turning chain apart).
   Also the resets by their kind and the calls of `BeginPaint` in each frame
   (`src/effect_cache_count.rs`; a log line every 600 frames).
-- `MGE_XE_DEPTH_FORMAT=24` keeps the depth of the frame in `Depth24PlusStencil8` when the
-  adapter has `Depth32FloatStencil8` (the format before 2026-10-27; the helper's log line
-  `depth:` names the format in use).
 - `MGE_XE_TABLE_ORDER=grouped|engine`: the order of the table's unsorted draws
   (`host/src/table_order.rs`). Both values are the engine's order, from the list of the shapes
   that the engine displayed. `grouped` (the default, also for a value that is not known) joins
@@ -321,15 +315,14 @@ The instruments and the tests:
   (`input_missing` in `src/switches.rs`). `tools/merge_step.py` sets it for the plugin's tests,
   with the three inputs from `local.json`.
 
-The helper's diagnostic and test switches (`host/src/switches.rs`, read once; none is a
-setting). The one of the A/B list above (`MGE_XE_DEPTH_FORMAT`) is there too. MGE XE's own
-switches are in the RENDERER.md of the MGE-XE-G7 render-link worktree. One of them,
-`MGE_XE_CORE_MODS=0` (no core mod joins the shaders), is set by the baseline gate for its
-replays. Two more are set by the gate's second pass, the hook fixtures (W528 item 5):
-`MGE_XE_CORE_MODS_DIR=<folder>` (the core mods only from `tools/hook-fixtures/`, never from the
-game folder; W317) and `MGE_XE_CORE_MOD_MARKERS=<folder>` (the build markers of the core mods
-in a new folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the first
-one, or `MGE_XE_CORE_MODS=0` with `off`.
+The helper's diagnostic and test switches (`host/src/switches.rs`, read once; none is a setting).
+MGE XE's own switches are in the RENDERER.md of the MGE-XE-G7 render-link worktree. One of them,
+`MGE_XE_CORE_MODS=0` (no core mod joins the shaders), is set by the baseline gate for its replays.
+Two more are set by the gate's second pass, the hook fixtures (W528 item 5):
+`MGE_XE_CORE_MODS_DIR=<folder>` (the core mods only from `tools/hook-fixtures/`, never from the game
+folder; W317) and `MGE_XE_CORE_MOD_MARKERS=<folder>` (the build markers of the core mods in a new
+folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the first one, or
+`MGE_XE_CORE_MODS=0` with `off`.
 
 - `MGE_XE_CLUSTERS=1` or `0`: the clusters of the lights on or off, over the setting. The
   baseline gate replays with both.
@@ -384,10 +377,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   It also turns off the limit of the request of the device (30 s, then the box "The graphics
   driver gave no answer" and the exit code 21): the plugin's limit of 60 s then ends a hang at
   the start, with the exit code 31.
-- `MGE_XE_REQUEST_STALL=instance|surface|adapter|device`: the request of the device sleeps
-  120 s at the start of that step of its first backend, for the test of the limit of a hang at
-  the start: after 30 s the helper's box names the backend and the step, and the helper ends
-  with the exit code 21.
 - `MGE_XE_CORES=0`: the threads of the helper are left to the scheduler.
 - `MGE_XE_PBR=1`: PBR lighting (W755), off by default. The plugin reads the PBR maps of each
   texture with a file (`<name>_nh.dds` or `<name>_n.dds`, and `<name>_spec.dds`, as the PBR
