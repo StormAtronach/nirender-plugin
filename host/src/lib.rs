@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! nirender-host <capture file> <picture.png> [--backend vulkan|dx12] [--frame N] [--anisotropy N]
-//! nirender-host --live <name of the shared memory> [--backend vulkan|dx12] [--frames N] [--shot picture.png]
+//! nirender-host --live <name of the shared memory> [--backend vulkan|dx12] [--shot picture.png]
 //!               [--embed] [--window-shots]
 //! ```
 //!
@@ -1221,11 +1221,10 @@ struct Player {
     /// mode (`gamma.rs`), and true until the window takes a new ramp.
     gamma_ramp: Option<Vec<u16>>,
     gamma_new: bool,
-    /// A picture file for a frame with a draw of the film player (`--shot-film`, the
-    /// `--shot-film-frame`th such draw: a film starts from black): a film holds the main loop
-    /// of the game, so the game cannot ask for it in time.
+    /// A picture file for a frame with a draw of the film player (`--shot-film`, at the draw
+    /// [`player::feed::FILM_SHOT_DRAW`]: a film starts from black): a film holds the main
+    /// loop of the game, so the game cannot ask for it in time.
     film_shot: Option<String>,
-    film_shot_at: u32,
     film_draws: u32,
     /// A program that draws more than the game does.
     extension: Option<Box<dyn Extension>>,

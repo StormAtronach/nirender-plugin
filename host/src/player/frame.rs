@@ -91,7 +91,6 @@ impl Player {
             gone_materials: Vec::new(),
             gone_materials_new: false,
             film_shot: None,
-            film_shot_at: 1,
             film_draws: 0,
             extension: None,
             items: Vec::new(),

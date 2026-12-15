@@ -499,7 +499,6 @@ struct App {
     messages: Option<Messages>,
     extension: Option<Box<dyn super::Extension>>,
     backends: wgpu::Backends,
-    frames_wanted: u32,
     /// The size of the back buffer of the game, and its window when the host goes into it.
     size: (u32, u32),
     /// The head of the stream: the player takes it first, for the abilities of the stream.
@@ -513,10 +512,8 @@ struct App {
     /// Each picture file also as the window shows it (`--window-shots`), for a test of the
     /// text on the window without a picture of the screen.
     window_shots: bool,
-    /// A picture of a frame with a draw of the film player, or [`None`], and which such
-    /// draw (the first is 1).
+    /// A picture of a frame with a draw of the film player, or [`None`].
     shot_film: Option<String>,
-    shot_film_frame: u32,
     window: Option<Arc<Window>>,
     surface: Option<wgpu::Surface<'static>>,
     configuration: Option<wgpu::SurfaceConfiguration>,
@@ -1145,7 +1142,6 @@ impl App {
             }
         }
         player.film_shot = self.shot_film.take();
-        player.film_shot_at = self.shot_film_frame;
         player.reply = self.reply.take().map(|mut reply| {
             Box::new(move |request, generation, width, height, pixels: &[u8]| {
                 reply.answer(request, generation, width, height, pixels)
@@ -1699,9 +1695,6 @@ impl ApplicationHandler for App {
                 println!("{}", player.renderer.grow_only_line());
                 println!("{}", player.renderer.texture_sizes_line());
             }
-            if self.frames_wanted != 0 && self.frames >= self.frames_wanted {
-                return self.finish(event_loop, "all the frames that were asked for");
-            }
             return;
         }
     }
@@ -1798,7 +1791,6 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         extension,
         back_buffer: None,
         backends,
-        frames_wanted: option(args, "--frames").and_then(|text| text.parse().ok()).unwrap_or(0),
         size,
         header: data.clone(),
         parent: embed.then_some(game_window),
@@ -1810,9 +1802,6 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         shots_prefix: option(args, "--shots-prefix").unwrap_or_else(|| "frame".into()),
         window_shots: args.iter().any(|argument| argument == "--window-shots"),
         shot_film: option(args, "--shot-film"),
-        shot_film_frame: option(args, "--shot-film-frame")
-            .and_then(|text| text.parse().ok())
-            .unwrap_or(120),
         window: None,
         surface: None,
         configuration: None,
