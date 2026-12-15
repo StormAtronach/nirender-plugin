@@ -264,25 +264,39 @@ pub fn serves_site(site: usize) -> bool {
 
 /// A place in the game code that another mod can change and that a port follows. The port
 /// reads the bytes from memory and does what they say.
+// Only the check of an MWSE.dll, which runs as a unit test, reads the owner (`by`).
+#[cfg_attr(not(test), allow(dead_code))]
 enum Followed {
     /// An operand of an instruction. The port uses the value that is in memory.
     Operand { at: usize, len: usize },
     /// Bytes that a known patch writes. The port knows these bytes and the bytes of the
     /// database. It does not follow other bytes.
-    Patch { at: usize, bytes: &'static [u8] },
+    Patch { at: usize, by: Owner, bytes: &'static [u8] },
     /// A `call` and a `nop` that a known patch puts in place of 6 bytes of code. The port does
     /// in Rust what the function of the patch does.
-    InsertedCall { at: usize },
+    InsertedCall { at: usize, by: Owner },
     /// Bytes that a known patch writes around the address of its own function: `head`, 4
     /// bytes of address, `tail`. The port calls that function. The function must lie in the
     /// module of the patch (`callee`): a patch of the same shape with another target is not
     /// known.
     CallOfPatch {
         at: usize,
+        by: Owner,
         head: &'static [u8],
         tail: &'static [u8],
         callee: Callee,
     },
+}
+
+/// The mod whose patch writes the known bytes of a [`Followed`] place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    /// MWSE. The port follows MWSE's own bytes there, and the check of an MWSE.dll passes the
+    /// values of MWSE there.
+    Mwse,
+    /// Another mod: MGE XE or the Morrowind Code Patch. A patch of MWSE there is not followed
+    /// (W795).
+    Other,
 }
 
 /// The name that [`follows`] gets for an address in this plugin's own DLL (its file name changes
@@ -318,12 +332,16 @@ static FOLLOWED: &[Followed] = &[
     // bytes, and `draw::render_shape` always tests the flag.
     Followed::Patch {
         at: 0x6ACF1F,
+        by: Owner::Mwse,
         bytes: &[0x90, 0x66, 0xF7, 0x46, 0x36, 0x00, 0x02, 0x75],
     },
     // `NiDX8TexturePass::setCTPipelineState`: the base map texture coordinate fix of MWSE
     // (PatchNiDX8TexturePass_BaseMapTexcoord). A known change that is harmless: no port reads
     // these bytes, and `ct_pipeline_state` always does the fix.
-    Followed::InsertedCall { at: 0x6B42AC },
+    Followed::InsertedCall {
+        at: 0x6B42AC,
+        by: Owner::Mwse,
+    },
     // `NiDX8Renderer::ctor`: the hash map sizes that MWSE changes ("Optimize renderer hash map
     // lookups"). The first operand is the bucket count. The others are sizes in bytes. Known
     // changes that are harmless: no port reads these bytes, and `draw_misc::renderer_ctor` uses
@@ -339,26 +357,31 @@ static FOLLOWED: &[Followed] = &[
     // itself (`texture_link`).
     Followed::CallOfPatch {
         at: 0x6BFC4B,
+        by: Owner::Other,
         head: &[0x52, 0x55, 0x56, 0x53, 0xB8],
         tail: &[0xFF, 0xD0, 0xEB, 0x0E],
         callee: Callee::Address(&["d3d8.dll", THIS_PLUGIN]),
     },
     Followed::CallOfPatch {
         at: 0x6BFD3B,
+        by: Owner::Other,
         head: &[0x8B, 0x54, 0x24, 0x10, 0x52, 0x55, 0x56, 0xB8],
         tail: &[0xFF, 0xD0, 0xEB, 0x08],
         callee: Callee::Address(&["d3d8.dll", THIS_PLUGIN]),
     },
     Followed::Patch {
         at: 0x6BFCC7,
+        by: Owner::Other,
         bytes: &[0x18],
     },
     Followed::Patch {
         at: 0x6BFCD7,
+        by: Owner::Other,
         bytes: &[0x18],
     },
     Followed::Patch {
         at: 0x6BFCE3,
+        by: Owner::Other,
         bytes: &[0x24],
     },
     // The draw calls of the device that the Morrowind Code Patch option "Show transparent
@@ -369,16 +392,19 @@ static FOLLOWED: &[Followed] = &[
     // `NiDX8Renderer::RenderPoints` and `NiDX8Renderer::RenderLines`: `call [edx+11Ch]`.
     Followed::Patch {
         at: 0x6AD84A,
+        by: Owner::Other,
         bytes: &[0xFF, 0x92, 0x1C, 0x01, 0x00, 0x00],
     },
     Followed::Patch {
         at: 0x6ADC91,
+        by: Owner::Other,
         bytes: &[0xFF, 0x92, 0x1C, 0x01, 0x00, 0x00],
     },
     // `NiDX8Renderer::DrawPrimitive`: the device and the vtable in other registers, then
     // `call [edx+11Ch]`.
     Followed::Patch {
         at: 0x6AEF04,
+        by: Owner::Other,
         bytes: &[
             0x8B, 0x4E, 0x24, 0x8B, 0x40, 0x2C, 0x57, 0x8B, 0x11, 0x55, 0x53, 0x6A, 0x00, 0x50, 0x51, 0xFF, 0x92, 0x1C,
             0x01, 0x00, 0x00,
@@ -388,6 +414,7 @@ static FOLLOWED: &[Followed] = &[
     // jumps around them.
     Followed::Patch {
         at: 0x6AF230,
+        by: Owner::Other,
         bytes: &[
             0x74, 0x17, 0x33, 0xD2, 0x66, 0x8B, 0x55, 0xF4, 0x52, 0x8B, 0x54, 0x24, 0x44, 0x6A, 0x00, 0x52, 0x50, 0xFF,
             0x91, 0x1C, 0x01, 0x00, 0x00, 0xEB, 0x0C, 0x8B, 0x54, 0x24, 0x40, 0x52, 0x50, 0xFF, 0x91, 0x18, 0x01, 0x00,
@@ -399,10 +426,12 @@ static FOLLOWED: &[Followed] = &[
     // `material::update_to_device` reads the bytes.
     Followed::Patch {
         at: 0x6C2686,
+        by: Owner::Other,
         bytes: &[0x15],
     },
     Followed::Patch {
         at: 0x6C2696,
+        by: Owner::Other,
         bytes: &[0xFF, 0x92, 0xA8, 0x00, 0x00, 0x00, 0xC2, 0x04, 0x00],
     },
     // `NiDX8MaterialManager::dtor`: the patch of MWSE for a default material that is null (the
@@ -412,12 +441,14 @@ static FOLLOWED: &[Followed] = &[
     // has the same guard in its own code (it skips the write when the default material is null).
     Followed::CallOfPatch {
         at: 0x6C2578,
+        by: Owner::Mwse,
         head: &[0xE8],
         tail: &[0x90; 25],
         callee: Callee::Distance(&["MWSE.dll"]),
     },
     Followed::Patch {
         at: 0x6C259B,
+        by: Owner::Mwse,
         bytes: &[0x90, 0x90, 0x90],
     },
     // `NiDX8TextureData::FindMatchingPixelFormat`: four displacements that the Morrowind Code
@@ -432,6 +463,7 @@ static FOLLOWED: &[Followed] = &[
     // table which one holds.
     Followed::Patch {
         at: base::UI_SCALE_PATCH_AT,
+        by: Owner::Mwse,
         bytes: &base::UI_SCALE_PATCH,
     },
 ];
@@ -481,15 +513,16 @@ pub fn code_patch_feature(at: usize, len: usize) -> Option<u32> {
 pub fn follows(addr: usize, read: impl Fn(usize) -> u8, module_of: impl Fn(usize) -> String) -> bool {
     FOLLOWED.iter().any(|followed| match *followed {
         Followed::Operand { at, len } => (at..at + len).contains(&addr),
-        Followed::Patch { at, bytes } => {
+        Followed::Patch { at, bytes, .. } => {
             (at..at + bytes.len()).contains(&addr) && bytes.iter().enumerate().all(|(i, &b)| read(at + i) == b)
         }
-        Followed::InsertedCall { at } => (at..at + 6).contains(&addr) && read(at) == 0xE8 && read(at + 5) == 0x90,
+        Followed::InsertedCall { at, .. } => (at..at + 6).contains(&addr) && read(at) == 0xE8 && read(at + 5) == 0x90,
         Followed::CallOfPatch {
             at,
             head,
             tail,
             ref callee,
+            ..
         } => {
             let tail_at = at + head.len() + 4;
             (at..tail_at + tail.len()).contains(&addr)
@@ -500,17 +533,50 @@ pub fn follows(addr: usize, read: impl Fn(usize) -> u8, module_of: impl Fn(usize
     })
 }
 
-/// True when a known patch of another mod that a port follows covers `addr`, whatever bytes are
-/// there now: the address ranges of [`follows`], for the check of an MWSE.dll before a deploy
+/// True when a place that a port follows covers `addr`, whatever bytes are there now: the
+/// address ranges of [`follows`], for the check of an MWSE.dll before a deploy
 /// (`mwse_sites`).
 #[cfg(test)]
 pub fn followed_range(addr: usize) -> bool {
+    followed_operand(addr) || known_patch_range(addr)
+}
+
+/// True when an operand that a port reads from memory covers `addr` ([`Followed::Operand`]): the
+/// port uses any value there.
+#[cfg(test)]
+pub fn followed_operand(addr: usize) -> bool {
+    FOLLOWED
+        .iter()
+        .any(|followed| matches!(*followed, Followed::Operand { at, len } if (at..at + len).contains(&addr)))
+}
+
+/// True when the known bytes of a patch cover `addr`, whatever bytes are there now
+/// ([`Followed::Patch`], [`Followed::InsertedCall`], [`Followed::CallOfPatch`]), and `owner`
+/// gives true for the mod of that patch.
+#[cfg(test)]
+fn known_patch_range_of(addr: usize, owner: impl Fn(Owner) -> bool) -> bool {
     FOLLOWED.iter().any(|followed| match *followed {
-        Followed::Operand { at, len } => (at..at + len).contains(&addr),
-        Followed::Patch { at, bytes } => (at..at + bytes.len()).contains(&addr),
-        Followed::InsertedCall { at } => (at..at + 6).contains(&addr),
-        Followed::CallOfPatch { at, head, tail, .. } => (at..at + head.len() + 4 + tail.len()).contains(&addr),
+        Followed::Operand { .. } => false,
+        Followed::Patch { at, by, bytes } => owner(by) && (at..at + bytes.len()).contains(&addr),
+        Followed::InsertedCall { at, by } => owner(by) && (at..at + 6).contains(&addr),
+        Followed::CallOfPatch { at, by, head, tail, .. } => {
+            owner(by) && (at..at + head.len() + 4 + tail.len()).contains(&addr)
+        }
     })
+}
+
+/// True when the known bytes of a patch of any mod cover `addr`, whatever bytes are there now.
+#[cfg(test)]
+pub fn known_patch_range(addr: usize) -> bool {
+    known_patch_range_of(addr, |_| true)
+}
+
+/// True when the known bytes of a patch of another mod than MWSE ([`Owner::Other`]) cover
+/// `addr`, whatever bytes are there now. The port follows those bytes only, so a patch of MWSE
+/// at `addr` is not followed (W795).
+#[cfg(test)]
+pub fn other_mods_patch_range(addr: usize) -> bool {
+    known_patch_range_of(addr, |owner| owner == Owner::Other)
 }
 
 /// The ports whose Rust runs the whole engine function and only notes what it changed (the
@@ -526,6 +592,22 @@ pub fn wraps_engine(addr: usize) -> bool {
 /// Every port.
 pub fn all() -> impl Iterator<Item = &'static PortState> {
     MODULES.iter().flat_map(|module| module.iter().copied())
+}
+
+/// The ports of the modules that a unit test build does not compile (`texture_link`), as the
+/// address and the name of each. The plugin in the game has them in [`all`]. The check of an
+/// MWSE.dll runs as a unit test, so it reads them here ([`port_name_at`]).
+#[cfg(test)]
+const LEFT_OUT_OF_TESTS: &[(usize, &str)] = &[(0x6BFA50, "NiDX8SourceTextureData_static::Create")];
+
+/// The name of the port at `addr`, the entry of a game function, as the plugin in the game has
+/// it: from [`all`] and [`LEFT_OUT_OF_TESTS`].
+#[cfg(test)]
+pub fn port_name_at(addr: usize) -> Option<&'static str> {
+    all()
+        .find(|port| port.addr == addr)
+        .map(|port| port.name)
+        .or_else(|| LEFT_OUT_OF_TESTS.iter().find(|&&(at, _)| at == addr).map(|&(_, name)| name))
 }
 
 #[cfg(test)]
@@ -680,5 +762,41 @@ mod tests {
         addrs.sort();
         addrs.dedup();
         assert_eq!(addrs.len(), all().count(), "a function is listed twice");
+    }
+
+    #[test]
+    fn the_list_of_ports_left_out_of_tests_has_every_port_of_texture_link() {
+        let file = include_str!("texture_link.rs");
+        let ports_in_file = file.lines().filter(|line| line.starts_with("port_")).count();
+        assert_eq!(
+            ports_in_file,
+            LEFT_OUT_OF_TESTS.len(),
+            "texture_link.rs has a port that LEFT_OUT_OF_TESTS does not list"
+        );
+        for &(addr, name) in LEFT_OUT_OF_TESTS {
+            assert!(
+                file.contains(&format!("{addr:#X},")),
+                "texture_link.rs has no port at {addr:#X}"
+            );
+            assert!(file.contains(&format!("\"{name}\",")), "texture_link.rs has no port {name}");
+            let func = hook::find(addr).unwrap_or_else(|| panic!("{name} is not in the function table"));
+            assert_eq!(func.name, name);
+            assert!(all().all(|port| port.addr != addr), "{name} is in all() too");
+            assert_eq!(port_name_at(addr), Some(name));
+        }
+    }
+
+    #[test]
+    fn an_operand_and_the_bytes_of_a_known_patch_are_two_kinds_of_followed_place() {
+        // 0x6A9AED: an operand that a port reads from memory, any value.
+        assert!(followed_operand(0x6A9AED) && !known_patch_range(0x6A9AED));
+        // MGE XE's texture upload patch at 0x6BFD3B: 8 bytes of head, 4 of address, 4 of tail.
+        assert!(known_patch_range(0x6BFD3B) && known_patch_range(0x6BFD4A) && !known_patch_range(0x6BFD4B));
+        assert!(other_mods_patch_range(0x6BFD3B) && other_mods_patch_range(0x6BFD4A));
+        assert!(!followed_operand(0x6BFD3B));
+        assert!(followed_range(0x6A9AED) && followed_range(0x6BFD3E));
+        // MWSE's skinning flag at 0x6ACF1F: a known patch of MWSE itself.
+        assert!(known_patch_range(0x6ACF1F) && !other_mods_patch_range(0x6ACF1F));
+        assert!(!other_mods_patch_range(0x6A9AED));
     }
 }

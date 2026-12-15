@@ -1,6 +1,6 @@
 """Makes a sealed build set (W521, the owner's D490): one folder with every binary of a run, from three commits.
 
-    python -I tools/build_set.py [--nirender C] [--render-link C] [--mwse C] [--patch REPO=FILE] [--no-wait]
+    python -I tools/build_set.py [--nirender C] [--render-link C] [--mwse C] [--patch REPO=FILE] [--no-wait] [--lock-wait M]
     python -I tools/build_set.py --nirender C --render-link C --mwse C --in-hold LABEL   # a stage of a merge round
     python -I tools/build_set.py --self-test    # scratch folders and fake builds: no build, no slot, no write to E:
 
@@ -60,6 +60,13 @@ code 3 while another run holds it. It takes the build slot first and the lock af
 build queue holds no lock, so a merge round that holds the whole build side finds the lock free for its own maker
 (--in-hold, which takes the lock and no slot). A set that is there already needs neither.
 
+The holder of the lock writes the note build_set.lock.json beside it (W797): its process id, its program, its command
+line, the time of the take and its session. The holder removes the note before it lets the lock go. A refusal names
+the holder from the note. --lock-wait MINUTES (default 60; 0 with --in-hold or --no-wait) waits for the lock in place
+of the refusal: while the note names a process that lives, the tool waits and tests nothing; then it takes the slot
+and the lock. A refusal gives the slot back, and the tool waits again. Only the waits for the lock count against the
+bound, not the wait in the build queue. At the bound, the tool stops with exit code 3 and names the holder.
+
 --in-hold LABEL is for a stage of a merge round (merge_step.py), which runs under one take of the game and the whole
 build side: a take of its own would wait for that round to end. With it the tool takes no slot. It checks that this
 session holds every place of the build side as LABEL, else exit code 3 and nothing is built; then it notes the build
@@ -96,6 +103,10 @@ import symbols  # noqa: E402
 TREES = "C:/tmp/buildset"
 # The tool's run lock: one make() at a time on this machine, whoever calls it (main, make_play_set.py, merge_step.py).
 RUN_LOCK = os.path.join(TREES, "build_set.lock")
+# W797: the minutes that the command line waits for the run lock by default, and the seconds between two reads of the
+# holder's note while it waits.
+LOCK_WAIT_MINUTES = 60
+LOCK_POLL_SECONDS = 15
 TREE_NAMES = {"nirender": "nirender-plugin", "render-link": "MGE-XE-G7-render-link", "mwse": "MWSE"}
 # The repositories that the commits come from: beside the main checkout (as deploy_rest.MWSE_REPO), so that a run from
 # a worktree finds them; the key "repos" of local.json (make_play_set.REPOS) when it is set.
@@ -918,22 +929,74 @@ def build_hold(slots, label, no_wait):
 # --- the set ------------------------------------------------------------------------------------
 
 @contextlib.contextmanager
-def run_lock(path):
+def run_lock(path, session=None):
     """The tool's run lock for the time of one make(): yields True, or False when another holds it. It is given back at
     the end, so that a caller can call make() again (a lock is held per handle: a second handle of this process would be
-    refused too)."""
+    refused too). The holder writes its note (W797) after the take and removes it before the release, so that a note
+    never names a run that has let the lock go."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     descriptor = hold_run_lock(path)
     if descriptor is None:
         yield False
         return
     try:
+        write_holder_note(path, session)
         yield True
     finally:
+        with contextlib.suppress(OSError):
+            os.remove(holder_note_path(path))
         with contextlib.suppress(OSError):
             os.lseek(descriptor, 0, os.SEEK_SET)
             msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
         os.close(descriptor)
+
+
+def holder_note_path(lock):
+    return lock + ".json"
+
+
+def write_holder_note(lock, session):
+    """The note of the run that holds `lock`: who holds it, for a refusal and for a wait (W797). Only the holder writes
+    it. A note that cannot be written gives one warning line, and the run goes on."""
+    note = {"pid": os.getpid(), "program": os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "python",
+            "command": list(sys.argv), "since": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "session": session}
+    path = holder_note_path(lock)
+    try:
+        with open(path + ".new", "w", encoding="utf-8", newline="\n") as file:
+            json.dump(note, file, indent=1, sort_keys=True)
+            file.write("\n")
+        os.replace(path + ".new", path)
+    except OSError as error:
+        say("warning: the note of the run lock's holder %s is not written (%s); the run goes on" % (path.replace("\\", "/"), error))
+
+
+def read_holder_note(lock):
+    """The note of the lock's holder as a dict, or None when there is none or it does not read."""
+    try:
+        with open(holder_note_path(lock), encoding="utf-8") as file:
+            note = json.load(file)
+    except (OSError, ValueError):
+        return None
+    return note if isinstance(note, dict) and isinstance(note.get("pid"), int) else None
+
+
+def living_holder(lock, lives):
+    """The note of the lock's holder when its process lives, else None."""
+    note = read_holder_note(lock)
+    return note if note is not None and lives(note["pid"])[0] else None
+
+
+def holder_text(lock, lives):
+    """Who holds `lock`, from its note, for a refusal line."""
+    note = read_holder_note(lock)
+    if note is None:
+        return "the holder is not known: no note (an older tool, or a run between its take and its note)"
+    holder = "%s, process %d, since %s, session %s: %s" % (note.get("program"), note["pid"], note.get("since"), note.get("session"),
+                                                          " ".join(str(part) for part in note.get("command") or []))
+    if not lives(note["pid"])[0]:
+        return "the note names %s; that process is gone" % holder
+    return "held by " + holder
 
 
 def process_lives(pid):
@@ -998,7 +1061,8 @@ def request_differences(manifest, commits, patch_md5s, kind):
 
 
 def make(commits, patches, kind, builder, root=sets.SETS, gate=e_gate, hold=None, keep=PDB_KEEP, session=this_session,
-         now=None, reuse=True, lock=RUN_LOCK, lives=process_lives, gate_wait=0):
+         now=None, reuse=True, lock=RUN_LOCK, lives=process_lives, gate_wait=0, lock_wait=0, sleep=time.sleep,
+         poll=LOCK_POLL_SECONDS):
     """Makes the set of `commits` ({repo: full commit}) with `patches` ({repo: (file, md5)}). `builder` does the builds
     (Trees, or a fake in the tests); `hold` is a context manager for the build slot (None: no slot, the tests). Returns
     (exit code, lines); the last line is the set's folder. `reuse` False builds every part (only the null of a test).
@@ -1007,20 +1071,50 @@ def make(commits, patches, kind, builder, root=sets.SETS, gate=e_gate, hold=None
     so a run that waits in the build queue holds no lock, and a merge round's maker inside the round's hold (--in-hold)
     takes the lock with no take of its own. A set that is there already needs neither: it is checked first, with no
     slot and no lock, and again under the lock. `lives` replaces the process list in the tests. `gate_wait` is the
-    minutes that a phase asks the E: gate again after a no (W617, --in-hold: E_GATE_WAIT_MINUTES); 0 stops at once."""
+    minutes that a phase asks the E: gate again after a no (W617, --in-hold: E_GATE_WAIT_MINUTES); 0 stops at once.
+    `lock_wait` is the minutes that make() waits for the run lock (W797); 0 stops at once. While the holder's note names
+    a process that lives, it reads the note each `poll` seconds (`sleep` replaces time.sleep in the tests) and does not
+    test the lock: a test take would hold the lock for a moment, and a merge round's maker that came then would stop.
+    A refusal gives the slot back before the wait. Only these waits count against the bound."""
     patch_md5s = {repo: md5 for repo, (_, md5) in patches.items()}
-    there = there_set(os.path.join(root, sets.set_name(commits, patch_md5s, kind)), commits, patches, patch_md5s, kind)
-    if there is not None:
-        return there
-    try:
-        with hold() if hold else contextlib.nullcontext() as slot_hold:
-            with run_lock(lock) as held:
-                if not held:
-                    return EXIT_REFUSED, ["another run of build_set.py holds its run lock %s: nothing is built" % lock.replace("\\", "/")]
-                return make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, session, now, reuse, lives, gate_wait)
-    except SetFault as fault:
-        # The take of the slot was refused (build_hold): nothing is built, and no lock was taken.
-        return fault.code, [str(fault)]
+    folder = os.path.join(root, sets.set_name(commits, patch_md5s, kind))
+    bound = lock_wait * 60
+    waited = 0
+    while True:
+        waited = wait_for_holder(lock, lives, waited, bound, sleep, poll)
+        there = there_set(folder, commits, patches, patch_md5s, kind)
+        if there is not None:
+            return there
+        try:
+            with hold() if hold else contextlib.nullcontext() as slot_hold:
+                with run_lock(lock, session()) as held:
+                    if held:
+                        return make_locked(commits, patches, kind, builder, root, gate, slot_hold, keep, session, now, reuse, lives, gate_wait)
+                    refusal = "another run of build_set.py holds its run lock %s (%s)" % (lock.replace("\\", "/"), holder_text(lock, lives))
+        except SetFault as fault:
+            # The take of the slot was refused (build_hold): nothing is built, and no lock was taken.
+            return fault.code, [str(fault)]
+        if waited >= bound:
+            return EXIT_REFUSED, [refusal + ": nothing is built"]
+        say("%s: waits for it, %d of %d minutes used" % (refusal, waited // 60, lock_wait))
+        # One read period before the next take, also when no note names a living holder (an older tool holds the lock
+        # with no note, or the holder is between its note's removal and its release).
+        sleep(poll)
+        waited += poll
+
+
+def wait_for_holder(lock, lives, waited, bound, sleep, poll):
+    """Waits while the note of the run lock names a process that lives and `waited` (seconds) is under `bound`. Returns
+    the seconds waited in all."""
+    holder = living_holder(lock, lives) if waited < bound else None
+    if holder is not None:
+        say("the run lock is held by process %d (%s, since %s): waits until it lets go, at the latest until %s"
+            % (holder["pid"], holder.get("program"), holder.get("since"), time.strftime("%H:%M", time.localtime(time.time() + bound - waited))))
+    while holder is not None and waited < bound:
+        sleep(poll)
+        waited += poll
+        holder = living_holder(lock, lives)
+    return waited
 
 
 def there_set(folder, commits, patches, patch_md5s, kind):
@@ -1494,6 +1588,75 @@ def lock_check_test(scratch):
                        (["cargo", "xtask", "dist", "--direct3d9"], trees["render-link"])], ran
         assert stage == os.path.join(trees["render-link"], "target", "dist-staging"), stage
 
+
+def lock_wait_test(lock, commits, builder, root, keep, session):
+    """W797: the wait for the run lock. A fake sleep counts the read periods and plays the holder; the hold records the
+    period of each take; the gate says no before the set's folder, so that no set is made (the fake builds run before
+    it). Each run that gets the lock gives (EXIT_REFUSED, the gate's line), and the gate sees the lock held by the run."""
+    slept, takes, seen = [], [], []
+    holder = contextlib.ExitStack()
+    actions = {}
+
+    def sleep(seconds):
+        slept.append(seconds)
+        actions.pop(len(slept), lambda: None)()
+
+    @contextlib.contextmanager
+    def watched_hold():
+        takes.append(len(slept))
+        yield SlotHold()
+        takes.append("given back")
+
+    def gate_sees_the_lock():
+        with run_lock(lock) as free:
+            seen.append(free)
+        return False, "e-ok: no (the test stops here)"
+
+    def wait(minutes, lives=lambda pid: (True, "python.exe")):
+        del slept[:], takes[:], seen[:]
+        return make(dict(commits, mwse="dddd1111" + "0" * 32), {}, sets.KIND_USUAL, builder, root, gate_sees_the_lock, watched_hold, keep,
+                    session, lock=lock, lives=lives, lock_wait=minutes, sleep=sleep, poll=15)
+
+    def got_the_lock(code, lines):
+        return code == EXIT_REFUSED and seen == [False] and "e-ok: no" in " ".join(lines)
+
+    # T2: the holder lets go at the third read; the run takes the slot only then (it holds no slot while it waits) and
+    # gets the lock.
+    assert holder.enter_context(run_lock(lock, "the other run"))
+    actions[3] = holder.close
+    code, lines = wait(1)
+    assert got_the_lock(code, lines) and slept == [15] * 3 and takes == [3, "given back"], (code, lines, slept, takes, seen)
+    # The null: with no wait, the run is refused at once.
+    assert holder.enter_context(run_lock(lock, "the other run"))
+    code, lines = wait(0)
+    assert code == EXIT_REFUSED and "holds its run lock" in lines[-1] and slept == [] and takes == [0, "given back"], (code, lines, slept)
+    # T3, the bound: four reads of 15 s fill one minute; then one take, its refusal with the holder, and no more wait.
+    code, lines = wait(1)
+    assert code == EXIT_REFUSED and "held by " in lines[-1] and "the other run" in lines[-1], lines
+    assert slept == [15] * 4 and takes == [4, "given back"] and seen == [], (slept, takes, seen)
+    holder.close()
+    # A holder with no note (an older tool): each refusal gives the slot back and waits one period; the run gets the
+    # lock after the holder lets go.
+    assert holder.enter_context(run_lock(lock))
+    os.remove(holder_note_path(lock))
+    actions[2] = holder.close
+    code, lines = wait(1)
+    assert got_the_lock(code, lines) and slept == [15, 15] and takes == [0, "given back", 1, "given back", 2, "given back"], (code, lines, takes)
+    # C2: a note that names a living process with the lock free: the run does not take the lock (nor the slot before
+    # it) until the note is gone. The null: the same note with its process gone does not hold the run.
+    with open(holder_note_path(lock), "w", encoding="utf-8") as file:
+        json.dump({"pid": os.getpid(), "program": "build_set.py", "command": [], "since": "now", "session": "a note only"}, file)
+    actions[2] = lambda: os.remove(holder_note_path(lock))
+    code, lines = wait(1)
+    assert got_the_lock(code, lines) and slept == [15, 15] and takes == [2, "given back"], (code, lines, slept, takes)
+    with open(holder_note_path(lock), "w", encoding="utf-8") as file:
+        json.dump({"pid": os.getpid(), "program": "build_set.py", "command": [], "since": "now", "session": "a note only"}, file)
+    code, lines = wait(1, lives=lambda pid: (False, ""))
+    assert got_the_lock(code, lines) and slept == [] and takes == [0, "given back"], (code, lines, slept, takes)
+    # The run wrote its own note over the old one and removed it at its release.
+    assert not os.path.exists(holder_note_path(lock)) and not actions, actions
+
+
 def self_test():
     build_id_test()
     rename_test()
@@ -1513,11 +1676,30 @@ def self_test():
 
         # The run lock (verdict 507, addition 2): make() takes it itself, and refuses while another holds it. The null:
         # the same call after the holder lets go makes the set (the first set below).
-        with run_lock(lock) as held:
+        # W797 T1: the refusal names the holder from its note, and the holder removes the note at its release (N2).
+        with run_lock(lock, "the test's holder") as held:
             assert held
+            note = read_holder_note(lock)
+            assert note["pid"] == os.getpid() and note["session"] == "the test's holder" and note["command"] == sys.argv, note
             code, lines = run(commits)
             assert code == EXIT_REFUSED and "holds its run lock" in lines[-1] and builder.cargo_builds == 0, lines
+            assert "held by " in lines[-1] and "process %d" % os.getpid() in lines[-1] and "the test's holder" in lines[-1], lines
             assert os.listdir(root) == [], os.listdir(root)
+        assert not os.path.exists(holder_note_path(lock)), "the holder's note is there after the release"
+        # The nulls: a lock with no note names no holder, and a note whose process is gone says so.
+        with run_lock(lock) as held:
+            assert held
+            os.remove(holder_note_path(lock))
+            code, lines = run(commits)
+            assert code == EXIT_REFUSED and "the holder is not known" in lines[-1], lines
+        with run_lock(lock) as held:
+            assert held
+            code, lines = make(commits, {}, sets.KIND_USUAL, builder, root, yes, None, keep, session, lock=lock, lives=lambda pid: (False, ""))
+            assert code == EXIT_REFUSED and "that process is gone" in lines[-1], lines
+        # The fake builds of the wait test run before the gate's no; its own builder keeps them out of the counts below.
+        os.mkdir(os.path.join(scratch, "wait"))
+        lock_wait_test(lock, commits, FakeBuilder(os.path.join(scratch, "wait")), root, keep, session)
+        assert os.listdir(root) == [], os.listdir(root)
 
         # A set from nothing: every part built, the set passes its check, today's runner takes it.
         code, lines = run(commits)
@@ -2040,6 +2222,10 @@ def main():
     parser.add_argument("--no-wait", action="store_true", help="stop with exit code 3 when the build slot is not free")
     parser.add_argument("--in-hold", metavar="LABEL", help="take no slot: this session holds the whole build side under LABEL (a merge round's take); "
                         "the maker checks it, notes and renews that hold, and stops with exit code 3 without it")
+    parser.add_argument("--lock-wait", type=int, metavar="MINUTES",
+                        help="the minutes to wait for the run lock while another run holds it (default %d; 0 with --in-hold or --no-wait): "
+                        "only the waits for the lock count, not the wait in the build queue; at the bound, exit code 3 and the holder's "
+                        "line" % LOCK_WAIT_MINUTES)
     parser.add_argument("--self-test", action="store_true", help="the tests on scratch folders: no build, no slot, no write to E:")
     args = parser.parse_args()
     if args.self_test:
@@ -2063,7 +2249,11 @@ def main():
     if problem:
         say(problem)
         return EXIT_REFUSED
-    code, lines = make(commits, patches, sets.KIND_USUAL, Trees(args.trees), hold=hold, gate_wait=E_GATE_WAIT_MINUTES if args.in_hold else 0)
+    lock_wait = args.lock_wait
+    if lock_wait is None:
+        lock_wait = 0 if args.in_hold or args.no_wait else LOCK_WAIT_MINUTES
+    code, lines = make(commits, patches, sets.KIND_USUAL, Trees(args.trees), hold=hold, gate_wait=E_GATE_WAIT_MINUTES if args.in_hold else 0,
+                       lock_wait=lock_wait)
     for line in lines:
         say(line)
     return code

@@ -1,4 +1,4 @@
-# nirender: when something goes wrong
+# Numidium: when something goes wrong
 
 The install is in [the main page](../README.md#install-and-first-start) and in [the install guide](INSTALL.md).
 [Where your files are](INSTALL.md#where-your-files-are) says where the logs, the dumps and `mgeXE.toml` are.
@@ -15,36 +15,45 @@ The install is in [the main page](../README.md#install-and-first-start) and in [
 - Alt+F4 closes the game. The game does not ask, and it does not save.
 - After a crash, copy `MWSE_MiniDump.dmp` before you start the game again. Without Root Builder, the next start
   deletes it.
-- With Root Builder, `MWSE_MiniDump.dmp` is in the `Root` folder of Overwrite after the game closes. According to
-  the code of MWSE and Root Builder, it stays there until a new crash replaces it. We have not tested this.
+- With Root Builder, `MWSE_MiniDump.dmp` is in the `Root` folder of Overwrite after the game closes. Copy it from
+  there before you start the game again.
 - Then report the problem. See [Report a problem](#report-a-problem).
 
 ## Message boxes at the start
 
-When the renderer cannot be used, a message box at the start says why and what to do. These are the messages and
-their fixes:
+When the renderer cannot be used, a message box at the start says why and what to do. Each item below starts with
+the first words of its box. The fixes:
 
-- **The renderer is not in use for this game.** The game then runs as it does without MGE XE. It uses its own
-  Direct3D 8, with MWSE and its mods. You get no distant land and no MGE XE graphics. In `mgeXE.log`, a line starts
-  with `!! wgpu renderer: not in use`. The causes are:
-  - `numidium.exe` or `MWSE.dll` is not in the Morrowind folder. A virus scanner can take a program away, and an
-    archive can be extracted only in part. Install the archive again.
-  - The `MWSE.dll` is not the archive's own. `mgeXE.log` says "MWSE has no native ABI of version 1". Put the
-    archive's `MWSE.dll` back, and do not run `MWSE-Update.exe`.
-  - MWSE is turned off, or MWSE refuses an event that the renderer needs. `MWSE.log` says why.
-  - The renderer plugin `MWSE\lib\akulakhan.dll` is missing or does not load. See
-    [Check the install](INSTALL.md#check-the-install).
-- **The renderer found a change in the game's code that it does not know.** The renderer knows the changes of the
+- **"Numidium, the renderer of MGE XE, is not in use in this session."** The game then runs as it does without MGE XE, on its own
+  Direct3D 8. You get no distant land and no MGE XE graphics. In `mgeXE.log`, a line starts with
+  `!! wgpu renderer: not in use`. The next part of the box gives the cause:
+  - "A part of MGE XE is missing": `numidium.exe` or `MWSE.dll` is not in the Morrowind folder. A virus scanner can
+    take a program away, and an archive can be extracted only in part. Install the archive again.
+  - "This MWSE.dll does not have MWSE's native interface": the `MWSE.dll` is not the archive's own. `mgeXE.log`
+    says "MWSE has no native ABI of version 1". Put the archive's `MWSE.dll` back, and do not run
+    `MWSE-Update.exe`.
+  - "MWSE is turned off in MGE XE's settings": "Disable MWSE support" is ticked on the In-Game tab of
+    `MGEXEgui.exe`. Then MGE XE does not load MWSE, so the game also runs without MWSE and its mods, and
+    `MWSE.log` says nothing. Close the game, untick the box, and close `MGEXEgui.exe` to save the change.
+  - "MWSE refused a function that the renderer needs": `MWSE.log` says why.
+  - "The plugin of Numidium (akulakhan.dll) did not start": `MWSE\lib\akulakhan.dll` is missing or does not load.
+    See [Check the install](INSTALL.md#check-the-install).
+  - "The plugin of Numidium (akulakhan.dll) refused": the box names the cause, and the lines of `mgeXE.log` that
+    start with `akulakhan.dll:` have the details. Report the problem.
+- **"Numidium, the renderer of MGE XE, could not start: its plugin (akulakhan.dll) refused after it had changed
+  the game's code."** The renderer found a change in the game's code that it does not know. It knows the changes of the
   Morrowind Code Patch 2.4 and 2.5 beta 19, with each of their options on or off. Another version of the Code
   Patch can make a change that the renderer does not know. So can another mod that writes into the game's renderer
   code, such as a DLL or a Lua script that writes into the game's memory. Mods that only use MWSE's Lua events and
   objects do not cause this. The game closes when you close the box. `mgeXE.log` has the reasons. When the change is
   in a part that a Code Patch option changes, `mgeXE.log` names that option. Report the problem. Until we know the
   cause, play without MGE XE. See [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
-- **The graphics card or its driver lacks a feature.** For each graphics API, the box names the card and what the
-  card lacks. When a graphics API did not load or names no card, the box tells you to update the graphics driver.
-  The game closes when you close the box. `nirender-host.log` has the details.
-- **The graphics driver gave no answer for 30 seconds at the start.** The box names the graphics API and the step. The
+- **"Numidium, the renderer of MGE XE, cannot use this graphics device."** The graphics card or its driver lacks a
+  feature. The box names, for each graphics API, the card and what it lacks. When a graphics API did not load or
+  names no card, the box tells you to update the graphics driver. The game closes when you close the box.
+  `nirender-host.log` has the details.
+- **"Numidium, the renderer of MGE XE, cannot start on this graphics device."** The next line of the box says that the
+  graphics driver gave no answer for 30 s, and names the graphics API and the step. This happens at the start. The
   game closes when you close the box. Update the graphics driver.
 
 ## Turn MGE XE off and on again
@@ -86,8 +95,11 @@ To see the memory, press F10 in the game. A panel shows:
 - the memory of the renderer and of the graphics card;
 - the memory of the game, with its address space and the largest free block of it.
 
-The game is a 32-bit program. When its address space is near 4096 MB, or its largest free block is small, the
-game is near a crash for lack of memory. The panel is not in screenshots.
+The game is a 32-bit program. The panel shows its address space as "address space <in use> of <total> MB". The
+total is 4096 MB with the Large Address Aware flag of the Code Patch, and 2048 MB without it. With 4096 MB, our
+working limit is 3712 MB: 4096 MB less a reserve of 384 MB. Above that limit, or when the largest free block is
+small, the game is near a crash for lack of memory. The panel's MB are the MiB of the README. The panel is not in
+screenshots.
 
 The line `picture` of the panel tells how old the picture is, in milliseconds, when the renderer gives it to the
 window. If the mouse pointer of the menus follows your hand late, send us this line.
@@ -112,15 +124,16 @@ There is no other address.
 
 Attach these files (see [Where your files are](INSTALL.md#where-your-files-are)):
 
-1. `mgeXE.log`, `MWSE.log` and `nirender-host.log`. The line of `mgeXE.log` that starts with `nirender: nirender v`
-   and the first line of `nirender-host.log` name the versions. The `adapter:` line names the graphics card (see
-   [The graphics API in use](INSTALL.md#the-graphics-api-in-use)).
+1. `mgeXE.log`, `MWSE.log` and `nirender-host.log`. The line of `mgeXE.log` that starts with
+   `akulakhan.dll: nirender v` and the line of `nirender-host.log` that starts with `nirender-host v` name the versions. The `adapter:` line
+   names the graphics card (see [The graphics API in use](INSTALL.md#the-graphics-api-in-use)).
 2. After a crash, `MWSE_MiniDump.dmp`, and `numidium.dmp` if it is there.
 3. Your `mgeXE.toml` and a save (`.ess`), in a zip. GitHub does not take those file types as they are.
 4. A screenshot.
 5. For a wrong picture, a missing object, or an object that comes late, press F11 at the place. Tell us the place.
    The renderer writes the next 3 frames into a capture file in the `nirender-captures` folder. We can draw
-   that file without your game and your mods. The file can be a few hundred MB. Zip it and attach it. If it is too
+   that file without your game and your mods. The file does not hold the distant land: we draw the distant land
+   from our own files, so it can differ from yours. The file can be a few hundred MB. Zip it and attach it. If it is too
    large, put it on a file host and paste the link. Some menu pictures are not in the file, so a menu can have
    blank parts in it. The F11 key is `captureKey` in `Data Files\MWSE\config\nirender.json`.
 

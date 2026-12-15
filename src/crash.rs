@@ -42,7 +42,7 @@ pub fn install_panic_hook() {
         for line in backtrace() {
             crate::log!("  {line}");
         }
-        crate::log!("a release build of the plugin keeps no frame pointers: the backtrace above can be short; the crash log and the minidump of MWSE have the whole stack");
+        crate::log!("a release build of akulakhan.dll keeps no frame pointers: the backtrace above can be short; the crash log and the minidump of MWSE have the whole stack");
         crate::log!("the crash logger of MWSE takes it from here: MWSE.log and MWSE_MiniDump.dmp");
         raise_for_crash_logger(&message);
     }));

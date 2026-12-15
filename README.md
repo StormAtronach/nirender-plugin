@@ -1,18 +1,20 @@
-# nirender
+# Numidium
 
-nirender is a new renderer for The Elder Scrolls III: Morrowind. It comes inside a test build of our fork of MGE
+Numidium is a new renderer for The Elder Scrolls III: Morrowind. It comes inside a test build of our fork of MGE
 XE G7. MGE XE G7 is a version of the Morrowind Graphics Extender (MGE XE). The game and its scripts stay the same,
 and most mods work as before.
 
-<!-- OWNER INTRO: why the renderer exists, in the owner's words (open with the owner). -->
-<!-- R1 FRAME TIME: one measured result, from routes through real play (D1087; open with the Coordinator). -->
+Morrowind still runs the game: the world, the AI, the scripts and the Lua mods of MWSE. Numidium takes over the
+picture and draws all of it with a modern graphics API. The limits of the Direct3D 8 era, such as 8 lights for
+each object, do not apply.
 
 This is a test build. The latest build is on the
 [release page](https://github.com/StormAtronach/nirender-plugin/releases/latest). Its release notes list the
 changes, the known issues and the checks to do by hand.
 
-This page has the quick install. [The install guide](docs/INSTALL.md) has the other ways to install, the settings,
-the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the failures and the bug report.
+This page has the [quick install](#install-and-first-start). [The install guide](docs/INSTALL.md) has the other
+ways to install, the settings, the upgrade and the uninstall. [The help page](docs/TROUBLESHOOTING.md) has the
+failures and the bug report.
 
 Developers, see `DEVELOPERS.md` on GitHub, at
 <https://github.com/StormAtronach/nirender-plugin/blob/master/DEVELOPERS.md>.
@@ -23,7 +25,7 @@ Developers, see `DEVELOPERS.md` on GitHub, at
 - A graphics card with a current driver for Vulkan or Direct3D 12. The renderer uses one of the two through
   wgpu, a graphics library. If your card cannot run the renderer, a message box says so at the start. See
   [Message boxes at the start](docs/TROUBLESHOOTING.md#message-boxes-at-the-start).
-- Morrowind with MWSE 2.1 and the Morrowind Code Patch 2.5 beta 19. Install MWSE first. This build replaces only
+- Morrowind with MWSE 2.1 and the Morrowind Code Patch 2.4 or 2.5 beta 19. Install MWSE first. This build replaces only
   its `MWSE.dll`. We have not tested a later version of the Code Patch. If it changes the game's code in a way that
   the renderer does not know, a message box says so. See
   [Message boxes at the start](docs/TROUBLESHOOTING.md#message-boxes-at-the-start).
@@ -39,24 +41,68 @@ Developers, see `DEVELOPERS.md` on GitHub, at
 
 ## What it can do
 
-- Distant land and distant statics: the land and the buildings far past the normal view range.
-- MGE XE's grass, water reflections and sun shadows. The sun shadows reach to the normal view range.
+Numidium draws the game with wgpu 31, on Vulkan or Direct3D 12. It keeps what MGE XE gives, and it uses the GPU in
+ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on the GPU.
+
+### For players
+
+- **Shorter frames in a measured test.** On 2026-11-23 we measured the arrival in Narsis with a test build of that
+  date, the release's default settings (the distant land made with our test settings) and 12 runs. The PC had an
+  NVIDIA GeForce RTX 5070 and an Intel Core i7-14700KF. The mean frame took 4.26 ms with this renderer and 5.89 ms
+  with MGE XE on Direct3D 9: 28 % less. The slowest 1 % of the frames took 15.92 ms against 17.78 ms: 10 % less.
+  This is one place on one PC.
+- **No light limit.** Every light in reach lights each pixel. The game's own limit of 8 lights for each object is
+  gone. Per-pixel lighting is on by default.
+- **Work on the GPU.** Compute shaders choose the distant buildings to draw, for each of 6 views in each frame:
+  the main view, the water reflection and 4 shadow layers. Compute shaders also choose the distant lamps and the
+  smoke columns, and they make the particles and the morph animations. The GPU writes its own draw lists (indirect
+  draws). Where the card supports them, the textures go to the shaders as binding arrays ("bindless").
+- **A 64-bit renderer.** The renderer draws in a 64-bit program of its own, `numidium.exe`. The 32-bit game makes
+  no Direct3D device, and the distant land and its GPU data stay in the 64-bit program.
+- **Vulkan or Direct3D 12**, with one setting. See `renderer_backend` in
+  [Settings you can change](docs/INSTALL.md#in-mgexetoml-below-runtime).
+- **Distant land and distant statics:** the land and the buildings far past the normal view range. When the load
+  order or the settings change, the game makes the distant land again at the start (on by default).
+- **Distant lamps and fires.** In cells that are not loaded, lamps and fires show as points of light and light the
+  land. Fires have smoke columns.
+- **Sun shadows** in 4 layers, to the normal view range, with edges that stay in place. The distant land and the
+  distant statics cast them. The characters keep the game's own shadows.
+- MGE XE's grass and water reflections, and the game's sky with the sun, the moons and the weathers.
 - The ponds and rivers of True Water, which comes with this build. True Water is a mod that puts water anywhere,
   for example a pond on a hill.
-- The game's sky, with the sun, the moons and the weathers.
-- Per-pixel lighting.
-- MGE XE's post shaders, the effects on the whole picture, such as bloom. 25 shader packs port other mods'
-  shaders.
+- **Post shaders**, the effects on the whole picture. MGE XE's shaders run, and 3 new ones use several passes:
+  Bloom S_A, SSAO S_A and Depth of Field S_A. 25 shader packs port other mods' shaders.
 - No shimmer far from the world's centre, for example in province mods.
-- Vulkan or Direct3D 12, with one setting. See `renderer_backend` in
-  [Settings you can change](docs/INSTALL.md#in-mgexetoml-below-runtime).
-- An autosave when the renderer fails, for example after a driver reset. See
+- **The F10 overlay** shows the frame rate, the worst frames and the memory of the renderer, the GPU and the game.
+- An autosave when the renderer fails, for example after a driver reset. The Load menu shows it as "MGE XE
+  autosave" with the date and the time. See
   [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
-- F11 picture captures for bug reports.
+- F11 writes a capture of 3 frames for bug reports. Developers can play it again without the game.
+
+### For modders
+
+- **WGSL post shaders.** A shader can have several passes, a pass at a part of the screen size, up to 10
+  textures, and the frame's lights and weather. A `//! settings:` line names the values that a player can change,
+  and the game keeps them.
+- **Hook files.** A mod can replace named WGSL functions of the water, the clouds, the grass, the shadows and the
+  particles. The particle hook is new. The renderer skips a broken file and writes the error to the log.
+- **Water shaders** for each water surface.
+- **Shader work in the game.** A shader loads again when you save its file. The Parameters window changes its
+  values, and a compile error names the line of the file.
+- **Lua.** The `mge` API works on wgpu, but its HUD calls do nothing. `mge.camera.setViewOptions` gives a mod's
+  own view the distant land, the statics, the grass, the water and the shaders. The `nirender` Lua table has the
+  overlay, 19 live settings, debug views (lights, shadow layers, shadow map, water, post, fog) and debug shapes
+  (lines, boxes and spheres).
+
+### What it makes possible
+
+- wgpu 31 has experimental ray queries on Vulkan and Direct3D 12, for cards that support them. The renderer does
+  not use ray tracing today.
 
 ## Safety tests
 
-- **One 8-hour game session: PASS.** The game did not crash. The memory use is in "Known issues" below.
+- **One 8.5-hour game session: PASS.** The test build of 2026-12-07 (nirender-plugin 3e46514b) on Vulkan. The game did
+  not crash, and the renderer had no graphics errors. The memory use is in "Known issues" below.
 - **A lost graphics device during a game load, on Vulkan and on Direct3D 12: PASS.** The autosave put the player
   back at the same place, and the other saves did not change.
 - **Direct3D 12 in a window: PASS.** The test covered game loads, weapons, spells, a torch, the menus, the water
@@ -73,8 +119,8 @@ Root Builder does and where to get it. Without Root Builder, or without a mod ma
 
 1. Download the main archive from the release page. The second archive, whose name ends in
    `-wgpu-shader-packs.7z`, is optional. See [Shader packs](docs/INSTALL.md#shader-packs).
-2. Make a copy of your own `MWSE.dll`. It is in your MWSE mod's `Root` folder. Keep the copy outside the game and
-   the mods.
+2. Make a copy of your own `MWSE.dll`. It is in your MWSE mod's `Root` folder, or in the Morrowind folder if you
+   installed MWSE there. Keep the copy outside the game and the mods.
 3. If your old MGE XE is a mod, untick it in the mod list. If it is in the Morrowind folder, see
    [An old MGE XE in the Morrowind folder](docs/INSTALL.md#an-old-mge-xe-in-the-morrowind-folder) first.
 4. Unpack the main archive into a new folder. In Mod Organizer 2, right-click the mod list, select "Create empty
@@ -94,7 +140,7 @@ Root Builder does and where to get it. Without Root Builder, or without a mod ma
 12. Close `MGEXEgui.exe`. When it closes, it saves your other settings into `mgeXE.toml`.
 13. Start `Morrowind.exe` from Mod Organizer 2. Always start `MGEXEgui.exe` and the game from Mod Organizer 2.
 14. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
-    shows "Last start: wgpu" and the time of that start.
+    shows "Last start: Numidium (wgpu)" and the time of that start.
 
 [The first start: the details](docs/INSTALL.md#the-first-start-the-details) has the other checks, and the line that
 names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-are) says where Root Builder puts
@@ -105,13 +151,36 @@ names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-
 - The sun shadow ends at the normal view range. The distant land and the distant statics take no sun shadow yet.
 - After you travel, the distant statics can appear as they load. Travel here means a door, a silt strider or boat
   trip, Recall, or `coc`, the console command that moves you to a cell. The trip does not wait for the distant
-  statics.
+  statics. A game load waits: the loading bar says "MGE XE distant land" and stays until the distant statics around
+  you are there, for at most 5 s. To turn that wait off, start `MGEXEgui.exe`, and on the Distant Land tab untick
+  "Wait on the loading screen for the distant land."
 - The game can crash or hang when it closes, after play has ended. The crash or hang does not change play.
 - **Memory use grows in long sessions.** The longer you play, and the more new land you visit, the more system
-  memory and video memory the game uses. In our 8-hour test the game and the renderer together used about 2.7 GB of
-  system memory, and the renderer used about 4.3 GB of video memory. The game did not crash. On a card with 2 GB of
-  video memory, a long session can need more video memory than the card has. Then the frame rate can drop. If the
-  game becomes slower after some hours of play, save, quit and start the game again.
+  memory and video memory the game uses. We measured one session of 8.5 hours on one PC: the test build of
+  2026-12-07 (nirender-plugin 3e46514b) on Vulkan, with an NVIDIA GeForce RTX 5070. The game did not crash.
+  Another PC, other mods or another route can give other numbers. The renderer draws in its own program,
+  `numidium.exe`, the helper.
+
+  ![System memory of the game and the helper over 8.5 hours](https://raw.githubusercontent.com/StormAtronach/nirender-plugin/master/docs/img/memory-ram.png)
+
+  System memory: after 8 hours, the game and the helper together used 3,029 MiB. Of this, the game used 1,021 MiB,
+  and the helper used 2,008 MiB without its video memory. At the end, after 8.5 hours, the two used 3,093 MiB. Our
+  target is 4 GB (4,096 MiB) for the two together, so that a PC with 8 GB of RAM has enough.
+
+  ![Video memory of the helper over 8.5 hours](https://raw.githubusercontent.com/StormAtronach/nirender-plugin/master/docs/img/memory-gpu.png)
+
+  Video memory: the helper used at most 4,358 MiB, from hour 7 to the end. The driver gave this card a budget of
+  11,175 MiB.
+
+  ![Address space of the game over 8.5 hours](https://raw.githubusercontent.com/StormAtronach/nirender-plugin/master/docs/img/memory-address.png)
+
+  Address space: the game is a 32-bit program. The Large Address Aware flag of the Morrowind Code Patch lets it use
+  4 GB of addresses. Without the flag, it can use 2 GB. Our working limit is 3,712 MiB: 4 GB less a reserve of
+  384 MiB. The game used 1,416 MiB after 8 hours and 1,438 MiB at the end.
+
+  On a card with 2 GB of video memory, a long session can need more video memory than the card has. Then the frame
+  rate can drop. If the game becomes slower after some hours of play, save, quit and start the game again. We are
+  working on this.
 
 The release notes have the full list.
 

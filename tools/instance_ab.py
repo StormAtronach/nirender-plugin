@@ -19,13 +19,19 @@ only. So a stage pins the pack files of its chain that the set does not hold (`p
 the form of gate-packs.txt), and the stage replays with a game folder of tools/gate_game.py: links of the stage's game
 folder, and the pinned files, read from the render-link commit of the set under test in the --render-link tree with the
 list's md5. Without --render-link such a stage is NOT RUN; a pin with another md5, or a fault of the folder, is a FAIL.
-The folder is `<out>/gate-game-instance-<stage>`, and the stage removes it at its end.
+The folder is `<out>/gate-game-instance-<stage>`, and the stage removes it at its end. The same folder holds the
+placed textures of the stage (`textures`; grass: tools/instance-textures.txt, W800): the grass textures of the
+instance's mods, which the Stock Game Folder does not hold either, each at its path under `Textures` from its keep copy
+on E: with the list's md5. Without them the helper draws the grass white. Each replay's line prints the helper's line of
+white textures ("distant statics: N textures are white"), or says that it printed none.
 
 `run` replays the capture with the base, with the build under test and with the base again, in that order, each with
-`--frames-at`. The second replay of the base is the null test: the base must equal itself, or the stage says "noise" and
-fails. Each picture of the build under test must equal the picture of the base or be within one brightness step of it
-(`picture_diff.one_step`, W704, the owner's D871: a line of its own, and never called equal). The null test stays exact.
-The base is the build before the merge, so each merge can add one more step. The hash lines of its grass calls
+`--frames-at`. Each picture of the build under test must equal the picture of the base or be within one brightness step
+of it (`picture_diff.one_step`, W704, the owner's D871: a line of its own, and never called equal). The second replay of
+the base is the null test, with the same rule (W800, the owner's ruling of 2026-12-14 on a pixel of frame 29 that is not
+the same in two replays): each picture of the base must equal its picture of the second replay or be within one
+brightness step of it, with a line of its own; a larger difference, or another hash line, is "noise", and the stage
+fails. The base is the build before the merge, so each merge can add one more step. The hash lines of its grass calls
 (`MGE_XE_GRASS_HASH=1`: the records in the order of the draw and as a set) must equal those of the base. A picture does
 not show the order of the draws; the ordered hash does. When the base prints no hash line, the stage judges the pictures
 and prints "hash NOT RUN (base has no hash line)": a FAIL when a picture differs by more than one step, else NOT RUN,
@@ -97,6 +103,9 @@ class InstanceStage:
     # The pinned post files of the replays' game folder (the form of gate-packs.txt), for the chain shaders of its
     # mgeXE.toml that the game folder does not hold: run_stage makes the folder with tools/gate_game.py. "" for none.
     packs: str = ""
+    # The placed textures of that folder (the form of tools/instance-textures.txt, `gate_game.read_placed`), for the
+    # textures that the distant land asks for and that the game folder does not hold. "" for none; needs `packs`.
+    textures: str = ""
 
     def land(self):
         """The distant land of the replays: `distant_land` when the stage names one (a test), else the distantland folder
@@ -119,7 +128,8 @@ GRASS = InstanceStage(name="grass", capture="outlander-pelagiad.nircap", config=
                       game_dir=local("outlander_game_dir", OUTLANDER + "/Stock Game Folder"),
                       frames="1,15,29", guard=("generation_report.toml", "generation_state.bin"),
                       env={"MGE_XE_GRASS_HASH": "1"}, instance="Outlander-test", instance_dir=local("outlander_dir", OUTLANDER),
-                      profile="Outlander", packs=os.path.join(HERE, "instance-packs.txt"))
+                      profile="Outlander", packs=os.path.join(HERE, "instance-packs.txt"),
+                      textures=os.path.join(HERE, "instance-textures.txt"))
 STAGES = {stage.name: stage for stage in (GRASS,)}
 
 
@@ -283,7 +293,7 @@ def ab_differences(base, now, compare, step):
     """The pictures of the base against those of the build under test: (the differences as `picture_differences` gives
     them, the pictures within one brightness step, the number of equal pictures). `step(base_path, now_path)` returns the
     text of a picture within one step, else None (`picture_diff.one_step`, W704). Such a picture is no difference, and it
-    is not equal. The null test does not use this: base against base stays exact."""
+    is not equal. The null test (base against base) uses it too, with the same rule (W800)."""
     steps, equal = [], []
 
     def compare_or_step(a, b):
@@ -298,13 +308,26 @@ def ab_differences(base, now, compare, step):
     return picture_differences(base, now, compare_or_step), steps, len(equal)
 
 
-def judge(null_pictures, null_hash, pictures, hashes, base_hash, now_hash, steps=(), equal=0):
+def judge(null_pictures, null_hash, pictures, hashes, base_hash, now_hash, steps=(), equal=0, null_steps=()):
     """The verdict of a stage: (code, lines). The first four arguments are the lists of differences of the null test
     (base against base) and of the A/B (base against the build under test); `base_hash` and `now_hash` are the hash lines
     of the base and of the build under test. `steps` are the pictures of the A/B within one brightness step, and `equal`
-    is the number of its equal pictures (`ab_differences`)."""
+    is the number of its equal pictures (`ab_differences`). `null_steps` are the pictures of the null test within one
+    brightness step: no noise, with a line of their own."""
     if null_pictures or null_hash:
         return FAIL, ["FAIL noise: the base differs from itself, so the stage cannot judge the build under test"] + ["       " + line for line in null_pictures + null_hash]
+    null_lines = ["       the base against itself: " + line for line in null_steps]
+    if null_steps:
+        null_lines.append("the base against itself: %d pictures within one brightness step" % len(null_steps))
+    code, lines = judge_ab(pictures, hashes, base_hash, now_hash, steps, equal)
+    if null_steps and lines[0].startswith(("PASS", "NOT RUN")):
+        lines[0] = lines[0].replace("the base equal to itself", "the base within one brightness step of itself")
+        lines[0] = lines[0].replace("the base equals itself", "the base is within one brightness step of itself")
+    return code, lines[:1] + null_lines + lines[1:]
+
+
+def judge_ab(pictures, hashes, base_hash, now_hash, steps, equal):
+    """The verdict of a stage whose null test passed: the A/B of `judge`."""
     for who, found in (("base", empty_hash_lines(base_hash)), ("build under test", empty_hash_lines(now_hash))):
         if found:
             return FAIL, ["FAIL a hash line of the %s counts records and hashes none: %s" % (who, found[0])]
@@ -489,9 +512,10 @@ def pack_folder(stage, args, out):
     folder = os.path.join(args.out, gate_game.NAME_START + "instance-" + stage.name)
     try:
         entries = gate_game.read_list(stage.packs)
+        placed = gate_game.read_placed(stage.textures) if stage.textures else []
         files = gate_game.pinned_files(entries, tree, gate_game.render_link_commit(args.now_build))
-        gate_game.make(folder, stage.game_dir, files, gate_game.pinned_textures(entries))
-        problems = gate_game.check(folder, stage.game_dir, entries, [args.now_build, args.base_build])
+        gate_game.make(folder, stage.game_dir, files, gate_game.pinned_textures(entries), gate_game.placed_textures(placed))
+        problems = gate_game.check(folder, stage.game_dir, entries, [args.now_build, args.base_build], placed)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError, gate_game.GateGameError) as error:
         return None, (FAIL, "the game folder with the packs of %s: %s" % (os.path.basename(stage.packs), error))
     if problems:
@@ -499,7 +523,17 @@ def pack_folder(stage, args, out):
         return None, (FAIL, "the game folder with the packs of %s: %s" % (os.path.basename(stage.packs), "; ".join(problems)))
     out("game folder: %s, links to %s, with the pinned files of %s: %s" % (
         folder, stage.game_dir, os.path.basename(stage.packs), ", ".join(name for name, _, _ in gate_game.posts_of(entries))))
+    if placed:
+        out("game folder: %d placed textures of %s" % (len(placed), os.path.basename(stage.textures)))
     return folder, None
+
+
+WHITE_LINE = "textures are white"
+
+
+def white_lines(output):
+    """The helper's lines of the textures that it draws white (statics.rs: "distant statics: N textures are white")."""
+    return [line.strip() for line in output.splitlines() if WHITE_LINE in line]
 
 
 def replays_and_judge(stage, folder, args, out, compare):
@@ -511,6 +545,8 @@ def replays_and_judge(stage, folder, args, out, compare):
         began = time.time()
         code, output, pictures = replay(stage, folder, build, args.out, tag)
         out("replay %s: exit code %d, %d s, %d hash lines" % (tag, code, time.time() - began, len(hash_lines(output))))
+        for line in white_lines(output) or ["the helper printed no line of white textures"]:
+            out("       %s: %s" % (tag, line))
         if tag == "base" and code in REFUSED_FORMAT_EXITS:
             return base_refused(stage, folder, args, out, code, output)
         other_format = capture_format_in(output)
@@ -533,11 +569,12 @@ def replays_and_judge(stage, folder, args, out, compare):
         return NOT_RUN
 
     pictures, steps, equal = ab_differences(runs["base"][0], runs["now"][0], compare, picture_step)
-    code, lines = judge(picture_differences(runs["base"][0], runs["base-again"][0], compare),
+    null_pictures, null_steps, _ = ab_differences(runs["base"][0], runs["base-again"][0], compare, picture_step)
+    code, lines = judge(null_pictures,
                         line_differences(runs["base"][1], runs["base-again"][1]),
                         pictures,
                         line_differences(runs["base"][1], runs["now"][1]),
-                        runs["base"][1], runs["now"][1], steps, equal)
+                        runs["base"][1], runs["now"][1], steps, equal, null_steps)
     out(named(lines[0], stage.name))
     for line in lines[1:]:
         out(line)
@@ -548,8 +585,8 @@ def replays_and_judge(stage, folder, args, out, compare):
 
 def self_test_one_step(run, root, hashed, other_hash):
     """W704: the whole stage g on planted replays with real pictures (no build, no replay). `run(out)` runs the stage.
-    One brightness step passes between the base and the build under test. The hash lines and base against base stay
-    exact. The caller puts `replay` back."""
+    One brightness step passes between the base and the build under test, and between the base and itself (W800). The
+    hash lines stay exact. The caller puts `replay` back."""
     global replay
     import picture_diff
 
@@ -596,9 +633,22 @@ def self_test_one_step(run, root, hashed, other_hash):
         else:
             assert code == DIFFERS and "FAIL g the build under test differs from the base" in said and "brightness step" not in " ".join(said), said
         if steps:
-            # The base against itself, with the build under test equal to the first replay: one step is noise.
+            # The base against itself, with the build under test equal to the first replay (W800): one step passes with
+            # a line of its own, and more is noise.
             code, said = stage(again=picture)
-            assert code == FAIL and any(text.startswith("FAIL g noise") for text in said) and "brightness step" not in " ".join(said), said
+            if abs(steps) == 1:
+                assert code == PASS and "PASS g pictures equal to the base, and the base within one brightness step of itself" in said, said
+                assert "       the base against itself: " + line[len("       "):] in said, said
+                assert "the base against itself: 1 pictures within one brightness step" in said, said
+                # The null within one step and the build under test within one step: each has its line.
+                code, said = stage(picture, again=picture)
+                assert code == PASS and "PASS g each picture equal to the base or within one brightness step, and the base within one brightness step of itself" in said, said
+                assert line in said and "1 pictures equal to the base, 1 more within one brightness step" in said, said
+                # With no hash line of the base, the stage is NOT RUN, and its line says the same of the null.
+                code, said = stage(again=picture, hashes=("", ""))
+                assert code == NOT_RUN and any("and the base is within one brightness step of itself" in text for text in said), said
+            else:
+                assert code == FAIL and any(text.startswith("FAIL g noise") for text in said) and "brightness step" not in " ".join(said), said
     # Another size and a missing picture still fail, and a picture that cannot be read raises.
     code, said = stage(picture_diff.Image.new("RGB", (9, 8), (10, 20, 30)))
     assert code == DIFFERS and any(text.startswith("       p-00029.png: sizes ") for text in said), said
@@ -665,6 +715,8 @@ def self_test():
         two = "grass hash frame 2 view: 0 records, cut false, ordered 00000000000000cc, unordered 0000000000000000"
         output = "other line\n[host] " + one + "\nmore\n" + two + "\n"
         assert hash_lines(output) == [one, two] and hash_lines("nothing") == []
+        white = "distant statics: 97 textures are white: grass\\az\\a.dds: no file"
+        assert white_lines("x\n  " + white + "\ny\n") == [white] and white_lines(output) == []
         assert hash_summary([one, two]) == "2 calls, 3 records, 2 different ordered hashes" and hash_summary([]) == "0 calls, 0 records, 0 different ordered hashes"
         assert hash_records([one, two]) == 3 and hash_records([two]) == 0 and hash_records([]) == 0
         assert line_differences([one], [one]) == [] and "2 hash lines against 1" in line_differences([one, two], [one])[0]
@@ -700,6 +752,15 @@ def self_test():
         assert code == FAIL and "noise" in lines[0]
         code, lines = judge([], ["hash line 0: x"], [], [], [one], [one])
         assert code == FAIL and "noise" in lines[0]
+        # A null within one brightness step: no noise, a line of its own, and still noise beside another hash line.
+        code, lines = judge([], [], [], [], [one], [one], null_steps=["p-1.png: within one brightness step: 1 changed pixels, largest difference 1"])
+        assert code == PASS and lines[0] == "PASS pictures equal to the base, and the base within one brightness step of itself", lines
+        assert lines[1] == "       the base against itself: p-1.png: within one brightness step: 1 changed pixels, largest difference 1", lines
+        assert lines[2] == "the base against itself: 1 pictures within one brightness step", lines
+        code, lines = judge([], ["hash line 0: x"], [], [], [one], [one], null_steps=["p-1.png: within"])
+        assert code == FAIL and "noise" in lines[0]
+        code, lines = judge([], [], ["p-1.png: differs"], [], [one], [one], null_steps=["p-2.png: within"])
+        assert code == DIFFERS and lines[0] == "FAIL the build under test differs from the base" and "the base against itself: p-2.png: within" in lines[1], lines
         # A difference of the build under test, with the base equal to itself: DIFFERS (W574), never a plain FAIL. The
         # nulls stay FAIL (1): noise above, no hash line of the build under test and the empty hash lines below.
         code, lines = judge([], [], ["p-1.png: differs"], [], [], [])

@@ -59,11 +59,11 @@ feature/wgpu-renderer; the tools expect its worktree next to this repo as
   side in `host/src/engine/views.rs`. A mod asks for the parts of MGE XE in a view that it
   draws itself with `mge.camera.setViewOptions` (`src/view_options.rs`); with
   `intoTextures` the options are the camera's default for each texture it draws into (D93).
-- The count writes: MWSE locks the reference count writes of the engine's objects at 40
-  sites (its setting `LockReferenceCounts`, W329), and the Rust ports change counts
-  atomically (risk 56). The census knows MWSE's locks at those sites (`src/count_locks.rs`)
+- The count writes: MWSE locks the reference count writes of the engine's objects at 57
+  sites (its setting `LockReferenceCounts`, W329; the 41st site W719; the 16 exact sites
+  W791), and the Rust ports change counts atomically (risk 56). The census knows MWSE's locks at those sites (`src/count_locks.rs`)
   and does not count them as another mod's change. The plugin's log says once whether the
-  sites hold MWSE's locks: `count locks: 40 of 40 count sites hold MWSE's lock (...)`, or
+  sites hold MWSE's locks: `count locks: 57 of 57 count sites hold MWSE's lock (...)`, or
   `count locks: the count sites are not locked (...)`.
 - The pass report (`host/src/pass_report.rs`, W341 step A): the helper's log says which parts
   of a frame ran, and which did not run and why. It is always on, and no draw reads it. The

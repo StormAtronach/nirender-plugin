@@ -1012,7 +1012,7 @@ fn dx12_card_lines() -> Vec<String> {
         },
     };
     let descriptor = wgpu::hal::InstanceDescriptor {
-        name: "nirender: the reasons of Direct3D 12",
+        name: "numidium.exe: the reasons of Direct3D 12",
         flags: wgpu::InstanceFlags::empty(),
         memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
         backend_options: backend_options(),
@@ -1077,7 +1077,7 @@ fn live_refusal_text(refusals: &[Refusal]) -> String {
         ""
     };
     format!(
-        "The wgpu renderer of MGE XE cannot use this graphics device.\n{}{advice}\n{}",
+        "Numidium, the renderer of MGE XE, cannot use this graphics device.\n{}{advice}\n{}",
         why.join("\n"),
         box_end()
     )
@@ -1106,7 +1106,7 @@ fn hang_place(backend: wgpu::Backends, step: u8) -> String {
 
 fn hang_refusal_text(place: &str) -> String {
     format!(
-        "The wgpu renderer of MGE XE cannot start on this graphics device.\n\
+        "Numidium, the renderer of MGE XE, cannot start on this graphics device.\n\
          The graphics driver gave no answer for {} s ({place}).\n\
          Close this box: the game closes. Update the graphics driver. {WITHOUT_MGE_XE}\n\
          nirender-host.log in the folder of the game has the details.",
@@ -1137,7 +1137,10 @@ pub(crate) fn refuse_window(error: &str) -> ! {
 }
 
 fn window_refusal_text(error: &str) -> String {
-    format!("The wgpu renderer of MGE XE cannot open its window: {error}.\n{}", box_end())
+    format!(
+        "Numidium, the renderer of MGE XE, cannot open its window: {error}.\n{}",
+        box_end()
+    )
 }
 
 #[cfg(test)]
@@ -1501,7 +1504,10 @@ mod tests {
         assert_eq!(hang_place(wgpu::Backends::VULKAN, 0), "before the first step of the request");
         let text = hang_refusal_text("vulkan: the device");
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "The wgpu renderer of MGE XE cannot start on this graphics device.");
+        assert_eq!(
+            lines[0],
+            "Numidium, the renderer of MGE XE, cannot start on this graphics device."
+        );
         assert_eq!(lines[1], "The graphics driver gave no answer for 30 s (vulkan: the device).");
         assert!(lines[2].starts_with("Close this box: the game closes. Update the graphics driver. "));
         assert_eq!(lines.len(), 4);
@@ -1625,7 +1631,7 @@ mod tests {
         ];
         let text = live_refusal_text(&refusals);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "The wgpu renderer of MGE XE cannot use this graphics device.");
+        assert_eq!(lines[0], "Numidium, the renderer of MGE XE, cannot use this graphics device.");
         assert_eq!(
             lines[1],
             "Vulkan did not load (wgpu: failed to create Vulkan backend: missing entry points)."
@@ -1687,7 +1693,7 @@ mod tests {
     #[test]
     fn the_box_of_a_window_that_cannot_be_made_names_the_error_and_the_way_back() {
         let text = window_refusal_text("the OS refused");
-        assert!(text.starts_with("The wgpu renderer of MGE XE cannot open its window: the OS refused.\n"));
+        assert!(text.starts_with("Numidium, the renderer of MGE XE, cannot open its window: the OS refused.\n"));
         assert!(text.ends_with(&box_end()));
     }
 

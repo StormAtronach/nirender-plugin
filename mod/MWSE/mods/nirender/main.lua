@@ -233,7 +233,7 @@ elseif ownDevice then
         parts[#parts + 1] = part
     end
     local shown = #parts > 1 and string.format("%s; and %d more", parts[1], #parts - 1) or cause
-    local message = string.format("MGE XE: the wgpu renderer is off for this session. The cause: %s. See MWSE.log, and the lines of mgeXE.log that start with \"nirender: \", in the Morrowind folder.", shown)
+    local message = string.format("MGE XE: Numidium is off for this session. The cause: %s. See MWSE.log, and the lines of mgeXE.log that start with \"akulakhan.dll: \", in the Morrowind folder.", shown)
     -- A test run stops at this line, not at the end of its budget.
     if spec and spec.progressFile then
         local f = io.open(spec.progressFile, "ab")
@@ -243,7 +243,7 @@ elseif ownDevice then
         end
     end
     if #causes > 0 then
-        message = string.format("MGE XE: the wgpu renderer is off for this session. The cause is %s: change it with the Code Patch, or tell us. See the lines of mgeXE.log that start with \"nirender: \", in the Morrowind folder.",
+        message = string.format("MGE XE: Numidium is off for this session. The cause is %s: change it with the Code Patch, or tell us. See the lines of mgeXE.log that start with \"akulakhan.dll: \", in the Morrowind folder.",
             table.concat(causes, " and "))
     end
     event.register("loaded", function()
@@ -272,7 +272,7 @@ if captureKey then
         if e.keyCode ~= captureKey or e.isAltDown or e.isControlDown or e.isShiftDown then return end
         local path = string.format("nirender-captures\\nirender-%s.nircap", os.date("%Y%m%d-%H%M%S"))
         local ok, problem = nirender.capture(path, 0, 3)
-        tes3.messageBox(ok and ("nirender: 3 frames go into " .. path) or ("nirender: no capture: " .. tostring(problem)))
+        tes3.messageBox(ok and ("Numidium: 3 frames go into " .. path) or ("Numidium: no capture: " .. tostring(problem)))
     end)
 end
 
@@ -322,7 +322,7 @@ event.register("initialized", function()
         -- or old. "offNotice": false in the configuration stops the message.
         if config.offNotice ~= false then
             event.register("loaded", function()
-                tes3.messageBox("MGE XE: the renderer is not in use. If you turned MGE XE off and want to use it again, close the game. Then start MGEXEgui.exe and untick \"Disable MGE in-game\" on the In-Game tab. If not, see mgeXE.log for the cause.")
+                tes3.messageBox("MGE XE: Numidium is not in use. If you turned MGE XE off and want to use it again, close the game. Then start MGEXEgui.exe and untick \"Disable MGE in-game\" on the In-Game tab. If not, see mgeXE.log for the cause.")
             end, { doOnce = true })
         end
     end
