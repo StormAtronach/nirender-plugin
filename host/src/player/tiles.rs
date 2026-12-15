@@ -289,11 +289,10 @@ impl Player {
         if self.tile_reads.is_empty() {
             return;
         }
-        if crate::gpu::lost() {
+        if !crate::gpu::poll(&self.renderer.device, wgpu::PollType::Poll) {
             self.fail_tile_reads();
             return;
         }
-        let _ = self.renderer.device.poll(wgpu::PollType::Poll);
         while let Some(read) = self.tile_reads.first() {
             let state = read.state.load(Ordering::Acquire);
             if state == 0 {
