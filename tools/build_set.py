@@ -266,7 +266,10 @@ def read_patches(texts):
 # render-link's d3d8 reads contract/; the Cargo files and the toolchain decide every cargo build; d3d8/ is listed so that
 # no folder of a build is left out.
 NIRENDER_PART_INPUTS = ("src/", "build.rs", "build_support/", "host/", "contract/", "mod/", "d3d8/", "Cargo.toml", "Cargo.lock",
-                        ".cargo/", "rust-toolchain.toml", ".gitattributes", ".gitmodules")
+                        ".cargo/", "rust-toolchain.toml", ".gitattributes", ".gitmodules", "third_party/")
+# third_party/: the host crate builds the submodule block_compression, and its include_wgsl! reads the shaders there
+# (W848: bc1_to_5.wgsl was not listed, and a round built its base set again). A diff of a submodule bump names the
+# gitlink "third_party/block_compression", which the prefix also holds.
 # .gitattributes and .gitmodules: a change to them changes the bytes that git checks out (for example of src/gen/code.bin),
 # and no dep-info file names them, so maker_input_drift cannot show them (verdict 608).
 
@@ -1500,11 +1503,15 @@ def part_inputs_test(scratch):
     assert not is_part_input("tools/merge_step.py") and not is_part_input("README.md") and not is_part_input("Cargo.toml.bak") and not is_part_input("srcx/a.rs")
     # Verdict 608: git's own files change the checked-out bytes, and no dep-info file names them.
     assert is_part_input(".gitattributes") and is_part_input(".gitmodules") and not is_part_input("tools/.gitattributes")
+    # W848: the submodule's files (a shader that include_wgsl! reads) and its gitlink in a diff.
+    assert is_part_input("third_party/block_compression/src/shader/bc1_to_5.wgsl") and is_part_input("third_party/block_compression")
     tree = os.path.join(scratch, "nirender-plugin")
     text = "%s: %s %s %s %s %s\n%s:\n" % (os.path.join(tree, "target", "x.dll"), os.path.join(tree, "src", "lib.rs"), os.path.join(tree, "host", "src", "a\\ b.rs"),
                                        os.path.join(tree, ".git", "HEAD"), os.path.join(scratch, "registry", "x.rs"), os.path.join(tree, "build.rs"),
                                        os.path.join(tree, "src", "lib.rs"))
     assert input_drift([text], tree) == [], input_drift([text], tree)
+    shader = text.replace(os.path.join(tree, "build.rs"), os.path.join(tree, "third_party", "block_compression", "src", "shader", "bc1_to_5.wgsl"))
+    assert input_drift([shader], tree) == [], input_drift([shader], tree)
     # The null: a build that reads a file of the tree outside the list is a drift, by its path.
     planted = text.replace(os.path.join(tree, "build.rs"), os.path.join(tree, "tools", "gen.rs"))
     assert input_drift([planted], tree) == ["tools/gen.rs"], input_drift([planted], tree)
