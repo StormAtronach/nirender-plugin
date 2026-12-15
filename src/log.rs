@@ -1,5 +1,5 @@
 //! The plugin log. With the d3d8.dll of MGE XE the plugin's lines go into `mgeXE.log`,
-//! each prefixed `nirender: `, through its export `MGE_LogLine` (the contract
+//! each prefixed `akulakhan.dll: `, through its export `MGE_LogLine` (the contract
 //! `mge_render_link.h`; the logs-and-files design of the Numidium notes): the game process
 //! has one log, one timeline. Without the export (an older d3d8.dll, or the d3d8.dll of this
 //! repository) the log is `nirender.log` in the game folder unless Lua gives another path.
@@ -21,7 +21,7 @@ const UNKNOWN: usize = 0;
 const MISSING: usize = 1;
 
 /// `void __cdecl MGE_LogLine(const char* text)`: d3d8.dll writes each line of `text` as
-/// `nirender: <line>`; any thread may call it.
+/// `akulakhan.dll: <line>`; any thread may call it.
 type LogLine = unsafe extern "C" fn(text: *const c_char);
 
 /// The export of MGE XE for the plugin's lines, looked up at the first line; [`None`] without

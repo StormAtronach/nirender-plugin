@@ -138,7 +138,7 @@ pub unsafe fn install() {
         }
     }
     crate::log!(
-        "map fog: the plugin keeps the fog of war on the CPU; a lock of a fog texture reads the copy{}",
+        "map fog: akulakhan.dll keeps the fog of war on the CPU; a lock of a fog texture reads the copy{}",
         if check_on() {
             " (NIRENDER_FOG_CHECK=1: each lock also reads the GPU)"
         } else {

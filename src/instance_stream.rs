@@ -1168,7 +1168,7 @@ fn view_report(mt: &MainThread) -> String {
         return "views: no scene yet".to_owned();
     };
     format!(
-        "views: {} of {VIEW_SLOTS} slots in use, {} slots retired, {} root changes; {} second slots (at most {} in one flush), {} slots taken back, {} flushes forced, {} slots of a destroyed target ({} destructors off the main thread, {} waited for an open table); {} instances under a billboard displayed in two views of a frame (the helper saves each view's turn)",
+        "views: {} of {VIEW_SLOTS} slots in use, {} slots retired, {} root changes; {} second slots (at most {} in one flush), {} slots taken back, {} flushes forced, {} slots of a destroyed target ({} destructors off the main thread, {} waited for an open table); {} instances under a billboard displayed in two views of a frame ({} saves each view's turn)",
         views.in_use(),
         views.retired,
         views.root_changes,
@@ -1179,7 +1179,8 @@ fn view_report(mt: &MainThread) -> String {
         views.targets_gone,
         VIEW_TARGETS_OFF_MAIN.load(core::sync::atomic::Ordering::Relaxed),
         VIEW_TARGETS_WAITED.load(core::sync::atomic::Ordering::Relaxed),
-        BILLBOARD_IN_TWO_VIEWS.load(core::sync::atomic::Ordering::Relaxed)
+        BILLBOARD_IN_TWO_VIEWS.load(core::sync::atomic::Ordering::Relaxed),
+        crate::own_device::host_program()
     )
 }
 

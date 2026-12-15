@@ -62,6 +62,25 @@ extern "system" {
 
 /// The process of the host program that `start_stream` started, or 0.
 static HOST_PROCESS: AtomicIsize = AtomicIsize::new(0);
+/// The file name of the host program that `start_stream` started.
+static HOST_PROGRAM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The file name of the host program, for the log lines and the boxes that name it: the file
+/// that `start_stream` started; before a start, the file that it starts (the file of
+/// NIRENDER_HOST_EXE, which is numidium.exe in the game, else nirender-host.exe).
+pub fn host_program() -> String {
+    if let Some(started) = HOST_PROGRAM.get() {
+        return started.clone();
+    }
+    crate::switches::text("NIRENDER_HOST_EXE").map_or_else(|| "nirender-host.exe".to_string(), |path| file_name_of(&path))
+}
+
+/// The file name of `path`, or `path` when it has none.
+fn file_name_of(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |name| name.to_string_lossy().into_owned())
+}
 /// The window of the game that the device draws into, from the start of the stream, or 0:
 /// a stop box closes it when the box closes (`failure.rs`).
 static GAME_WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -89,11 +108,17 @@ pub unsafe fn check_host(allowance: u32) -> bool {
     let mut code = 0u32;
     GetExitCodeProcess(process, &mut code);
     CloseHandle(process);
-    crate::log!("own device: the host program ended with the exit code {code:#x}; the window gets no new picture");
+    crate::log!(
+        "own device: {} ended with the exit code {code:#x}; the window gets no new picture",
+        host_program()
+    );
     // The host program ended on a refusal of its own (a stream of another build, no device):
     // it named the reason in its log and in its own message box.
     if crate::stream_format::helper_said_why(code) {
-        crate::log!("own device: the exit code is a refusal of the host program, which showed its message (nirender-host.log has the reason)");
+        crate::log!(
+            "own device: the exit code is a refusal of {}, which showed its message (nirender-host.log has the reason)",
+            host_program()
+        );
         return true;
     }
     crate::failure::found(crate::failure::Cause::of_exit_code(code, allowance));
@@ -110,7 +135,7 @@ pub unsafe fn check_host(allowance: u32) -> bool {
 pub unsafe fn end_host(code: u32) {
     let process = HOST_PROCESS.load(Ordering::Relaxed);
     if process != 0 && TerminateProcess(process, code) != 0 {
-        crate::log!("own device: the host program is ended with the exit code {code}");
+        crate::log!("own device: {} is ended with the exit code {code}", host_program());
         // TerminateProcess returns before the process has ended. The wait lets the check of
         // the host at this frame end find the exit code before the stream stops
         // (`capture::frame_end`): after the stop no frame end checks again. The decision
@@ -118,9 +143,12 @@ pub unsafe fn end_host(code: u32) {
         let started = std::time::Instant::now();
         // WAIT_OBJECT_0: the process has ended.
         if WaitForSingleObject(process, 2000) == 0 {
-            crate::log!("own device: the helper ended in {} ms", started.elapsed().as_millis());
+            crate::log!("own device: {} ended in {} ms", host_program(), started.elapsed().as_millis());
         } else {
-            crate::log!("own device: the helper had not ended after 2 s (a driver call); the plugin goes on");
+            crate::log!(
+                "own device: {} had not ended after 2 s (a driver call); akulakhan.dll goes on",
+                host_program()
+            );
         }
     }
 }
@@ -330,12 +358,12 @@ unsafe extern "system" fn d3d_adapter_identifier(_this: usize, adapter: u32, _fl
         let mut s = state(&lock);
         read_monitors(&mut s);
         match s.monitors.get(monitors::monitor_of(adapter, s.monitors.len())) {
-            Some(monitor) => format!("nirender render link ({})", monitor.name()),
-            None => "nirender render link".to_string(),
+            Some(monitor) => format!("Numidium render link ({})", monitor.name()),
+            None => "Numidium render link".to_string(),
         }
     };
     core::ptr::write_bytes(out, 0, 1068);
-    for (at, text) in [(0usize, &b"nirender.dll"[..]), (512, description.as_bytes())] {
+    for (at, text) in [(0usize, &b"akulakhan.dll"[..]), (512, description.as_bytes())] {
         core::ptr::copy_nonoverlapping(text.as_ptr(), out.add(at), text.len().min(511));
     }
     OK
@@ -524,7 +552,7 @@ unsafe extern "system" fn d3d_create_device(
     // this device before, as deletes of the stream.
     let existing = DEVICE.load(Ordering::Relaxed);
     if existing != 0 {
-        crate::log!("own device: made again, {width} x {height} (the game made its renderer again); the device, the stream and the helper stay");
+        crate::log!("own device: made again, {width} x {height} (the game made its renderer again); the device, the stream and {} stay", host_program());
         drop(s);
         place(placement);
         crate::own_host::resize_targets(width, height);
@@ -645,13 +673,14 @@ unsafe fn placement(s: &State, window: usize, size: [u32; 2]) -> Option<Placemen
     );
     if size != monitor.size() && !FULLSCREEN_SIZE_LOGGED.swap(true, Ordering::Relaxed) {
         crate::log!(
-            "own device: the fullscreen size {} x {} is not the size of the monitor, {} x {} (its mode {} x {}): the helper scales the picture to the monitor",
+            "own device: the fullscreen size {} x {} is not the size of the monitor, {} x {} (its mode {} x {}): {} scales the picture to the monitor",
             size[0],
             size[1],
             monitor.size()[0],
             monitor.size()[1],
             monitor.current[0],
-            monitor.current[1]
+            monitor.current[1],
+            host_program()
         );
     }
     Some(Placement {
@@ -713,10 +742,12 @@ unsafe fn start_stream(s: &State) {
             folder.is_file().then(|| folder.to_string_lossy().into_owned())
         });
     let Some(program) = program else {
-        crate::log!("own device: no nirender-host.exe; the stream {name} has no host program");
+        crate::log!("own device: no host program: NIRENDER_HOST_EXE names no file, and there is no nirender-host.exe beside akulakhan.dll; the stream {name} has no reader");
         crate::failure::found(crate::failure::Cause::NotStarted(crate::failure::NotStarted::NoProgram));
         return;
     };
+    // A second start of the stream finds the same program: the first name stays.
+    let _ = HOST_PROGRAM.set(file_name_of(&program));
     let mut command = format!("\"{program}\" --live {name} --embed");
     if let Some(backend) = crate::switches::choice("NIRENDER_BACKEND", &["vulkan", "dx12"]) {
         command.push_str(&format!(" --backend {backend}"));
@@ -753,7 +784,10 @@ unsafe fn start_stream(s: &State) {
     if started == 0 {
         // Read before any other call of Windows can change it.
         let error = GetLastError();
-        crate::log!("own device: host program NOT started (Windows error {error}): {command}");
+        crate::log!(
+            "own device: {} NOT started (Windows error {error}): {command}",
+            host_program()
+        );
         crate::failure::found(crate::failure::Cause::NotStarted(crate::failure::NotStarted::NotCreated(
             error,
         )));
@@ -762,7 +796,11 @@ unsafe fn start_stream(s: &State) {
     // The process stays open: `check_host` asks it whether it has ended.
     HOST_PROCESS.store(information[0] as isize, Ordering::Relaxed);
     CloseHandle(information[1] as isize);
-    crate::log!("own device: host program started at {}: {command}", crate::log::utc_time());
+    crate::log!(
+        "own device: {} started at {}: {command}",
+        host_program(),
+        crate::log::utc_time()
+    );
 }
 
 /// Puts data of another program into the stream, for its part in the renderer: `id` is a
@@ -858,7 +896,7 @@ pub unsafe extern "C" fn nirender_refusal(code_changed: *mut u32) -> *const u8 {
 #[no_mangle]
 pub unsafe extern "C" fn nirender_direct3d_create8(_sdk_version: u32) -> usize {
     if crate::install::refuse_without_ports() {
-        crate::log!("own device: the game asked for a Direct3D 8; refused (see above): it gets none from the plugin");
+        crate::log!("own device: the game asked for a Direct3D 8; refused (see above): it gets none from akulakhan.dll");
         return 0;
     }
     PRESENT.store(true, Ordering::Relaxed);
@@ -885,7 +923,7 @@ pub unsafe extern "C" fn nirender_direct3d_create8(_sdk_version: u32) -> usize {
     if object == 0 {
         object = new_object(&DIRECT3D_TABLE, &methods);
         DIRECT3D.store(object, Ordering::Relaxed);
-        crate::log!("own device: the game asked for a Direct3D 8; it gets the one of the plugin");
+        crate::log!("own device: the game asked for a Direct3D 8; it gets the one of akulakhan.dll");
     } else {
         d3d_add_reference(object as *mut Object);
     }
@@ -1204,4 +1242,18 @@ methods! {
     80 => m80(a, b, c); 81 => m81(a, b, c); 82 => m82(a, b, c); 83 => m83(a, b, c); 84 => m84(a, b, c); 85 => m85(a, b);
     86 => m86(a, b); 87 => m87(a, b); 88 => m88(a); 89 => m89(a);
     90 => m90(a); 91 => m91(a, b, c); 92 => m92(a, b, c); 93 => m93(a, b, c); 94 => m94(a, b, c); 95 => m95(a, b, c); 96 => m96(a);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The log lines name the host program by the file that the plugin starts: numidium.exe in
+    /// the game, nirender-host.exe in the harness.
+    #[test]
+    fn the_host_program_is_named_by_its_file() {
+        assert_eq!(file_name_of(r"D:\Games\Morrowind\numidium.exe"), "numidium.exe");
+        assert_eq!(file_name_of("C:/results/run/nirender-host.exe"), "nirender-host.exe");
+        assert_eq!(file_name_of("nirender-host.exe"), "nirender-host.exe");
+    }
 }

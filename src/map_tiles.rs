@@ -147,7 +147,10 @@ pub unsafe fn install() {
     RENDER_MAP_ORIGINAL.store(claims[0].engine, Ordering::Relaxed);
     PURGE_ORIGINAL.store(claims[1].engine, Ordering::Relaxed);
     INSTALLED.finish(true);
-    crate::log!("map tiles: the helper copies each tile of the local map on the GPU; the pixels come later");
+    crate::log!(
+        "map tiles: {} copies each tile of the local map on the GPU; the pixels come later",
+        crate::own_device::host_program()
+    );
     if hold() != 0 {
         crate::log!(
             "map tiles: NIRENDER_MAP_TILES_HOLD={}: a tile stays open {} Presents at least",

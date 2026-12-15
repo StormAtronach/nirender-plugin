@@ -88,7 +88,7 @@ see [Uninstall](#uninstall).
 9. Close `MGEXEgui.exe`. When it closes, it saves your other settings. See [Save the settings](#save-the-settings).
 10. Start `Morrowind.exe` from the Morrowind folder.
 11. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
-    shows "Last start: wgpu" and the time of that start.
+    shows "Last start: Numidium (wgpu)" and the time of that start.
 
 ## Check the install
 
@@ -141,7 +141,7 @@ minutes. The checkbox for this is
 
 ### The signs that the new renderer is in use
 
-- The Graphics tab of `MGEXEgui.exe` shows "Last start: wgpu" and the time of the last start.
+- The Graphics tab of `MGEXEgui.exe` shows "Last start: Numidium (wgpu)" and the time of the last start.
 - `mgeXE.log` has the line `>> Using the wgpu renderer: no Direct3D device`.
 - `MWSE.log` has a line `[nirender] ... mode live`.
 - The file `nirender-host.log` is there.
