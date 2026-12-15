@@ -45,20 +45,14 @@ pub(crate) fn identity_ramp() -> Vec<f32> {
 pub(crate) struct Gamma {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
-    /// The ramp as 768 floats from 0 to 1 (192 vectors of 4): the identity until the game sets a
-    /// ramp that is not. After it, the blue noise of the dither study ([`table_bytes`]).
+    /// The ramp as 768 floats from 0 to 1 (192 vectors of 4, [`TABLE_BYTES`]): the identity until
+    /// the game sets a ramp that is not.
     table: wgpu::Buffer,
     /// The view of the back buffer and the group of the draw, kept while the back buffer stays
     /// the same. A cell: the callers hold the gamma pass as shared.
     kept: std::cell::RefCell<(gpu::KeptView, gpu::KeptGroup)>,
     /// The pipeline has the dither on ([`SDR_WGSL`]).
     dither: bool,
-}
-
-/// The dither of the SDR function: on, since the scene is a float scene (W766 commit 5, the
-/// brief's section 2a). `MGE_XE_NO_DITHER=1` turns it off, for the tests T1, T3 and T8.
-pub(crate) fn dither_on() -> bool {
-    !crate::switches::switches().no_dither
 }
 
 /// The SDR function of the output pass and of the scaled draw (`window_pass`), as WGSL, with the
@@ -78,54 +72,16 @@ pub(crate) fn dither_on() -> bool {
 ///   Architect's ruling in the brief f8ba15af). Below 1 level and above L - 1 it is uniform, less
 ///   than half a level each way: a TPDF there would move a black of 0 to level 1 on 12.5 % of
 ///   the pixels. Both have the mean 0 and keep the value in 0..1. Alpha keeps its value.
-/// - The dither study of W766 (the Architect's plan md5 99d3c092) keeps its forms A0 to A5 behind
-///   the test switch `MGE_XE_DITHER` (the override constant `dither_form`, [`DITHER_FORMS`]) and
-///   moves the noise's pixel coordinates by `MGE_XE_DITHER_SHIFT` (`dither_shift_x` and `_y`).
-///   With both unset the form is A4, the dither above ([`DITHER_DEFAULT`]); A0 is the dither of
-///   9888e07. W766's commit 9 removes the switches and the other forms.
+/// - The uniform holds the ramp only, 3072 bytes: the downlevel profile of wgpu binds at most
+///   16 KiB (the Reviewer's verdict 1150 C2, [`TABLE_BYTES`]).
 pub(crate) const SDR_WGSL: &str = "
-struct SdrTable {
-    ramp: array<vec4f, 192>,
-    // Peters' 64 x 64 blue noise (CC0, third_party/blue_noise_peters): a texel in each u32,
-    // r g b a from the low byte.
-    blue: array<vec4u, 1024>,
-}
-@group(0) @binding(1) var<uniform> table: SdrTable;
+@group(0) @binding(1) var<uniform> ramp: array<vec4f, 192>;
 override dither_on: bool = false;
 override levels: f32 = 0.0;
 override dither_step: f32 = 0.0;
-override dither_form: u32 = 4u;
-override dither_shift_x: f32 = 0.0;
-override dither_shift_y: f32 = 0.0;
-var<private> BAYER: array<u32, 16> = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
 fn ramp_entry(channel: u32, at: u32) -> f32 {
     let index = channel * 256u + at;
-    return table.ramp[index / 4u][index % 4u];
-}
-fn interleaved_gradient(p: vec2f) -> f32 {
-    return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
-}
-// The noise u in [0, 1) of the form at the pixel `p` (the shifted whole-number coordinates) for
-// `channel`: A0 and A1 (with a step of 5.588238 for each channel) interleaved gradient noise;
-// A2 and A3 (a texture channel for each channel) the blue noise, (texel + 0.5) / 256; A4 R2.
-fn dither_noise(p: vec2f, channel: u32) -> f32 {
-    switch dither_form {
-        case 1u: {
-            return interleaved_gradient(p + vec2f(5.588238 * f32(channel)));
-        }
-        case 2u, 3u: {
-            let shift = select(0u, 8u * channel, dither_form == 3u);
-            let at = (u32(p.y) % 64u) * 64u + u32(p.x) % 64u;
-            let texel = (table.blue[at / 4u][at % 4u] >> shift) & 255u;
-            return (f32(texel) + 0.5) / 256.0;
-        }
-        case 4u: {
-            return fract(0.7548776662 * p.x + 0.5698402910 * p.y);
-        }
-        default: {
-            return interleaved_gradient(p);
-        }
-    }
+    return ramp[index / 4u][index % 4u];
 }
 fn ramp_of(channel: u32, value: f32) -> f32 {
     let x = clamp(value, 0.0, 1.0) * 255.0;
@@ -140,18 +96,8 @@ fn mge_xe_dither(color: vec4f, position: vec4f) -> vec4f {
     if dither_step <= 0.0 {
         return color;
     }
-    let p = floor(position.xy) + vec2f(dither_shift_x, dither_shift_y);
-    if dither_form == 5u {
-        // A5: the ordered 4 x 4 Bayer cell, one level wide at every value.
-        let cell = (u32(p.y) % 4u) * 4u + u32(p.x) % 4u;
-        let ordered = (f32(BAYER[cell]) + 0.5) / 16.0 - 0.5;
-        return vec4f(color.rgb + vec3f(ordered * dither_step), color.a);
-    }
-    let first = dither_noise(p, 0u);
-    var noise = vec3f(first);
-    if dither_form == 1u || dither_form == 3u {
-        noise = vec3f(first, dither_noise(p, 1u), dither_noise(p, 2u));
-    }
+    let p = floor(position.xy);
+    let noise = vec3f(fract(0.7548776662 * p.x + 0.5698402910 * p.y));
     let uniform = (noise - 0.5) * 0.99;
     let r = 2.0 * noise - 1.0;
     let triangular = sign(r) * (1.0 - sqrt(1.0 - abs(r)));
@@ -211,39 +157,17 @@ pub(crate) fn dither_step(format: wgpu::TextureFormat) -> f64 {
     }
 }
 
-/// The forms of the dither study (`MGE_XE_DITHER`), in the order of `dither_form` of
-/// [`SDR_WGSL`]: A0 the dither of 9888e07, A1 A0 with a noise for each channel, A2 the blue
-/// noise, A3 the blue noise with a channel for each channel, A4 R2, A5 the 4 x 4 Bayer cell.
-pub(crate) const DITHER_FORMS: [&str; 6] = ["A0", "A1", "A2", "A3", "A4", "A5"];
-
-/// The form of the dither with `MGE_XE_DITHER` unset: A4, R2, the winner of the W766 dither study
-/// (the brief's entry of 19:25).
-pub(crate) const DITHER_DEFAULT: u32 = 4;
-
-/// The pipeline constants of a module with [`SDR_WGSL`], for a target of `format`: also the
-/// form and the shift of the dither study (`MGE_XE_DITHER`, `MGE_XE_DITHER_SHIFT`).
-pub(crate) fn sdr_constants(dither: bool, format: wgpu::TextureFormat) -> [(&'static str, f64); 6] {
-    let switches = crate::switches::switches();
+/// The pipeline constants of a module with [`SDR_WGSL`], for a target of `format`.
+pub(crate) fn sdr_constants(dither: bool, format: wgpu::TextureFormat) -> [(&'static str, f64); 3] {
     [
         ("dither_on", f64::from(u8::from(dither))),
         ("levels", sdr_levels(format)),
         ("dither_step", dither_step(format)),
-        ("dither_form", f64::from(switches.dither_form)),
-        ("dither_shift_x", f64::from(switches.dither_shift[0])),
-        ("dither_shift_y", f64::from(switches.dither_shift[1])),
     ]
 }
 
-/// Peters' 64 x 64 blue noise as raw bytes (third_party/blue_noise_peters/README.md): r g b a for
-/// each texel. The table of the pass holds it after the ramp.
-const BLUE_NOISE: &[u8; 16384] = include_bytes!("../../third_party/blue_noise_peters/LDR_RGBA_0.bin");
-
-/// The bytes of the table of the pass: the identity ramp, then the blue noise.
-fn table_bytes() -> Vec<u8> {
-    let mut bytes = floats_of(&identity_ramp());
-    bytes.extend_from_slice(BLUE_NOISE);
-    bytes
-}
+/// The size of the table of the pass: the ramp's 768 floats.
+pub(crate) const TABLE_BYTES: usize = RAMP_VALUES * 4;
 
 /// The output pass: a triangle over the whole target, from the index of the vertex, and the SDR
 /// function of each pixel of the scene.
@@ -266,7 +190,8 @@ struct Quad {{ @builtin(position) position: vec4f }}
 }
 
 impl Gamma {
-    /// The pass into targets of `output_format`, with the dither on or off ([`dither_on`]).
+    /// The pass into targets of `output_format`, with the dither on or off. The game's passes
+    /// have it on (the scene is a float scene, W766 commit 5); the tests take both.
     pub(crate) fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat, dither: bool) -> Gamma {
         let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("output pass"),
@@ -331,9 +256,11 @@ impl Gamma {
             multiview_mask: None,
             cache: None,
         });
+        let ramp = floats_of(&identity_ramp());
+        debug_assert_eq!(ramp.len(), TABLE_BYTES);
         let table = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("output pass"),
-            contents: &table_bytes(),
+            contents: &ramp,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         Gamma {
@@ -433,7 +360,7 @@ pub(crate) struct EightBitPoint {
 impl EightBitPoint {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> EightBitPoint {
         EightBitPoint {
-            pass: Gamma::new(device, format, dither_on()),
+            pass: Gamma::new(device, format, true),
             format,
             kept: Default::default(),
         }
@@ -530,15 +457,28 @@ mod tests {
         }
         assert_eq!(
             sdr_constants(true, Bgra8Unorm),
-            [
-                ("dither_on", 1.0),
-                ("levels", 255.0),
-                ("dither_step", 1.0 / 255.0),
-                ("dither_form", f64::from(DITHER_DEFAULT)),
-                ("dither_shift_x", 0.0),
-                ("dither_shift_y", 0.0)
-            ]
+            [("dither_on", 1.0), ("levels", 255.0), ("dither_step", 1.0 / 255.0)]
         );
+    }
+
+    /// Verdict 1150 C2: the table fits the uniform binding of the downlevel profile (16 KiB), so
+    /// that the pass's group is valid on an old graphics card (`MGE_XE_OLD_GPU=downlevel`). The
+    /// table of the dither study, the ramp and the blue noise, was 19456 bytes.
+    #[test]
+    fn the_table_fits_the_uniform_binding_of_the_downlevel_profile() {
+        assert_eq!(floats_of(&identity_ramp()).len(), TABLE_BYTES);
+        let most = wgpu::Limits::downlevel_defaults().max_uniform_buffer_binding_size;
+        assert!(
+            TABLE_BYTES as u64 <= most,
+            "{TABLE_BYTES} bytes, the downlevel profile binds {most}"
+        );
+        // The shader's one uniform is the ramp, 192 vectors of 16 bytes.
+        assert_eq!(SDR_WGSL.matches("var<uniform>").count(), 1, "one uniform");
+        assert!(
+            SDR_WGSL.contains("var<uniform> ramp: array<vec4f, 192>;"),
+            "the uniform is the ramp"
+        );
+        assert_eq!(192 * 16, TABLE_BYTES);
     }
 
     #[test]
@@ -592,12 +532,20 @@ mod tests {
         assert!(read_ramp(&bytes[..1535]).is_none());
     }
 
-    /// A GPU device for the tests of the pass.
+    /// A GPU device for the tests of the pass, with the limits of `MGE_XE_OLD_GPU` when it is set
+    /// (verdict 1150 C2: the tests run with `MGE_XE_OLD_GPU=downlevel` too).
     fn test_device() -> (wgpu::Device, wgpu::Queue) {
         let instance = wgpu::Instance::default();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device")
+        let required_limits = crate::switches::switches()
+            .old_gpu
+            .map_or_else(wgpu::Limits::default, |old| old.limits(&adapter.limits()));
+        let descriptor = wgpu::DeviceDescriptor {
+            required_limits,
+            ..Default::default()
+        };
+        pollster::block_on(adapter.request_device(&descriptor)).expect("a device")
     }
 
     /// The f16 of `level / 255`: the value of an 8-bit level in the float scene.
@@ -838,8 +786,8 @@ mod tests {
                     [v, v, v, half::f16::ONE]
                 };
                 let pixels = draw_scene(&device, &queue, (side, side), texel, None, true, format);
-                // The sums of the blocks for red, green and blue: the forms A1 and A3 of the dither
-                // study have a noise of their own in each channel.
+                // The sums of the blocks for red, green and blue, so that a noise of its own in a
+                // channel would show.
                 let mut sums = vec![[0u64; 3]; 256];
                 let mut moved = 0usize;
                 let mut wrong = Vec::new();
@@ -1076,8 +1024,7 @@ struct Quad { @builtin(position) position: vec4f }
     /// gamma 0.5 (the Architect's note 1: does the snap of 1/16 level leave steps; arm A then takes
     /// the ramp's entry of its 8-bit level, as the device's look-up does). The rules, identity
     /// ramp (the brief's section 6): C has no band and its 9-pixel average is within 0.6 level of
-    /// the true ramp for R2 (A4) and the blue noise forms (A2, A3), 0.5 for the others; B's largest
-    /// distance after the average is not more than A's in the 8-draw
+    /// the true ramp; B's largest distance after the average is not more than A's in the 8-draw
     /// form. The null part: B has a band longer than 16 pixels, so the measure can show one.
     #[test]
     #[ignore = "needs a GPU"]
@@ -1136,16 +1083,11 @@ struct Quad { @builtin(position) position: vec4f }
                 let what = format!("{layers} draw(s)");
                 assert!(b.longest_band > 16, "{what}: no band in B, the measure would not show one");
                 assert!(c.longest_band == 0, "{what}: C has a band of {} pixels", c.longest_band);
-                // R2 (A4) and the blue noise (A2, A3) have a bound of 0.6 level: a row of their
-                // 2-D pattern moves a 1-D 9-pixel average more than interleaved gradient noise
-                // (A4 0.494, A2 and A3 0.525 at 8 draws). The brief's section 6: 17:52 for A2
-                // and A3, 19:26 for A4 (set after the study's numbers; a guard against
-                // regressions, which move the average by far more than 0.1).
-                let average_bound = if matches!(crate::switches::switches().dither_form, 2..=4) {
-                    0.6
-                } else {
-                    0.5
-                };
+                // R2 has a bound of 0.6 level: a row of its 2-D pattern moves a 1-D 9-pixel
+                // average more than interleaved gradient noise (0.494 at 8 draws). The brief's
+                // section 6, 19:26 (set after the study's numbers; a guard against regressions,
+                // which move the average by far more than 0.1).
+                let average_bound = 0.6;
                 assert!(
                     c.average_distance <= average_bound,
                     "{what}: C's 9-pixel average is {:.3} levels from the true ramp (bound {average_bound})",

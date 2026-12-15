@@ -24,8 +24,7 @@ The sources that are no crate are fixed entries (`shader_sources`): the WGSL of
 block_compression, which numidium.exe holds as text (the submodule
 third_party/block_compression of this repository, W755), and the WGSL port of Khronos PBR
 Neutral, the tone curve `khronos_pbr_neutral` (the folder third_party/khronos_pbr_neutral of
-the MGE XE repository, W765), Peters' blue noise of the dither forms A2 and A3 (the folder
-third_party/blue_noise_peters of this repository, W766), and the three.js and Filament sources
+the MGE XE repository, W765), and the three.js and Filament sources
 of the tone curve `agx` (the folders third_party/agx_threejs and third_party/agx_filament of
 the MGE XE repository, W766). Their license files go into the file the same way; an entry
 without a license file stops the run.
@@ -233,7 +232,6 @@ express Statement of Purpose.
 STANDARD = {"MIT": MIT, "Zlib": ZLIB, "BSL-1.0": BSL, "CC0-1.0": CC0}
 BLOCK_COMPRESSION = os.path.join("third_party", "block_compression")
 KHRONOS_PBR_NEUTRAL = os.path.join("third_party", "khronos_pbr_neutral")
-BLUE_NOISE = os.path.join("third_party", "blue_noise_peters")
 AGX_THREEJS = os.path.join("third_party", "agx_threejs")
 AGX_FILAMENT = os.path.join("third_party", "agx_filament")
 
@@ -260,14 +258,6 @@ def shader_sources(plugin=PLUGIN, mge=MGE):
         "from": "https://github.com/KhronosGroup/ToneMapping",
         "folder": os.path.join(mge, KHRONOS_PBR_NEUTRAL),
         "in": "numidium.exe: the tone curve khronos_pbr_neutral",
-    }, {
-        "name": "Blue noise 64 x 64 of Christoph Peters (CC0-1.0)",
-        "version": "LDR_RGBA_0.png md5 b494b9aa, mirror commit a64e300d",
-        "license": "CC0-1.0",
-        "authors": "Christoph Peters",
-        "from": "https://github.com/Calinou/free-blue-noise-textures",
-        "folder": os.path.join(plugin, BLUE_NOISE),
-        "in": "numidium.exe: the noise of the dither forms A2 and A3 (a test switch, W766)",
     }, {
         "name": "three.js AgX tone mapping (WGSL port, MIT)",
         "version": "commit 7b690028",
@@ -553,7 +543,7 @@ def self_test():
         khronos = shader_sources(mge=root)[1]
         assert khronos["folder"] == os.path.join(root, KHRONOS_PBR_NEUTRAL), khronos
         # The two sources of the tone curve agx are in the same tree.
-        agx = [entry["folder"] for entry in shader_sources(mge=root)[3:]]
+        agx = [entry["folder"] for entry in shader_sources(mge=root)[2:]]
         assert agx == [os.path.join(root, AGX_THREEJS), os.path.join(root, AGX_FILAMENT)], agx
     print("third_party_notices self-test: ok")
 

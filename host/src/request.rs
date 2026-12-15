@@ -78,7 +78,7 @@ impl OldGpu {
     }
 
     /// The limits of the profile, at most the adapter's.
-    fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {
+    pub(crate) fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {
         let profile = match self {
             OldGpu::Least => wgpu::Limits {
                 max_texture_dimension_2d: 16384,
@@ -220,9 +220,6 @@ pub fn world_shader_source(extension_text: &str) -> String {
 /// the hooks of an extension or a mod, so that their text cannot drop it.
 /// - An 8-bit target clamps the colour of the shader to 0..1 before its blend. With the clamp in
 ///   the shader, a float scene gets the same colour into the blend.
-/// - `MGE_XE_ROUND_DRAWS=1` (a test switch of T1, `crate::switches`) also rounds the rgb to
-///   1/255. It rounds before the blend; the store of an 8-bit target rounds after it. The alpha
-///   stays unrounded: an 8-bit target uses the source alpha unrounded as the blend factor.
 pub fn store_wgsl() -> String {
     store_wgsl_keeping("", None)
 }
@@ -257,7 +254,6 @@ fn world_store_wgsl() -> String {
 /// The store's text: `declaration` before it, and with `keeps`, the WGSL condition for the lower
 /// bound alone. Without it, the store of "mge" as commit 5 has it.
 fn store_wgsl_keeping(declaration: &str, keeps: Option<&str>) -> String {
-    let round = crate::switches::switches().round_draws;
     let keeping = keeps.map_or(String::new(), |keeps| {
         // The alpha stays in 0..1: a blend with OneMinusSrcAlpha of an alpha above 1 would give
         // the destination a factor below 0.
@@ -265,13 +261,8 @@ fn store_wgsl_keeping(declaration: &str, keeps: Option<&str>) -> String {
     });
     format!(
         "
-{declaration}const MGE_XE_ROUND_DRAWS: bool = {round};
-fn mge_xe_store(colour: vec4f) -> vec4f {{
-{keeping}    let stored = clamp(colour, vec4f(0.0), vec4f(1.0));
-    if MGE_XE_ROUND_DRAWS {{
-        return vec4f(floor(stored.rgb * 255.0 + 0.5) / 255.0, stored.a);
-    }}
-    return stored;
+{declaration}fn mge_xe_store(colour: vec4f) -> vec4f {{
+{keeping}    return clamp(colour, vec4f(0.0), vec4f(1.0));
 }}
 "
     )

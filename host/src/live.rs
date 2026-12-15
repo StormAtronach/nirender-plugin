@@ -1123,11 +1123,7 @@ impl App {
         });
         // The request refused a window without RENDER_ATTACHMENT (`request::window_lacks`).
         self.overlay = Some(super::overlay::Overlay::new(&renderer.device, renderer.output_format));
-        self.gamma = Some(super::gamma::Gamma::new(
-            &renderer.device,
-            renderer.output_format,
-            super::gamma::dither_on(),
-        ));
+        self.gamma = Some(super::gamma::Gamma::new(&renderer.device, renderer.output_format, true));
         let mut player = Player::new(renderer);
         // The abilities of the stream are in its head: the player reads them as a replay does.
         player.feed(super::tag::HEADER, &self.header);

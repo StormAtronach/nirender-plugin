@@ -66,24 +66,6 @@ pub(crate) struct Switches {
     /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
     /// test 8). A test switch only.
     pub(crate) mip_nearest: bool,
-    /// `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha) to 1/255
-    /// after its store clamp (`request::store_wgsl`), for T1 of W766. The shader rounds before
-    /// the blend; the store of an 8-bit scene rounds after it, so a blended draw can still
-    /// differ. A test switch only; W766's commit 9 removes it.
-    pub(crate) round_draws: bool,
-    /// `MGE_XE_NO_DITHER=1`: the SDR function of the output pass and of the 8-bit point has no
-    /// dither (`crate::gamma::dither_on`), for T1, T3 and T8 of W766. A test switch only; W766's
-    /// commit 9 removes it.
-    pub(crate) no_dither: bool,
-    /// `MGE_XE_DITHER=A0|A1|A2|A3|A4|A5`: the form of the dither of the SDR function, as its index
-    /// in [`crate::gamma::DITHER_FORMS`], for the dither study of W766 (stage 2); unset: A4 (R2,
-    /// the study's winner, the brief's entry of 19:25). A test switch only; W766's commit 9
-    /// removes it.
-    pub(crate) dither_form: u32,
-    /// `MGE_XE_DITHER_SHIFT=<sx>,<sy>`: whole numbers added to the pixel coordinates of the
-    /// dither's noise (the blue noise: its tile; the Bayer cell: its phase), for the dither
-    /// study of W766 (stage 2); unset: 0,0. A test switch only; W766's commit 9 removes it.
-    pub(crate) dither_shift: [u32; 2],
     /// `MGE_XE_T4_COUNTS=<file>`: a replay counts, before each draw whose blend reads the
     /// destination, the pixels of the scene above 1 in the draw's box, into that file
     /// ([`crate::t4_count`], T4 of W766). A test switch only; W766's commit 10 removes it.
@@ -209,15 +191,6 @@ impl Switches {
             }),
             made_levels_frames: read.on("MGE_XE_MADE_LEVELS_FRAMES") == Some(true),
             mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
-            round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
-            no_dither: read.on("MGE_XE_NO_DITHER") == Some(true),
-            dither_form: read
-                .choice("MGE_XE_DITHER", &crate::gamma::DITHER_FORMS)
-                .and_then(|form| crate::gamma::DITHER_FORMS.iter().position(|&name| name == form))
-                .map_or(crate::gamma::DITHER_DEFAULT, |index| index as u32),
-            dither_shift: read
-                .parsed("MGE_XE_DITHER_SHIFT", "two whole numbers <sx>,<sy>", dither_shift_of)
-                .unwrap_or([0, 0]),
             t4_counts: read.text("MGE_XE_T4_COUNTS"),
             draw_dump: read
                 .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {
@@ -404,13 +377,6 @@ fn parse_on(value: &str) -> Option<bool> {
     }
 }
 
-/// The shift of `MGE_XE_DITHER_SHIFT`: two whole numbers, `<sx>,<sy>`, each at most 65535.
-fn dither_shift_of(value: &str) -> Option<[u32; 2]> {
-    let (x, y) = value.split_once(',')?;
-    let part = |text: &str| text.trim().parse::<u32>().ok().filter(|&n| n <= 65535);
-    Some([part(x)?, part(y)?])
-}
-
 fn bad_value_line(name: &str, value: &str, expected: &str, taken: &str) -> String {
     format!("switch {name}={value}: not {expected}; {taken}")
 }
@@ -454,15 +420,6 @@ mod tests {
         assert_eq!(parse_on("1"), Some(true));
         assert_eq!(parse_on("0"), Some(false));
         assert_eq!(parse_on("yes"), None);
-    }
-
-    #[test]
-    fn the_dither_shift_takes_two_whole_numbers() {
-        assert_eq!(dither_shift_of("3554,1049"), Some([3554, 1049]));
-        assert_eq!(dither_shift_of(" 0 , 7 "), Some([0, 7]));
-        for bad in ["3554", "1,2,3", "-1,2", "1.5,2", "70000,1", ""] {
-            assert_eq!(dither_shift_of(bad), None, "{bad:?}");
-        }
     }
 
     /// A name of a test switch, from the prefix: a name in quotes would look like a read of
