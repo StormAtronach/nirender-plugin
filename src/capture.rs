@@ -874,8 +874,7 @@ impl Ring {
 const REPLY_WAIT_SECONDS: i64 = 5;
 /// The host program did not answer a pixel read or a tile read in time: a hung or ended
 /// helper. The later reads look once and do not wait, so that the game does not wait
-/// [`REPLY_WAIT_SECONDS`] for each of them. Any answer clears it. A helper that lost its device
-/// answers at once with no pixels (`answer_lost` of the crate), and does not set it.
+/// [`REPLY_WAIT_SECONDS`] for each of them. Any answer clears it.
 static HELPER_SILENT: AtomicBool = AtomicBool::new(false);
 
 struct Reply {
@@ -3346,13 +3345,6 @@ unsafe fn frame_end(lock: &DeviceLock) {
     let messages = state(&lock).and_then(|mut s| s.messages.as_mut().map(|messages| messages.take()));
     if let Some(messages) = messages {
         for (id, bytes) in messages {
-            // The host program lost its graphics device: it lives, and draws no more. The
-            // stream ends at the next frame, and the failure path runs.
-            if id == crate::stream_format::MESSAGE_LOST_DEVICE {
-                crate::failure::found(crate::failure::Cause::LostDevice);
-                host_gone(lock);
-                continue;
-            }
             #[cfg(not(test))]
             crate::link_client::stream_message(id, &bytes);
             #[cfg(test)]

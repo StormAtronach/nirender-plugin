@@ -534,8 +534,6 @@ struct App {
     back_buffer: Option<wgpu::Texture>,
     /// A frame of the game is in progress.
     in_frame: bool,
-    /// The game process was told that the device is lost.
-    lost_told: bool,
     /// The frames that the window did not take: its surface gave no picture.
     not_shown: u32,
     /// The status of the surface when the window last gave no picture, or an empty text.
@@ -1070,6 +1068,14 @@ impl App {
         }
         event_loop.exit();
     }
+
+    /// The end after the loss of the device (W849): the code for the plugin first, then the lines
+    /// of [`App::finish`], then the end with the code (`gpu::end_lost`).
+    fn end_lost(&mut self, event_loop: &ActiveEventLoop) -> ! {
+        announce_exit(super::stream_format::EXIT_DEVICE_LOST);
+        self.finish(event_loop, "the device is lost");
+        super::gpu::end_lost(crate::log_pipe::ExitLines::new())
+    }
 }
 
 impl App {
@@ -1304,35 +1310,11 @@ impl ApplicationHandler for App {
         let today_yields = switches().wait_yields.unwrap_or(256);
         let wake_batch = switches().wake_batch.is_some();
         loop {
-            // The device is lost: nothing draws any more. The records are read and dropped,
-            // so that the game does not wait for this program. A request that the game waits
-            // for gets the answer "no pixels" at once.
+            // The device is lost: nothing draws any more, and this program ends with the code of
+            // the loss (W849). The game process runs the failure path on the code (the plugin's
+            // `failure.rs`): the autosave, then its box. This program shows none.
             if super::gpu::lost() {
-                // The game process runs the failure path on the message (the plugin's
-                // `failure.rs`): the autosave, then its box. This program shows none. A
-                // replay has no message memory: the loss is the log line of `gpu.rs` only.
-                if let (Some(messages), false) = (self.messages.as_mut(), self.lost_told) {
-                    messages.put(super::stream_format::MESSAGE_LOST_DEVICE, &1u32.to_le_bytes());
-                    self.lost_told = true;
-                    println!("gpu: the game process is told that the device is lost");
-                }
-                if let Some(player) = self.player.as_mut() {
-                    player.fail_tile_reads();
-                }
-                match self.ring.pop(&mut self.data) {
-                    Some(tag) => {
-                        if let Some(player) = self.player.as_mut() {
-                            player.answer_lost(tag, &self.data);
-                        }
-                        continue;
-                    }
-                    None if self.ring.closed() => return self.finish(event_loop, "the game closed the stream"),
-                    None if waiting.elapsed() > Duration::from_millis(20) => return,
-                    None => {
-                        std::thread::yield_now();
-                        continue;
-                    }
-                }
+                self.end_lost(event_loop);
             }
             // No frame before the size of the game is known: the records before that
             // make the resources only.
@@ -1822,7 +1804,6 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         to_window: Default::default(),
         depth: None,
         in_frame: false,
-        lost_told: false,
         not_shown: 0,
         surface_status: "",
         data: Vec::new(),
