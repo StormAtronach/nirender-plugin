@@ -4,6 +4,7 @@
     python -I tools/merge_step.py <repo> <commit> --base <tip> --hand-pass "<who: why>" --sibling-head <commit> --round-log <file> [--dry-run]
     python -I tools/merge_step.py <MWSE tree> <commit> --base <tip> [--no-wait] [--dry-run]    # AN MWSE ROUND (W736)
     python -I tools/merge_step.py <MWSE tree> <commit> --base <tip> --hand-pass "<who: why>" --round-log <file> [--dry-run]
+    python -I tools/merge_step.py <repo> <commit> --base refs/merge-step/<branch> --train [--no-wait] [--dry-run]    # A MERGE TRAIN (W848)
     python -I tools/merge_step.py --quick [<tree>] [--sibling <tree>] [--base <commit>] [--no-wait] [--dry-run]
     python -I tools/merge_step.py --self-test    # the tests of the pure parts: no build, no game
     python -I tools/merge_step.py --open-deploys # the WITHHELD deploys that no deploy closed
@@ -30,6 +31,26 @@ without the helper (docs.py, W510), and a render-link tree needs a plugin tree, 
 build place, under a label that does not go ahead of the queue, and never the game slot: no set, no deploy, no gate, no
 ref move and no close line. The log is <tree>/target/quick-<commit10>.log (then -2, -3), not on E:, so a worker can run
 it while a game runs (D297).
+
+A MERGE TRAIN (W848, the owner's D1376) is the round of several merges M1..Mn on the first-parent path from --base to
+<commit>, with --train. The round is a normal full round (no text lane): a pass moves refs/merge-step/<branch> to
+<commit> and writes the close lines of each merge (D183). --base must be refs/merge-step/<branch>. On a FAIL the tool
+splits the train: rounds of prefixes, one at a time (D898), find the merge at fault by bisection. Each prefix round
+checks a point (a merge on the path, or the tip) with the last point that passed as its base; a pass moves the ref to it
+and writes its close lines. When the fault's last failing round had an older base, one round confirms it on the point
+before it, and two different stages, or a pass, name no merge (T2). The end line names the merge at fault, the ref, and
+the points after it with no verdict. The tool changes no branch: the Coordinator reverts the merge (a later merge of
+that branch then needs a revert of the revert) or merges a fix, then runs a new round.
+- The tree of a prefix round: the tool switches the main checkout to the point detached, and back to the branch in a
+  finally. While it is detached, the marker merge-step-train.json in the checkout's git folder names the branch, the
+  commit and the process; every merge_step run refuses a detached main checkout first, and names the process or the
+  command "git switch <branch>" (T3). A prefix whose submodules are not at their pins stops the split.
+- The slots: the train holds them from its first take to its end line, under one label (T4); a later round that needs the
+  game takes it as phase B does.
+- The split stops before a prefix when a merge after it changes tools/ of nirender-plugin, as the running merge_step is
+  the tip's (T1). There is no split with --evidence or another baseline (such a round does not move the ref), nor for
+  a train with the half of a paired change (a prefix round keeps the sibling at its HEAD): split those by hand.
+- Each round is a full round of run_round, so the second-parent sets of W616 part 1 serve the prefix rounds too.
 
 THE TEXT LANE (W638, the owner's D667: a small text change must not hold the slots for 30 minutes). A merge check of
 text files only runs one stage, `checks`, which compiles nothing, so it takes no slot: no tests, no docs build, no set, no
@@ -302,6 +323,7 @@ import hashlib
 import importlib.util
 import io
 import itertools
+import json
 import os
 import re
 import subprocess
@@ -1843,9 +1865,10 @@ def self_test_build_clean(root):
     unread = whole_build_holder(slots_of({"build-1": StateError("busy"), "build-2": None}), now=100)
     assert unread == "the slot state cannot be read: busy", unread
 
-    # Each place that writes closes calls the clean after its write (verdict 1105 C1: main() lacked it).
+    # Each place that writes closes calls the clean after its write (verdict 1105 C1: main() lacked it; the round of main()
+    # is merge_round since W848).
     import inspect
-    for function, write in ((main, "write_closes(CLOSES_FILE"), (run_mwse_round, "write_closes(CLOSES_FILE"),
+    for function, write in ((merge_round, "write_closes(CLOSES_FILE"), (run_mwse_round, "write_closes(CLOSES_FILE"),
                             (text_round, "write_closes(closes"), (hand_pass, "write_closes(closes")):
         source = inspect.getsource(function)
         assert write in source and source.find("after_close(written", source.find(write)) > 0, \
@@ -2190,28 +2213,38 @@ def stages_line(stages):
     return "stages (%d): %s" % (len(stages), ", ".join(name for name, _, _ in stages))
 
 
-def run_round(slots, stages, what, log_path, no_wait, baseline=None):
+def run_round(slots, stages, what, log_path, no_wait, baseline=None, hold=None):
     """The stages of one round with the slots of `round_slot` held, released on every exit path: a failing stage, an
     exception and Ctrl-C. A round of both with build work before its first stage of the game runs in two phases (W617,
     split_phases): phase A under the whole build side, then the move (move_to_phase_b), then phase B under both. With
     `baseline`, phase B checks the baseline again first (baseline_problem). (results, summary), or None when the take did
-    not give the slots."""
+    not give the slots.
+    `hold` is the hold of a merge train (W848, T4: {"now": the slot held, or None}): the round takes only what the train
+    does not hold yet, keeps it in `hold`, and releases nothing; the train releases at its end line."""
     problem = evidence_problem(stages) or phase_problem(stages)
     if problem:
         raise ValueError("merge_step refuses the round: %s" % problem)
     slot = round_slot(stages)
     phase_a, phase_b = split_phases(stages)
-    two_phases = slot == "both" and bool(phase_a) and bool(phase_b)
+    in_train = hold is not None
+    held = hold if in_train else {"now": None}
     if slot == "build":
         say("the stages need no game slot: the game stays free for the game runs (D183)")
-    if two_phases:
-        say("phase A (%d stages of build work) holds the whole build side; phase B (from %s on) holds the game too (W617)" % (len(phase_a), phase_b[0][0]))
-        taken = take_slot(slots, "build", what, no_wait, {"whole": True}, minutes=SLOT_MINUTES)
+    if held["now"] is None:
+        two_phases = slot == "both" and bool(phase_a) and bool(phase_b)
+        if two_phases:
+            say("phase A (%d stages of build work) holds the whole build side; phase B (from %s on) holds the game too (W617)" % (len(phase_a), phase_b[0][0]))
+            taken = take_slot(slots, "build", what, no_wait, {"whole": True}, minutes=SLOT_MINUTES)
+        else:
+            taken = take_slot(slots, slot, what, no_wait, minutes=GAME_SLOT_MINUTES if slot == "both" else SLOT_MINUTES)
+        if not taken:
+            return None
+        held["now"] = "build" if two_phases else slot
     else:
-        taken = take_slot(slots, slot, what, no_wait, minutes=GAME_SLOT_MINUTES if slot == "both" else SLOT_MINUTES)
-    if not taken:
-        return None
-    held = {"now": "build" if two_phases else slot}
+        # A later round of a train: the slots of the earlier rounds are held. With only the build side held, the first
+        # stage of the game takes the game slot as phase B does.
+        two_phases = slot == "both" and held["now"] == "build"
+        say("the merge train holds the %s slot%s" % (held["now"], "; the first stage of the game takes the game slot too" if two_phases else ""))
     try:
         with contextlib.ExitStack() as stack:
             log = stack.enter_context(open(log_path, "w", encoding="utf-8", errors="replace"))
@@ -2246,7 +2279,7 @@ def run_round(slots, stages, what, log_path, no_wait, baseline=None):
         try:
             remove_gate_game(stages)
         finally:
-            if held["now"] is not None:
+            if held["now"] is not None and not in_train:
                 release_slot(slots, held["now"], what)
     return results, summary
 
@@ -4177,6 +4210,86 @@ def self_test_quick(root, plugin, mge, base):
     assert log_path_of("d" * 40, os.path.join(tree, "target"), "quick") == os.path.join(tree, "target", "quick-dddddddddd-2.log")
 
 
+def self_test_train(root):
+    """W848: the merge train. The bisection finds each place of a fault in trains of 2 to 8 merges, with the passes in
+    order and few rounds; a pass by chance and a second stage name no merge (T2); a change of tools/ stops it (T1). The
+    base rule of a train round, the points, and the detached checkout with its marker on scratch repos (T3)."""
+    import math
+
+    for count in range(2, 9):
+        points = ["p%d" % index for index in range(count + 1)]
+        for fault in range(1, count + 1):
+            calls = []
+
+            def run(index, base_index, fault=fault, calls=calls):
+                calls.append((index, base_index))
+                return index < fault, None if index < fault else "plugin tests"
+
+            found, passed, lines = split_train(points, run, "plugin tests")
+            assert found == fault and passed == fault - 1, (count, fault, found, passed, lines)
+            # Each round's base is the last point that passed, so the ref only moves forward.
+            bases = [base for _, base in calls]
+            assert bases == sorted(bases), (count, fault, calls)
+            assert len(calls) <= math.ceil(math.log2(count)) + 1, (count, fault, calls)
+            # T2: the fault's last failing round had the point before it as its base.
+            assert (fault, fault - 1) in calls, (count, fault, calls)
+    # T2: the first round failed by chance; every prefix and the confirming round pass.
+    found, passed, lines = split_train(["b", "m1", "m2", "m3"], lambda index, base_index: (True, None), "replay gate")
+    assert found is None and passed == 3 and "a failure by chance" in lines[-1], lines
+    # T2: the confirming round fails at another stage.
+    found, _, lines = split_train(["b", "m1", "m2"], lambda index, base_index: (index < 2, None if index < 2 else "checks"), "host tests")
+    assert found is None and "two stages, host tests and checks" in lines[-1], lines
+    # The same stage names the merge.
+    found, _, lines = split_train(["b", "m1", "m2"], lambda index, base_index: (index < 2, None if index < 2 else "host tests"), "host tests")
+    assert found == 2 and lines[-1].startswith("confirming round of m2"), lines
+    # T1: a change of tools/ after the prefix stops the split before its round.
+    ran = []
+    found, passed, lines = split_train(["b", "m1", "m2", "m3"], lambda index, base_index: ran.append(index) or (False, "checks"), "checks",
+                                       tools_changed=lambda index: ["m3"])
+    assert found is None and passed == 0 and not ran and "(T1)" in lines[-1], (lines, ran)
+
+    assert train_base_problem("b", "c", None, True).startswith("the branch has no refs/merge-step")
+    assert train_base_problem("a" * 40, "c" * 40, "b" * 40, True).startswith("a train's base is refs/merge-step of its branch, bbbbbbbbbb, not aaaaaaaaaa")
+    assert "the train is empty" in train_base_problem("b", "b", "b", True)
+    assert "not on the first-parent path" in train_base_problem("b", "c", "b", False)
+    assert train_base_problem("b", "c", "b", True) is None
+    assert train_points([("m1", "b x", "s"), ("c", "m1", "s"), ("m2", "c y", "s")], "b", "m2") == ["b", "m1", "m2"]
+    assert train_points([("m1", "b x", "s"), ("c", "m1", "s")], "b", "c") == ["b", "m1", "c"]
+    assert first_failed([("a", 0, 0), ("b", 0, 0), ("c", 0, 0)], [True, False, False]) == "b"
+    assert first_failed([("a", 0, 0)], [True]) is None
+
+    # T3 on a scratch repo: the train's checkout is detached at a prefix with the marker, and on its branch again after
+    # an exception; a live train, a killed train and a detached checkout with no marker each stop every run.
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+    def run_git(tree, *args):
+        return subprocess.run(["git", "-C", tree, *args], check=True, env=git_env(), capture_output=True, text=True).stdout.strip()
+
+    tree = os.path.join(root, "train", "plugin")
+    os.makedirs(tree)
+    run_git(tree, "init", "-q", "-b", "master")
+    run_git(tree, *author, "commit", "-q", "--allow-empty", "-m", "one")
+    first = run_git(tree, "rev-parse", "HEAD")
+    run_git(tree, *author, "commit", "-q", "--allow-empty", "-m", "two")
+    folders = [("plugin", tree)]
+    assert detached_problem(folders) is None
+    assert on_first_parent_path(tree, "master", first) and not on_first_parent_path(tree, "master", "0" * 40)
+    marker = train_marker(tree)
+    try:
+        with detached_at(tree, "master", first):
+            assert run_git(tree, "rev-parse", "HEAD") == first and os.path.exists(marker)
+            assert "holds" in detached_problem(folders, lives=lambda pid: True)
+            assert "git -C %s switch master, then delete" % tree in detached_problem(folders, lives=lambda pid: False)
+            raise KeyError("a stage raised")
+    except KeyError:
+        pass
+    assert run_git(tree, "symbolic-ref", "HEAD") == "refs/heads/master" and not os.path.exists(marker)
+    assert detached_problem(folders) is None
+    run_git(tree, "switch", "-q", "--detach", first)
+    assert "is detached at %s: run git -C %s switch master" % (first[:10], tree) in detached_problem(folders)
+    run_git(tree, "switch", "-q", "master")
+
+
 def self_test():
     global HELPER_SOURCES_FILE, CLEAN_STEP
     HELPER_SOURCES_FILE = None
@@ -4227,6 +4340,7 @@ def self_test():
         self_test_equal_parts(root)
         self_test_second_parent(root)
         self_test_pair(root)
+        self_test_train(root)
         self_test_base_pair(root)
         self_test_mwse(root)
         self_test_text_lane(root)
@@ -5830,6 +5944,253 @@ def self_test():
     print("merge_step self-test: ok")
 
 
+# The merge train (W848, D1376). A round with --train checks the merges M1..Mn on the first-parent path from
+# refs/merge-step/<branch> to <commit> in one round, as any round does (D183). On a FAIL it splits the train: rounds of
+# prefixes, one at a time under one hold, find the merge at fault, the textbook bisection of a merge queue. A pass of
+# a prefix moves refs/merge-step/<branch> to it and writes its close lines, so the work of each pass stays. The tool
+# does not change the branch: the Coordinator reverts the merge at fault or merges a fix.
+TRAIN_MARKER = "merge-step-train.json"
+# The branch of each main checkout, for the line of a checkout that is detached with no marker.
+MAIN_BRANCHES = {"plugin": "master", "mge": "feature/wgpu-renderer"}
+
+
+class Train:
+    """The state of one merge train: its branch, its slot label, its hold ({"now": the slot held, or None}; T4: held from
+    the first take to the end line), and the first failed stage and the log of its last round."""
+
+    def __init__(self, branch, what):
+        self.branch = branch
+        self.what = what
+        self.hold = {"now": None}
+        self.failed = None
+        self.log = None
+
+
+class TrainStop(Exception):
+    """A reason why the split cannot go on; the message is its line."""
+
+
+def first_failed(stages, results):
+    """The name of the first stage of a round that did not pass, or None."""
+    return next((name for (name, _, _), passed in zip(stages, results) if not passed), None)
+
+
+def on_first_parent_path(repo, branch, commit):
+    """Whether `commit` is on the first-parent path of the tip of `branch`: a prefix of the train, not a commit of a
+    merged branch."""
+    return commit in git(repo, "rev-list", "--first-parent", branch).split()
+
+
+def train_base_problem(base, commit, last_passed, on_path):
+    """Why a round of a train cannot run with `base`, or None. The bisection reads each pass as a move of the ref, so the
+    base is the ref, and the commit is a prefix of the branch (W848)."""
+    if not last_passed:
+        return "the branch has no refs/merge-step: a train starts from a commit that passed"
+    if base != last_passed:
+        return "a train's base is refs/merge-step of its branch, %s, not %s" % (last_passed[:10], base[:10])
+    if base == commit:
+        return "the base is the commit, so the train is empty"
+    if not on_path:
+        return "%s is not on the first-parent path of the branch: a train checks prefixes of the branch only" % commit[:10]
+    return None
+
+
+def train_points(entries, base, tip):
+    """The points of a train: the base, then each merge commit of the first-parent path `entries` (first_parent_path),
+    then the tip when it is no merge. A split round checks one point with the last point that passed as its base."""
+    points = [base] + [commit for commit, parents, _ in entries if len(parents.split()) > 1]
+    if points[-1] != tip:
+        points.append(tip)
+    return points
+
+
+def split_train(points, run, first_stage, tools_changed=lambda index: []):
+    """The bisection of a train whose round of points[-1] failed (W848). `run(index, base_index)` runs the round of
+    points[index] with the base points[base_index] and returns (passed, the first failed stage). `tools_changed(index)`
+    names the merges after points[index] that changed tools/ (T1: the running merge_step is the tip's, and a prefix round
+    starts the tools of the tree on disk); a name stops the split.
+    The first round's failure is points[-1] with the base points[0], at `first_stage`. Each pass moves the ref, so the next round's base is
+    the last point that passed. When the last failing round of the fault had another base than the point before it, one
+    round confirms it on that point (T2: a stage that fails by chance must not name a merge). (the index of the merge at
+    fault or None, the index of the last point that passed, lines)."""
+    lo, hi = 0, len(points) - 1
+    failed = {hi: (0, first_stage)}
+    lines = []
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        changed = tools_changed(mid)
+        if changed:
+            lines.append("the split stops: the merges %s after %s change tools/, and the running merge_step is the tip's (T1)"
+                         % (", ".join(name[:10] for name in changed), points[mid][:10]))
+            return None, lo, lines
+        passed, stage = run(mid, lo)
+        lines.append("split round of %s (base %s): %s" % (points[mid][:10], points[lo][:10], "PASS" if passed else "FAIL at %s" % stage))
+        if passed:
+            lo = mid
+        else:
+            hi, failed[mid] = mid, (lo, stage)
+    base_index, stage = failed[hi]
+    if base_index != hi - 1:
+        passed, again = run(hi, hi - 1)
+        lines.append("confirming round of %s (base %s): %s" % (points[hi][:10], points[hi - 1][:10], "PASS" if passed else "FAIL at %s" % again))
+        if passed:
+            lines.append("no merge at fault: the round of %s failed at %s with the base %s and passed with the base %s; a failure by chance?"
+                         % (points[hi][:10], stage, points[base_index][:10], points[hi - 1][:10]))
+            return None, hi, lines
+        if again != stage:
+            lines.append("no merge at fault: the two rounds of %s failed at two stages, %s and %s" % (points[hi][:10], stage, again))
+            return None, lo, lines
+    return hi, lo, lines
+
+
+def train_marker(folder):
+    """The marker file of a train in the git folder of the checkout `folder` (T3): it is there while the train holds the
+    checkout detached, and the finally of the train removes it. A killed train leaves it, and the next run reads it."""
+    return os.path.join(git(folder, "rev-parse", "--absolute-git-dir"), TRAIN_MARKER)
+
+
+def detached_problem(folders=None, lives=lambda pid: build_set.process_lives(pid)[0]):
+    """Why no merge_step runs now, or None: a main checkout (the plugin's and the render-link's) that is detached, or that
+    a train holds (T3). A merge on a detached HEAD makes a commit on no branch, and a round would check it."""
+    if folders is None:
+        plugin = main_checkout()
+        folders = [(kind, folder) for kind, folder in (("plugin", plugin), ("mge", sibling_of("plugin", plugin))) if folder and os.path.isdir(folder)]
+    for kind, folder in folders:
+        marker = train_marker(folder)
+        if os.path.exists(marker):
+            with open(marker, encoding="ascii") as source:
+                held = json.load(source)
+            if lives(held["pid"]):
+                return "a merge train (process %s) holds %s detached at %s: wait for its end line" % (held["pid"], folder, held["commit"][:10])
+            return ("a merge train (process %s, ended) left %s detached at %s: run git -C %s switch %s, then delete %s"
+                    % (held["pid"], folder, held["commit"][:10], folder, held["branch"], marker))
+        if subprocess.run(["git", "-C", folder, "symbolic-ref", "-q", "HEAD"], capture_output=True, env=git_env()).returncode != 0:
+            return "the main checkout %s is detached at %s: run git -C %s switch %s" % (
+                folder, git(folder, "rev-parse", "--short=10", "HEAD"), folder, MAIN_BRANCHES[kind])
+    return None
+
+
+@contextlib.contextmanager
+def detached_at(repo, branch, commit):
+    """The checkout `repo` detached at `commit` while the block runs, then on `branch` again, also after an exception
+    (T3). The marker is written first and removed only when the switch back worked."""
+    marker = train_marker(repo)
+    with open(marker, "w", encoding="ascii", newline="\n") as out:
+        json.dump({"branch": branch, "commit": commit, "pid": os.getpid(), "started": time.strftime("%Y-%m-%d %H:%M:%S")}, out)
+    try:
+        git(repo, "switch", "--quiet", "--detach", commit)
+        moved = [line for line in git(repo, "submodule", "status").splitlines() if line[:1] in "+-U"]
+        if moved:
+            raise TrainStop("the split stops: at %s the submodules are not at their pins (%s), and the split does not move them"
+                            % (commit[:10], "; ".join(line.strip() for line in moved)))
+        yield
+    finally:
+        back = subprocess.run(["git", "-C", repo, "switch", "--quiet", branch], capture_output=True, text=True, env=git_env())
+        if back.returncode == 0:
+            os.remove(marker)
+        else:
+            say("FAULT: the switch back to %s failed (%s): %s stays; run git -C %s switch %s" % (branch, back.stderr.strip(), marker, repo, branch))
+
+
+def pair_merges(repo, sibling, entries):
+    """The merges of `entries` whose merged branch has a branch of the same name in the sibling: the halves of paired
+    changes. A split round keeps the sibling at its HEAD, so a prefix round can fail by the sibling's later half."""
+    if not os.path.isdir(sibling):
+        return []
+    theirs = local_branches(sibling)
+    found = []
+    for commit, parents, subject in entries:
+        for parent in parents.split()[1:]:
+            if any(branch in theirs for branch in local_branches(repo, points_at=parent)):
+                found.append((commit, subject))
+    return found
+
+
+def tools_changed_after(repo, points, index):
+    """The merges after points[index] whose first-parent diff changes tools/ (T1)."""
+    changed = []
+    for older, newer in zip(points[index:], points[index + 1:]):
+        if git(repo, "diff", "--name-only", older, newer, "--", "tools/"):
+            changed.append(newer)
+    return changed
+
+
+def split_refusal(args, kind, entries, repo):
+    """Why a failed train is not split, or None: the split needs the moves of the ref and one sibling HEAD."""
+    if args.evidence or args.baseline != BASELINE:
+        return "--evidence or another baseline: such a round does not move the ref, and the split reads the moves"
+    pairs = pair_merges(repo, sibling_of(kind, repo), entries)
+    if pairs:
+        return "the train has the halves of paired changes (%s): a prefix round with the sibling at its HEAD can fail by the sibling's later half; split it by hand" % (
+            ", ".join("%s %s" % (commit[:10], subject) for commit, subject in pairs))
+    return None
+
+
+def train_round(args, repo):
+    """A round with --train (W848): the round of <commit> with the base refs/merge-step/<branch>, and on a FAIL the split.
+    The exit code is the first round's, and the end line names the merge at fault."""
+    kind = repo_kind(repo)
+    branch = branch_of(repo)
+    if not kind or not branch:
+        say("FAIL the train: --train needs the main checkout of nirender-plugin or MGE-XE-G7-render-link on its branch")
+        return 1
+    tip, base = git(repo, "rev-parse", args.commit), git(repo, "rev-parse", args.base)
+    entries = first_parent_path(repo, base, tip)
+    points = train_points(entries, base, tip)
+    train = Train(branch, "merge_step: %s %s train" % (os.path.basename(repo), tip[:10]))
+    say("the merge train of %s: %d point(s) after %s: %s" % (branch, len(points) - 1, base[:10], ", ".join(point[:10] for point in points[1:])))
+    if len(points) < 3:
+        say("a FAIL is not split: the train has one point")
+    else:
+        why = split_refusal(args, kind, entries, repo)
+        say("a FAIL is not split: %s" % why if why else "a FAIL is split: rounds of the prefixes under one hold, each with the last point that passed as its base")
+    if args.dry_run:
+        return merge_round(args, repo, tip, base, train)
+    slots = load_slots()
+    try:
+        code = merge_round(args, repo, tip, base, train)
+        if code != 1 or train.hold["now"] is None or len(points) < 3:
+            return code
+        why = split_refusal(args, kind, entries, repo)
+        if why:
+            say("the train is not split: %s" % why)
+            return code
+        first = train.failed
+        def run(index, base_index):
+            commit = points[index]
+            train.failed, train.log = None, None
+            if commit == tip:
+                outcome = merge_round(args, repo, commit, points[base_index], train)
+            else:
+                with detached_at(repo, branch, commit):
+                    outcome = merge_round(args, repo, commit, points[base_index], train)
+            # Only a round that ran its stages tells about the merge: a refusal before them, or a lost slot, is no verdict.
+            if outcome not in (0, 1) or train.log is None:
+                raise TrainStop("the split stops: the round of %s ended with exit code %d before a verdict of its stages" % (commit[:10], outcome))
+            return outcome == 0, train.failed
+
+        changed = (lambda index: tools_changed_after(repo, points, index)) if kind == "plugin" else (lambda index: [])
+        try:
+            fault, _, lines = split_train(points, run, first, changed)
+        except TrainStop as stop:
+            fault, lines = None, [str(stop)]
+        for line in lines:
+            say(line)
+        ref = resolve(repo, "refs/merge-step/%s" % branch)
+        if fault is None:
+            say("the end of the train: no merge named; refs/merge-step/%s is at %s" % (branch, ref[:10] if ref else "nothing"))
+        else:
+            subject = git(repo, "log", "-1", "--format=%s", points[fault])
+            later = ", ".join(point[:10] for point in points[fault + 1:]) or "none"
+            say("the end of the train: the merge at fault is %s (%s); refs/merge-step/%s is at %s; no verdict for the points after it: %s. "
+                "Revert it (git revert -m 1; a later merge of that branch then needs a revert of the revert first) or merge a fix, then a new round"
+                % (points[fault][:10], subject, branch, ref[:10] if ref else "nothing", later))
+        return code
+    finally:
+        if train.hold["now"] is not None:
+            release_slot(slots, train.hold["now"], train.what)
+
+
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == REQUIRE_TESTS:
         return require_tests(sys.argv[2:])
@@ -5864,6 +6225,8 @@ def main():
                         "replay gate does not test, and the cost at both values; it needs the gate and the base set" % LIGHT_STAGE)
     parser.add_argument("--quick", action="store_true", help="the fast stages of a worker's own tree (<repo>, else the current folder) at its HEAD, and one line for the done report (W567)")
     parser.add_argument("--sibling", help="with --quick: the tree of the other repo; without it, the tree beside <repo>")
+    parser.add_argument("--train", action="store_true", help="a merge train (W848): the round of the merges from --base, which must be refs/merge-step/<branch>, "
+                        "to <commit>; on a FAIL, rounds of prefixes under one hold find the merge at fault")
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -5874,6 +6237,13 @@ def main():
             say(line)
         return 0
     LIGHT_FORCED[0] = args.light
+    # T3 of W848: a detached main checkout takes merges on no branch, and a train may hold it.
+    problem = detached_problem()
+    if problem:
+        say("FAIL the checkout: %s" % problem)
+        return 1
+    if args.train and (args.quick or args.hand_pass is not None):
+        parser.error("--train is a merge round: not with --quick or %s" % HAND_PASS)
     if args.hand_pass is not None or args.sibling_head or args.round_log:
         # An MWSE tree has no sibling (W736): its hand pass takes no --sibling-head.
         mwse = bool(args.repo) and is_mwse_tree(os.path.abspath(args.repo))
@@ -5892,6 +6262,8 @@ def main():
         parser.error("--sibling is for --quick; a merge check takes the tree beside <repo>")
     if not args.repo or not args.commit or not args.base:
         parser.error("it needs <repo>, <commit> and --base <the tip before the merge>")
+    if args.train and is_mwse_tree(os.path.abspath(args.repo)):
+        parser.error("--train is for a merge round of nirender-plugin or MGE-XE-G7-render-link")
     if is_mwse_tree(os.path.abspath(args.repo)):
         return run_mwse_round(args, os.path.abspath(args.repo))
     evidence = evidence_of(args.evidence)
@@ -5907,20 +6279,35 @@ def main():
     GATE_LIST[:] = gate_list
 
     repo = os.path.abspath(args.repo)
+    if args.train:
+        return train_round(args, repo)
+    return merge_round(args, repo, git(repo, "rev-parse", args.commit), git(repo, "rev-parse", args.base))
+
+
+def merge_round(args, repo, commit, base, train=None):
+    """One round of the full commit `commit` with the full `base`, from the plan to the refs: its exit code (0 a pass, 1
+    a failure or a refusal, 3 when --no-wait finds the slots busy). With `train` (a Train, W848) it is a round of a merge
+    train: the branch is the train's (the tree can be detached at a prefix), the base must be refs/merge-step/<branch>
+    (train_base_problem), the text lane is not used, the slots are the train's hold, and the round's first failed stage
+    goes into train.failed."""
     kind = repo_kind(repo)
-    commit = git(repo, "rev-parse", args.commit)
-    base = git(repo, "rev-parse", args.base)
-    branch = branch_of(repo)
-    tip_before = resolve(repo, branch + "@{1}") if branch else None
+    del BASE_SET_NOTE[:]
+    branch = train.branch if train else branch_of(repo)
     passed_ref = "refs/merge-step/%s" % branch
     last_passed = resolve(repo, passed_ref) if branch else None
-    problem = base_problem(base, commit, is_ancestor(repo, base, commit), tip_before, bool(tip_before) and is_ancestor(repo, base, tip_before),
-                           last_passed, bool(last_passed) and is_ancestor(repo, base, last_passed))
+    if train:
+        problem = train_base_problem(base, commit, last_passed, on_first_parent_path(repo, branch, commit))
+    else:
+        tip_before = resolve(repo, branch + "@{1}") if branch else None
+        problem = base_problem(base, commit, is_ancestor(repo, base, commit), tip_before, bool(tip_before) and is_ancestor(repo, base, tip_before),
+                               last_passed, bool(last_passed) and is_ancestor(repo, base, last_passed))
     if problem:
         say("FAIL the base: %s" % problem)
         return 1
     paths = changed_paths(repo, base, commit)
-    if kind and text_names(paths):
+    if train:
+        say("the merge train uses the full round: %s is not used in a train" % TEXT_LANE)
+    elif kind and text_names(paths):
         option = full_round_option(args)
         why, sibling_commit = ("%s is given" % option, None) if option else text_lane_stop(
             kind, repo, base, commit, paths, last_passed, helper_gate_paths(kind, repo, base)[0])
@@ -5948,7 +6335,8 @@ def main():
         SET_NOTE[:] = []
     if kind:
         say(helper_gate_paths(kind, repo, base)[1])
-    what = "merge_step: %s %s" % (os.path.basename(repo), commit[:10])
+    # A train's rounds hold the slots under the train's label (keep_holds reads the label).
+    what = train.what if train else "merge_step: %s %s" % (os.path.basename(repo), commit[:10])
     mwse_commit, mwse_why = round_mwse(args.mwse)
     stages, tips, why = planned_stages(kind, repo, paths, baseline, commits, base, args.sibling_base, mwse_commit, what, mwse_why, reuse_base=True,
                                        note=BASE_SET_NOTE) if kind else ([], None, None)
@@ -6046,10 +6434,13 @@ def main():
 
     slots = load_slots()
     log_path = log_path_of(commit)
-    done = run_round(slots, stages, what, log_path, args.no_wait, baseline)
+    done = run_round(slots, stages, what, log_path, args.no_wait, baseline, hold=train.hold if train else None)
     if done is None:
         return 3
     results, summary = done
+    if train:
+        train.failed = first_failed(stages, results)
+        train.log = log_path
     say(summary)
     for line in NOT_DEPLOYED:
         say(line)
