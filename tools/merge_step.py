@@ -4257,6 +4257,13 @@ def self_test_train(root):
     assert train_points([("m1", "b x", "s"), ("c", "m1", "s")], "b", "c") == ["b", "m1", "c"]
     assert first_failed([("a", 0, 0), ("b", 0, 0), ("c", 0, 0)], [True, False, False]) == "b"
     assert first_failed([("a", 0, 0)], [True]) is None
+    # L2: a commit of the path between two points is named with the point after it.
+    path = [("m1", "b x", "one"), ("c1", "m1", "fix"), ("c2", "c1", "more"), ("m2", "c2 y", "two"), ("t", "m2", "last")]
+    points = train_points(path, "b", "t")
+    assert points == ["b", "m1", "m2", "t"], points
+    assert fault_text(path, points, 1) == "the fault is the merge m1 (one)", fault_text(path, points, 1)
+    assert fault_text(path, points, 2) == "the fault is in this range: c1 (fix), c2 (more), then the merge m2 (two)", fault_text(path, points, 2)
+    assert fault_text(path, points, 3) == "the fault is the commit t (last)", fault_text(path, points, 3)
 
     # T3 on a scratch repo: the train's checkout is detached at a prefix with the marker, and on its branch again after
     # an exception; a live train, a killed train and a detached checkout with no marker each stop every run.
@@ -6004,6 +6011,22 @@ def train_points(entries, base, tip):
     return points
 
 
+def fault_text(entries, points, fault):
+    """The words of the end line for the fault at points[fault] (verdict 1213 L2). The commits of the first-parent path
+    between the point before it and it are not points, so the fault can be in any of them: the text then names the whole
+    range. `entries` are the first-parent path of the train (first_parent_path)."""
+    order = [commit for commit, _, _ in entries]
+    subjects = {commit: (subject, len(parents.split()) > 1) for commit, parents, subject in entries}
+    start = order.index(points[fault - 1]) + 1 if points[fault - 1] in order else 0
+    end = order.index(points[fault])
+    subject, is_merge = subjects[points[fault]]
+    point = "%s %s (%s)" % ("the merge" if is_merge else "the commit", points[fault][:10], subject)
+    between = ["%s (%s)" % (commit[:10], subjects[commit][0]) for commit in order[start:end]]
+    if between:
+        return "the fault is in this range: %s, then %s" % (", ".join(between), point)
+    return "the fault is %s" % point
+
+
 def split_train(points, run, first_stage, tools_changed=lambda index: []):
     """The bisection of a train whose round of points[-1] failed (W848). `run(index, base_index)` runs the round of
     points[index] with the base points[base_index] and returns (passed, the first failed stage). `tools_changed(index)`
@@ -6180,11 +6203,10 @@ def train_round(args, repo):
         if fault is None:
             say("the end of the train: no merge named; refs/merge-step/%s is at %s" % (branch, ref[:10] if ref else "nothing"))
         else:
-            subject = git(repo, "log", "-1", "--format=%s", points[fault])
             later = ", ".join(point[:10] for point in points[fault + 1:]) or "none"
-            say("the end of the train: the merge at fault is %s (%s); refs/merge-step/%s is at %s; no verdict for the points after it: %s. "
+            say("the end of the train: %s; refs/merge-step/%s is at %s; no verdict for the points after it: %s. "
                 "Revert it (git revert -m 1; a later merge of that branch then needs a revert of the revert first) or merge a fix, then a new round"
-                % (points[fault][:10], subject, branch, ref[:10] if ref else "nothing", later))
+                % (fault_text(entries, points, fault), branch, ref[:10] if ref else "nothing", later))
         return code
     finally:
         if train.hold["now"] is not None:
