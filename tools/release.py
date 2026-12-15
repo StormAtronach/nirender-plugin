@@ -2,7 +2,8 @@
 
     python tools/release.py --notes <file.md> [--max-perf] [--mge DIR] [--repo OWNER/NAME]
         [--keep-old] [--no-build] [--dry-run] [--add SOURCE=PATH ...] [--add-dir SOURCE=PATH ...]
-        [--source NAME=URL@COMMIT ...] (--sign-key <the release key's .pub> | --no-sign) [--ssh-keygen EXE]
+        [--source NAME=URL@COMMIT ...] (--set <sealed set> | --no-mwse) (--true-water <commit> | --no-true-water)
+        (--sign-key <the release key's .pub> | --no-sign) [--ssh-keygen EXE]
     python -I tools/release.py --self-test    # the tests of the pure parts, no git, no cargo
 
 The steps:
@@ -48,12 +49,27 @@ The steps:
    `MGE-XE-G7-v<MGE XE>-nirender-v<plugin>.7z`, as a pre-release with the text of `--notes`.
    The MGE XE repository then gets the tag `nirender-v<plugin>` on the commit the archive
    was built from, pushed with the release (step 1 stops when that tag is there already).
+   Two parts come from outside the two repositories, and the tool makes them itself (W328, the
+   owner's D1372 point 8), before the build:
+   - `--set <sealed set>`: the MWSE.dll with the native ABI that the plugin needs, from a set
+     of build_set.py (after the E: gate and `sets.verify`), at `MWSE.dll`. Its line of
+     SOURCES.txt names the set's MWSE commit, which must be on a branch of origin.
+   - `--true-water <commit>`: True Water from the sibling `water-volumes-plugin` at the
+     commit (on a branch of origin): the tracked files of its folder `Water Volumes` below
+     `Data Files`, its four docs at the root with unique names (TRUE_WATER_DOCS, as in
+     v0.6.0), and `watervolumes.dll` from a CMake build (preset win32-release) in a detached
+     worktree below `target/release-true-water`. The build reads the main checkout's
+     `deps/mwse-upstream`, which must be at the commit's pin with its lua51.lib. The slot hook
+     does not see that build, so the tool asks the slot tool first and refuses the build when
+     it refuses or does not load (verdict 1206 R1). The worktree goes after the build, also
+     after a failure. Its line of SOURCES.txt names the commit.
+   A release names each one, or leaves it out on purpose with `--no-mwse` or
+   `--no-true-water`. Two parts with the same path in the archive stop the release.
    Each `--add SOURCE=PATH` puts a file into it first, at PATH
-   from the archive's root (the Morrowind folder): for example the MWSE.dll with the native
-   ABI that the plugin needs (`--add E:/nirender-keep/mwse/08f7d20ed4/MWSE.dll=MWSE.dll`).
+   from the archive's root (the Morrowind folder).
    Each `--add-dir SOURCE=PATH` puts every file of the folder SOURCE into it, at PATH (`.`
    for the root) and their paths under SOURCE: for example a mod laid out as the game
-   folder (`--add-dir <stage of True Water>=.`). One argument for a folder: 157 `--add` did
+   folder. One argument for a folder: 157 `--add` did
    not fit on the command line of Windows (v0.2.15).
    The license files go in with them: `COPYING-GPL-2.0.txt` (the text of the GNU General
    Public License, version 2, from the MGE XE repository: the license of MGE XE G7, of
@@ -61,10 +77,9 @@ The steps:
    `THIRD-PARTY-NOTICES.txt` (the crates inside the programs, written by
    `tools/third_party_notices.py` from the MGE XE lock file), and `SOURCES.txt`, which names
    each part of the archive with its license and its source repository at its commit. The
-   MGE XE and nirender commits come from the two repositories; each `--source NAME=URL@COMMIT`
-   names a part whose files come from `--add` or `--add-dir`, for example
-   `--source "MWSE.dll=https://github.com/StormAtronach/MWSE@652cb8ae31"` and
-   `--source "True Water=https://github.com/StormAtronach/MWSE-water-volumes@208499f"`.
+   MGE XE and nirender commits come from the two repositories, the MWSE and True Water
+   commits from `--set` and `--true-water`; each `--source NAME=URL@COMMIT`
+   names a part whose files come from `--add` or `--add-dir`.
    A release stops when it has fewer `--source` than `--add` and `--add-dir` arguments:
    SOURCES.txt is the written offer of the source of the GPL binaries in the archive, and no
    later step would catch a part without one. The license files are made before the build,
@@ -162,6 +177,10 @@ def stop(text, dry_run):
 # so that their relative links work in the archive as on GitHub; the folder's name is unique in the game folder.
 PLAYER_DOCS = ("README.md", "docs/INSTALL.md", "docs/TROUBLESHOOTING.md")
 PLAYER_DOCS_FOLDER = "nirender docs"
+# The shader packs of MGE XE in the archive (xtask, W328): their folder, licence file and credits.
+PACKS_FOLDER = "MGE XE docs/ports"
+PACKS_LICENSE = "LICENSE-shader-packs.txt"
+PACKS_CREDITS = "CREDITS.txt"
 # The paths of each repository that the build reads or the archive takes: an untracked file
 # under one of them would go into the binaries or the archive without being in the tag.
 PLUGIN_SOURCES = ("src/", "host/", "d3d8/", "mod/", "contract/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE") + PLAYER_DOCS
@@ -924,10 +943,22 @@ def seven_zip():
     return usual if os.path.isfile(usual) else "7z"
 
 
-def sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sources):
+def packs_lines(packs):
+    """The lines of SOURCES.txt for the shader packs of MGE XE (the owner's D1374, W328), when the archive has them."""
+    if not packs:
+        return []
+    return [
+        "The shader packs (%s): GNU General Public License, version 2 (%s there). Each" % (PACKS_FOLDER, PACKS_LICENSE),
+        "pack's own LICENSE or NOTE file applies to its part; %s there names the source mods" % PACKS_CREDITS,
+        "and their authors. Their source is the folder ports/ of MGE XE G7 above.",
+        "",
+    ]
+
+
+def sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sources, packs=False):
     """The text of SOURCES.txt: each part of the archive, its license and its source at its
     commit. `sources` is a list of (name, url, commit) for the parts added from outside the
-    two repositories."""
+    two repositories; `packs` is true when the archive has the shader packs."""
     outside = " and ".join(name for name, _, _ in sources)
     lines = [
         "THE SOURCES OF THIS ARCHIVE",
@@ -947,7 +978,7 @@ def sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sou
         "General Public License, version 2, since it contains the code of MGE XE G7.",
         "  %s at %s (the tag %s)" % (plugin_url, plugin_commit, plugin_tag),
         "",
-    ]
+    ] + packs_lines(packs)
     for name, url, commit in sources:
         lines += ["%s: see its license files in the archive, or its repository." % name, "  %s at %s" % (url, commit), ""]
     lines += [
@@ -967,7 +998,9 @@ def license_additions(mge, plugin_url, plugin_tag, sources, stage):
     plugin_commit = run(["git", "-C", PLUGIN, "rev-parse", "HEAD"], capture=True).strip()
     sources_path = os.path.join(stage, "SOURCES.txt")
     with open(sources_path, "w", encoding="utf-8", newline="\n") as out:
-        out.write(sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sources))
+        # The packs ship from the MGE XE commit whose xtask packs them, and that commit has their licence file.
+        packs = os.path.isfile(os.path.join(mge, "ports", PACKS_LICENSE))
+        out.write(sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sources, packs))
     notices_path = os.path.join(stage, "THIRD-PARTY-NOTICES.txt")
     run([sys.executable, "-I", os.path.join(HERE, "third_party_notices.py"), "--mge", mge, "--out", notices_path])
     gpl = os.path.join(mge, "license.txt")
@@ -1007,6 +1040,222 @@ def test_player_docs():
     # This repository has the three docs, and each ships as a path that an untracked file stops.
     assert len(player_doc_additions()) == len(PLAYER_DOCS)
     assert all(name in PLUGIN_SOURCES for name in PLAYER_DOCS)
+
+
+# The parts that the packing takes from outside the two repositories (the owner's D1372 point 8, W328): the MWSE.dll of
+# a sealed set (--set), and True Water from water-volumes-plugin at a commit (--true-water). Each writes its own line
+# of SOURCES.txt from its commit, so no --add and no --source by hand.
+TRUE_WATER_NAME = "True Water"
+TRUE_WATER_REPO = os.path.join(os.path.dirname(PLUGIN), "water-volumes-plugin")
+# The mod folder of the repository. Its folders are those of Data Files.
+TRUE_WATER_MOD = "Water Volumes"
+# The DLL that the CMake build writes into the mod folder (CMakeLists.txt, RUNTIME_OUTPUT_DIRECTORY_RELEASE); git does
+# not track it.
+TRUE_WATER_DLL = "MWSE/lib/watervolumes.dll"
+TRUE_WATER_PRESET = "win32-release"
+# The docs at the top of the mod folder go to the archive's root, with names that are unique in the game folder (as in
+# v0.6.0): a bare README.md in Data Files would collide with other mods.
+TRUE_WATER_DOCS = {"README.md": "Water Volumes Readme.md", "GUIDE-construction-set.md": "Water Volumes Construction Set Guide.md",
+                   "LICENSE": "Water Volumes LICENSE.txt", "COPYING-GPL-2.0.txt": "Water Volumes COPYING-GPL-2.0.txt"}
+# The MWSE tree that the build reads (its headers and the lua51.lib of its LuaJIT): the submodule of the main checkout.
+# The detached worktree has no submodule, so the build names this one, and it must be at the commit's pin.
+TRUE_WATER_MWSE = "deps/mwse-upstream"
+TRUE_WATER_LUA51 = "deps/rubic0n/src/lua51.lib"
+# The CMake of Visual Studio, when none is on the PATH.
+VS_CMAKE = r"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
+
+
+def outside_part_problems(set_folder, no_mwse, true_water, no_true_water):
+    """What is wrong with the options of the parts from outside the two repositories: each is named, or left out on
+    purpose (--no-mwse, --no-true-water), and not both."""
+    problems = []
+    for name, given, left_out, option, without in (("the MWSE.dll", set_folder, no_mwse, "--set <sealed set>", "--no-mwse"),
+                                                   (TRUE_WATER_NAME, true_water, no_true_water, "--true-water <commit>", "--no-true-water")):
+        if given and left_out:
+            problems.append("%s and %s together" % (option.split()[0], without))
+        elif not given and not left_out:
+            problems.append("name %s of the archive with %s, or give %s for an archive without it" % (name, option, without))
+    return problems
+
+
+def duplicate_paths(additions):
+    """The archive paths that two additions name, in lower case (the game folder is not case-sensitive)."""
+    seen, twice = set(), set()
+    for _, path in additions:
+        key = path.lower()
+        (twice if key in seen else seen).add(key)
+    return sorted(twice)
+
+
+def on_origin(branches):
+    """True when the output of `git branch -r --contains <commit>` names a branch of origin: SOURCES.txt offers the
+    source at that commit, so it must be on GitHub."""
+    return any(line.strip().startswith("origin/") for line in branches.splitlines())
+
+
+def set_mwse(manifest):
+    """(the MWSE commit, None) of a sealed set's manifest, or (None, the problem)."""
+    commit = manifest.get("commits", {}).get("mwse", {}).get("commit")
+    if "MWSE.dll" not in manifest.get("files", {}):
+        return None, "the set %s has no MWSE.dll" % manifest.get("name")
+    if not commit:
+        return None, "the manifest of the set %s names no MWSE commit" % manifest.get("name")
+    return commit, None
+
+
+def true_water_paths(tracked):
+    """(path in the mod folder, path in the archive) for each tracked file of the mod folder (`tracked`: paths below
+    it) and for the DLL of the build: the docs of TRUE_WATER_DOCS to the root, the rest below Data Files."""
+    pairs = [(path, TRUE_WATER_DOCS.get(path, "Data Files/" + path)) for path in sorted(tracked)]
+    return pairs + [(TRUE_WATER_DLL, "Data Files/" + TRUE_WATER_DLL)]
+
+
+def slot_tool():
+    import sets
+    return sets.slot_tool()
+
+
+def check_build_slot(load_slot=slot_tool):
+    """The build slot, before the True Water build (verdict 1206 R1): the slot hook sees release.py's command line, not
+    the CMake build that it starts. A slot tool that does not load refuses the build; the slot tool's own refusal is a
+    SystemExit."""
+    try:
+        slot = load_slot()
+    except Exception as error:  # noqa: BLE001 - no slot check, no build
+        raise SystemExit("the slot tool did not load, and the True Water build does not start: %s" % error) from None
+    slot.refuse_build_tool(sys.argv[0])
+
+
+def mwse_from_set(folder, stage):
+    """The MWSE.dll of the sealed set `folder`, copied into `stage`: its addition, and its line of SOURCES.txt as
+    (name, url, commit). The sets are on E:, so the E: gate comes first (D297)."""
+    import sets
+    from deploy_rest import MWSE_REPO
+    passed, line = sets.e_gate()
+    if not passed:
+        raise SystemExit("--set: the E: gate says no: %s" % line)
+    try:
+        manifest = sets.verify(folder)
+    except sets.SetError as error:
+        raise SystemExit("--set: %s" % error) from None
+    commit, problem = set_mwse(manifest)
+    if problem:
+        raise SystemExit("--set: " + problem)
+    os.makedirs(stage, exist_ok=True)
+    copy = os.path.join(stage, "MWSE.dll")
+    shutil.copy2(os.path.join(folder, "MWSE.dll"), copy)
+    if sets.md5_of(copy) != manifest["files"]["MWSE.dll"].get("md5"):
+        raise SystemExit("--set: the copy of MWSE.dll does not have the md5 of the set's manifest")
+    if not on_origin(run(["git", "-C", MWSE_REPO, "branch", "-r", "--contains", commit], capture=True)):
+        raise SystemExit("--set: the MWSE commit %s of the set is on no branch of origin in %s: SOURCES.txt cannot offer its source" % (commit, MWSE_REPO))
+    url = run(["git", "-C", MWSE_REPO, "remote", "get-url", "origin"], capture=True).strip()
+    print("the MWSE.dll of the set %s, MWSE at %s" % (manifest.get("name"), commit))
+    return (copy, "MWSE.dll"), ("MWSE.dll", url, commit)
+
+
+def true_water_from(commit, stage, load_slot=slot_tool):
+    """True Water at `commit` of water-volumes-plugin: the tracked files of its mod folder and the DLL of a build at
+    that commit, in a detached worktree below `stage` that goes after the build, also after a failure (verdict 1206
+    R1). Returns the additions and the line of SOURCES.txt as (name, url, commit)."""
+    repo = TRUE_WATER_REPO
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        raise SystemExit("--true-water: no repository at %s" % repo)
+    full = run(["git", "-C", repo, "rev-parse", "--verify", commit + "^{commit}"], capture=True).strip()
+    if not on_origin(run(["git", "-C", repo, "branch", "-r", "--contains", full], capture=True)):
+        raise SystemExit("--true-water: the commit %s is on no branch of origin: SOURCES.txt cannot offer its source" % full)
+    url = run(["git", "-C", repo, "remote", "get-url", "origin"], capture=True).strip()
+    prefix = TRUE_WATER_MOD + "/"
+    tracked = [path[len(prefix):] for path in run(["git", "-C", repo, "ls-tree", "-r", "--name-only", full, "--", TRUE_WATER_MOD], capture=True).splitlines()]
+    if not tracked or TRUE_WATER_DLL in tracked:
+        raise SystemExit("--true-water: the commit %s has %s" % (full, "no mod folder %s" % TRUE_WATER_MOD if not tracked else "the DLL tracked"))
+    # The build reads the MWSE tree of the main checkout: it must be at the commit's pin, with its LuaJIT built.
+    pin = run(["git", "-C", repo, "ls-tree", full, TRUE_WATER_MWSE], capture=True).split()
+    mwse_root = os.path.join(repo, *TRUE_WATER_MWSE.split("/"))
+    have = run(["git", "-C", mwse_root, "rev-parse", "HEAD"], capture=True).strip()
+    if len(pin) < 3 or pin[2] != have:
+        raise SystemExit("--true-water: %s of %s is at %s, and the commit %s pins %s" % (TRUE_WATER_MWSE, repo, have, full, pin[2] if len(pin) > 2 else "nothing"))
+    if not os.path.isfile(os.path.join(mwse_root, *TRUE_WATER_LUA51.split("/"))):
+        raise SystemExit("--true-water: %s has no %s: build its LuaJIT first" % (mwse_root, TRUE_WATER_LUA51))
+    cmake = shutil.which("cmake") or VS_CMAKE
+    if not os.path.isfile(cmake):
+        raise SystemExit("--true-water: no CMake on the PATH or at %s" % VS_CMAKE)
+    check_build_slot(load_slot)
+    if os.path.isdir(stage):
+        shutil.rmtree(stage)
+    run(["git", "-C", repo, "worktree", "prune"])
+    tree = os.path.join(stage, "tree")
+    run(["git", "-C", repo, "worktree", "add", "--detach", tree, full])
+    try:
+        run([cmake, "--preset", TRUE_WATER_PRESET, "-DMWSE_ROOT=" + mwse_root], cwd=tree)
+        run([cmake, "--build", "--preset", TRUE_WATER_PRESET, "--target", "watervolumes"], cwd=tree)
+        additions = []
+        for inside, path in true_water_paths(tracked):
+            source = os.path.join(tree, TRUE_WATER_MOD, *inside.split("/"))
+            copy = os.path.join(stage, "files", *inside.split("/"))
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+            shutil.copy2(source, copy)
+            additions.append((copy, path))
+    finally:
+        removed = subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", tree], env=ENVIRONMENT)
+        if removed.returncode != 0:
+            print("the worktree %s of the True Water build was not removed (%d): run git -C \"%s\" worktree remove --force \"%s\"" % (tree, removed.returncode, repo, tree))
+    print("True Water at %s: %d files" % (full, len(additions)))
+    return additions, (TRUE_WATER_NAME, url, full)
+
+
+def test_outside_parts():
+    """W328: the options of the parts from outside, the paths of True Water, a set's MWSE commit, and the slot check."""
+    assert outside_part_problems("E:/s", False, "208499f", False) == []
+    assert outside_part_problems(None, True, None, True) == []
+    assert outside_part_problems(None, False, None, False) == [
+        "name the MWSE.dll of the archive with --set <sealed set>, or give --no-mwse for an archive without it",
+        "name True Water of the archive with --true-water <commit>, or give --no-true-water for an archive without it"]
+    assert outside_part_problems("E:/s", True, "208499f", True) == ["--set and --no-mwse together", "--true-water and --no-true-water together"]
+    assert duplicate_paths([("a", "MWSE.dll"), ("b", "Data Files/x"), ("c", "mwse.dll")]) == ["mwse.dll"]
+    assert duplicate_paths([("a", "MWSE.dll"), ("b", "Data Files/x")]) == []
+    assert on_origin("  origin/master\n  upstream/main\n") and not on_origin("  upstream/main\n") and not on_origin("")
+    assert set_mwse({"name": "s", "files": {"MWSE.dll": {}}, "commits": {"mwse": {"commit": "39bd507b"}}}) == ("39bd507b", None)
+    assert set_mwse({"name": "s", "files": {}, "commits": {"mwse": {"commit": "39bd507b"}}}) == (None, "the set s has no MWSE.dll")
+    assert set_mwse({"name": "s", "files": {"MWSE.dll": {}}, "commits": {}})[1] == "the manifest of the set s names no MWSE commit"
+    # The layout of v0.6.0: the four docs at the root under their unique names, the rest and the DLL in Data Files.
+    pairs = true_water_paths(["meshes/wv/a.nif", "README.md", "Water Volumes Kit.esm", "LICENSE", "MWSE/mods/waterVolumes/main.lua"])
+    assert pairs == [("LICENSE", "Water Volumes LICENSE.txt"), ("MWSE/mods/waterVolumes/main.lua", "Data Files/MWSE/mods/waterVolumes/main.lua"),
+                     ("README.md", "Water Volumes Readme.md"), ("Water Volumes Kit.esm", "Data Files/Water Volumes Kit.esm"),
+                     ("meshes/wv/a.nif", "Data Files/meshes/wv/a.nif"), (TRUE_WATER_DLL, "Data Files/MWSE/lib/watervolumes.dll")], pairs
+
+    # R1: no slot tool, no build; the slot tool's refusal stops the build; a slot tool that allows it lets it go on.
+    def broken():
+        raise ImportError("no slot.py")
+
+    class Slot:
+        def __init__(self, refusal):
+            self.refusal, self.asked = refusal, []
+
+        def refuse_build_tool(self, script):
+            self.asked.append(script)
+            if self.refusal:
+                raise SystemExit(self.refusal)
+
+    for load, wanted in ((broken, "the slot tool did not load, and the True Water build does not start: no slot.py"),
+                         (lambda: Slot("Refused by the slot check: release.py: the build slot is held by Bob"), "Refused by the slot check")):
+        try:
+            check_build_slot(load)
+        except SystemExit as stop_:
+            assert str(stop_).startswith(wanted), stop_
+        else:
+            raise AssertionError("the slot check let the build go on: %s" % wanted)
+    allowed = Slot(None)
+    check_build_slot(lambda: allowed)
+    assert allowed.asked == [sys.argv[0]], allowed.asked
+    # SOURCES.txt: the parts of --set and --true-water get their lines, and the packs theirs only when the archive has them.
+    parts = [("MWSE.dll", "https://github.com/o/MWSE", "39bd507b"), (TRUE_WATER_NAME, "https://github.com/o/wv", "208499f")]
+    text = sources_text("u", "m", "p", "v1", "c", parts)
+    assert "MWSE.dll: see its license files in the archive, or its repository.\n  https://github.com/o/MWSE at 39bd507b\n" in text, text
+    assert "True Water: see its license files" in text and "license files of MWSE.dll and True Water." in text, text
+    assert PACKS_FOLDER not in text
+    with_packs = sources_text("u", "m", "p", "v1", "c", parts, packs=True)
+    assert "The shader packs (MGE XE docs/ports): GNU General Public License, version 2 (LICENSE-shader-packs.txt there)." in with_packs, with_packs
+    assert "CREDITS.txt there names the source mods" in with_packs and with_packs.index("shader packs") < with_packs.index("MWSE.dll: see"), with_packs
 
 
 def gate_steps_self_test(head, adapter):
@@ -1324,6 +1573,7 @@ def self_test():
     on a throwaway key in a temp folder."""
     test_git_source_guard()
     test_player_docs()
+    test_outside_parts()
     test_signature_rules()
     test_signature_live()
     # W545: the gate names the unpacked archive with --archive, never with --mge-build, which replay.py refuses for a
@@ -1408,6 +1658,10 @@ def main():
     ap.add_argument("--add", action="append", default=[], metavar="SOURCE=PATH", help="a file to put into the archive at PATH from its root")
     ap.add_argument("--add-dir", action="append", default=[], metavar="SOURCE=PATH", help="every file of the folder SOURCE, at PATH (. for the root) and their paths under SOURCE")
     ap.add_argument("--source", action="append", default=[], metavar="NAME=URL@COMMIT", help="the source of a part added with --add or --add-dir, for SOURCES.txt")
+    ap.add_argument("--set", dest="set_folder", metavar="FOLDER", help="the sealed set whose MWSE.dll goes into the archive, with its line of SOURCES.txt")
+    ap.add_argument("--no-mwse", action="store_true", help="an archive without MWSE.dll")
+    ap.add_argument("--true-water", metavar="COMMIT", help="True Water from water-volumes-plugin at COMMIT: its mod folder and a build of its DLL, with its line of SOURCES.txt")
+    ap.add_argument("--no-true-water", action="store_true", help="an archive without True Water")
     ap.add_argument("--dry-run", action="store_true", help="pack the archive, publish and delete nothing")
     ap.add_argument("--no-gate", action="store_true", help="skip the replay gate on the packed helper; the notes must then hold its result by hand")
     ap.add_argument("--sign-key", metavar="PUB", help="the PUBLIC file (.pub) of the release key: the Windows ssh-agent, which holds the key, "
@@ -1420,6 +1674,9 @@ def main():
         return 0
     if not args.notes:
         ap.error("--notes is required")
+    problems = outside_part_problems(args.set_folder, args.no_mwse, args.true_water, args.no_true_water)
+    if problems:
+        ap.error("; ".join(problems))
 
     assert os.path.isfile(args.notes), args.notes
     notes = open(args.notes, encoding="utf-8").read()
@@ -1495,6 +1752,20 @@ def main():
         with open(os.path.join(lock_roots[repo_name], lock_path), encoding="utf-8") as lock:
             for problem in git_source_problems("%s %s" % (repo_name, lock_path), lock.read()):
                 stop(problem, args.dry_run)
+
+    # The parts from outside the two repositories that the packing makes itself (W328): before the build of the archive,
+    # so that a stop here costs no cargo build.
+    if args.set_folder:
+        addition, source = mwse_from_set(args.set_folder, os.path.join(args.mge, "target", "release-mwse"))
+        additions.append(addition)
+        sources.append(source)
+    if args.true_water:
+        true_water, source = true_water_from(args.true_water, os.path.join(args.mge, "target", "release-true-water"))
+        additions += true_water
+        sources.append(source)
+    twice = duplicate_paths(additions)
+    if twice:
+        raise SystemExit("two parts give the same path of the archive: %s" % ", ".join(twice))
 
     # The license texts, the notices of the crates and the sources of the parts: before the
     # build, so that a stop here costs no build.
