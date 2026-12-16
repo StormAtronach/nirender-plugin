@@ -615,14 +615,6 @@ impl Player {
                     (direction.map(|v| v / length), diffuse, light_ambient)
                 });
             }
-            if switches().replay_debug {
-                println!(
-                    "world start: lights {} sun {:?} ambient {:?}",
-                    shape.lights.len() / STATE_LIGHT_SIZE,
-                    sun,
-                    ambient
-                );
-            }
             self.world_sun = sun;
             self.world_ambient = [ambient[0], ambient[1], ambient[2]];
         }

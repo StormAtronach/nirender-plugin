@@ -18,9 +18,6 @@ const PREFIXES: [&str; 3] = ["NIRENDER_", "MGE_XE_", "WGPU_"];
 /// The switches, as the environment of the process had them at the first read.
 #[derive(Clone, Debug)]
 pub(crate) struct Switches {
-    /// `MGE_XE_REPLAY_DEBUG=1`: a line for each draw a replay issues, and the values of the
-    /// world's start.
-    pub(crate) replay_debug: bool,
     /// `MGE_XE_CORES=0`: the threads are left to the scheduler.
     pub(crate) cores_to_scheduler: bool,
     /// `MGE_XE_CLUSTERS=1` or `0`: the clusters of the lights on or off, over the setting.
@@ -145,7 +142,6 @@ impl Switches {
         use wgpu::PresentMode::{AutoNoVsync, Fifo, Immediate, Mailbox};
         let mut read = Read::default();
         let switches = Switches {
-            replay_debug: read.on("MGE_XE_REPLAY_DEBUG") == Some(true),
             cores_to_scheduler: read.on("MGE_XE_CORES") == Some(false),
             clusters: read.on("MGE_XE_CLUSTERS"),
             world_lights: read.choice("MGE_XE_LIGHTS", &["world", "engine"]) != Some("engine"),

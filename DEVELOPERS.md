@@ -478,8 +478,6 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
   each pipeline to its first use.
 - `MGE_XE_GRASS_HASH=1`: the helper prints one line for each grass call with the hash of its records (MGE XE's
   RENDERER.md has the form). `tools/instance_ab.py` sets it for its replays.
-- `MGE_XE_REPLAY_DEBUG=1`: a line for each draw a replay issues, and the values of the
-  world's start.
 
 ## Since the last release
 
