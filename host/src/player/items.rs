@@ -106,11 +106,6 @@ impl Player {
             .and_then(|p| p.class_plane)
             .filter(|(class, _)| items.iter().any(|item| matches!(item, Item::Replace(c, ..) if c == class)))
             .map(|(_, plane)| plane);
-        // The origin of the instances follows the camera of the world of the frame.
-        let world_origin = items.iter().find_map(|item| match item {
-            Item::WorldStart(facts) => Some(facts.origin),
-            _ => None,
-        });
         // A split flush did these already when a texture run went ahead of the world's start.
         if let Some(facts) = items.iter().find_map(|item| {
             if let Item::WorldStart(facts) = item {
