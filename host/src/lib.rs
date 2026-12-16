@@ -818,7 +818,7 @@ struct Renderer {
     /// filters that the game asks for.
     anisotropy: u16,
     /// How the draws of the sky read their BILERP maps ([`Renderer::sky_filter`]; W632), from the
-    /// extension's settings (`graphics.sky_map_filter`) or the replay's `--sky-map-filter`.
+    /// extension's settings (`graphics.sky_map_filter`), in the game and in a replay.
     sky_map_filter: SkyMapFilter,
     /// The samples for each pixel of the targets of the frame ([`Extension::samples`], cut to
     /// what the adapter has), and the pipelines of the resolves with more than one.
