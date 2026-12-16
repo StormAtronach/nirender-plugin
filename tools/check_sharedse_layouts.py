@@ -36,6 +36,22 @@ KNOWN = {
     "at +8 and the next renderer data at +4 (NiDX8TextureData::ctor_args, 0x6B6D0F); MWSE names +4 `texture` and "
     "never reads it (2026-10-24).",
 }
+# Structs that MWSE allocates larger than the engine does: MWSE patches the engine's allocation and keeps fields of its
+# own past the engine's end. The engine's fields are compared with IDA as in any other struct. A field from IDA's end
+# up to MWSE's size is MWSE's own and has no IDA member. A field at or past MWSE's size, or a size assert with another
+# size, fails. Each entry names the MWSE file and the address of the patch. The patched size applies only to an MWSE
+# tree whose file has that address: in a tree with no patch, the engine allocates its own size, so the struct is
+# compared with IDA's size, and a field past the engine's end fails.
+MWSE_SIZES = {
+    "TES3::WeatherController": {
+        "size": 0x5EC,
+        "patch": ("MWSE/TES3WeatherController.cpp", "0x417EF6"),
+        "why": "MWSE's custom weathers (PR #662, W815): arrayWeathers, 255 pointers at 0x1F0, the engine's end, so "
+        "0x1F0 + 255 x 4 = 0x5EC. TES3WeatherController.cpp patches the allocation size in TES3Game::initGame at "
+        "0x417EF6 (writeValueEnforced, 0x1F0 to sizeof(WeatherController)), before the one call of the ctor 0x439F60 "
+        "(2026-12-16).",
+    },
+}
 
 SIZE = re.compile(r"static_assert\s*\(\s*sizeof\s*\(\s*([\w:]+)\s*\)\s*==\s*(0x[0-9A-Fa-f]+|\d+)")
 STRUCT = re.compile(r"^\s*struct\s+(\w+)\b[^;]*\{")
@@ -69,7 +85,7 @@ def parse(text, namespace):
                 found = FIELD_NAME.match(line)
                 if found:
                     fields.setdefault(current, []).append((int(found.group(1), 16), "unknown_" + found.group(1), number))
-        for match in SIZE.finditer(line):
+        for match in SIZE.finditer(line.split("//")[0]):  # a commented-out assert asserts nothing
             name = match.group(1)
             if not name.startswith(namespace + "::"):
                 name = "::".join([namespace] + [s[0] for s in stack[:-0 or None]][:0] + [name]) if "::" not in name else namespace + "::" + name
@@ -113,6 +129,30 @@ def self_test():
     for texts in ([("SharedSE/NIProperty.h", "NI", unread)], []):
         problems, compared = compare(texts, structs, False)[:2]
         assert compared == 0 and len(problems) == 1 and "the check judged none" in problems[0], problems
+    # MWSE_SIZES: with the patch, MWSE's own field from the engine's end to MWSE's patched size passes (the null: before
+    # W815 it was "past the end"); a field at the patched size and a size assert of the engine's size fail. Without the
+    # patch, the field past the engine's end fails. A commented-out size assert is not read.
+    patch = b"se::memory::writeValueEnforced<DWORD>(0x417EF6 + 0x1, 0x1F0, sizeof(WeatherController));"
+    patched = patched_sizes(lambda path: patch)
+    assert patched == {"TES3::WeatherController": 0x5EC}, patched
+
+    def missing(path):
+        raise FileNotFoundError(path)
+    assert patched_sizes(lambda path: b"no patch here") == {} and patched_sizes(missing) == {}
+    engine = {"WeatherController": {"size": 0x1F0, "union": False, "members": [{"name": "isSunOccluded", "offset": 0x1EC, "size": 1, "type": "bool"}]}}
+    weathers = "struct WeatherController {\n    bool isSunOccluded; // 0x1EC\n    Weather* arrayWeathers[255]; // 0x1F0\n};\n"
+    header = "MWSE/TES3WeatherController.h"
+    assert compare([(header, "TES3", weathers)], engine, True, patched) == ([], 1, 0, 2)
+    problems = compare([(header, "TES3", weathers)], engine, True, {})[0]
+    assert len(problems) == 1 and "arrayWeathers at 0x1f0: past the end of WeatherController (0x1f0)" in problems[0], problems
+    past = weathers.replace("};", "    int next; // 0x5EC\n};")
+    problems = compare([(header, "TES3", past)], engine, True, patched)[0]
+    assert len(problems) == 1 and "next at 0x5ec: past the end of MWSE's patched size of WeatherController (0x5ec)" in problems[0], problems
+    engine_size = weathers + "static_assert(sizeof(WeatherController) == 0x1F0, \"size\");\n"
+    problems = compare([(header, "TES3", engine_size)], engine, True, patched)[0]
+    assert len(problems) == 1 and "MWSE size 0x1f0, MWSE's patched size of WeatherController 0x5ec" in problems[0], problems
+    commented = weathers + "//static_assert(sizeof(WeatherController) == 0x1F0, \"size\");\n"
+    assert compare([(header, "TES3", commented)], engine, True, patched) == ([], 1, 0, 2)
     print("sharedse layouts self-test: ok")
 
 
@@ -135,7 +175,10 @@ def main():
     print(export_line(args.export))
     structs = json.load(open(args.export))
     texts = [(rel, namespace, tree.read(rel).decode("utf-8", "replace")) for rel, namespace in headers(tree)]
-    problems, compared, sizes_compared, fields_compared = compare(texts, structs, args.all)
+    patched = patched_sizes(tree.read)
+    for name in sorted(patched):
+        print("sharedse layouts: %s has MWSE's patched size 0x%x (MWSE_SIZES)" % (name, patched[name]))
+    problems, compared, sizes_compared, fields_compared = compare(texts, structs, args.all, patched)
     known = [p for p in problems if any((" %s:" % name) in p or (" %s::" % name) in p for name in KNOWN)]
     new = [p for p in problems if p not in known]
     for problem in new:
@@ -145,10 +188,26 @@ def main():
     return 1 if new else 0
 
 
-def compare(texts, structs, everything):
+def patched_sizes(read):
+    """MWSE's patched size of each MWSE_SIZES struct whose patch file, read with `read` (a path in the MWSE tree to
+    bytes), has the patch's address, by the struct's MWSE name."""
+    sizes = {}
+    for name, entry in MWSE_SIZES.items():
+        path, address = entry["patch"]
+        try:
+            text = read(path).decode("utf-8", "replace")
+        except FileNotFoundError:
+            continue
+        if address.lower() in text.lower():
+            sizes[name] = entry["size"]
+    return sizes
+
+
+def compare(texts, structs, everything, patched=None):
     """(problems, structs compared, sizes compared, field offsets compared) of the headers `texts` ((path, namespace,
-    text) each) against the IDA export `structs`. No struct compared is a problem: a check that judged nothing does not
-    pass (W527, W524 F-G-8)."""
+    text) each) against the IDA export `structs`, with MWSE's patched sizes `patched` (patched_sizes) in place of IDA's
+    size. No struct compared is a problem: a check that judged nothing does not pass (W527, W524 F-G-8)."""
+    patched = patched or {}
     problems, compared, sizes_compared, fields_compared = [], 0, 0, 0
     for rel, namespace, text in texts:
         sizes, fields = parse(text, namespace)
@@ -159,12 +218,18 @@ def compare(texts, structs, everything):
             compared += 1
             sizes_compared += name in sizes
             fields_compared += len(fields.get(name, []))
-            if name in sizes and sizes[name][0] != structs[ida]["size"]:
-                problems.append("%s:%d %s: MWSE size 0x%x, IDA %s 0x%x" % (rel, sizes[name][1], name, sizes[name][0], ida, structs[ida]["size"]))
+            engine_end = structs[ida]["size"]
+            end = patched.get(name, engine_end)
+            end_name = "MWSE's patched size of %s" % ida if name in patched else ida
+            if name in sizes and sizes[name][0] != end:
+                size_name = end_name if name in patched else "IDA %s" % ida
+                problems.append("%s:%d %s: MWSE size 0x%x, %s 0x%x" % (rel, sizes[name][1], name, sizes[name][0], size_name, end))
             starts = {offset for _, offset, _, _ in flatten(structs, ida)}
             for offset, field, number in fields.get(name, []):
-                if offset >= structs[ida]["size"]:
-                    problems.append("%s:%d %s::%s at 0x%x: past the end of %s (0x%x)" % (rel, number, name, field, offset, ida, structs[ida]["size"]))
+                if offset >= end:
+                    problems.append("%s:%d %s::%s at 0x%x: past the end of %s (0x%x)" % (rel, number, name, field, offset, end_name, end))
+                elif offset >= engine_end:
+                    continue  # MWSE's own field, between the engine's end and MWSE's patched size
                 elif offset not in starts and not field.startswith("unknown_"):
                     # A placeholder inside a wider IDA member is less detail, not a contradiction.
                     problems.append("%s:%d %s::%s at 0x%x: no IDA member of %s starts there" % (rel, number, name, field, offset, ida))
