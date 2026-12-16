@@ -586,7 +586,7 @@ unsafe extern "system" fn d3d_create_device(
     }
     place(placement);
     let s = state(&lock);
-    start_stream(&s);
+    start_stream(&s, 0);
     *out = device;
     OK
 }
@@ -706,10 +706,14 @@ unsafe fn device_window(s: &State) -> u32 {
 /// NIRENDER_HOST_EXE names, or the one in the folder of this plugin. When the start fails
 /// (no ring, no program, or `CreateProcessA` fails), the game would run with no picture: the
 /// failure path then shows its box and closes the game (`failure::Cause::NotStarted`).
-unsafe fn start_stream(s: &State) {
+///
+/// `restart` is 0 at the start of the device, and n for the n-th restart of the session after
+/// a failure (`restart`): the ring and the log of the helper then have names of their own, so
+/// the log of the helper that failed stays. True when the helper started.
+unsafe fn start_stream(s: &State, restart: u32) -> bool {
     crate::own_host::activate();
     GAME_WINDOW.store(device_window(s) as usize, Ordering::Relaxed);
-    let name = format!("nirender-{}", GetCurrentProcessId());
+    let name = ring_name(GetCurrentProcessId(), restart);
     // 128 MB: a record must fit the ring whole, and the largest level of a texture of a
     // modded install is 64 MiB (4096 x 4096 ARGB, or 8192 x 8192 DXT5), which a 64 MB ring
     // misses by the record's head. A level over the ring is dropped and counted.
@@ -726,7 +730,7 @@ unsafe fn start_stream(s: &State) {
     if let Err(problem) = started {
         crate::log!("own device: no stream: {problem}");
         crate::failure::found(crate::failure::Cause::NotStarted(crate::failure::NotStarted::NoRing));
-        return;
+        return false;
     }
     let program = crate::switches::text("NIRENDER_HOST_EXE")
         .filter(|path| std::path::Path::new(path).is_file())
@@ -744,7 +748,7 @@ unsafe fn start_stream(s: &State) {
     let Some(program) = program else {
         crate::log!("own device: no host program: NIRENDER_HOST_EXE names no file, and there is no nirender-host.exe beside akulakhan.dll; the stream {name} has no reader");
         crate::failure::found(crate::failure::Cause::NotStarted(crate::failure::NotStarted::NoProgram));
-        return;
+        return false;
     };
     // A second start of the stream finds the same program: the first name stays.
     let _ = HOST_PROGRAM.set(file_name_of(&program));
@@ -762,6 +766,7 @@ unsafe fn start_stream(s: &State) {
     let log = std::path::absolute(&log)
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or(log);
+    let log = restart_log_name(&log, restart);
     command.push_str(&format!(" --log \"{log}\""));
     let mut line = command.clone().into_bytes();
     line.push(0);
@@ -791,7 +796,7 @@ unsafe fn start_stream(s: &State) {
         crate::failure::found(crate::failure::Cause::NotStarted(crate::failure::NotStarted::NotCreated(
             error,
         )));
-        return;
+        return false;
     }
     // The process stays open: `check_host` asks it whether it has ended.
     HOST_PROCESS.store(information[0] as isize, Ordering::Relaxed);
@@ -801,6 +806,57 @@ unsafe fn start_stream(s: &State) {
         host_program(),
         crate::log::utc_time()
     );
+    true
+}
+
+/// The name of the ring of the stream: `nirender-<pid>`, and `nirender-<pid>-<n>` for the n-th
+/// restart. The reply, the tiles and the messages of the stream take it in their names.
+fn ring_name(process: u32, restart: u32) -> String {
+    if restart == 0 {
+        format!("nirender-{process}")
+    } else {
+        format!("nirender-{process}-{restart}")
+    }
+}
+
+/// The log of the helper of the n-th restart: `-restart<n>` before the extension of `log`
+/// (`failure::helper_suffix`), so that the log of the helper that failed stays. The helper
+/// keeps the file of the session before as `<log>.1` (`host/src/cli.rs`, `log_to`).
+fn restart_log_name(log: &str, restart: u32) -> String {
+    let suffix = crate::failure::helper_suffix(restart);
+    if suffix.is_empty() {
+        return log.to_string();
+    }
+    let path = std::path::Path::new(log);
+    match (path.file_stem(), path.extension()) {
+        (Some(stem), Some(extension)) => path
+            .with_file_name(format!("{}{suffix}.{}", stem.to_string_lossy(), extension.to_string_lossy()))
+            .to_string_lossy()
+            .into_owned(),
+        _ => format!("{log}{suffix}"),
+    }
+}
+
+/// Starts a new helper on a new stream after a failure of the one before (W849): the n-th
+/// restart of the session. The stream then has the state that the helper before had
+/// (`capture::restarted`). A failure of the start takes the failure path as at the first start.
+///
+/// # Safety
+///
+/// On the main thread (`t`), outside the device lock, after `check_host` found the end of the
+/// helper before (the restart design, 4.2): `failure::handled` only.
+pub unsafe fn restart(number: u32, t: &crate::main_thread::MainThread) {
+    crate::log!("own device: restart {number} of the session: a new {} starts", host_program());
+    let started = {
+        let lock = crate::sync::device_lock();
+        let s = state(&lock);
+        start_stream(&s, number)
+    };
+    // The device lock is free again: `capture::restarted` changes tables of the main thread, and
+    // its snapshot takes the lock itself.
+    if started {
+        crate::capture::restarted(t);
+    }
 }
 
 /// Puts data of another program into the stream, for its part in the renderer: `id` is a
@@ -1247,6 +1303,17 @@ methods! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A restart has its own ring and its own log; the first start keeps the names of before.
+    #[test]
+    fn a_restart_names_its_ring_and_its_log() {
+        assert_eq!(ring_name(4242, 0), "nirender-4242");
+        assert_eq!(ring_name(4242, 2), "nirender-4242-2");
+        let log = r"D:\Game\nirender-host.log";
+        assert_eq!(restart_log_name(log, 0), log);
+        assert_eq!(restart_log_name(log, 1), r"D:\Game\nirender-host-restart1.log");
+        assert_eq!(restart_log_name(r"D:\Game\host", 3), r"D:\Game\host-restart3");
+    }
 
     /// The log lines name the host program by the file that the plugin starts: numidium.exe in
     /// the game, nirender-host.exe in the harness.

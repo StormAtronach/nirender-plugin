@@ -209,6 +209,10 @@ The run:
 - `MGE_XE_BOX_SECONDS=<n>`: a message box of the plugin, of the helper or of MGE XE's
   d3d8.dll closes itself after n seconds, and its text is in that part's log as `box:` lines
   (always); unset or 0, the box waits for the click. The runner sets 5.
+- `NIRENDER_RESTART_FORGIVE_SECONDS=<n>`: after a failure of the helper the plugin starts a new
+  one at most 3 times in a row, and forgives one restart for each n seconds of play since the
+  last failure (W849); 1 to 86400, default 300. For a test of the fourth failure in one session.
+  The plugin's log names a value that is set.
 - `NIRENDER_FOREGROUND=1`: the tools run the game in the foreground; a run is a background
   run without it. For a background run the runner stages a copy of the instance's MWSE.json
   with MWSE's setting `RunInBackground = true` into the run mod; the mod patches nothing.

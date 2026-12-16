@@ -341,29 +341,38 @@ unsafe extern "C" fn debug_shape(l: LuaState) -> i32 {
     1
 }
 
-/// `nirender.hostState()` returns nil while the host program is well, else `{ code, word }`:
-/// its exit code (0 for a lost graphics device) and the words of the failure, for the
-/// autosave of failure.lua of the mod. It makes no table while nil.
+/// `nirender.hostState()` returns nil while the host program is well, else `{ code, word,
+/// save, restart }`: its exit code (0 for a helper that never ran), the words of the failure,
+/// whether failure.lua of the mod saves the game first (the first failure of a series only),
+/// and whether a new helper takes over (else the box comes). It makes no table while nil.
 unsafe extern "C" fn host_state(l: LuaState) -> i32 {
     match crate::failure::host_state() {
         None => lua_pushnil(l),
-        Some((code, word)) => {
-            lua_createtable(l, 0, 2);
-            lua_pushnumber(l, code as f64);
+        Some(state) => {
+            lua_createtable(l, 0, 4);
+            lua_pushnumber(l, state.code as f64);
             lua_setfield(l, -2, c"code".as_ptr());
-            push_str(l, &word);
+            push_str(l, &state.word);
             lua_setfield(l, -2, c"word".as_ptr());
+            lua_pushboolean(l, state.save as i32);
+            lua_setfield(l, -2, c"save".as_ptr());
+            lua_pushboolean(l, state.restart as i32);
+            lua_setfield(l, -2, c"restart".as_ptr());
         }
     }
     1
 }
 
 /// `nirender.failureHandled(saveName, why)`: the mod saved the game as `saveName` after the
-/// failure of the host program, or could not (`why`). The plugin shows the one box of the
-/// failure then.
+/// failure of the host program, could not (`why`), or did not try (both nil). With a restart it
+/// returns the text for the player, and a new helper takes over; else it returns nil, and the
+/// plugin shows the one box of the failure.
 unsafe extern "C" fn failure_handled(l: LuaState) -> i32 {
-    crate::failure::handled(arg_str(l, 1), arg_str(l, 2));
-    0
+    match crate::failure::handled(arg_str(l, 1), arg_str(l, 2)) {
+        Some(text) => push_str(l, &text),
+        None => lua_pushnil(l),
+    }
+    1
 }
 
 /// `nirender.portTimes(n)` returns the `n` ports with the most time of the main thread since
