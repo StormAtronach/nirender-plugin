@@ -1202,16 +1202,18 @@ fn land_slot(square: vec2i) -> u32 {
 
 // The texel of stage 0 of a land variant (LAND_BIT): the blend of 4 land textures (`land_blend`)
 // at `uv`, the coordinate of the pixel in the shape's own square (0 to 1 on each axis). `own` is
-// stage 0's own read: the sample of the own square, and of each neighbour with no land or outside
-// the grid. The neighbours read with stage 0's sampler and the gradients of its coordinate, so the
-// reads are valid in a branch.
+// stage 0's own read: the sample of the own square, and of each neighbour with no land, outside
+// the grid, or with stage 0's own texture (no second read of it; `land_blend_mix` then makes no
+// sum where all 4 are `own`). The neighbours read with stage 0's sampler and the gradients of its
+// coordinate, so the reads are valid in a branch.
 fn land_texel(uv: vec2f, own: vec4f) -> vec4f {
     let blend = land_blend(uv);
     let square = draws[record].land.xy;
+    let own_slot = draws[record].stages[0].slots.x;
     var samples = array<vec4f, 4>(own, own, own, own);
     for (var at = 1; at < 4; at++) {
         let slot = land_slot(square + blend.squares[at]);
-        if slot != 0u {
+        if slot != 0u && slot != own_slot {
             samples[at] = textureSampleGrad(textures[slot], samplers[draws[record].stages[0].slots.y], uv, first_stage_dx, first_stage_dy);
         }
     }
