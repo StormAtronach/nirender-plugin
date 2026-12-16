@@ -411,13 +411,15 @@ def git_in(repo, *args, data=None):
 
 def branch_tags(repo):
     """{branch: {name: number}} of the local branches that HEAD does not hold, each read at its
-    tip, and {name: number} of MAIN_BRANCH. Each file is read from git once for each blob.
-    Raises subprocess.CalledProcessError or OSError when git cannot tell."""
+    tip; {name: number} of MAIN_BRANCH; and {name: number} of the merge base of HEAD and
+    MAIN_BRANCH. Each file is read from git once for each blob. Raises
+    subprocess.CalledProcessError or OSError when git cannot tell."""
     def git(*args, data=None):
         return git_in(repo, *args, data=data)
 
     branches = git("for-each-ref", "--no-merged=HEAD", "--format=%(refname:short)", "refs/heads").decode().split()
-    refs = [MAIN_BRANCH] + [branch for branch in branches if branch != MAIN_BRANCH]
+    base = git("merge-base", "HEAD", MAIN_BRANCH).decode().strip()
+    refs = [base, MAIN_BRANCH] + [branch for branch in branches if branch != MAIN_BRANCH]
     keys = [(ref, path) for ref in refs for path in BRANCH_FILES]
     request = "".join("%s:%s\n" % key for key in keys)
     blob_of = {}
@@ -439,18 +441,24 @@ def branch_tags(repo):
     def tags(ref):
         reader, writer = (text_of.get(blob_of.get((ref, path)), "") for path in BRANCH_FILES)
         return tags_of(reader, writer)
-    return {branch: tags(branch) for branch in refs[1:]}, tags(MAIN_BRANCH)
+    return {branch: tags(branch) for branch in refs[2:]}, tags(MAIN_BRANCH), tags(base)
 
 
-def clashes(here, main, branches):
+def clashes(here, main, branches, base):
     """The problems of the new tags of `here` ({name: number}), those that `main` does not have
-    with that number: another branch of `branches` ({branch: {name: number}}) has that number
-    under another name."""
+    with that number: `main` or another branch of `branches` ({branch: {name: number}}) has that
+    number under another name. A tag of `main` that `base` (the merge base) has with that number
+    and `here` no longer has does not count: this branch renamed or removed it."""
     problems = []
     in_use = set(here.values()) | set(main.values()) | {n for tags in branches.values() for n in tags.values()}
     free = max(in_use, default=0) + 1
     new = {name: number for name, number in here.items() if main.get(name) != number}
     for name, number in sorted(new.items(), key=lambda item: (item[1], item[0])):
+        taken = [other for other in names_by_number(main).get(number, [])
+                 if other != name and not (base.get(other) == number and other not in here)]
+        if taken:
+            problems.append("tag %s takes %d, and %s has %s = %d: take a number that no branch uses (the next free "
+                            "number: %d)" % (name, number, MAIN_BRANCH, " and ".join(taken), number, free))
         for branch, tags in sorted(branches.items()):
             others = [other for other in names_by_number(tags).get(number, []) if other != name]
             if others:
@@ -646,23 +654,30 @@ pub fn least_length(tag: u32) -> usize {
     # The numbers of the other branches (W862). A new tag whose number another branch has under
     # another name fails; the same name, a tag that main already has, and no branch pass.
     main = {"A": 1, "B": 2}
-    assert clashes({"A": 1, "B": 2, "NEW": 3}, main, {"other": {"A": 1, "B": 2, "MARKS": 3}}) == [
+    assert clashes({"A": 1, "B": 2, "NEW": 3}, main, {"other": {"A": 1, "B": 2, "MARKS": 3}}, main) == [
         "tag NEW takes 3, and the local branch other has MARKS = 3: take a number that no branch uses "
-        "(the next free number: 4)"], clashes({"A": 1, "B": 2, "NEW": 3}, main, {"other": {"MARKS": 3}})
-    assert clashes({"A": 1, "B": 2, "NEW": 3}, main, {"same": {"NEW": 3}, "none": {}}) == []
-    assert clashes({"A": 1, "B": 2}, main, {"old": {"GONE": 2}}) == []
-    assert clashes({"A": 1, "B": 2, "NEW": 3}, main, {}) == []
+        "(the next free number: 4)"], clashes({"A": 1, "B": 2, "NEW": 3}, main, {"other": {"MARKS": 3}}, main)
+    assert clashes({"A": 1, "B": 2, "NEW": 3}, main, {"same": {"NEW": 3}, "none": {}}, main) == []
+    assert clashes({"A": 1, "B": 2}, main, {"old": {"GONE": 2}}, main) == []
+    assert clashes({"A": 1, "B": 2, "NEW": 3}, main, {}, main) == []
+    # The numbers of main (verdict 1267 C1). A branch older than main's FORGET fails with MARKS on
+    # its number; a rename of this branch passes; the null of the rename: OLD is still here.
+    assert clashes({"A": 1, "MARKS": 3}, {"A": 1, "FORGET": 3}, {}, {"A": 1}) == [
+        "tag MARKS takes 3, and master has FORGET = 3: take a number that no branch uses (the next free number: 4)"]
+    assert clashes({"A": 1, "B": 3}, {"A": 1, "OLD": 3}, {}, {"A": 1, "OLD": 3}) == []
+    assert clashes({"A": 1, "OLD": 5, "B": 3}, {"A": 1, "OLD": 3}, {}, {"A": 1, "OLD": 3}) != []
 
     # The reader of the branches, in a scratch repo: main has A; the branch "marks" takes 3 for
     # MARKS; HEAD, the branch "forget", takes 3 for FORGET; the branch "merged" is in HEAD.
     # GIT_DIR names another scratch repo meanwhile, as a commit hook names its repo: the git calls
     # must leave that repo as it was (the null of git_in).
-    with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as repo:
+    with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as repo, \
+            tempfile.TemporaryDirectory() as no_hooks:
         git_in(outer, "init", "-q")
         hook_dir = os.environ.get("GIT_DIR")
         os.environ["GIT_DIR"] = os.path.join(outer, ".git")
         try:
-            scratch_branches(repo)
+            scratch_branches(repo, no_hooks)
         finally:
             if hook_dir is None:
                 del os.environ["GIT_DIR"]
@@ -674,13 +689,15 @@ pub fn least_length(tag: u32) -> usize {
     print("check_stream_tags self-test: ok")
 
 
-def scratch_branches(repo):
-    """The part of the self-test that reads branches, in the scratch repo `repo`."""
+def scratch_branches(repo, no_hooks):
+    """The part of the self-test that reads branches, in the scratch repo `repo`; `no_hooks` is an
+    empty folder, the hooks of its commits (verdict 1267 N2)."""
     def tag_rs(tags):
         return "".join("pub const %s: u32 = %d;\n" % item for item in tags.items())
 
     def git(*args):
-        git_in(repo, "-c", "user.name=t", "-c", "user.email=t@t", *args)
+        git_in(repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=" + no_hooks,
+               "-c", "commit.gpgsign=false", *args)
 
     def commit(tags, message):
         os.makedirs(os.path.join(repo, "host", "src"), exist_ok=True)
@@ -696,16 +713,24 @@ def scratch_branches(repo):
     commit({"A": 1, "B": 2}, "merged")
     git("switch", "-q", "-c", "forget")
     commit({"A": 1, "B": 2, "FORGET": 3}, "forget")
-    branches, main_tags = branch_tags(repo)
-    assert (sorted(branches), main_tags) == (["marks"], {"A": 1}), (branches, main_tags)
-    found = clashes({"A": 1, "B": 2, "FORGET": 3}, main_tags, branches)
+    branches, main_tags, base_tags = branch_tags(repo)
+    assert (sorted(branches), main_tags, base_tags) == (["marks"], {"A": 1}, {"A": 1}), (branches, main_tags, base_tags)
+    found = clashes({"A": 1, "B": 2, "FORGET": 3}, main_tags, branches, base_tags)
     assert len(found) == 1 and found[0].startswith("tag FORGET takes 3, and the local branch marks has MARKS = 3"), found
     # The null: with MARKS on 4, the same reader finds no clash.
     git("switch", "-q", "marks")
     commit({"A": 1, "MARKS": 4}, "marks on 4")
     git("switch", "-q", "forget")
-    branches, main_tags = branch_tags(repo)
-    assert clashes({"A": 1, "B": 2, "FORGET": 3}, main_tags, branches) == [], branches
+    branches, main_tags, base_tags = branch_tags(repo)
+    assert clashes({"A": 1, "B": 2, "FORGET": 3}, main_tags, branches, base_tags) == [], branches
+    # Main moves on after the fork: its LATE = 5 is not in the merge base, so EARLY = 5 fails.
+    git("switch", "-q", MAIN_BRANCH)
+    commit({"A": 1, "LATE": 5}, "late")
+    git("switch", "-q", "forget")
+    branches, main_tags, base_tags = branch_tags(repo)
+    assert (main_tags, base_tags) == ({"A": 1, "LATE": 5}, {"A": 1}), (main_tags, base_tags)
+    found = clashes({"A": 1, "B": 2, "FORGET": 3, "EARLY": 5}, main_tags, branches, base_tags)
+    assert found and found[0].startswith("tag EARLY takes 5, and master has LATE = 5"), found
 
 
 def main():
@@ -721,11 +746,11 @@ def main():
     writer, reader = read(WRITER), read(READER)
     problems, lines, tags, records = problems_of(writer, read(LINK), reader, modules, args.list)
     try:
-        branches, main_tags = branch_tags(REPO)
-        problems += clashes(tags_of(reader, writer), main_tags, branches)
+        branches, main_tags, base_tags = branch_tags(REPO)
+        problems += clashes(tags_of(reader, writer), main_tags, branches, base_tags)
         lines.append("numbers: %d tags against %s and %d local branches that HEAD does not hold" % (
             tags, MAIN_BRANCH, len(branches)))
-    except (subprocess.CalledProcessError, OSError, ValueError) as error:
+    except (subprocess.CalledProcessError, OSError, ValueError, IndexError) as error:
         lines.append("numbers: the other branches are not checked: git cannot tell (%s)" % error)
     for line in lines:
         print(line)
