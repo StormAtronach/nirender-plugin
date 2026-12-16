@@ -1174,8 +1174,6 @@ struct Player {
     tile_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     /// The kinds of tile losses that the log named already, one line each.
     tile_losses_told: Vec<player::TileLoss>,
-    /// The starts of the world frames and the time of the first frame after each (W369).
-    first_world_frames: player::FirstWorldFrames,
     /// The picture files that the game asked for: the frame in progress goes into them.
     shots: Vec<String>,
     /// The pictures of the frame from before the interface of the game, for an extension:

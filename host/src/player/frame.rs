@@ -78,7 +78,6 @@ impl Player {
             tile_reads: Vec::new(),
             tile_pipelines: HashMap::new(),
             tile_losses_told: Vec::new(),
-            first_world_frames: super::FirstWorldFrames::default(),
             shots: Vec::new(),
             early_pictures: Vec::new(),
             overlay_record: None,
@@ -353,11 +352,6 @@ impl Player {
     /// clears the target.
     pub(crate) fn begin_frame(&mut self, color: &wgpu::Texture, depth: Rc<wgpu::TextureView>, keep: bool) {
         self.frame_size = (color.width(), color.height());
-        // `parameters` still holds the frame before: it is cleared below.
-        let world_before = self.parameters.is_some();
-        if let Some(line) = self.first_world_frames.frame_start(std::time::Instant::now(), world_before) {
-            println!("{line}");
-        }
         // A text of the world shader that failed gives way to the extension's next one here,
         // between two frames (W317).
         self.renderer.settle_world_shader(self.extension.as_deref_mut());
