@@ -303,75 +303,9 @@ impl KeptView {
     }
 }
 
-/// Why a pass on the game's targets opened (`Player::open_pass`), for the census of the passes.
-#[derive(Clone, Copy)]
-pub enum PassReason {
-    FrameStart,
-    Flush,
-    Target,
-    Clear,
-    WorldStart,
-    AfterCopy,
-    AfterExtension,
-}
-
-/// The names of [`PassReason`], in its order.
-pub const PASS_REASONS: [&str; 7] = [
-    "the frame's start",
-    "a flush",
-    "a target",
-    "a clear",
-    "the world's start",
-    "after a copy",
-    "after the extension",
-];
-
-static PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static BEGUN_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static DRAWN_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static TABLE_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static ARRAY_BINDS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-
-/// The number of counts in [`passes`].
-pub const PASS_COUNTS: usize = 33;
-
-/// Who bound the group of the texture arrays, for the census of the passes.
-#[derive(Clone, Copy)]
-pub enum BindOrigin {
-    /// A draw of the game (`Player::issue`).
-    Game,
-    /// The table's draws in the game's pass (the main view, the sorted blends).
-    Table,
-    /// A replay for the extension: its own passes (the reflection, the shadows) or its calls.
-    Replay,
-    /// A draw of the game before the world or after the post chain, with the small group of
-    /// its own textures (`Renderer::small_array_group`).
-    Small,
-}
-
-/// A pass on the game's targets was asked for.
-pub fn note_pass(reason: PassReason) {
-    PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// A pass on the game's targets began (`Player::begin_pass`). `reason`: that of the last ask
-/// for it.
-pub fn note_pass_begun(reason: PassReason) {
-    BEGUN_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// A pass on the game's targets ended with a draw of the game or of the table; `table`: with
-/// a draw of the table.
-pub fn note_drawn_pass(reason: PassReason, table: bool) {
-    DRAWN_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-    if table {
-        TABLE_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-    }
-}
-
 /// A pass of another part opened: a copy, a merge, the overlay, the map tiles, the extension's
-/// own passes. `name`: the part's name in the census and in the pass report
-/// ([`crate::pass_report`]); the name of its GPU stamp where it has one.
+/// own passes. `name`: the part's name in the pass report ([`crate::pass_report`]); the name of
+/// its GPU stamp where it has one.
 pub fn note_other_pass(name: &'static str) {
     crate::pass_report::note_other_pass(name);
 }
@@ -380,63 +314,6 @@ pub fn note_other_pass(name: &'static str) {
 /// `name`, the pass report has no part for it ([`crate::pass_report::note_inner_pass`]).
 pub fn note_inner_pass(name: &'static str) {
     crate::pass_report::note_inner_pass(name);
-}
-
-/// The bind group of the texture arrays was set in a pass.
-pub fn note_array_bind(origin: BindOrigin) {
-    ARRAY_BINDS[origin as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// The census of the passes since the start, by [`PassReason`]: the passes asked for (0..7),
-/// begun (7..14), with a draw (14..21) and with a draw of the table (21..28); then the other
-/// passes (the sum of [`crate::pass_report`]'s passes by name), and the binds of the texture arrays by [`BindOrigin`] (29..33).
-pub fn passes() -> [u64; PASS_COUNTS] {
-    let mut out = [0u64; PASS_COUNTS];
-    for (slot, count) in out
-        .iter_mut()
-        .zip(PASSES.iter().chain(&BEGUN_PASSES).chain(&DRAWN_PASSES).chain(&TABLE_PASSES))
-    {
-        *slot = count.load(Ordering::Relaxed);
-    }
-    out[28] = crate::pass_report::passes().values().sum();
-    for (slot, count) in out[29..].iter_mut().zip(ARRAY_BINDS.iter()) {
-        *slot = count.load(Ordering::Relaxed);
-    }
-    out
-}
-
-/// The census as a line of the log: `delta` against the counts at the last mark, and `named`,
-/// the other passes by name against the same mark, for `frames` frames.
-pub fn pass_line(delta: &[u64; PASS_COUNTS], named: &[(&str, u64)], frames: u64) -> String {
-    let per = |n: u64| n as f64 / frames.max(1) as f64;
-    let others: Vec<String> = named
-        .iter()
-        .filter(|(_, n)| *n != 0)
-        .map(|(name, n)| format!("{name} {:.2}", per(*n)))
-        .collect();
-    let part = |counts: &[u64]| {
-        let reasons: Vec<String> = PASS_REASONS
-            .iter()
-            .zip(counts)
-            .filter(|(_, n)| **n != 0)
-            .map(|(name, n)| format!("{name} {:.2}", per(*n)))
-            .collect();
-        format!("{:.2} ({})", per(counts.iter().sum()), reasons.join(", "))
-    };
-    format!(
-        "passes: on the game's targets for each frame {} asked for, {} begun, {} with a draw, {} with a draw of the table; {:.2} other passes ({}); {:.2} binds of the whole texture arrays ({:.2} by the game's draws, {:.2} by the table, {:.2} by the replays), {:.2} binds of a small group",
-        part(&delta[..7]),
-        part(&delta[7..14]),
-        part(&delta[14..21]),
-        part(&delta[21..28]),
-        per(delta[28]),
-        others.join(", "),
-        per(delta[29] + delta[30] + delta[31]),
-        per(delta[29]),
-        per(delta[30]),
-        per(delta[31]),
-        per(delta[32])
-    )
 }
 
 /// The counts since the start: submits and their nanoseconds, bind groups made for a frame

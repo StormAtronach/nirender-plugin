@@ -14,7 +14,7 @@
 use super::*;
 use crate::objects::Create;
 
-/// The load's name in the census and the pass report.
+/// The load's name in the pass report.
 pub(crate) const COLOUR_LOAD: &str = "colour load";
 
 pub(crate) struct Multisample {

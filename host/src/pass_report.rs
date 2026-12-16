@@ -348,11 +348,6 @@ pub(crate) fn end_frame() {
     }
 }
 
-/// The passes of each name since the start, for the census of a mark.
-pub(crate) fn passes() -> BTreeMap<&'static str, u64> {
-    report().passes.clone()
-}
-
 /// The lines of the report at the exit: the frames of each part and outcome.
 pub(crate) fn exit_lines() -> Vec<String> {
     report().exit_lines()

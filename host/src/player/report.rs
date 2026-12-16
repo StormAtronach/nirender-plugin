@@ -66,16 +66,6 @@ impl Player {
             delta[2] as f64 / frames.max(1) as f64,
             delta[3] as f64 / 1e6 / frames.max(1) as f64
         );
-        let passes = gpu::passes();
-        let delta: [u64; gpu::PASS_COUNTS] = core::array::from_fn(|i| passes[i] - self.mark_passes[i]);
-        let named = pass_report::passes();
-        let named_delta: Vec<(&str, u64)> = named
-            .iter()
-            .map(|(name, now)| (*name, now - self.mark_named.get(name).copied().unwrap_or(0)))
-            .collect();
-        println!("  {}", gpu::pass_line(&delta, &named_delta, frames as u64));
-        self.mark_passes = passes;
-        self.mark_named = named;
         println!("  {}", self.renderer.held_line());
         println!(
             "  {}",

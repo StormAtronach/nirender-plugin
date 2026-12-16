@@ -2881,12 +2881,6 @@ pub fn draw_retained(
         {
             key.stages = renderer.stage_shaders.id_with_scene_plane(&data);
         }
-        // Scene slot 0 is the main view of the table; a replay has a slot of its own.
-        let origin = if view.scene_slot == 0 {
-            crate::gpu::BindOrigin::Table
-        } else {
-            crate::gpu::BindOrigin::Replay
-        };
         let (vertices, indexes) = (Rc::as_ptr(&bucket.vertices) as usize, Rc::as_ptr(&bucket.indexes) as usize);
         let stages = (renderer.tier == crate::request::TextureTier::C)
             .then(|| renderer.stage_group(bucket.textures, bucket.samplers, view.target));
@@ -2950,13 +2944,11 @@ pub fn draw_retained(
         if let Some(group) = stages {
             if !stages_same {
                 pass.set_bind_group(1, &*group, &[]);
-                crate::gpu::note_array_bind(origin);
                 stages_bound = Some(group);
             }
         } else if !arrays_bound {
             let group = renderer.array_group_for(view.target);
             pass.set_bind_group(1, &*group, &[]);
-            crate::gpu::note_array_bind(origin);
             arrays_bound = true;
         }
         probe.note(
@@ -4055,7 +4047,7 @@ impl Player {
         if late {
             crate::pass_report::on_request(&[super::player::LATE_BEFORE]);
             self.copy_depth(3, super::player::LATE_BEFORE);
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
         }
         if deferred.is_empty() {
             return;
@@ -4063,7 +4055,7 @@ impl Player {
         self.renderer.counts.merged_blends +=
             deferred.iter().filter(|e| matches!(e.0, crate::Waiting::Draw(_))).count() as u64;
         if !self.pass_wanted() {
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
         }
         // The order of the flush is a plan made from the kinds of the queue (`SortedPlan`); the
         // steps run here in that order.

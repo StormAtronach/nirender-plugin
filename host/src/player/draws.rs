@@ -73,7 +73,6 @@ impl Player {
             }
             None => renderer.array_group_for(self.pass_target),
         };
-        let small = small.is_some();
         renderer.counts.times[TIME_DRAW_UPLOAD] += clock.elapsed();
         let clock = ticks::Clock::now();
         let Some(pipeline) = renderer.pipeline(key) else {
@@ -116,11 +115,6 @@ impl Player {
         self.bound.set(pass, 0, &renderer.frame_group);
         if !self.pass_arrays.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &arrays)) {
             pass.set_bind_group(1, &*arrays, &[]);
-            crate::gpu::note_array_bind(if small {
-                crate::gpu::BindOrigin::Small
-            } else {
-                crate::gpu::BindOrigin::Game
-            });
             self.pass_arrays = Some(arrays);
         }
         if !self

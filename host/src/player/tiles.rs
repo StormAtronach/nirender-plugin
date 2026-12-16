@@ -12,7 +12,7 @@ use crate::*;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-/// The copy's name in the census and the pass report.
+/// The copy's name in the pass report.
 const TILE_COPY: &str = "map tile copy";
 
 /// A read of the pixels of a tile that waits for the GPU.

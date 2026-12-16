@@ -9,7 +9,7 @@
 use super::*;
 use crate::objects::Create;
 
-/// The pass's name in the census, the pass report and the GPU time.
+/// The pass's name in the pass report and the GPU time.
 pub(crate) const NAME: &str = "depth: late sorted blends into the world depth";
 
 pub(crate) struct LateDepth {
