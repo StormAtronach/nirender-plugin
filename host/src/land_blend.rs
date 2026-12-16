@@ -23,10 +23,11 @@
 ///   `linear` true it adds them in linear light (power 2.2 before the sum and 1 / 2.2 after it),
 ///   as the prototype does: the owner's pick (D1387). With `linear` false it adds the values as
 ///   the scene has them (gamma values), the test arm. The alpha is always added as it is.
-///   `samples[0]` is the own square's texel. A caller gives a neighbour with the own texture
-///   the own texel itself, not a read of its own: when all 4 are the own texel, the blend is that
-///   texel, with no sum and no power (W811 step 5b, D1394). In linear light the own texel's
-///   power is made once.
+///   `samples[0]` is the own square's texel. When all 4 samples equal it, the blend is that
+///   texel, with no sum and no power (W811 step 5b, D1394). In linear light the power of a
+///   sample equal to the own texel is made once. A caller reads a texture once for the
+///   neighbours that share it: the distant land gives them the own sample, the near land one
+///   shared read (the implicit gradients of its own read can give another sample).
 pub const LAND_BLEND_WGSL: &str = r"
 struct LandBlend {
     squares: array<vec2<i32>, 4>,
