@@ -31,7 +31,7 @@ of it (`picture_diff.one_step`, W704, the owner's D871: a line of its own, and n
 limit of the owner's D1337 (at most 10 changed pixels, largest difference 2; W851; `picture_step`). The second replay of
 the base is the null test, with the same rule (W800, the owner's ruling of 2026-12-14 on a pixel of frame 29 that is not
 the same in two replays): each picture of the base must equal its picture of the second replay or be within one
-brightness step of it, with a line of its own; a larger difference, or another hash line, is "noise", and the stage
+brightness step or the noise limit of it (D1393), with a line of its own; a larger difference, or another hash line, is "noise", and the stage
 fails. The base is the build before the merge, so each merge can add one more step. The hash lines of its grass calls
 (`MGE_XE_GRASS_HASH=1`: the records in the order of the draw and as a set) must equal those of the base. A picture does
 not show the order of the draws; the ordered hash does. When the base prints no hash line, the stage judges the pictures
@@ -292,9 +292,9 @@ def picture_differences(folder_a, folder_b, compare):
 
 def ab_differences(base, now, compare, step):
     """The pictures of the base against those of the build under test: (the differences as `picture_differences` gives
-    them, the pictures within one brightness step, the number of equal pictures). `step(base_path, now_path)` returns the
-    text of a picture within one step, else None (`picture_diff.one_step`, W704). Such a picture is no difference, and it
-    is not equal. The null test (base against base) uses it too, with the same rule (W800)."""
+    them, the pictures within one brightness step or the noise limit, the number of equal pictures). `step(base_path,
+    now_path)` returns the text of such a picture, else None (`picture_step`: W704 and D1337). Such a picture is no
+    difference, and it is not equal. The null test (base against base) uses it too, with the same rule (W800)."""
     steps, equal = [], []
 
     def compare_or_step(a, b):
@@ -312,18 +312,18 @@ def ab_differences(base, now, compare, step):
 def judge(null_pictures, null_hash, pictures, hashes, base_hash, now_hash, steps=(), equal=0, null_steps=()):
     """The verdict of a stage: (code, lines). The first four arguments are the lists of differences of the null test
     (base against base) and of the A/B (base against the build under test); `base_hash` and `now_hash` are the hash lines
-    of the base and of the build under test. `steps` are the pictures of the A/B within one brightness step, and `equal`
-    is the number of its equal pictures (`ab_differences`). `null_steps` are the pictures of the null test within one
-    brightness step: no noise, with a line of their own."""
+    of the base and of the build under test. `steps` are the pictures of the A/B within one brightness step or the noise
+    limit of D1337, and `equal` is the number of its equal pictures (`ab_differences`). `null_steps` are such pictures of
+    the null test: no noise, with a line of their own."""
     if null_pictures or null_hash:
         return FAIL, ["FAIL noise: the base differs from itself, so the stage cannot judge the build under test"] + ["       " + line for line in null_pictures + null_hash]
     null_lines = ["       the base against itself: " + line for line in null_steps]
     if null_steps:
-        null_lines.append("the base against itself: %d pictures within one brightness step" % len(null_steps))
+        null_lines.append("the base against itself: %d pictures %s" % (len(null_steps), WITHIN))
     code, lines = judge_ab(pictures, hashes, base_hash, now_hash, steps, equal)
     if null_steps and lines[0].startswith(("PASS", "NOT RUN")):
-        lines[0] = lines[0].replace("the base equal to itself", "the base within one brightness step of itself")
-        lines[0] = lines[0].replace("the base equals itself", "the base is within one brightness step of itself")
+        lines[0] = lines[0].replace("the base equal to itself", "the base against itself %s" % WITHIN)
+        lines[0] = lines[0].replace("the base equals itself", "the base against itself is %s" % WITHIN)
     return code, lines[:1] + null_lines + lines[1:]
 
 
@@ -340,7 +340,7 @@ def judge_ab(pictures, hashes, base_hash, now_hash, steps, equal):
         return NOT_RUN, ["NOT RUN: the base prints hash lines and none holds a grass record: the capture does not reach the grass code"]
     lines = ["       " + line for line in steps]
     if steps:
-        lines.append("%d pictures equal to the base, %d more within one brightness step" % (equal, len(steps)))
+        lines.append("%d pictures equal to the base, %d more %s" % (equal, len(steps), WITHIN))
     failures = list(pictures)
     if not base_hash:
         lines.append("hash NOT RUN (base has no hash line)")
@@ -358,9 +358,9 @@ def judge_ab(pictures, hashes, base_hash, now_hash, steps, equal):
         return DIFFERS, ["FAIL the build under test differs from the base"] + ["       " + line for line in failures] + lines
     if not base_hash:
         # The pictures do not show the order of the draws: without the base's hash the stage judged only a part.
-        pictures_say = "each picture is equal to the base or within one brightness step" if steps else "the pictures equal the base"
+        pictures_say = "each picture is equal to the base or " + WITHIN if steps else "the pictures equal the base"
         return NOT_RUN, ["NOT RUN: the order of the grass draws is not judged; %s, and the base equals itself" % pictures_say] + lines
-    pictures_say = "each picture equal to the base or within one brightness step" if steps else "pictures equal to the base"
+    pictures_say = "each picture equal to the base or " + WITHIN if steps else "pictures equal to the base"
     return PASS, ["PASS %s, and the base equal to itself" % pictures_say] + lines
 
 
@@ -396,6 +396,8 @@ def picture_compare(a, b):
 
 NOISE_PIXELS = 10
 NOISE_LEVELS = 2
+# The summary lines count the pictures of `picture_step`: one brightness step and the noise limit (verdict 1225 F3).
+WITHIN = "within one brightness step or the noise limit of D1337"
 
 
 def picture_step(a, b):
@@ -639,7 +641,7 @@ def self_test_one_step(run, root, hashed, other_hash):
             # D1337 (W851): up to NOISE_PIXELS pixels at up to NOISE_LEVELS levels pass in both comparisons.
             line = "       p-00029.png: within the noise limit of D1337: %d changed pixels, largest difference 2" % pixels
             code, said = stage(picture)
-            assert code == PASS and line in said and "1 pictures equal to the base, 1 more within one brightness step" in said, said
+            assert code == PASS and line in said and "1 pictures equal to the base, 1 more " + WITHIN in said, said
             code, said = stage(again=picture)
             assert code == PASS and "       the base against itself: " + line[len("       "):] in said, said
             continue
@@ -647,13 +649,13 @@ def self_test_one_step(run, root, hashed, other_hash):
         if steps == 0:
             assert code == PASS and "PASS g pictures equal to the base, and the base equal to itself" in said and "brightness step" not in " ".join(said), said
         elif abs(steps) == 1:
-            assert code == PASS and "PASS g each picture equal to the base or within one brightness step, and the base equal to itself" in said, said
-            assert line in said and "1 pictures equal to the base, 1 more within one brightness step" in said, said
+            assert code == PASS and "PASS g each picture equal to the base or %s, and the base equal to itself" % WITHIN in said, said
+            assert line in said and "1 pictures equal to the base, 1 more " + WITHIN in said, said
             # A difference of the hash lines is a difference beside it. With no hash line of the base, the stage is NOT RUN.
             code, said = stage(picture, hashes=(hashed, other_hash))
             assert code == DIFFERS and line in said and any(text.startswith("       hash line 0: ") for text in said), said
             code, said = stage(picture, hashes=("", ""))
-            assert code == NOT_RUN and line in said and any("is not judged; each picture is equal to the base or within one brightness step" in text for text in said), said
+            assert code == NOT_RUN and line in said and any("is not judged; each picture is equal to the base or " + WITHIN in text for text in said), said
         else:
             assert code == DIFFERS and "FAIL g the build under test differs from the base" in said and "brightness step" not in " ".join(said), said
         if steps:
@@ -661,18 +663,33 @@ def self_test_one_step(run, root, hashed, other_hash):
             # a line of its own, and more is noise.
             code, said = stage(again=picture)
             if abs(steps) == 1:
-                assert code == PASS and "PASS g pictures equal to the base, and the base within one brightness step of itself" in said, said
+                assert code == PASS and "PASS g pictures equal to the base, and the base against itself %s" % WITHIN in said, said
                 assert "       the base against itself: " + line[len("       "):] in said, said
-                assert "the base against itself: 1 pictures within one brightness step" in said, said
+                assert "the base against itself: 1 pictures " + WITHIN in said, said
                 # The null within one step and the build under test within one step: each has its line.
                 code, said = stage(picture, again=picture)
-                assert code == PASS and "PASS g each picture equal to the base or within one brightness step, and the base within one brightness step of itself" in said, said
-                assert line in said and "1 pictures equal to the base, 1 more within one brightness step" in said, said
+                assert code == PASS and "PASS g each picture equal to the base or %s, and the base against itself %s" % (WITHIN, WITHIN) in said, said
+                assert line in said and "1 pictures equal to the base, 1 more " + WITHIN in said, said
                 # With no hash line of the base, the stage is NOT RUN, and its line says the same of the null.
                 code, said = stage(again=picture, hashes=("", ""))
-                assert code == NOT_RUN and any("and the base is within one brightness step of itself" in text for text in said), said
+                assert code == NOT_RUN and any("and the base against itself is " + WITHIN in text for text in said), said
             else:
                 assert code == FAIL and any(text.startswith("FAIL g noise") for text in said) and "brightness step" not in " ".join(said), said
+    # Verdict 1225 F2: the edges of the noise limit, in the A/B and in the null. The numbers are those of the owner's
+    # D1337, not the constants: 10 pixels at 2 levels pass; one pixel more, or one level more, fails.
+    for pixels, levels in ((10, 2), (11, 2), (1, 3)):
+        edge = equal.copy()
+        for index in range(pixels):
+            edge.putpixel((index % 8, index // 8), (10 + levels, 20, 30))
+        code, said = stage(edge)
+        null_code, null_said = stage(again=edge)
+        if (pixels, levels) == (10, 2):
+            line = "p-00029.png: within the noise limit of D1337: %d changed pixels, largest difference %d" % (pixels, levels)
+            assert code == PASS and "       " + line in said, said
+            assert null_code == PASS and "       the base against itself: " + line in null_said, null_said
+        else:
+            assert code == DIFFERS and "FAIL g the build under test differs from the base" in said, (pixels, levels, said)
+            assert null_code == FAIL and any(text.startswith("FAIL g noise") for text in null_said), (pixels, levels, null_said)
     # Another size and a missing picture still fail, and a picture that cannot be read raises.
     code, said = stage(picture_diff.Image.new("RGB", (9, 8), (10, 20, 30)))
     assert code == DIFFERS and any(text.startswith("       p-00029.png: sizes ") for text in said), said
@@ -778,9 +795,9 @@ def self_test():
         assert code == FAIL and "noise" in lines[0]
         # A null within one brightness step: no noise, a line of its own, and still noise beside another hash line.
         code, lines = judge([], [], [], [], [one], [one], null_steps=["p-1.png: within one brightness step: 1 changed pixels, largest difference 1"])
-        assert code == PASS and lines[0] == "PASS pictures equal to the base, and the base within one brightness step of itself", lines
+        assert code == PASS and lines[0] == "PASS pictures equal to the base, and the base against itself " + WITHIN, lines
         assert lines[1] == "       the base against itself: p-1.png: within one brightness step: 1 changed pixels, largest difference 1", lines
-        assert lines[2] == "the base against itself: 1 pictures within one brightness step", lines
+        assert lines[2] == "the base against itself: 1 pictures " + WITHIN, lines
         code, lines = judge([], ["hash line 0: x"], [], [], [one], [one], null_steps=["p-1.png: within"])
         assert code == FAIL and "noise" in lines[0]
         code, lines = judge([], [], ["p-1.png: differs"], [], [one], [one], null_steps=["p-2.png: within"])

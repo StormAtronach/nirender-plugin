@@ -603,10 +603,27 @@ def tracked_texts(repo, parts=("host/", "src/")):
     listed = subprocess.run(["git", "-C", repo, "ls-files", "-z", "--", *parts], capture_output=True, check=True, env=git_env()).stdout
     texts = {}
     for path in listed.decode("utf-8").split("\0"):
-        if path:
+        # W854: a file deleted in the working tree and not staged is still in the index; a reader of the code does
+        # not see it. A commit with "-- <paths>" leaves such a deletion out of the index that the hook lists.
+        if path and os.path.isfile(os.path.join(repo, path)):
             with open(os.path.join(repo, path), "rb") as file:
                 texts[path] = file.read().decode("utf-8", "replace")
     return texts
+
+
+def self_test_tracked_texts(root):
+    """W854: tracked_texts skips a tracked file that the working tree deleted and the index still lists."""
+    tree = os.path.join(root, "tracked-texts")
+    os.makedirs(os.path.join(tree, "host", "src"))
+    for name in ("kept.rs", "gone.rs"):
+        with open(os.path.join(tree, "host", "src", name), "w", encoding="ascii", newline="\n") as file:
+            file.write("// %s\n" % name)
+    author = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for command in (["init", "-q", "-b", "master"], ["add", "host/src"], author + ["commit", "-q", "-m", "one"]):
+        subprocess.run(["git", "-C", tree, *command], check=True, env=git_env())
+    assert sorted(tracked_texts(tree)) == ["host/src/gone.rs", "host/src/kept.rs"]
+    os.remove(os.path.join(tree, "host", "src", "gone.rs"))
+    assert tracked_texts(tree) == {"host/src/kept.rs": "// kept.rs\n"}, tracked_texts(tree)
 
 
 def self_test_order_drift():
@@ -4350,6 +4367,7 @@ def self_test():
         order_command = {name: command for name, _, command in stages_for("plugin", plugin, ["host/src/switches.rs"])}[ORDER_STAGE]
         assert order_command[3:5] == ["order", "--mge-build"] and order_command[-3:] == [os.path.join(plugin, "target", "merge-step-order"), "--game-dir", gate_game_folder(plugin)], order_command
         self_test_order_drift()
+        self_test_tracked_texts(root)
         assert names("plugin", plugin, "host/src_old/x.rs") == base, "a name that only starts the same ran the gate"
         assert names("plugin", plugin, "srcx/lib.rs") == base, "a name that only starts the same deployed"
         assert names("plugin", plugin, "contract/mge_render_link.h") == base + ["d3d8 build", "contract"] + deploy_tail
