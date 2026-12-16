@@ -185,7 +185,6 @@ impl Player {
             Some(facts) => {
                 let slots = self.retained.world_light_slots();
                 if slots.is_empty() {
-                    self.renderer.counts.world_without_set += 1;
                     None
                 } else {
                     let shaded = self.shade_table_main(&facts.view);
@@ -309,9 +308,9 @@ impl Player {
             match item {
                 Item::Target(target) => {
                     self.pass_target = target;
-                    self.open_pass(crate::gpu::PassReason::Target, None, None, None);
+                    self.open_pass(None, None, None);
                 }
-                Item::Clear(color, depth, stencil) => self.open_pass(crate::gpu::PassReason::Clear, color, depth, stencil),
+                Item::Clear(color, depth, stencil) => self.open_pass(color, depth, stencil),
                 Item::Viewport(viewport) => {
                     self.viewport = Some(viewport);
                     self.apply_viewport();
@@ -328,7 +327,6 @@ impl Player {
                     pass.set_bind_group(0, &screen.group, &[]);
                     pass.set_vertex_buffer(0, screen.buffer.slice(..));
                     pass.draw(0..screen.vertices, 0..1);
-                    self.renderer.counts.screen_draws += 1;
                 }
                 Item::WorldStart(facts) => self.start_world(&facts),
                 Item::TierStart(facts, parts) => self.start_tier_view(&facts, parts),
@@ -527,7 +525,6 @@ impl Player {
         };
         for class in (0..32).filter(|class| missing & (1 << class) != 0) {
             self.replaced |= 1 << class;
-            self.renderer.counts.class_calls_without_draw += 1;
             self.items.push(Item::Replace(class, Box::new(facts), self.world_draws.len()));
         }
     }
@@ -709,7 +706,7 @@ impl Player {
             }
             // The draws of the game start with a depth target of their own.
             let clear = Some(depth::clear(1.0));
-            self.open_pass(crate::gpu::PassReason::WorldStart, None, clear, None);
+            self.open_pass(None, clear, None);
         } else {
             pass_report::note_skipped(BEFORE_DEPTH, "the extension drew nothing before the world");
         }
@@ -769,7 +766,7 @@ impl Player {
         if clear_depth {
             self.renderer.counts.tier_drew += 1;
             let clear = Some(depth::clear(1.0));
-            self.open_pass(crate::gpu::PassReason::WorldStart, None, clear, None);
+            self.open_pass(None, clear, None);
         }
     }
 
@@ -851,7 +848,7 @@ impl Player {
             self.renderer.counts.tier_unserved += 1;
         }
         self.extension = Some(extension);
-        self.open_pass(crate::gpu::PassReason::AfterExtension, None, None, None);
+        self.open_pass(None, None, None);
     }
 
     /// Copies the colour and the depth of the rendered texture that the open scene draws into,
@@ -977,7 +974,7 @@ impl Player {
         pass_report::on_request(&[LATE_AFTER, late_depth::NAME]);
         if self.copy_depth(4, LATE_AFTER).is_none() {
             pass_report::note_skipped(late_depth::NAME, "no copy of the depth after the run");
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
             return;
         }
         let device = self.renderer.device.clone();
@@ -995,7 +992,7 @@ impl Player {
             late.merge(&device, encoder, &before.depth, &after.depth, &world.whole);
             stamp_end(&self.renderer.stamps, encoder, at);
         }
-        self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+        self.open_pass(None, None, None);
     }
 
     /// Gives the extension its call at the end of the world scene. See [`Extension::after_world`].
@@ -1030,7 +1027,7 @@ impl Player {
             world_depth_now = self.copy_depth(1, "depth: the world, for the post chain").is_some();
             self.world_depth_kept = world_depth_now;
             self.world_depth_projection = Some(facts.projection);
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
         } else {
             pass_report::note_skipped("depth: the world, for the post chain", "no post chain");
         }
@@ -1108,7 +1105,7 @@ impl Player {
             drop(pass);
             stamp_end(&self.renderer.stamps, encoder, at);
             self.renderer.counts.times[TIME_EXT_AFTER] += clock.elapsed();
-            self.open_pass(crate::gpu::PassReason::AfterExtension, None, None, None);
+            self.open_pass(None, None, None);
         } else {
             let reason = if self.before_kept {
                 "no target or no frame in progress"
@@ -1322,7 +1319,7 @@ impl Player {
             (true, false) => self.copy_depth(0, names.1),
         };
         if !self.pass_wanted() {
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
         }
         (picture, depth)
     }
@@ -1459,7 +1456,7 @@ impl Player {
         };
         let Some(arms) = self.copy_depth(0, COPY) else {
             pass_report::note_skipped(depth_merge::NAME, "no copy of the depth of the first person");
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
             return;
         };
         if let (Some(target), Some(encoder)) = (self.world_depth.as_ref(), self.encoder.as_mut()) {
@@ -1479,7 +1476,7 @@ impl Player {
             stamp_end(&self.renderer.stamps, encoder, at);
             self.renderer.counts.depth_copies += 1;
         }
-        self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+        self.open_pass(None, None, None);
     }
 
     /// The depth after the shadow casters' scene into the copy of the world depth that the
@@ -1495,7 +1492,7 @@ impl Player {
             return;
         }
         self.copy_depth(1, COPY);
-        self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+        self.open_pass(None, None, None);
     }
 
     /// Gives the extension its post-processing call. See [`Extension::post`].
@@ -1610,7 +1607,7 @@ impl Player {
         // The draws after the post-processing (the interface of the game) go into the
         // multisampled target: it gets the picture of the back buffer first.
         self.load_color();
-        self.open_pass(crate::gpu::PassReason::AfterExtension, None, None, None);
+        self.open_pass(None, None, None);
     }
 
     /// Gives the extension its call in place of the draws of a class. See

@@ -186,7 +186,6 @@ pub(crate) fn cast_table(
             renderer.array_group_for(None)
         };
         pass.set_bind_group(1, &*stages, &[]);
-        crate::gpu::note_array_bind(crate::gpu::BindOrigin::Replay);
         pass.set_vertex_buffer(0, bucket.vertices.slice(..));
         pass.set_vertex_buffer(1, renderer.defaults.slice(..));
         pass.set_vertex_buffer(2, renderer.instance_buffer.slice(..));

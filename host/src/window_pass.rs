@@ -8,7 +8,7 @@
 use super::*;
 use crate::objects::Create;
 
-/// The scaled pass's name in the census and the pass report.
+/// The scaled pass's name in the pass report.
 const SCALED: &str = "scaled picture";
 
 /// The rectangle of the window that the picture covers: x, y, width, height. The largest with

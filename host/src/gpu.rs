@@ -1,5 +1,4 @@
-//! The errors of the GPU, and the counts of two kinds of work, for the whole program (it has
-//! one device).
+//! The errors of the GPU, for the whole program (it has one device).
 //!
 //! - wgpu ends the program at an error that no error scope takes. Here the log names the
 //!   error (with the label of the object) and the program goes on: the draw or the pass that
@@ -8,8 +7,6 @@
 //!   loop tells the game process (`live.rs`), whose plugin saves the game and shows the box.
 //!   wgpu 31 ends the program at a poll of a lost device, so the program polls only through
 //!   [`poll`], which makes no poll after the loss (W78).
-//! - `submit` and `frame_group` count the submits to the queue and the bind groups that are
-//!   made for one frame, with their CPU time, for the marks of a scenario.
 //! - `memory_lines` reports the GPU memory that wgpu's allocator holds, by the kind of object
 //!   (its label), and the counts of wgpu's objects, for a long run (risk 43, the growth of the
 //!   helper's memory; `MGE_XE_MEMORY_MINUTES`). The renderer adds the lines of the grow-only
@@ -32,10 +29,6 @@ static LOST: AtomicBool = AtomicBool::new(false);
 static TEST_LOSS: AtomicBool = AtomicBool::new(false);
 /// The polls that [`poll`] made, for its tests.
 static POLLS: AtomicU64 = AtomicU64::new(0);
-static SUBMITS: AtomicU64 = AtomicU64::new(0);
-static SUBMIT_NANOS: AtomicU64 = AtomicU64::new(0);
-static GROUPS: AtomicU64 = AtomicU64::new(0);
-static GROUP_NANOS: AtomicU64 = AtomicU64::new(0);
 
 /// The errors that the log shows in full. After them, one line for each 1000.
 const ERRORS_SHOWN: u64 = 20;
@@ -143,17 +136,14 @@ pub fn guarded<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option
     (made, validation_error.or(internal_error).map(|error| error.to_string()))
 }
 
-/// `queue.submit`, counted. [`None`] when the submission failed (wgpu 31): wgpu gives that error
-/// to the handler of [`watch`] as well, so it counts in [`errors`] once, and the index of the last
-/// submit stays.
+/// `queue.submit`, with its index kept for [`last_submission`]. [`None`] when the submission
+/// failed (wgpu 31): wgpu gives that error to the handler of [`watch`] as well, so it counts in
+/// [`errors`] once, and the index of the last submit stays.
 pub fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(
     queue: &wgpu::Queue,
     buffers: I,
 ) -> Option<wgpu::SubmissionIndex> {
-    let start = Instant::now();
     let index = queue.submit(buffers);
-    SUBMITS.fetch_add(1, Ordering::Relaxed);
-    SUBMIT_NANOS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
     if let (Some(index), Ok(mut last)) = (index.as_ref(), LAST_SUBMISSION.lock()) {
         *last = Some(index.clone());
     }
@@ -166,15 +156,11 @@ pub fn last_submission() -> Option<wgpu::SubmissionIndex> {
     LAST_SUBMISSION.lock().ok().and_then(|last| last.clone())
 }
 
-/// `device.create_bind_group`, counted: for a bind group that is made for one frame. Its
-/// object counts at the line of the caller ([`crate::objects`]).
+/// `device.create_bind_group` for a bind group that is made for one frame. Its object counts at
+/// the line of the caller ([`crate::objects`]).
 #[track_caller]
 pub fn frame_group(device: &wgpu::Device, descriptor: &wgpu::BindGroupDescriptor) -> wgpu::BindGroup {
-    let start = Instant::now();
-    let group = device.counted_bind_group(descriptor);
-    GROUPS.fetch_add(1, Ordering::Relaxed);
-    GROUP_NANOS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    group
+    device.counted_bind_group(descriptor)
 }
 
 /// What one entry of a [`KeptGroup`] binds: the resources by their identity (wgpu compares
@@ -303,151 +289,11 @@ impl KeptView {
     }
 }
 
-/// Why a pass on the game's targets opened (`Player::open_pass`), for the census of the passes.
-#[derive(Clone, Copy)]
-pub enum PassReason {
-    FrameStart,
-    Flush,
-    Target,
-    Clear,
-    WorldStart,
-    AfterCopy,
-    AfterExtension,
-}
-
-/// The names of [`PassReason`], in its order.
-pub const PASS_REASONS: [&str; 7] = [
-    "the frame's start",
-    "a flush",
-    "a target",
-    "a clear",
-    "the world's start",
-    "after a copy",
-    "after the extension",
-];
-
-static PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static BEGUN_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static DRAWN_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static TABLE_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static ARRAY_BINDS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-
-/// The number of counts in [`passes`].
-pub const PASS_COUNTS: usize = 33;
-
-/// Who bound the group of the texture arrays, for the census of the passes.
-#[derive(Clone, Copy)]
-pub enum BindOrigin {
-    /// A draw of the game (`Player::issue`).
-    Game,
-    /// The table's draws in the game's pass (the main view, the sorted blends).
-    Table,
-    /// A replay for the extension: its own passes (the reflection, the shadows) or its calls.
-    Replay,
-    /// A draw of the game before the world or after the post chain, with the small group of
-    /// its own textures (`Renderer::small_array_group`).
-    Small,
-}
-
-/// A pass on the game's targets was asked for.
-pub fn note_pass(reason: PassReason) {
-    PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// A pass on the game's targets began (`Player::begin_pass`). `reason`: that of the last ask
-/// for it.
-pub fn note_pass_begun(reason: PassReason) {
-    BEGUN_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// A pass on the game's targets ended with a draw of the game or of the table; `table`: with
-/// a draw of the table.
-pub fn note_drawn_pass(reason: PassReason, table: bool) {
-    DRAWN_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-    if table {
-        TABLE_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-    }
-}
-
 /// A pass of another part opened: a copy, a merge, the overlay, the map tiles, the extension's
-/// own passes. `name`: the part's name in the census and in the pass report
-/// ([`crate::pass_report`]); the name of its GPU stamp where it has one.
+/// own passes. `name`: the part's name in the pass report ([`crate::pass_report`]); the name of
+/// its GPU stamp where it has one.
 pub fn note_other_pass(name: &'static str) {
     crate::pass_report::note_other_pass(name);
-}
-
-/// A pass of another part opened inside a part that notes itself: the census counts it by
-/// `name`, the pass report has no part for it ([`crate::pass_report::note_inner_pass`]).
-pub fn note_inner_pass(name: &'static str) {
-    crate::pass_report::note_inner_pass(name);
-}
-
-/// The bind group of the texture arrays was set in a pass.
-pub fn note_array_bind(origin: BindOrigin) {
-    ARRAY_BINDS[origin as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// The census of the passes since the start, by [`PassReason`]: the passes asked for (0..7),
-/// begun (7..14), with a draw (14..21) and with a draw of the table (21..28); then the other
-/// passes (the sum of [`crate::pass_report`]'s passes by name), and the binds of the texture arrays by [`BindOrigin`] (29..33).
-pub fn passes() -> [u64; PASS_COUNTS] {
-    let mut out = [0u64; PASS_COUNTS];
-    for (slot, count) in out
-        .iter_mut()
-        .zip(PASSES.iter().chain(&BEGUN_PASSES).chain(&DRAWN_PASSES).chain(&TABLE_PASSES))
-    {
-        *slot = count.load(Ordering::Relaxed);
-    }
-    out[28] = crate::pass_report::passes().values().sum();
-    for (slot, count) in out[29..].iter_mut().zip(ARRAY_BINDS.iter()) {
-        *slot = count.load(Ordering::Relaxed);
-    }
-    out
-}
-
-/// The census as a line of the log: `delta` against the counts at the last mark, and `named`,
-/// the other passes by name against the same mark, for `frames` frames.
-pub fn pass_line(delta: &[u64; PASS_COUNTS], named: &[(&str, u64)], frames: u64) -> String {
-    let per = |n: u64| n as f64 / frames.max(1) as f64;
-    let others: Vec<String> = named
-        .iter()
-        .filter(|(_, n)| *n != 0)
-        .map(|(name, n)| format!("{name} {:.2}", per(*n)))
-        .collect();
-    let part = |counts: &[u64]| {
-        let reasons: Vec<String> = PASS_REASONS
-            .iter()
-            .zip(counts)
-            .filter(|(_, n)| **n != 0)
-            .map(|(name, n)| format!("{name} {:.2}", per(*n)))
-            .collect();
-        format!("{:.2} ({})", per(counts.iter().sum()), reasons.join(", "))
-    };
-    format!(
-        "passes: on the game's targets for each frame {} asked for, {} begun, {} with a draw, {} with a draw of the table; {:.2} other passes ({}); {:.2} binds of the whole texture arrays ({:.2} by the game's draws, {:.2} by the table, {:.2} by the replays), {:.2} binds of a small group",
-        part(&delta[..7]),
-        part(&delta[7..14]),
-        part(&delta[14..21]),
-        part(&delta[21..28]),
-        per(delta[28]),
-        others.join(", "),
-        per(delta[29] + delta[30] + delta[31]),
-        per(delta[29]),
-        per(delta[30]),
-        per(delta[31]),
-        per(delta[32])
-    )
-}
-
-/// The counts since the start: submits and their nanoseconds, bind groups made for a frame
-/// and their nanoseconds.
-pub fn work() -> [u64; 4] {
-    [
-        SUBMITS.load(Ordering::Relaxed),
-        SUBMIT_NANOS.load(Ordering::Relaxed),
-        GROUPS.load(Ordering::Relaxed),
-        GROUP_NANOS.load(Ordering::Relaxed),
-    ]
 }
 
 /// The game's window in the live mode, which gets WM_CLOSE after a refusal's box ([`refuse`]);

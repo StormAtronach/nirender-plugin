@@ -78,7 +78,6 @@ impl Player {
             tile_reads: Vec::new(),
             tile_pipelines: HashMap::new(),
             tile_losses_told: Vec::new(),
-            first_world_frames: super::FirstWorldFrames::default(),
             shots: Vec::new(),
             early_pictures: Vec::new(),
             overlay_record: None,
@@ -151,9 +150,6 @@ impl Player {
             mark_draws: 0,
             mark_runs: 0,
             mark_gpu: Default::default(),
-            mark_work: [0; 4],
-            mark_passes: [0; crate::gpu::PASS_COUNTS],
-            mark_named: Default::default(),
             mark_errors: 0,
             bound: BoundGroups::default(),
             pass_pipeline: None,
@@ -167,7 +163,6 @@ impl Player {
             frame_change: Some("the first frame"),
             phase_world: false,
             phase_posted: false,
-            pass_draws_at_open: None,
             run_args: Vec::new(),
             frame_args: Vec::new(),
             size: (0, 0),
@@ -178,15 +173,12 @@ impl Player {
     /// Asks for a pass on the targets of the frame: it draws on what is there, or it clears
     /// first. The pass begins at its first draw ([`Player::begin_pass`]). A pass asked for
     /// before on the same targets that has not begun gives its clears to this one.
-    /// `reason`: why, for the census of the passes (`gpu::passes`).
     pub(crate) fn open_pass(
         &mut self,
-        reason: crate::gpu::PassReason,
         clear_color: Option<wgpu::Color>,
         clear_depth: Option<f32>,
         clear_stencil: Option<u32>,
     ) {
-        crate::gpu::note_pass(reason);
         let rendered = self.pass_target.and_then(|handle| self.renderer.targets.get(&handle));
         // A texture that the game draws into has one sample; the targets of the frame have
         // `Renderer::samples`, and the pass resolves its colour into the back buffer.
@@ -221,7 +213,6 @@ impl Player {
             clear_color: clear_color.or(carried.as_ref().and_then(|c| c.clear_color)),
             clear_depth: clear_depth.or(carried.as_ref().and_then(|c| c.clear_depth)),
             clear_stencil: clear_stencil.or(carried.as_ref().and_then(|c| c.clear_stencil)),
-            reason,
         });
         self.forget_bound();
     }
@@ -232,8 +223,6 @@ impl Player {
         let Some(pending) = self.pending.take().filter(|_| self.encoder.is_some()) else {
             return;
         };
-        crate::gpu::note_pass_begun(pending.reason);
-        self.pass_draws_at_open = Some((self.pass_draw_count(), self.retained.counts.calls, pending.reason));
         let stamps = self.renderer.timing.as_mut().and_then(Timing::next_pass);
         let pass = self
             .encoder
@@ -282,7 +271,6 @@ impl Player {
             self.begin_pass();
         }
         self.pending = None;
-        self.note_pass_end();
         if let Some(pass) = self.pass.as_mut() {
             flush_run(pass, &mut self.renderer, &mut self.run_args, &mut self.frame_args);
         }
@@ -292,21 +280,6 @@ impl Player {
     /// A pass on the game's targets is open or asked for.
     pub(crate) fn pass_wanted(&self) -> bool {
         self.pass.is_some() || self.pending.is_some()
-    }
-
-    /// The draws of the game and of the table so far, for the census of the passes.
-    fn pass_draw_count(&self) -> u64 {
-        self.renderer.counts.draws as u64 + self.retained.counts.calls
-    }
-
-    /// Counts the last pass begun on the game's targets as one with a draw when a draw came
-    /// since it began, and as one with a draw of the table when that draw was the table's.
-    pub(crate) fn note_pass_end(&mut self) {
-        if let Some((at_open, table_at_open, reason)) = self.pass_draws_at_open.take() {
-            if self.pass_draw_count() != at_open {
-                crate::gpu::note_drawn_pass(reason, self.retained.counts.calls != table_at_open);
-            }
-        }
     }
 
     /// With more than one sample: writes the back buffer into the multisampled colour target,
@@ -380,11 +353,6 @@ impl Player {
     /// clears the target.
     pub(crate) fn begin_frame(&mut self, color: &wgpu::Texture, depth: Rc<wgpu::TextureView>, keep: bool) {
         self.frame_size = (color.width(), color.height());
-        // `parameters` still holds the frame before: it is cleared below.
-        let world_before = self.parameters.is_some();
-        if let Some(line) = self.first_world_frames.frame_start(std::time::Instant::now(), world_before) {
-            println!("{line}");
-        }
         // A text of the world shader that failed gives way to the extension's next one here,
         // between two frames (W317).
         self.renderer.settle_world_shader(self.extension.as_deref_mut());
@@ -514,14 +482,9 @@ impl Player {
             self.back_view = None;
         }
         if keep {
-            self.open_pass(crate::gpu::PassReason::FrameStart, None, None, None);
+            self.open_pass(None, None, None);
         } else {
-            self.open_pass(
-                crate::gpu::PassReason::FrameStart,
-                Some(wgpu::Color::BLACK),
-                Some(depth::clear(1.0)),
-                Some(0),
-            );
+            self.open_pass(Some(wgpu::Color::BLACK), Some(depth::clear(1.0)), Some(0));
         }
     }
 
@@ -615,7 +578,7 @@ impl Player {
                 timing.part_begin(&mut encoder);
             }
             self.encoder = Some(encoder);
-            self.open_pass(crate::gpu::PassReason::Flush, None, None, None);
+            self.open_pass(None, None, None);
         }
         if !held.is_empty() {
             let after = std::mem::replace(&mut self.items, held);

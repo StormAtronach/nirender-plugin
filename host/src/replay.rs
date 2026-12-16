@@ -293,7 +293,6 @@ impl Replay for Replayer<'_> {
             };
             let (start, n) = (kept.instances.0 as usize, kept.instances.1 as usize);
             let Some(first_instance) = self.renderer.copy_of_draw(&data, &self.instances[start..start + n]) else {
-                self.renderer.counts.no_record += 1;
                 continue;
             };
             self.renderer.counts.draw_copies[1] += 1;
@@ -307,13 +306,11 @@ impl Replay for Replayer<'_> {
                 let group = self.renderer.stage_group(kept.texture_handles, kept.sampler_values, None);
                 if !stages_bound.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &group)) {
                     pass.set_bind_group(1, &*group, &[]);
-                    crate::gpu::note_array_bind(crate::gpu::BindOrigin::Replay);
                     stages_bound = Some(group);
                 }
             } else if !arrays_bound {
                 let group = self.renderer.array_group_for(None);
                 pass.set_bind_group(1, &*group, &[]);
-                crate::gpu::note_array_bind(crate::gpu::BindOrigin::Replay);
                 arrays_bound = true;
             }
             pass.set_vertex_buffer(0, kept.vertices.slice(..));

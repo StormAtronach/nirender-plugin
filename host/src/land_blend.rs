@@ -20,10 +20,14 @@
 ///   square, the horizontal neighbour, the vertical neighbour, the diagonal neighbour) and their
 ///   weights, which add up to 1.
 /// - `land_blend_mix(samples, weights, linear)` adds the 4 samples by their weights. With
-///   `linear` false it adds the values as the scene has them (gamma values, the default of the
-///   owner's answer to W811 question 2). With `linear` true it adds them in linear light (power
-///   2.2 before the sum and 1 / 2.2 after it), as the prototype does; that arm is for the
-///   owner's pick by eye only. The alpha is always added as it is.
+///   `linear` true it adds them in linear light (power 2.2 before the sum and 1 / 2.2 after it),
+///   as the prototype does: the owner's pick (D1387). With `linear` false it adds the values as
+///   the scene has them (gamma values), the test arm. The alpha is always added as it is.
+///   `samples[0]` is the own square's texel. When all 4 samples equal it, the blend is that
+///   texel, with no sum and no power (W811 step 5b, D1394). In linear light the power of a
+///   sample equal to the own texel is made once. A caller reads a texture once for the
+///   neighbours that share it: the distant land gives them the own sample, the near land one
+///   shared read (the implicit gradients of its own read can give another sample).
 pub const LAND_BLEND_WGSL: &str = r"
 struct LandBlend {
     squares: array<vec2<i32>, 4>,
@@ -40,20 +44,29 @@ fn land_blend(fraction: vec2<f32>) -> LandBlend {
     return blend;
 }
 
+fn land_blend_light(texel: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(pow(max(texel.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), texel.a);
+}
+
 fn land_blend_mix(samples: array<vec4<f32>, 4>, weights: vec4<f32>, linear: bool) -> vec4<f32> {
     var list = samples;
-    var sum = vec4<f32>(0.0);
-    for (var at = 0; at < 4; at++) {
-        var sample = list[at];
-        if linear {
-            sample = vec4<f32>(pow(max(sample.rgb, vec3<f32>(0.0)), vec3<f32>(2.2)), sample.a);
+    let own = list[0];
+    if all(list[1] == own) && all(list[2] == own) && all(list[3] == own) {
+        return own;
+    }
+    if !linear {
+        return own * weights[0] + list[1] * weights[1] + list[2] * weights[2] + list[3] * weights[3];
+    }
+    let own_light = land_blend_light(own);
+    var sum = own_light * weights[0];
+    for (var at = 1; at < 4; at++) {
+        var light = own_light;
+        if any(list[at] != own) {
+            light = land_blend_light(list[at]);
         }
-        sum += sample * weights[at];
+        sum += light * weights[at];
     }
-    if linear {
-        sum = vec4<f32>(pow(max(sum.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), sum.a);
-    }
-    return sum;
+    return vec4<f32>(pow(max(sum.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2)), sum.a);
 }
 ";
 
@@ -70,15 +83,15 @@ pub enum LandBlendMode {
 
 impl LandBlendMode {
     /// The setting (MGE XE's `distant_land.land_blend`) with the test switches over it:
-    /// `MGE_XE_LAND_BLEND=0` or `1` turns the blend off or on, and `MGE_XE_LAND_BLEND_LINEAR=1`
-    /// blends in linear light, for the owner's pick by eye.
+    /// `MGE_XE_LAND_BLEND=0` or `1` turns the blend off or on. The blend is in linear light (the
+    /// owner's D1387); `MGE_XE_LAND_BLEND_LINEAR=0` blends the scene's values, the test arm.
     pub fn of(setting: bool) -> LandBlendMode {
         if !crate::switches::on("MGE_XE_LAND_BLEND").unwrap_or(setting) {
             LandBlendMode::Off
-        } else if crate::switches::on("MGE_XE_LAND_BLEND_LINEAR") == Some(true) {
-            LandBlendMode::Linear
-        } else {
+        } else if crate::switches::on("MGE_XE_LAND_BLEND_LINEAR") == Some(false) {
             LandBlendMode::Gamma
+        } else {
+            LandBlendMode::Linear
         }
     }
 

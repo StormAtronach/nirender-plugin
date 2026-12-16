@@ -2640,8 +2640,6 @@ impl Renderer {
                     bytemuck::cast_slice(&self.retained_instance_copy[..]),
                 );
             }
-            self.counts.instance_uploads_whole += 1;
-            self.counts.upload_all_seconds += case_began.elapsed().as_secs_f64();
             set.dirty.clear();
             set.moved.clear();
         } else {
@@ -2652,8 +2650,6 @@ impl Renderer {
                     slot.records(i, room, |at, bytes| {
                         self.queue
                             .write_buffer(&self.record_buffer, (at as usize * RECORD_SIZE) as u64, bytes);
-                        self.counts.record_writes += 1;
-                        self.counts.record_write_bytes += RECORD_SIZE as u64;
                         self.counts.frame_writes += 1;
                     });
                 }
@@ -2674,8 +2670,6 @@ impl Renderer {
                     self.queue
                         .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&copy[..room]));
                 }
-                self.counts.instance_uploads_origin += 1;
-                self.counts.upload_origin_seconds += case_began.elapsed().as_secs_f64();
                 set.moved.clear();
             }
             // Without a new origin the entries go up as runs: slots at most `RUN_GAP` apart share
@@ -2684,11 +2678,9 @@ impl Renderer {
             while k < set.moved.len() {
                 let first = set.moved[k] as usize;
                 let mut last = first;
-                let mut entries = 1;
                 k += 1;
                 while k < set.moved.len() && set.moved[k] as usize <= last + 1 + RUN_GAP {
                     last = set.moved[k] as usize;
-                    entries += 1;
                     k += 1;
                 }
                 let run = &copy[first..=last];
@@ -2697,17 +2689,10 @@ impl Renderer {
                     (first * INSTANCE_SIZE) as u64,
                     bytemuck::cast_slice(run),
                 );
-                self.counts.instance_upload_runs += 1;
-                self.counts.instance_upload_bytes += (run.len() * INSTANCE_SIZE) as u64;
-                self.counts.instance_entries_moved += entries as u64;
-                self.counts.instance_gap_bytes += ((run.len() - entries) * INSTANCE_SIZE) as u64;
             }
             // After the case of a new origin the two lists are empty: no run went up here.
             if !instances {
-                let seconds = case_began.elapsed().as_secs_f64();
-                self.counts.upload_changed_cases += 1;
-                self.counts.upload_changed_seconds += seconds;
-                self.counts.frame_write_seconds += seconds;
+                self.counts.frame_write_seconds += case_began.elapsed().as_secs_f64();
             }
             set.dirty.clear();
             set.moved.clear();
@@ -2902,12 +2887,6 @@ pub fn draw_retained(
         {
             key.stages = renderer.stage_shaders.id_with_scene_plane(&data);
         }
-        // Scene slot 0 is the main view of the table; a replay has a slot of its own.
-        let origin = if view.scene_slot == 0 {
-            crate::gpu::BindOrigin::Table
-        } else {
-            crate::gpu::BindOrigin::Replay
-        };
         let (vertices, indexes) = (Rc::as_ptr(&bucket.vertices) as usize, Rc::as_ptr(&bucket.indexes) as usize);
         let stages = (renderer.tier == crate::request::TextureTier::C)
             .then(|| renderer.stage_group(bucket.textures, bucket.samplers, view.target));
@@ -2971,13 +2950,11 @@ pub fn draw_retained(
         if let Some(group) = stages {
             if !stages_same {
                 pass.set_bind_group(1, &*group, &[]);
-                crate::gpu::note_array_bind(origin);
                 stages_bound = Some(group);
             }
         } else if !arrays_bound {
             let group = renderer.array_group_for(view.target);
             pass.set_bind_group(1, &*group, &[]);
-            crate::gpu::note_array_bind(origin);
             arrays_bound = true;
         }
         probe.note(
@@ -4076,7 +4053,7 @@ impl Player {
         if late {
             crate::pass_report::on_request(&[super::player::LATE_BEFORE]);
             self.copy_depth(3, super::player::LATE_BEFORE);
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
         }
         if deferred.is_empty() {
             return;
@@ -4084,7 +4061,7 @@ impl Player {
         self.renderer.counts.merged_blends +=
             deferred.iter().filter(|e| matches!(e.0, crate::Waiting::Draw(_))).count() as u64;
         if !self.pass_wanted() {
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
         }
         // The order of the flush is a plan made from the kinds of the queue (`SortedPlan`); the
         // steps run here in that order.
@@ -4517,9 +4494,7 @@ impl Player {
         self.renderer.write_scene(slot, &scene);
         let g = self.views.group_mut(group)?;
         g.slot = Some(slot);
-        let kind = g.kind;
         self.renderer.counts.views += 1;
-        self.renderer.counts.view_kinds[kind as usize] += 1;
         Some(slot)
     }
 }
