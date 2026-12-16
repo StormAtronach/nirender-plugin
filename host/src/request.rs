@@ -189,7 +189,7 @@ fn array_pair_text(stage: usize) -> String {
 /// ([`crate::spot::WGSL`], for the shader and the extension), the ground blend
 /// ([`crate::LAND_BLEND_WGSL`], for `land_texel`), then the extension's text with
 /// the record of the draw read as `draws[record]` and sent through the functions of the shader.
-/// A text without the line of `MGE_XE_TONE_AT_END` ([`crate::extension::tone_at_end_wgsl`]) gets
+/// A text without the line of `MGE_XE_TONE_AT_END` (`crate::extension::tone_at_end_wgsl`) gets
 /// the line of "mge" (false).
 pub fn world_shader_source(extension_text: &str) -> String {
     let extension = retained::rewrite_extension_text(&extension_text.replace("draw.", "draws[record]."));

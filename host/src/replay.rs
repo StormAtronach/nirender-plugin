@@ -55,7 +55,7 @@ pub trait Replay {
     /// of its pipeline (the whole state: the clamp judges its operation and the factors of the
     /// colour and of the alpha) and its box in the pixels of the scene (`[left, top, right,
     /// bottom]`; [`None`]: the viewport). The player clamps the scene there when the draw reads
-    /// values above 1 ([`crate::scene_clamp`], W766). It can draw into `pass`: the caller then
+    /// values above 1 (`crate::scene_clamp`, W766). It can draw into `pass`: the caller then
     /// sets its pipeline, its groups, its stencil reference and its scissor again. The viewport is
     /// the stream's.
     fn scene_blend(&mut self, _pass: &mut wgpu::RenderPass<'static>, _blend: wgpu::BlendState, _pixels: Option<[u32; 4]>) {}

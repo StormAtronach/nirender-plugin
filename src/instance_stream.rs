@@ -713,7 +713,7 @@ unsafe fn enabled(mt: &MainThread) -> bool {
 /// Forgets which instances were sent: for the start of a capture file from the stream, so
 /// that the next draw of each sends its `INSTANCE` record into the file. The capture purges
 /// the source textures too, so the handles of every instance get a check. The end of the next
-/// main view's world scene sends the instances that its draws did not send ([`prologue`]),
+/// main view's world scene sends the instances that its draws did not send (`prologue`),
 /// unless `NIRENDER_CAPTURE_PROLOGUE=0`, which the reset reads each time.
 pub unsafe fn reset(mt: &MainThread, cause: &str) {
     let prologue_on = crate::switches::on("NIRENDER_CAPTURE_PROLOGUE") != Some(false);
@@ -1652,7 +1652,7 @@ pub enum MapMade {
 pub enum MapRefusal {
     /// The table is off, or no stream records.
     Off = 0,
-    /// The table does not take the shape ([`reject_reason`]).
+    /// The table does not take the shape (`reject_reason`).
     Rejected = 1,
     /// `consider` made no instance: a note failed, or the material is not modelled.
     NotTaken = 2,
@@ -1723,7 +1723,7 @@ unsafe fn alpha_test_word(property_state: usize) -> u32 {
 /// `Ok(false)` when the helper has the instance's values already.
 ///
 /// The first world draw of the instance takes the full notes ([`seen`] leaves it out) and counts
-/// what differs from this record ([`MAP_CHECKS`]); the values that differ go again as at any
+/// what differs from this record (`MAP_CHECKS`); the values that differ go again as at any
 /// change.
 ///
 /// # Safety
