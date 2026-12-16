@@ -382,7 +382,7 @@ impl Player {
                 );
             }
             if of(stamps::StampKind::Detail).next().is_some() {
-                println!("gpu details (inside a part, or in an encoder of their own before the frame):");
+                println!("gpu details (inside a part):");
                 for (name, _, time, count) in of(stamps::StampKind::Detail) {
                     println!(
                         "  {:7.3} ms  {name} ({:.2} for each frame)",
@@ -391,6 +391,13 @@ impl Player {
                     );
                 }
             }
+            println!("{}", before_line(&named, c.gpu_frames));
+            println!(
+                "gpu named spans: at most {} in a timed frame, room for {}; {} spans found no free pair and are not timed",
+                c.gpu_named_most,
+                crate::renderer::TIMING_NAMED,
+                c.gpu_named_refused
+            );
         }
         println!("not drawn: other target {}, vertex format {}", c.other_target, c.no_layout);
         println!(
@@ -520,6 +527,25 @@ impl Player {
     }
 }
 
+/// The line of the spans of kind [`stamps::StampKind::Before`] (`named`: the name, the kind,
+/// nanoseconds and the count of each), in the form of the helper's line before W847, so that
+/// its readers (validate_retained.py, the docs scripts) keep the names and the unit: the mean
+/// of each time that a span ran, and how many times. The tail gives the timed frames: a span
+/// is counted only in a frame whose stamps were read, so a reader divides by them.
+fn before_line(named: &[(&'static str, stamps::StampKind, f64, u64)], timed_frames: u32) -> String {
+    let parts: Vec<String> = named
+        .iter()
+        .filter(|(_, kind, _, count)| *kind == stamps::StampKind::Before && *count > 0)
+        .map(|(name, _, time, count)| format!("{name} {:.3} ms ({count} times)", time / 1e6 / *count as f64))
+        .collect();
+    let parts = if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    };
+    format!("gpu of the parts before the frame: {parts}; {timed_frames} timed frames")
+}
+
 /// The GPU totals of [`Counts`] for a mark ([`data::GpuMark`]).
 fn gpu_mark(c: &Counts) -> crate::data::GpuMark {
     crate::data::GpuMark {
@@ -616,5 +642,27 @@ mod gpu_line_tests {
             overflows: 0,
         };
         assert!(gpu_line(&one, Some((2.0e6, 2.0e6, 1))).ends_with("the others none"));
+    }
+
+    #[test]
+    fn the_before_line_has_the_spans_of_kind_before_only_with_the_timed_frames() {
+        use super::before_line;
+        use crate::stamps::StampKind;
+        // The shadow map in 29 of 29 timed frames, 1.5 ms each; the reflection in 12, 0.5 ms each.
+        let named = [
+            ("shadow map", StampKind::Before, 29.0 * 1.5e6, 29),
+            ("the post chain", StampKind::Part, 40.0e6, 29),
+            ("reflection", StampKind::Before, 12.0 * 0.5e6, 12),
+            ("post: the depth frame", StampKind::Detail, 3.0e6, 29),
+            ("a copy", StampKind::Outside, 1.0e6, 29),
+        ];
+        assert_eq!(
+            before_line(&named, 29),
+            "gpu of the parts before the frame: shadow map 1.500 ms (29 times), reflection 0.500 ms (12 times); 29 timed frames"
+        );
+        assert_eq!(
+            before_line(&named[1..2], 30),
+            "gpu of the parts before the frame: none; 30 timed frames"
+        );
     }
 }

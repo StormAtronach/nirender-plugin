@@ -901,6 +901,10 @@ pub(crate) struct Counts {
     /// The GPU time of each named span of the frame (`stamps::Stamps`), in nanoseconds, and
     /// how many there were.
     pub(crate) gpu_named: Vec<(&'static str, crate::stamps::StampKind, f64, u64)>,
+    /// The most named spans of one timed frame, and the spans that found no free pair
+    /// (`renderer::TIMING_NAMED`) in all frames: those are not timed.
+    pub(crate) gpu_named_most: u32,
+    pub(crate) gpu_named_refused: u64,
     /// The CPU time of each view group (`view_times`).
     pub(crate) view_times: crate::view_times::ViewTimes,
     pub(crate) target_copies: u32,

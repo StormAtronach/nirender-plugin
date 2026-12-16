@@ -575,6 +575,8 @@ impl Timing {
         self.slot_passes[slot] = self.passes;
         self.slot_parts[slot] = (self.parts, self.parts_overflow);
         self.slot_names[slot] = self.stamps.take_names();
+        counts.gpu_named_most = counts.gpu_named_most.max(self.slot_names[slot].len() as u32);
+        counts.gpu_named_refused += self.stamps.take_refused() as u64;
         Some(slot)
     }
 
