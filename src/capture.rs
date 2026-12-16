@@ -337,6 +337,12 @@ pub mod tag {
     /// mask of 0 is "none". Sent at the start of a map scene and of a world scene when the marks
     /// changed, and again at the start of a capture file.
     pub const MAP_MARKS: u32 = 53;
+    /// The cast of a retained instance into the sun's shadow map (W437 8.1, D1438): its id, then
+    /// 1 when the cast leaves it out (the engine's walk of the main world scene does not reach
+    /// its shape: `animation::CastTest`) or 0 when it casts again. Sent at a change only. An
+    /// `INSTANCE` record of the id sets the cast on, so after a reset the state goes again at the
+    /// first test after the instance's record.
+    pub const INSTANCE_CAST: u32 = 55;
     /// The words of a [`TEXTURE_COMPANIONS`].
     pub const TEXTURE_COMPANIONS_WORDS: usize = 4;
 }
@@ -1737,6 +1743,39 @@ pub unsafe fn start_direct(name: &str, megabytes: u32, width: u32, height: u32, 
     Ok(())
 }
 
+/// A new helper took over after a failure (`own_device::restart`, W849), on the stream that
+/// `start_direct` started: it has nothing of the stream before. After the HEADER and the kept
+/// records, it gets what a capture file that starts in the middle of a stream gets (`tee`): the
+/// resources of the own host, the tables of the modules from the start, and the purge at the
+/// next Present, which makes the game send its geometry and its textures again. The pictures
+/// of the rendered textures were in the helper that failed: the purge makes those textures
+/// again. MGE XE gets a message and sends its own state again at its next Present.
+///
+/// # Safety
+///
+/// On the main thread (`t`), outside the device lock, after `start_direct`. The resets change
+/// tables of the main thread and the set of `world_lights` under its own lock;
+/// `own_host::snapshot` takes the device lock itself.
+pub unsafe fn restarted(t: &MainThread) {
+    #[cfg(not(test))]
+    {
+        crate::link_client::stream_message(crate::stream_format::MESSAGE_STREAM_RESTARTED, &[]);
+        crate::own_host::snapshot();
+    }
+    crate::geometry_stream::reset(t);
+    crate::material_stream::reset(t);
+    crate::effect_chain::reset(t);
+    crate::light_stream::reset(t);
+    crate::land_grid::reset(t);
+    crate::view_options::reset();
+    crate::instance_stream::reset(t, "a new helper took over");
+    // At the next Present, outside the device lock and with the cell worker stalled
+    // (`run_pending_purge`).
+    PURGE_TEXTURES.store(true, Ordering::Relaxed);
+    PURGE_PENDING.store(true, Ordering::Release);
+    crate::log!("stream: a new helper took over: the resources of the own host went to it, the tables start again, and the purge at the next Present sends the geometry and the textures again");
+}
+
 /// The game made its renderer again at `width` x `height` with the device of the stream (a
 /// second `CreateDevice`): a SIZE record, and the kept HEADER, which a capture file that starts
 /// later begins with, takes the size. The reply memory grows when a read needs it
@@ -2576,6 +2615,16 @@ pub unsafe fn instance_delete(id: u32) {
     write(tag::INSTANCE_DELETE, &[words(&[id])]);
 }
 
+/// The cast of an instance goes off or on again. See [`tag::INSTANCE_CAST`].
+///
+/// # Safety
+///
+/// Called on the game's thread: a write into the ring can wait and answer its windows' messages.
+pub unsafe fn instance_cast(id: u32, off: bool) {
+    let _lock = crate::sync::device_lock();
+    write(tag::INSTANCE_CAST, &[words(&[id, u32::from(off)])]);
+}
+
 /// The ids of the plugin's instances. See [`tag::INSTANCE_CENSUS`].
 ///
 /// # Safety
@@ -3410,6 +3459,20 @@ unsafe fn frame_end(lock: &DeviceLock) {
     let refusal_runs = check_the_host(lock);
     if !refusal_runs && STOP_ASKED.swap(false, Ordering::AcqRel) {
         stop();
+    }
+    // A new helper took over after a failure: its first read ends the failure. A stream that
+    // stopped at this frame end has no ring to look at.
+    if crate::failure::restart_watched() {
+        let words = state(lock).and_then(|s| match s.out.as_ref() {
+            Some(Sink::Ring(ring)) => Some((
+                ring.counter(crate::stream_format::RING_READ).load(Ordering::Acquire),
+                ring.counter(crate::stream_format::RING_DONE_TIME).load(Ordering::Acquire),
+            )),
+            _ => None,
+        });
+        if let Some((read, done_time)) = words {
+            crate::failure::at_frame_end(read, done_time);
+        }
     }
     // The messages of the host for MGE XE.
     let messages = state(&lock).and_then(|mut s| s.messages.as_mut().map(|messages| messages.take()));

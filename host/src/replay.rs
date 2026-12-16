@@ -97,9 +97,10 @@ pub struct TableCast {
 /// What one cast drew ([`Replay::cast_table`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CastCount {
-    /// The slots that cast, the buckets of their calls, and their triangles.
+    /// The slots that cast, their calls, and their triangles. A call draws a cast group (W866
+    /// 4.1), or for an alpha cast of tier C, a bucket.
     pub casters: u32,
-    pub buckets: u32,
+    pub calls: u32,
     pub triangles: u64,
     /// The skinned slots among them, and their triangles.
     pub skinned: u32,
@@ -113,6 +114,15 @@ pub struct CastCount {
     pub loose: u32,
     /// The cast did not draw: no scene slot was free (verdict 1256 N3).
     pub no_slot: bool,
+    /// The slots that would cast but whose cast is off (`tag::INSTANCE_CAST`: the engine does
+    /// not draw their shapes; W437 8.1, D1438), and their triangles.
+    pub withheld: u32,
+    pub withheld_triangles: u64,
+    /// The flushes of the group of the texture arrays in the cast (tier A; W866 4.B, verdicts 1275
+    /// C2 and f2 K1): our own count of the changes into an alpha pipeline from no pipeline or from
+    /// an opaque one, the first included. wgpu flushes the group at each of them, also with no new
+    /// set of it. With the opaque casts first: 1 for a cast with an alpha cast, else 0.
+    pub array_binds: u32,
 }
 
 /// One draw of the game, ready for the pass.

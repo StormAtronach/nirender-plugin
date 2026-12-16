@@ -420,6 +420,11 @@ impl Player {
                 self.retained.set_map_marks(origin, word(data, 8));
                 self.renderer.counts.map_marks_records += 1;
             }
+            tag::INSTANCE_CAST if data.len() >= 8 => {
+                let off = word(data, 4) != 0;
+                self.retained.set_cast(word(data, 0), !off);
+                self.renderer.counts.cast_records[usize::from(!off)] += 1;
+            }
             tag::WORLD_LIGHTS if data.len() >= 4 => {
                 let count = (word(data, 0) as usize).min((data.len() - 4) / 4);
                 let keys: Vec<u32> = (0..count).map(|i| word(data, 4 + i * 4)).collect();
@@ -1012,6 +1017,9 @@ impl Player {
                 self.changed("instance into the table");
                 self.retained_insert(id, &retained);
             }
+            // The record sets the cast on (`tag::INSTANCE_CAST`): after a reset the plugin sends
+            // the state again only at a change from on.
+            self.retained.set_cast(id, true);
         } else {
             self.retained_remove(id);
         }

@@ -874,6 +874,9 @@ pub(crate) struct Counts {
     pub(crate) light_missing: u32,
     /// The `MAP_MARKS` records (W437 (e')).
     pub(crate) map_marks_records: u32,
+    /// The `INSTANCE_CAST` records (W437 8.1, D1438): those that set the cast off, and those
+    /// that set it on again.
+    pub(crate) cast_records: [u32; 2],
     /// The lights and the entries of the clusters of the frames.
     pub(crate) cluster_lights: u64,
     pub(crate) cluster_entries: u64,
@@ -899,6 +902,12 @@ pub(crate) struct Counts {
     pub(crate) gpu_frame: f64,
     pub(crate) gpu_frames: u32,
     pub(crate) gpu_frame_span: f64,
+    /// The frames that found no free staging buffer (`renderer::TIMING_STAGING`): those are
+    /// not timed.
+    pub(crate) gpu_untimed: u32,
+    /// The frames that found all staging buffers busy and waited for the GPU: the busy time
+    /// holds those waits.
+    pub(crate) gpu_ring_waits: u32,
     /// The parts of the timed frames, and the frames with more parts than pairs
     /// (`renderer::TIMING_PARTS`): their last pair holds the rest of the frame, waits too.
     pub(crate) gpu_frame_parts: u64,
@@ -908,6 +917,10 @@ pub(crate) struct Counts {
     /// The GPU time of each named span of the frame (`stamps::Stamps`), in nanoseconds, and
     /// how many there were.
     pub(crate) gpu_named: Vec<(&'static str, crate::stamps::StampKind, f64, u64)>,
+    /// The most named spans of one timed frame, and the spans that found no free pair
+    /// (`renderer::TIMING_NAMED`) in all frames: those are not timed.
+    pub(crate) gpu_named_most: u32,
+    pub(crate) gpu_named_refused: u64,
     /// The CPU time of each view group (`view_times`).
     pub(crate) view_times: crate::view_times::ViewTimes,
     pub(crate) target_copies: u32,

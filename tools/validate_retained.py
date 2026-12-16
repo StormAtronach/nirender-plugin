@@ -100,8 +100,9 @@ Stages (capture, baseline and only by default, in this order):
            replays of narsis.nircap with each set at each value, in turn, with MGE_XE_GPU_TIME=1 and a mark
            every 14 frames; the marks after the first give the GPU frame time and the helper's busy time.
            The GPU frame time counts the extension's parts before the frame too (the shadow map,
-           the reflection: its line "gpu of the parts before the frame", the mean of the whole
-           replay, over the frames of the line "check gpu errors"; W651). The median of the round's set may be at most the base's + max(0.1 ms, 5 %);
+           the reflection, the statics cull: its line "gpu of the parts before the frame", the mean
+           of the whole replay, over its "T timed frames", or over the frames of the line "check gpu
+           errors" for a set before W847; W651). The median of the round's set may be at most the base's + max(0.1 ms, 5 %);
            a median above it is a rise only when the rounds show it too: the rank test of the 6 rounds of
            each set (rank_rise) gives a one-sided p of at most 0.05 (W644). A median above the limit that the
            rounds do not show gets 6 more rounds of each set, up to 18; then it is NOT RUN, for a person.
@@ -1350,6 +1351,29 @@ def self_test_fade_stage():
         assert cost_of(marks + frames) == (None, 1.75)
         assert cost_of(marks + "gpu of the parts before the frame: shadow map 1.500 ms (50 times), sky 0.5 ms\n" + frames) == (None, 1.75)
         assert cost_of(marks + "gpu of the parts before the frame: none\n") == (None, 1.75)
+        # W847: the crate's line ends with its timed frames, and the sum is over them, not over the judged frames:
+        # (1.5 * 40 + 0.5 * 8) / 40 with 50 judged.
+        gpu, busy = cost_of(marks + "gpu of the parts before the frame: shadow map 1.500 ms (40 times), reflection 0.500 ms (8 times); 40 timed frames\n" + frames)
+        assert round(gpu, 9) == 5.1 and busy == 1.75, (gpu, busy)
+        assert cost_of(marks + "gpu of the parts before the frame: none; 40 timed frames\n" + frames) == (3.5, 1.75)
+        # It needs no judged count, and with 0 timed frames the cost is not known.
+        assert cost_of(marks + "gpu of the parts before the frame: none; 40 timed frames\n")[0] == 3.5
+        assert cost_of(marks + "gpu of the parts before the frame: shadow map 1.500 ms (40 times); 0 timed frames\n" + frames) == (None, 1.75)
+        # A name of the crate's line with no time of its own is not read.
+        assert cost_of(marks + "gpu of the parts before the frame: shadow map 1.500 ms (40 times), sky; 40 timed frames\n" + frames) == (None, 1.75)
+        # W847 (verdict 1271 f1 C1): a mark after the first with a frame not timed, or a run line that counts one, stops the
+        # cost. The first mark (the loads) is not judged, and a run line of a set before W847 has no count.
+        run = "gpu: 1.000 ms in the passes, 3.500 ms the frame, for each of 50 timed frames; the frame from its first stamp to its last 3.600 ms"
+        assert lost_timing(marks + run + "; 0 frames not timed: no free staging buffer\n" + frames) is None
+        assert lost_timing(marks + run + "\n" + frames) is None
+        assert lost_timing(marks.replace("for each of 30 timed", "for each of 29 timed")) == "mark 3 timed 29 of 30 frames"
+        assert lost_timing(marks.replace("for each of 10 timed frames\nmark b", "for each of 9 timed frames\nmark b")) is None
+        assert lost_timing(marks + run + "; 1 frames not timed: no free staging buffer\n") == "the run line counts 1 frames not timed"
+        # The waits at a full ring are in the busy time: they stop the cost too (verdict 1271 f3 C1).
+        waits = "; 0 frames not timed: no free staging buffer; %d waits for the GPU at a full ring\n"
+        assert lost_timing(marks + run + waits % 0 + frames) is None
+        assert lost_timing(marks + run + waits % 3) == "the run line counts 3 waits for the GPU at a full ring, which are in the busy time"
+        assert lost_timing("mark a: 10 frames, x busy 9.000 ms for each frame:\n") is None
         assert cost_of("mark a: 10 frames, x busy 9.000 ms for each frame:\n") == (None, None)
         assert cost_of("mark a: 1 frames, busy 9.000 ms for each frame:\nmark b: 2 frames, busy 1.000 ms for each frame:\n") == (None, 1.0)
         with tempfile.TemporaryDirectory() as folder:
@@ -3407,9 +3431,12 @@ GPU_LINE = re.compile(r"^\s+gpu: [0-9.]+ ms in the passes, ([0-9.]+) ms the fram
 # W651: the extension's GPU time of its parts before the frame (the shadow map, the reflection: command buffers of their
 # own, out of the frame's stamps), one line at the end of the replay with the mean of each part over the times it ran,
 # and the frames of the replay (the judged count of the check "gpu errors" is the frame count).
-BEFORE_LINE = re.compile(r"^gpu of the parts before the frame: (.+)$")
+BEFORE_LINE = re.compile(r"^gpu of the parts before the frame: (.+?)(?:; (\d+) timed frames)?$")
 BEFORE_PART = re.compile(r"([0-9.]+) ms \((\d+) times\)")
 FRAMES_LINE = re.compile(r"^check gpu errors: (\d+) judged")
+# W847: the end of the run's gpu line (not a mark's): the frames that found no free staging buffer of the stamps, and
+# the frames that waited for the GPU at a full ring of them (their busy time holds the wait).
+UNTIMED_LINE = re.compile(r"^gpu: .*; (\d+) frames not timed: no free staging buffer(?:; (\d+) waits for the GPU at a full ring)?$")
 
 
 def fade_of(config):
@@ -3448,13 +3475,17 @@ def flip_fade(config):
 
 def before_frame(output):
     """W651: the GPU ms for each frame of the extension's parts before the frame in one replay: the sum of each part's
-    mean times the times it ran, over the frames of the replay. 0 when no part ran ("none"). None with no such line, with
-    a part that this does not read, or with no frame count: the cost is then not known."""
-    parts = frames = None
+    mean times the times it ran, over the frames. 0 when no part ran ("none"). None with no such line, with a part that
+    this does not read, or with no frame count: the cost is then not known.
+    W847: the line of the crate's stamps ends with "; T timed frames": its parts ran in timed frames only, so the sum is
+    over T. The line of mgeHost64's own timer before W847 has no such end: its parts ran in every frame of the replay, so
+    the sum is over the judged frames (the line "check gpu errors"), as a round's set before W847 prints it."""
+    parts = timed = frames = None
     for line in output.splitlines():
         found = BEFORE_LINE.match(line)
         if found:
             text = found.group(1).strip()
+            timed = int(found.group(2)) if found.group(2) else None
             times = BEFORE_PART.findall(text)
             if text == "none":
                 parts = 0.0
@@ -3465,9 +3496,10 @@ def before_frame(output):
         found = FRAMES_LINE.match(line)
         if found:
             frames = int(found.group(1))
-    if parts is None or not frames:
+    over = timed if timed is not None else frames
+    if parts is None or not over:
         return None
-    return parts / frames
+    return parts / over
 
 
 def cost_of(output):
@@ -3493,6 +3525,36 @@ def cost_of(output):
     before = before_frame(output)
     gpu = gpu + before if gpu is not None and before is not None else None
     return gpu, busy
+
+
+def lost_timing(output):
+    """W847 (verdict 1271 f1 C1, f3 C1): why the numbers of one cost replay cannot be judged, or None. A mark after the
+    first whose gpu line has fewer timed frames than the mark's frames, or a run line that counts frames not timed, makes
+    the cost a mean of some frames only. A run line that counts waits for the GPU at a full ring of stamps has those
+    waits in its busy time. A set before W847 prints no such counts in its run line, so only its marks are read. A mark
+    that timed no frame prints no gpu line, so this does not see it; `cost_of` then has no GPU time for that mark, and
+    the cost is NOT RUN all the same."""
+    lost = []
+    marks = 0
+    frames = None
+    for line in output.splitlines():
+        found = MARK_LINE.match(line)
+        if found:
+            marks += 1
+            frames = int(found.group(1))
+            continue
+        found = GPU_LINE.match(line)
+        if found and frames is not None:
+            if marks > 1 and int(found.group(2)) < frames:
+                lost.append("mark %d timed %s of %d frames" % (marks, found.group(2), frames))
+            frames = None
+            continue
+        found = UNTIMED_LINE.match(line.rstrip())
+        if found and int(found.group(1)) != 0:
+            lost.append("the run line counts %s frames not timed" % found.group(1))
+        if found and found.group(2) and int(found.group(2)) != 0:
+            lost.append("the run line counts %s waits for the GPU at a full ring, which are in the busy time" % found.group(2))
+    return "; ".join(lost) or None
 
 
 def rank_rise(base, now):
@@ -3664,6 +3726,9 @@ def fade_cost_format_change(capture, out, mge_build, root, word, refused):
         if gpu is None or busy is None:
             return not_run("%s, the now set, round %d: the replay printed no gpu line or no mark after its first mark (--marks-every %d, "
                            "MGE_XE_GPU_TIME=1)" % (part, number, FADE_MARKS_EVERY)), []
+        lost = lost_timing(output)
+        if lost:
+            return not_run("%s, the now set, round %d: the GPU time leaves frames out (%s)" % (part, number, lost)), []
         times.append((gpu, busy))
     import statistics
     gpus, busies = [gpu for gpu, _busy in times], [busy for _gpu, busy in times]
@@ -3710,6 +3775,10 @@ def fade_cost(capture, out, mge_build, base_build, roots):
                                        "(--marks-every %d, MGE_XE_GPU_TIME=1)" % (name, arm, word, number, "gpu line (of the frame, or of the parts before the "
                                        "frame with the line 'check gpu errors')" if busy is not None else "mark",
                                                                                   FADE_MARKS_EVERY)), table
+                    lost = lost_timing(output)
+                    if lost:
+                        return not_run("the cost of %s, the %s set at the %s, round %d: the GPU time leaves frames out (%s)" % (
+                            name, arm, word, number, lost)), table
                     times[arm].append((gpu, busy))
             lines, rises, unclear = judge_cost(name, word, times)
             if not unclear or len(times["base"]) >= FADE_COST_MOST:

@@ -120,6 +120,8 @@ struct Tile {
     shown: Vec<usize>,
     /// Displays of shapes that cast and got no record: the cell gets no mark.
     refused: u32,
+    /// Displays of shapes that cast: with none, the scene is empty and gives no verdict.
+    displays: u32,
 }
 
 /// What a display under the map's nodes is ([`classify`]).
@@ -227,13 +229,13 @@ struct State {
     /// (`map_tiles`, for its test dump).
     last_tile: Option<[i32; 2]>,
     marks: Marks,
-    /// Map scenes, tiles marked, tiles not marked for a refused record, doors and lights
-    /// shown, shown nodes culled again, shown nodes that were no longer shown at the end,
-    /// drops of render calls, records made, displays with a record already, mark records sent,
-    /// the gaps (instances that cast and that a world scene made first in a marked cell), of
-    /// the records made those under a billboard node, the tiles not marked for an `NiLODNode`,
-    /// and the new instances of references made at run time in marked cells (no gap).
-    counts: [u64; 14],
+    /// Map scenes, tiles marked, doors and lights shown, shown nodes culled again, shown nodes
+    /// that were no longer shown at the end, drops of render calls, records made, displays with
+    /// a record already, mark records sent, the gaps (instances that cast and that a world scene
+    /// made first in a marked cell), of the records made those under a billboard node, the new
+    /// instances of references made at run time in marked cells (no gap), and the exterior
+    /// tiles not marked by their [`Unmarked`] reason.
+    counts: [u64; STATE_COUNTS],
     refusals: [u64; MAP_REFUSALS + 1],
 }
 
@@ -245,7 +247,7 @@ static STATE: MainCell<State> = MainCell::new(State {
         spoiled: Vec::new(),
         sent: None,
     },
-    counts: [0; 14],
+    counts: [0; STATE_COUNTS],
     refusals: [0; MAP_REFUSALS + 1],
 });
 /// A map scene is open: the display ports test this before they claim the main thread.
@@ -253,9 +255,16 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 /// Set at the start of the link: the module reads the engine's memory only in the game.
 static INSTALLED: crate::sync::InstallState = crate::sync::InstallState::new();
 
+/// A map scene is open: this module cleared the app cull of some nodes and culls them again at
+/// the scene's end.
+pub fn scene_open() -> bool {
+    OPEN.load(Ordering::Relaxed)
+}
+
+/// The number of counts of the state.
+const STATE_COUNTS: usize = 17;
 const SCENES: usize = 0;
 const MARKED: usize = 1;
-const REFUSED_TILES: usize = 2;
 const SHOWN: usize = 3;
 const CULLED_AGAIN: usize = 4;
 const NOT_SHOWN_AT_END: usize = 5;
@@ -265,8 +274,73 @@ const KNOWN: usize = 8;
 const SENT: usize = 9;
 const GAPS: usize = 10;
 const BILLBOARDS: usize = 11;
-const LOD_TILES: usize = 12;
 const RUN_TIME: usize = 13;
+/// The exterior tiles not marked, one count for each [`Unmarked`] reason.
+const MISSING_RECORD_ONLY: usize = 2;
+const LOD_ONLY: usize = 12;
+const BOTH: usize = 14;
+const OTHER: usize = 15;
+/// The exterior map scenes that displayed no shape that casts ([`Verdict::Empty`]).
+const EMPTY: usize = 16;
+
+/// Why an exterior map tile did not mark its cell ([`verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unmarked {
+    /// A shape that casts got no record, and no reference has an `NiLODNode`.
+    MissingRecordOnly,
+    /// Each shape that casts got its record, and a reference has an `NiLODNode` (C11).
+    LodOnly,
+    /// Both reasons.
+    Both,
+    /// Neither: a gap unmarked the cell before (C10), the doors are off, a shown node was culled
+    /// at the scene's end, or the grid has no cell at the tile.
+    Other,
+}
+
+impl Unmarked {
+    /// The index of the reason's count in the state's counts.
+    fn count(self) -> usize {
+        match self {
+            Unmarked::MissingRecordOnly => MISSING_RECORD_ONLY,
+            Unmarked::LodOnly => LOD_ONLY,
+            Unmarked::Both => BOTH,
+            Unmarked::Other => OTHER,
+        }
+    }
+}
+
+/// The verdict of an exterior map scene ([`verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The tile marks its cell.
+    Marks,
+    /// The scene displayed no shape that casts: a later scene of a cell drawn before, which
+    /// tells nothing of the cell. No mark and no reason.
+    Empty,
+    /// The tile marks no cell, for this reason.
+    Unmarked(Unmarked),
+}
+
+/// The verdict of a map scene: `None` for an interior scene (no cell, no mark). `empty` is a
+/// scene with no display of a shape that casts, `missing` a shape that casts with no record, `lod`
+/// a reference of the cell with an `NiLODNode`, and `other` any other reason of
+/// [`Unmarked::Other`].
+pub fn verdict(exterior: bool, empty: bool, missing: bool, lod: bool, other: bool) -> Option<Verdict> {
+    if !exterior {
+        return None;
+    }
+    if empty {
+        return Some(Verdict::Empty);
+    }
+    let reason = match (missing, lod) {
+        (true, true) => Some(Unmarked::Both),
+        (true, false) => Some(Unmarked::MissingRecordOnly),
+        (false, true) => Some(Unmarked::LodOnly),
+        (false, false) => other.then_some(Unmarked::Other),
+    };
+    Some(reason.map_or(Verdict::Marks, Verdict::Unmarked))
+}
+
 /// The refusal count of a skinned shape, after those of [`MapRefusal`].
 const REFUSAL_SKINNED: usize = MAP_REFUSALS;
 
@@ -480,6 +554,7 @@ pub unsafe fn scene_begin(t: &MainThread, camera: usize) {
         pick: rd(map, MC::nodePick),
         shown,
         refused: 0,
+        displays: 0,
     });
     OPEN.store(true, Ordering::Relaxed);
 }
@@ -519,6 +594,9 @@ pub unsafe fn display(shape: usize, renderer: usize, kind: u32) -> bool {
     };
     let cast_kind = kind == DRAW_SHAPE || kind == DRAW_STRIPS;
     if cast_kind {
+        if let Some(tile) = STATE.get(t).tile.as_mut() {
+            tile.displays += 1;
+        }
         let made = if place.shown { MapMade::Dropped } else { MapMade::Drawn };
         let outcome = if rd::<usize>(shape, G::skinInstance) != 0 {
             Err(REFUSAL_SKINNED)
@@ -575,24 +653,27 @@ pub unsafe fn scene_end(t: &MainThread) {
         }
         vcall1(node, IAV::SetAppCulled, 1);
     }
-    let complete = tile.refused == 0 && not_shown == 0 && doors() != Doors::Off;
-    let lod = complete && (tile.cell_record == 0 || cell_has_lod(tile.cell_record));
-    let mark = complete && !lod;
+    // The LOD walk runs on each exterior tile, also on one with a missing record, so that the
+    // counts tell the two reasons apart.
+    let lod = tile.cell.is_some() && tile.cell_record != 0 && cell_has_lod(tile.cell_record);
     {
         let mut state = STATE.get(t);
         state.counts[CULLED_AGAIN] += tile.shown.len() as u64;
         state.counts[NOT_SHOWN_AT_END] += not_shown;
-        state.counts[LOD_TILES] += u64::from(lod);
         state.last_tile = tile.cell;
-        if let Some(cell) = tile.cell {
-            if mark && !state.marks.spoiled.contains(&cell) {
+        let spoiled = tile.cell.is_some_and(|cell| state.marks.spoiled.contains(&cell));
+        let other = spoiled || not_shown != 0 || doors() == Doors::Off || tile.cell_record == 0;
+        let empty = tile.displays == 0;
+        match (tile.cell, verdict(tile.cell.is_some(), empty, tile.refused != 0, lod, other)) {
+            (Some(cell), Some(Verdict::Marks)) => {
                 state.counts[MARKED] += 1;
                 if !state.marks.cells.contains(&cell) {
                     state.marks.cells.push(cell);
                 }
-            } else {
-                state.counts[REFUSED_TILES] += 1;
             }
+            (_, Some(Verdict::Unmarked(reason))) => state.counts[reason.count()] += 1,
+            (_, Some(Verdict::Empty)) => state.counts[EMPTY] += 1,
+            _ => {}
         }
     }
     let (_, grid) = grid_cells();
@@ -669,10 +750,14 @@ pub fn report(t: &MainThread) -> String {
     let c = state.counts;
     let r = state.refusals;
     format!(
-        "map scenes (W437 e'): {} scenes; {} tiles marked, {} not marked for a missing record; {} doors and lights shown, {} culled again ({} were culled already at the end); {} render calls dropped; {} records made, {} known; refused: table off {}, rejected {}, not taken {}, no exact translation {}, skinned {}; {} billboard records; {} tiles not marked for an NiLODNode; {} mark records, {} cells marked now; {} gaps (new instances in marked cells; each unmarked its cell), {} cells unmarked now; {} new instances of run-time references in marked cells (no gap) (doors {:?})",
+        "map scenes (W437 e'): {} scenes; {} exterior tiles marked; not marked: missing record only {}, NiLODNode only {}, both {}, other (a gap before, doors off, culled at the end, no grid cell) {}; {} empty exterior scenes (no shape that casts: no verdict); {} doors and lights shown, {} culled again ({} were culled already at the end); {} render calls dropped; {} records made, {} known; refused: table off {}, rejected {}, not taken {}, no exact translation {}, skinned {}; {} billboard records; {} mark records, {} cells marked now; {} gaps (new instances in marked cells; each unmarked its cell), {} cells unmarked now; {} new instances of run-time references in marked cells (no gap) (doors {:?})",
         c[SCENES],
         c[MARKED],
-        c[REFUSED_TILES],
+        c[MISSING_RECORD_ONLY],
+        c[LOD_ONLY],
+        c[BOTH],
+        c[OTHER],
+        c[EMPTY],
         c[SHOWN],
         c[CULLED_AGAIN],
         c[NOT_SHOWN_AT_END],
@@ -685,7 +770,6 @@ pub fn report(t: &MainThread) -> String {
         r[MapRefusal::Translation as usize],
         r[REFUSAL_SKINNED],
         c[BILLBOARDS],
-        c[LOD_TILES],
         c[SENT],
         state.marks.cells.len(),
         c[GAPS],
@@ -812,5 +896,65 @@ mod tests {
                 mask: 1 << 1
             })
         );
+    }
+
+    /// Verdict 1256 f17: each exterior tile that marks no cell has one reason; the two reasons of
+    /// C5 and C11 count apart and together, and an interior scene has no verdict.
+    #[test]
+    fn an_unmarked_tile_has_one_reason_and_an_interior_none() {
+        let unmarked = |reason| Some(Verdict::Unmarked(reason));
+        assert_eq!(
+            verdict(true, false, true, false, false),
+            unmarked(Unmarked::MissingRecordOnly)
+        );
+        assert_eq!(verdict(true, false, false, true, false), unmarked(Unmarked::LodOnly));
+        assert_eq!(verdict(true, false, true, true, false), unmarked(Unmarked::Both));
+        assert_eq!(verdict(true, false, false, false, true), unmarked(Unmarked::Other));
+        assert_eq!(verdict(true, false, true, true, true), unmarked(Unmarked::Both));
+        assert_eq!(verdict(true, false, false, false, false), Some(Verdict::Marks));
+        assert_eq!(verdict(false, false, true, true, true), None, "interior");
+        assert_eq!(verdict(false, false, false, false, false), None, "interior");
+    }
+
+    /// Verdict 1256 f18: a later scene of a cell that displays no shape that casts gives no
+    /// verdict: it neither marks the cell nor counts a reason, also with an NiLODNode.
+    #[test]
+    fn an_empty_scene_marks_nothing() {
+        assert_eq!(verdict(true, true, false, false, false), Some(Verdict::Empty));
+        assert_eq!(verdict(true, true, false, true, false), Some(Verdict::Empty));
+        assert_eq!(verdict(true, true, false, false, true), Some(Verdict::Empty));
+        assert_eq!(verdict(false, true, false, false, false), None, "interior");
+    }
+
+    /// The four reasons count apart from each other and from the other counts.
+    #[test]
+    fn each_reason_has_its_own_count() {
+        let reasons = [
+            Unmarked::MissingRecordOnly,
+            Unmarked::LodOnly,
+            Unmarked::Both,
+            Unmarked::Other,
+        ];
+        let mut counts: Vec<usize> = reasons.iter().map(|r| r.count()).collect();
+        counts.extend([
+            EMPTY,
+            SCENES,
+            MARKED,
+            SHOWN,
+            CULLED_AGAIN,
+            NOT_SHOWN_AT_END,
+            DROPS,
+            MADE,
+            KNOWN,
+            SENT,
+            GAPS,
+            BILLBOARDS,
+            RUN_TIME,
+        ]);
+        let size = STATE_COUNTS;
+        assert!(counts.iter().all(|&c| c < size));
+        counts.sort_unstable();
+        counts.dedup();
+        assert_eq!(counts.len(), size, "each count once");
     }
 }

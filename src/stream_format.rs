@@ -241,6 +241,12 @@ pub const MESSAGES_WRITTEN: usize = 8;
 pub const MESSAGES_READ: usize = 16;
 /// The bytes of the head: the data starts here.
 pub const MESSAGES_HEAD: usize = 32;
+/// The plugin's own message to MGE XE (`MGE_StreamMessage`, no bytes): a new helper took over
+/// the stream after a failure (W849). MGE XE then sends its settings, its shader states and the
+/// state of its distant land again at its next Present (`StreamRestartedId` in
+/// mged3d8device.cpp). The plugin's own messages start at 0x100; the messages of the helper's
+/// extension have the numbers below it (1: the distant land).
+pub const MESSAGE_STREAM_RESTARTED: u32 = 0x100;
 
 /// The exit codes of the helper when the parts do not match. The helper's own table: 0 ok,
 /// 1 to 9 its IPC host mode (`error.rs` of mgeHost64), 10 to 29 a refusal with a message box
