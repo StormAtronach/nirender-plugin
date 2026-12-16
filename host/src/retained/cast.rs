@@ -184,6 +184,7 @@ pub(crate) fn cast_table(
     let mut bound_pipeline: Option<Rc<wgpu::RenderPipeline>> = None;
     let mut bound_pools: Option<(Rc<wgpu::Buffer>, Rc<wgpu::Buffer>)> = None;
     let mut arrays_bound = false;
+    let mut alpha_layout = false;
     for (b, alpha, range) in calls {
         let bucket = &set.buckets[b as usize];
         let key = CastPipelineKey {
@@ -201,6 +202,12 @@ pub(crate) fn cast_table(
         if !bound_pipeline.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &pipeline)) {
             pass.set_pipeline(&pipeline);
             bound_pipeline = Some(pipeline);
+            // wgpu flushes the texture group again at each change into the alpha layout, also
+            // with no new set of it: the count follows the changes.
+            if alpha && !alpha_layout && !tier_c {
+                count.array_binds += 1;
+            }
+            alpha_layout = alpha;
         }
         if alpha && tier_c {
             // Tier C: each bucket's own textures of the stages.
@@ -209,7 +216,6 @@ pub(crate) fn cast_table(
         } else if alpha && !arrays_bound {
             pass.set_bind_group(1, &*renderer.array_group_for(None), &[]);
             arrays_bound = true;
-            count.array_binds += 1;
         }
         let same_pools = bound_pools.as_ref().is_some_and(|(vertices, indexes)| {
             Rc::ptr_eq(vertices, &bucket.vertices) && Rc::ptr_eq(indexes, &bucket.indexes)

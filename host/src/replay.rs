@@ -115,9 +115,10 @@ pub struct CastCount {
     /// not draw their shapes; W437 8.1, D1438), and their triangles.
     pub withheld: u32,
     pub withheld_triangles: u64,
-    /// The flushes of the group of the texture arrays in the cast (tier A; W866 4.B, verdict 1275
-    /// C2): our own count of its sets. Each set comes with the one change from the opaque layout
-    /// to the alpha layout, so one count is one flush: 1 for a cast with an alpha cast, else 0.
+    /// The flushes of the group of the texture arrays in the cast (tier A; W866 4.B, verdicts 1275
+    /// C2 and f2 K1): our own count of the changes into an alpha pipeline from no pipeline or from
+    /// an opaque one, the first included. wgpu flushes the group at each of them, also with no new
+    /// set of it. With the opaque casts first: 1 for a cast with an alpha cast, else 0.
     pub array_binds: u32,
 }
 
