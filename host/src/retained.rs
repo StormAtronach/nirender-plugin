@@ -2619,8 +2619,6 @@ impl Renderer {
                     bytemuck::cast_slice(&self.retained_instance_copy[..]),
                 );
             }
-            self.counts.instance_uploads_whole += 1;
-            self.counts.upload_all_seconds += case_began.elapsed().as_secs_f64();
             set.dirty.clear();
             set.moved.clear();
         } else {
@@ -2631,8 +2629,6 @@ impl Renderer {
                     slot.records(i, room, |at, bytes| {
                         self.queue
                             .write_buffer(&self.record_buffer, (at as usize * RECORD_SIZE) as u64, bytes);
-                        self.counts.record_writes += 1;
-                        self.counts.record_write_bytes += RECORD_SIZE as u64;
                         self.counts.frame_writes += 1;
                     });
                 }
@@ -2653,8 +2649,6 @@ impl Renderer {
                     self.queue
                         .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&copy[..room]));
                 }
-                self.counts.instance_uploads_origin += 1;
-                self.counts.upload_origin_seconds += case_began.elapsed().as_secs_f64();
                 set.moved.clear();
             }
             // Without a new origin the entries go up as runs: slots at most `RUN_GAP` apart share
@@ -2663,11 +2657,9 @@ impl Renderer {
             while k < set.moved.len() {
                 let first = set.moved[k] as usize;
                 let mut last = first;
-                let mut entries = 1;
                 k += 1;
                 while k < set.moved.len() && set.moved[k] as usize <= last + 1 + RUN_GAP {
                     last = set.moved[k] as usize;
-                    entries += 1;
                     k += 1;
                 }
                 let run = &copy[first..=last];
@@ -2676,17 +2668,10 @@ impl Renderer {
                     (first * INSTANCE_SIZE) as u64,
                     bytemuck::cast_slice(run),
                 );
-                self.counts.instance_upload_runs += 1;
-                self.counts.instance_upload_bytes += (run.len() * INSTANCE_SIZE) as u64;
-                self.counts.instance_entries_moved += entries as u64;
-                self.counts.instance_gap_bytes += ((run.len() - entries) * INSTANCE_SIZE) as u64;
             }
             // After the case of a new origin the two lists are empty: no run went up here.
             if !instances {
-                let seconds = case_began.elapsed().as_secs_f64();
-                self.counts.upload_changed_cases += 1;
-                self.counts.upload_changed_seconds += seconds;
-                self.counts.frame_write_seconds += seconds;
+                self.counts.frame_write_seconds += case_began.elapsed().as_secs_f64();
             }
             set.dirty.clear();
             set.moved.clear();
@@ -4488,9 +4473,7 @@ impl Player {
         self.renderer.write_scene(slot, &scene);
         let g = self.views.group_mut(group)?;
         g.slot = Some(slot);
-        let kind = g.kind;
         self.renderer.counts.views += 1;
-        self.renderer.counts.view_kinds[kind as usize] += 1;
         Some(slot)
     }
 }

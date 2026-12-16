@@ -185,7 +185,6 @@ impl Player {
             Some(facts) => {
                 let slots = self.retained.world_light_slots();
                 if slots.is_empty() {
-                    self.renderer.counts.world_without_set += 1;
                     None
                 } else {
                     let shaded = self.shade_table_main(&facts.view);
@@ -328,7 +327,6 @@ impl Player {
                     pass.set_bind_group(0, &screen.group, &[]);
                     pass.set_vertex_buffer(0, screen.buffer.slice(..));
                     pass.draw(0..screen.vertices, 0..1);
-                    self.renderer.counts.screen_draws += 1;
                 }
                 Item::WorldStart(facts) => self.start_world(&facts),
                 Item::TierStart(facts, parts) => self.start_tier_view(&facts, parts),
@@ -527,7 +525,6 @@ impl Player {
         };
         for class in (0..32).filter(|class| missing & (1 << class) != 0) {
             self.replaced |= 1 << class;
-            self.renderer.counts.class_calls_without_draw += 1;
             self.items.push(Item::Replace(class, Box::new(facts), self.world_draws.len()));
         }
     }

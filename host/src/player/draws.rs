@@ -60,7 +60,6 @@ impl Player {
                     instances = (first, draw.instances.1)
                 }
                 None => {
-                    renderer.counts.no_record += 1;
                     // The record of the draw has the slots of the whole arrays.
                     small = None;
                 }
@@ -338,7 +337,6 @@ impl Player {
         if in_back_buffer && class < 32 && watched & (1 << class) != 0 {
             if self.replaced & (1 << class) == 0 {
                 self.replaced |= 1 << class;
-                self.renderer.counts.class_calls += 1;
                 let facts = self.world_facts(false);
                 self.items.push(Item::Replace(class, Box::new(facts), self.world_draws.len()));
             }
@@ -461,7 +459,6 @@ impl Player {
                 shaded = true;
                 shade_facts = Some(facts);
                 renderer.counts.caster_shaded += u32::from(caster);
-                renderer.counts.engine_light_particles += u32::from(particles && !draw_lights.takes_world());
             }
         }
         // The exact keys of the light (`light_keys`), from this frame's record. A draw whose
@@ -578,9 +575,9 @@ impl Player {
                 .and_then(|model| crate::bound::draw_sphere(&model, draw_data.flags[3], &draw_data.world, palette));
             match (sphere, space) {
                 (_, None) if per_pixel => renderer.counts.pixel_world_no_space += 1,
-                (_, None) => renderer.counts.vertex_world_no_space += 1,
+                (_, None) => {}
                 (None, Some(_)) if per_pixel => renderer.counts.pixel_world_no_bound += 1,
-                (None, Some(_)) => renderer.counts.vertex_world_no_bound += 1,
+                (None, Some(_)) => {}
                 (Some(sphere), Some(space)) => {
                     let world = &mut self.vertex_world;
                     let frame = renderer.counts.frames as u64 + 1;
@@ -648,10 +645,6 @@ impl Player {
                         renderer.counts.pixel_world_lists += 1;
                         renderer.counts.pixel_world_lights += added;
                         renderer.counts.pixel_world_most = renderer.counts.pixel_world_most.max(count);
-                    } else {
-                        renderer.counts.vertex_world_dropped += dropped;
-                        renderer.counts.vertex_world_lists += 1;
-                        renderer.counts.vertex_world_lights += added;
                     }
                     listed = !per_pixel;
                 }
@@ -702,7 +695,6 @@ impl Player {
         // scene and into every target, shaded or not.
         if particles && answers.hook {
             draw_data.counts[3] |= crate::PARTICLE_HOOK_BIT;
-            renderer.counts.particle_hook_draws += 1;
         }
         renderer.counts.times[TIME_DRAW_DATA] += clock.elapsed();
         let clock = ticks::Clock::now();

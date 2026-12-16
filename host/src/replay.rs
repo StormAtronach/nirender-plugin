@@ -219,7 +219,6 @@ impl Replay for Replayer<'_> {
             };
             let (start, n) = (kept.instances.0 as usize, kept.instances.1 as usize);
             let Some(first_instance) = self.renderer.copy_of_draw(&data, &self.instances[start..start + n]) else {
-                self.renderer.counts.no_record += 1;
                 continue;
             };
             self.renderer.counts.draw_copies[1] += 1;

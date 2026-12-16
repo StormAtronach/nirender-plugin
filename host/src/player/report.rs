@@ -141,16 +141,8 @@ impl Player {
             c.caster_shaded, c.caster_world_lights, c.caster_own_not_world
         );
         println!(
-            "world lights: {} frames of the mode world had no set of the world's lights (no light events of MWSE) and kept the draws' own lights",
-            c.world_without_set
-        );
-        println!(
             "world space: {} draws in the world's own space took the world's lights; scenes whose draws in that space kept their own: {} not lit as the world, {} with no world view, {} for the view, {} for the projection, {} with a camera origin",
             c.world_space_lights, c.world_space_refused[0], c.world_space_refused[1], c.world_space_refused[2], c.world_space_refused[3], c.world_space_refused[4]
-        );
-        println!(
-            "vertex world: {} draws lit for each vertex took the world's lights ({} lights, {} left out by the cap); {} kept their own for want of a bound, {} for want of a space of the world's lights",
-            c.vertex_world_lists, c.vertex_world_lights, c.vertex_world_dropped, c.vertex_world_no_bound, c.vertex_world_no_space
         );
         println!(
             "pixel world: {} draws lit for each pixel took the world's lights with no end in their lists ({} lights, {} left out by the cap, the most in one list {}); {} kept their own for want of a bound, {} for want of a space; {} took none, as the last frame's world had no light with no end; {} lights with no end left out of the world's clusters over the frames",
@@ -161,14 +153,6 @@ impl Player {
             "vertex world own lights: {} own point lights kept in the draws' lists, {} of them within the reach of the draw, {} beyond it (the largest gap {:.2} of the reach), {} not among the world's lights",
             own.lights, own.in_reach, own.beyond, own.largest_gap, own.not_in_set
         );
-        println!(
-            "particle light: {} particle draws took the engine's light",
-            c.engine_light_particles
-        );
-        println!(
-            "particle hook: {} particle draws took the extension's colour function",
-            c.particle_hook_draws
-        );
         println!("instances: {} records and {} moves ({} checked against a full record, {} different), {} draws from them, {} draws of an instance not known, {} blends of the engine merged into the sorted list", c.instance_records, c.instance_moves, c.moves_checked, c.moves_different, c.instance_draws, c.instance_missing, c.merged_blends);
         println!(
             "sorted queue: {} places of the table's blends drawn in the engine's order, {} of an instance not known, {} outside the world scene, {} of an instance the table does not sort; {} sorted blends of the table without a place, not displayed by the engine ({} of them in frames with no place at all); {} places after the frame's first sorted blends; {} items of the table's blends before a depth clear after the world (the queue still open)",
@@ -176,20 +160,12 @@ impl Player {
         );
         println!("{}", self.retained.counts.order.line(self.retained.table_order));
         println!(
-            "main view's walk places not used: {} places of the table's blends in the engine's walk (the main view draws such a blend at its place in the shown list)",
-            c.walk_places_unused
-        );
-        println!(
             "views of their own: {} views drawn (a save's picture, a mod's camera), {} places drawn in them, {} of an instance with no slot to draw, {} not drawn because their scene has no view, {} of an instance not known; {} views not drawn because the scene slots were full; {} views of another camera with the last frame's shade",
             c.views, c.view_places, c.view_places_empty, c.view_places_no_view, c.view_unknown, c.views_dropped, c.view_shade_late
         );
         println!(
             "water-plane split of the table: {} pictures whose table blends drew without it because the scene slots were full",
             c.split_slots_dropped
-        );
-        println!(
-            "view kinds: of the views drawn, {} main (the world camera on a root of its own), {} pictures (a texture), {} of another screen",
-            c.view_kinds[ViewKind::Main as usize], c.view_kinds[ViewKind::Picture as usize], c.view_kinds[ViewKind::OtherScreen as usize]
         );
         if c.tier_views != 0 || c.tier_ends != 0 || c.tier_posts != 0 || c.tier_unserved != 0 {
             println!(
@@ -296,33 +272,6 @@ impl Player {
             "morphs: {} records of targets, {} steps made on the GPU, {} not made, {} for a geometry not held",
             c.morph_targets, morph_steps, morph_skipped, c.morph_missing
         );
-        println!(
-            "uv controllers: {} records with the state of the vertices, {} steps, {} for a geometry not held",
-            c.uv_bases, c.uv_steps, c.uv_missing
-        );
-        println!(
-            "retained instance uploads: {} whole, {} of the instances alone for a new origin in {:.3} s, {} runs of changed entries with {:.1} MB",
-            c.instance_uploads_whole,
-            c.instance_uploads_origin,
-            c.upload_origin_seconds,
-            c.instance_upload_runs,
-            c.instance_upload_bytes as f64 / 1e6
-        );
-        println!(
-            "table upload (D109 gain 3): case changed {} frames, {:.3} s; case all {} frames, {:.3} s; {} record writes with {:.1} MB (record {} bytes, instance entry {} bytes); {} entries moved in {} runs, {:.1} MB of runs of which {:.1} MB gap",
-            c.upload_changed_cases,
-            c.upload_changed_seconds,
-            c.instance_uploads_whole,
-            c.upload_all_seconds,
-            c.record_writes,
-            c.record_write_bytes as f64 / 1e6,
-            crate::data::RECORD_SIZE,
-            crate::data::INSTANCE_SIZE,
-            c.instance_entries_moved,
-            c.instance_upload_runs,
-            c.instance_upload_bytes as f64 / 1e6,
-            c.instance_gap_bytes as f64 / 1e6
-        );
         let ((most_writes, writes_frame), (most_seconds, seconds_frame)) = c.write_frame_most();
         println!(
             "draw copies (W125): {} for a plane split, {} for an extension's pass of kept draws, {} with the fog range of a view into a texture, 2 writes each; {} instances; {:.3} s; the most of a frame: {} writes (copies and changed records) in frame {}, {:.3} ms (copies and the case changed) in frame {}",
@@ -335,10 +284,6 @@ impl Player {
             writes_frame,
             most_seconds * 1e3,
             seconds_frame
-        );
-        println!(
-            "rules of the engine not followed: {} shapes with flat shading, {} shapes with specular lighting",
-            c.shape_flat, c.shape_specular
         );
         println!(
             "skinned shapes {}, particle systems {} ({} of them from INSTANCE_PARTICLES records)",
@@ -354,10 +299,6 @@ impl Player {
         println!(
             "lost waiting for the sorted queue's flush (not drawn): {} blended draws of the engine's path, {} places of the table's blends",
             c.draws_sorted_lost, c.places_sorted_lost
-        );
-        println!(
-            "classes of the extension: {} calls at a draw of the class, {} calls in frames without a draw of the class",
-            c.class_calls, c.class_calls_without_draw
         );
         println!(
             "lights: {} records, {} destroyed, {} known now, {} lights of a shape without a record",
@@ -479,11 +420,6 @@ impl Player {
             "map tiles copied {}, tile reads given to the game {}, tiles not copied {}",
             c.tile_copies, c.tile_reads, c.tiles_lost
         );
-        println!(
-            "draws in screen coordinates {}, not drawn {}",
-            c.screen_draws, c.screen_draws_lost
-        );
-        println!("copies of a draw without room in the records of the frame {}", c.no_record);
         println!(
             "draw records: room for {} in one binding; draws not drawn past it {}, retained slots past it {}",
             self.renderer.record_limit, c.records_over_limit, c.retained_over_limit
