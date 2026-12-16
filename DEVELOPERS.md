@@ -423,10 +423,12 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
   a device with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
   readings in a row, the whole fill does. The line `made mip levels: ...` says which, and gives
   the readings of each part, the frames above the target, the prices, the margin and the reach.
-- `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha, the blend
-  factor) to 1/255 after its store clamp (W766, test T1: it shows how much of the difference of the float scene the blends make).
-  The shader rounds before the blend; the store of an 8-bit scene rounds after it, so a blended
-  draw can still differ. A test switch only; W766's commit 9 removes it.
+- `MGE_XE_GLOBAL_CLAMP=0`: in a global tone mode (`render.tone_curve` other than "mge"), no clamp
+  of the scene to 1 before the draws whose blend factors give a wrong value over a destination
+  above 1 (InvDestColor, DestColor as the destination factor, DestAlpha, InvDestAlpha and
+  SrcAlphaSat; W766). The clamp writes the alpha only when the factors read only the
+  destination's alpha. It shows what that clamp takes away: for the pictures of T5. "mge" does
+  not read it. A test switch only.
 - `MGE_XE_ARRAY_CAP=<n>`: the room of the texture arrays at most n, for the test of a full
   room; below 256 the adapter goes to texture tier C. With `MGE_XE_TEXTURE_TIER=a` the request
   refuses it, for the test of the live start with a GPU the renderer cannot use (the exit

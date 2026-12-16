@@ -51,12 +51,18 @@ const DEPTH_SHADER: &str = "
 }
 ";
 
+/// The load writes the scene, so its colour goes through the store of "mge" (W766).
 const COLOR_SHADER: &str = "
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @fragment fn fs(in: Quad) -> @location(0) vec4f {
-    return textureLoad(picture, vec2i(in.position.xy), 0);
+    return mge_xe_store(textureLoad(picture, vec2i(in.position.xy), 0));
 }
 ";
+
+/// The full text of the colour load, with the store.
+fn color_source() -> String {
+    format!("{VERTEX}{COLOR_SHADER}{}", crate::request::store_wgsl())
+}
 
 impl Multisample {
     pub(crate) fn new(
@@ -130,7 +136,7 @@ impl Multisample {
         });
         let color_module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("colour load"),
-            source: wgpu::ShaderSource::Wgsl(format!("{VERTEX}{COLOR_SHADER}").into()),
+            source: wgpu::ShaderSource::Wgsl(color_source().into()),
         });
         let color_pipeline_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("colour load"),
@@ -268,6 +274,7 @@ mod tests {
     #[test]
     fn the_resolve_shaders_are_valid_wgsl() {
         crate::assert_wgsl("depth resolve", &format!("{VERTEX}{}{DEPTH_SHADER}", crate::depth::wgsl()));
-        crate::assert_wgsl("colour load", &format!("{VERTEX}{COLOR_SHADER}"));
+        crate::assert_wgsl("colour load", &color_source());
+        crate::assert_entry_returns_through_the_store("colour load", &color_source(), "fs");
     }
 }

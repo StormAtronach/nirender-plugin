@@ -78,7 +78,7 @@ impl OldGpu {
     }
 
     /// The limits of the profile, at most the adapter's.
-    fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {
+    pub(crate) fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {
         let profile = match self {
             OldGpu::Least => wgpu::Limits {
                 max_texture_dimension_2d: 16384,
@@ -189,8 +189,15 @@ fn array_pair_text(stage: usize) -> String {
 /// ([`crate::spot::WGSL`], for the shader and the extension), the ground blend
 /// ([`crate::LAND_BLEND_WGSL`], for `land_texel`), then the extension's text with
 /// the record of the draw read as `draws[record]` and sent through the functions of the shader.
+/// A text without the line of `MGE_XE_TONE_AT_END` ([`crate::extension::tone_at_end_wgsl`]) gets
+/// the line of "mge" (false).
 pub fn world_shader_source(extension_text: &str) -> String {
     let extension = retained::rewrite_extension_text(&extension_text.replace("draw.", "draws[record]."));
+    let extension = if extension.contains(crate::extension::TONE_AT_END_CONST) {
+        extension
+    } else {
+        format!("{}{extension}", crate::extension::tone_at_end_wgsl(false))
+    };
     let clouds = if extension.contains("fn extension_clouds_color(") {
         ""
     } else {
@@ -209,7 +216,7 @@ pub fn world_shader_source(extension_text: &str) -> String {
     format!(
         "{}\n{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
         include_str!("shader.wgsl"),
-        store_wgsl(),
+        world_store_wgsl(),
         depth::wgsl(),
         crate::spot::WGSL,
         crate::LAND_BLEND_WGSL
@@ -221,20 +228,49 @@ pub fn world_shader_source(extension_text: &str) -> String {
 /// the hooks of an extension or a mod, so that their text cannot drop it.
 /// - An 8-bit target clamps the colour of the shader to 0..1 before its blend. With the clamp in
 ///   the shader, a float scene gets the same colour into the blend.
-/// - `MGE_XE_ROUND_DRAWS=1` (a test switch of T1, `crate::switches`) also rounds the rgb to
-///   1/255. It rounds before the blend; the store of an 8-bit target rounds after it. The alpha
-///   stays unrounded: an 8-bit target uses the source alpha unrounded as the blend factor.
 pub fn store_wgsl() -> String {
-    let round = crate::switches::switches().round_draws;
+    store_wgsl_keeping("", None)
+}
+
+/// The name of the override constant of [`store_keeping_wgsl`].
+pub const KEEPS_ABOVE_1: &str = "mge_xe_keeps_above_1";
+
+/// The store of a draw that keeps its values above 1 in a global tone mode (W766 commit 6, the
+/// design's 3.2 list), for the pipelines of an extension. The override constant
+/// `mge_xe_keeps_above_1` (default false, the store of [`store_wgsl`]) is set when the pipeline
+/// is made ([`keeps_above_1_constant`]): true, and `mge_xe_store(colour)` takes only the lower
+/// bound, max(colour, 0); a negative value has no meaning in the scene. The text is the same in
+/// both modes, and the function keeps its name, so the check that each entry returns through it
+/// holds in both.
+pub fn store_keeping_wgsl() -> String {
+    store_wgsl_keeping(&format!("override {KEEPS_ABOVE_1}: bool = false;\n"), Some(KEEPS_ABOVE_1))
+}
+
+/// The pipeline constant of [`store_keeping_wgsl`] for a pipeline of `scene`'s session: its tone
+/// mode ([`crate::SceneView::tone_at_end`]). Only for a module with that store: wgpu refuses a
+/// constant that a module does not declare.
+pub fn keeps_above_1_constant(scene: &crate::SceneView) -> (&'static str, f64) {
+    (KEEPS_ABOVE_1, f64::from(u8::from(scene.tone_at_end)))
+}
+
+/// The store of the world shader: a draw of `KEEPS_ABOVE_1_BITS` (shader.wgsl) keeps its values
+/// above 1 when `MGE_XE_TONE_AT_END` ([`crate::extension::tone_at_end_wgsl`]) is true.
+fn world_store_wgsl() -> String {
+    store_wgsl_keeping("", Some("MGE_XE_TONE_AT_END && (draw_counts_w() & KEEPS_ABOVE_1_BITS) != 0u"))
+}
+
+/// The store's text: `declaration` before it, and with `keeps`, the WGSL condition for the lower
+/// bound alone. Without it, the store of "mge" as commit 5 has it.
+fn store_wgsl_keeping(declaration: &str, keeps: Option<&str>) -> String {
+    let keeping = keeps.map_or(String::new(), |keeps| {
+        // The alpha stays in 0..1: a blend with OneMinusSrcAlpha of an alpha above 1 would give
+        // the destination a factor below 0.
+        format!("    if {keeps} {{\n        return vec4f(max(colour.rgb, vec3f(0.0)), clamp(colour.a, 0.0, 1.0));\n    }}\n")
+    });
     format!(
         "
-const MGE_XE_ROUND_DRAWS: bool = {round};
-fn mge_xe_store(colour: vec4f) -> vec4f {{
-    let stored = clamp(colour, vec4f(0.0), vec4f(1.0));
-    if MGE_XE_ROUND_DRAWS {{
-        return vec4f(floor(stored.rgb * 255.0 + 0.5) / 255.0, stored.a);
-    }}
-    return stored;
+{declaration}fn mge_xe_store(colour: vec4f) -> vec4f {{
+{keeping}    return clamp(colour, vec4f(0.0), vec4f(1.0));
 }}
 "
     )
@@ -882,10 +918,11 @@ fn lacks_text(backend: wgpu::Backends, lacks: &[String]) -> String {
 /// The lacks that a refusal names before their count ([`lacks_text`]).
 const LACKS_NAMED: usize = 3;
 
-/// The format of the scene for an output format. The scene is drawn in it, and the output pass
-/// (`crate::gamma`) writes the output format from it.
-pub(crate) fn scene_format_of(output_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
-    output_format
+/// The format of the scene: 16-bit floats in every mode, whatever the output format (W766 commit
+/// 5). The scene is drawn in it, and the output pass (`crate::gamma`) writes the output format
+/// from it.
+pub(crate) fn scene_format_of(_output_format: wgpu::TextureFormat) -> wgpu::TextureFormat {
+    wgpu::TextureFormat::Rgba16Float
 }
 
 /// The format of the window's picture: `wanted` when the surface offers it, else the first
@@ -1077,7 +1114,7 @@ fn window_refusal_text(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::objects::Create;
+    use crate::objects::{Create, CreateView};
 
     /// W761: the two colours between the stages (the lit colour and the vertex colour) are read
     /// at the centroid of the covered samples, so an edge pixel of a multisampled target reads no
@@ -1106,6 +1143,191 @@ mod tests {
             }
         }
         assert_eq!(centroids, ["color", "vertex_color"]);
+    }
+
+    /// W766 commit 6: the world shader has the line of `MGE_XE_TONE_AT_END` once, with the
+    /// extension's value, and is valid WGSL in both modes. A text without the line gets "mge".
+    #[test]
+    fn the_world_shader_has_the_tone_mode_of_the_extension() {
+        let line = |on: bool| crate::extension::tone_at_end_wgsl(on);
+        for on in [false, true] {
+            let text = crate::extension::ShaderText {
+                sky: None,
+                draw: None,
+                label: String::new(),
+                tone_at_end: on,
+            }
+            .extension_text();
+            let source = world_shader_source(&text);
+            crate::assert_wgsl(&format!("the world shader, tone at end {on}"), &source);
+            assert_eq!(source.matches(crate::extension::TONE_AT_END_CONST).count(), 1, "{on}");
+            assert!(source.contains(&line(on)), "{on}");
+        }
+        let bare = world_shader_source(&format!(
+            "{}\n{}\n",
+            crate::extension::PLAIN_SKY,
+            crate::extension::PLAIN_DRAW
+        ));
+        assert!(bare.contains(&line(false)), "a text without the line gets mge");
+        assert_eq!(bare.matches(crate::extension::TONE_AT_END_CONST).count(), 1);
+    }
+
+    /// W766 commit 6, the lower bound: the store of [`store_keeping_wgsl`] with its constant
+    /// `mge_xe_keeps_above_1` true at the pipeline's making stores max(colour, 0) with the alpha in
+    /// 0..1: -0.5 gives 0, 2 gives 2, an alpha of 2 gives 1. The null: the constant false (and
+    /// unset, its default) gives 0 and 1, the store of "mge".
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_store_that_keeps_values_above_1_keeps_the_lower_bound() {
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let extent = wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        };
+        // The red and the alpha that one draw of (`red`, 0, 0, `alpha`) through the store stores;
+        // `keeps_above_1` is the constant at the pipeline's making (None: not set).
+        let stored = |red: f32, alpha: f32, keeps_above_1: Option<bool>| -> (f32, f32) {
+            let source = format!(
+                "@vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {{
+                    let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+                    return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+                }}
+                @fragment fn fs() -> @location(0) vec4f {{ return mge_xe_store(vec4f({red:?}, 0.0, 0.0, {alpha:?})); }}
+                {}",
+                store_keeping_wgsl()
+            );
+            let constants: Vec<(&str, f64)> = keeps_above_1
+                .map(|keeps| (KEEPS_ABOVE_1, f64::from(u8::from(keeps))))
+                .into_iter()
+                .collect();
+            let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("store test"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let pipeline = device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("store test"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        ..Default::default()
+                    },
+                    targets: &[Some(format.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let target = device.counted_texture(&wgpu::TextureDescriptor {
+                label: Some("store test"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = target.counted_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("store test"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&pipeline);
+                pass.draw(0..3, 0..1);
+            }
+            let read = device.counted_buffer(&wgpu::BufferDescriptor {
+                label: Some("store test read"),
+                size: 256 * 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: Some(4),
+                    },
+                },
+                extent,
+            );
+            queue.submit([encoder.finish()]);
+            let slice = read.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |result| result.expect("the map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
+            let bytes = slice.get_mapped_range().expect("the pixels");
+            let channel = |at: usize| half::f16::from_le_bytes([bytes[at], bytes[at + 1]]).to_f32();
+            (channel(0), channel(6))
+        };
+        // The alpha stays in 0..1 in both modes (the Reviewer's C2, verdict 1154): an alpha of 2
+        // with OneMinusSrcAlpha would give the destination a factor of -1.
+        for (red, alpha, keeps, want) in [
+            (-0.5, 1.0, Some(true), (0.0, 1.0)),
+            (0.5, 1.0, Some(true), (0.5, 1.0)),
+            (2.0, 1.0, Some(true), (2.0, 1.0)),
+            (0.5, 2.0, Some(true), (0.5, 1.0)),
+            (0.5, -0.5, Some(true), (0.5, 0.0)),
+            (-0.5, 1.0, Some(false), (0.0, 1.0)),
+            (0.5, 1.0, Some(false), (0.5, 1.0)),
+            (2.0, 1.0, Some(false), (1.0, 1.0)),
+            (0.5, 2.0, Some(false), (0.5, 1.0)),
+            (2.0, 1.0, None, (1.0, 1.0)),
+        ] {
+            let got = stored(red, alpha, keeps);
+            assert!(
+                (got.0 - want.0).abs() < 0.002 && (got.1 - want.1).abs() < 0.002,
+                "({red}, alpha {alpha}) through the store (keeps values above 1: {keeps:?}): {got:?}, want {want:?}"
+            );
+        }
+    }
+
+    /// W766 commit 6 (the Architect's condition 4): the store of "mge" is the text of commit 5,
+    /// with no constant; the keeping store declares its constant once, with the default false
+    /// and no `@id`.
+    #[test]
+    fn the_keeping_store_declares_its_constant_and_the_plain_store_does_not() {
+        let plain = store_wgsl();
+        assert!(!plain.contains(KEEPS_ABOVE_1) && !plain.contains("override") && !plain.contains("max("));
+        let keeping = store_keeping_wgsl();
+        assert_eq!(keeping.matches("override mge_xe_keeps_above_1: bool = false;").count(), 1);
+        assert!(!keeping.contains("@id"));
+        assert!(keeping.contains("if mge_xe_keeps_above_1 {"));
+        crate::assert_wgsl("the keeping store", &keeping);
+        crate::assert_wgsl("the plain store", &plain);
     }
 
     #[test]
@@ -1904,6 +2126,22 @@ mod tests {
             "shader.wgsl",
             &world_shader_source(&crate::extension::extension_shaders(None)),
         );
+    }
+
+    /// The fragment entry of every game draw, `fs`, returns its colour through the store of
+    /// "mge" (W766): in the world shader, in its text of tier C, and in the fragment module of the
+    /// stage keys, each with the extension's text.
+    #[test]
+    fn the_world_entry_returns_through_the_store() {
+        let world = world_shader_source(&crate::extension::extension_shaders(None));
+        let stages = crate::stage_shaders::fragment_source(&world).expect("the stage rewrite");
+        for (label, source) in [
+            ("world shader", world.clone()),
+            ("world shader, tier C", tier_c_shader_source(&world)),
+            ("world shader, the stage keys", stages),
+        ] {
+            crate::assert_entry_returns_through_the_store(label, &source, "fs");
+        }
     }
 
     /// A variant's text is the world shader's text with the variant's id on the one

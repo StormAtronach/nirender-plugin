@@ -1124,11 +1124,7 @@ impl App {
         });
         // The request refused a window without RENDER_ATTACHMENT (`request::window_lacks`).
         self.overlay = Some(super::overlay::Overlay::new(&renderer.device, renderer.output_format));
-        self.gamma = Some(super::gamma::Gamma::new(
-            &renderer.device,
-            renderer.output_format,
-            super::gamma::dither_on(),
-        ));
+        self.gamma = Some(super::gamma::Gamma::new(&renderer.device, renderer.output_format, true));
         let mut player = Player::new(renderer);
         // The abilities of the stream are in its head: the player reads them as a replay does.
         player.feed(super::tag::HEADER, &self.header);
@@ -1138,6 +1134,7 @@ impl App {
             .extension
             .as_ref()
             .map_or(crate::SkyMapFilter::Engine, |extension| extension.sky_map_filter());
+        player.renderer.tone_at_end = player.extension.as_ref().is_some_and(|extension| extension.tone_at_end());
         let setting = player.extension.as_ref().and_then(|extension| extension.table_order());
         player.take_table_order(setting);
         if switches().made_levels_ms.is_none() {

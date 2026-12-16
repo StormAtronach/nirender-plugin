@@ -1291,12 +1291,18 @@ fn stage_step(color: vec4u, alpha: vec3u, texel: vec4f, diffuse: vec4f, current:
     return next;
 }
 
-// The entry of every draw of the world: the colour of `fs_body` through the store of "mge"
-// (`mge_xe_store`, W766), after every hook of an extension or a mod.
+// The entry of every draw of the world: the colour of `fs_body` through the store
+// (`mge_xe_store`, W766), after every hook of an extension or a mod. In a global tone mode
+// (`MGE_XE_TONE_AT_END`, W766 commit 6) the store of the world shader keeps the values above 1 of
+// the draws of the list of the design's 3.2 (`KEEPS_ABOVE_1_BITS`; `request::world_store_wgsl`).
 @fragment
 fn fs(stage_in: StageOut) -> @location(0) vec4f {
     return mge_xe_store(fs_body(stage_in));
 }
+
+// The bits of `counts.w` of the draws whose store keeps the values above 1 in a global tone mode:
+// a draw lit for each pixel (128), the sky (4, 8) and the clouds (1024).
+const KEEPS_ABOVE_1_BITS: u32 = 1164u;
 
 fn fs_body(stage_in: StageOut) -> vec4f {
     let in = vertex_out(stage_in);

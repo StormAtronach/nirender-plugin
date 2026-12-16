@@ -2862,17 +2862,39 @@ fn slot_instance(i: usize, slot: &Slot) -> Instance {
     }
 }
 
+/// A bucket of the table in the scene, for the clamp of the scene ([`crate::scene_clamp`]): its
+/// key, and the sphere of its slots in the view (in the world; only for a blend that reads the
+/// destination or can store more than 1).
+pub(crate) struct SceneBucket {
+    pub(crate) key: PipelineKey,
+    pub(crate) sphere: Option<crate::bound::Sphere>,
+}
+
+/// The hook of the scene before a bucket ([`SceneBucket`]): the clamp of the scene draws in the
+/// pass. Before it draws, it calls the last argument, which draws the run of the buckets before.
+/// It returns true when it drew: the bucket then sets all of its state.
+pub(crate) type SceneHook<'a> = dyn FnMut(
+        &mut wgpu::RenderPass<'static>,
+        &mut Renderer,
+        SceneBucket,
+        &mut dyn FnMut(&mut wgpu::RenderPass<'static>, &mut Renderer),
+    ) -> bool
+    + 'a;
+
 /// Draws the instances of the set in view, one indirect call for each run of draws of one
-/// bucket. The pass state is not known after it: the caller forgets its bound groups. With
-/// [`Sorted::Only`] the view draws the sorted blends kept by the main view and nothing else.
-pub fn draw_retained(
-    pass: &mut wgpu::RenderPass<'static>,
+/// bucket, into the pass in `pass_slot`. The pass state is not known after it: the caller
+/// forgets its bound groups. With [`Sorted::Only`] the view draws the sorted blends kept by the
+/// main view and nothing else. With `scene_hook` (a view of the scene), the hook runs before each
+/// bucket ([`SceneHook`]).
+pub(crate) fn draw_retained(
+    pass_slot: &mut Option<wgpu::RenderPass<'static>>,
     renderer: &mut Renderer,
     set: &mut RetainedSet,
     args: &mut Vec<IndirectArgs>,
     view: &RetainedView,
+    mut scene_hook: Option<&mut SceneHook>,
 ) {
-    if set.by_id.is_empty() {
+    if set.by_id.is_empty() || pass_slot.is_none() {
         return;
     }
     set.counts.views += 1;
@@ -2902,6 +2924,13 @@ pub fn draw_retained(
         }
         // A slot of the bucket that draws: the record of the stage key with the split's plane.
         let mut bucket_slot = None;
+        // The sphere of the bucket's slots that draw, for the hook of the scene.
+        let mut blend_sphere: Option<crate::bound::Sphere> = None;
+        let wants_box = scene_hook.is_some()
+            && set.buckets.get(b).is_some_and(|bucket| {
+                let blend = crate::d3d::blend_state(bucket.key.blend);
+                crate::scene_clamp::reads_destination(blend) || crate::scene_clamp::produces_above_1(blend)
+            });
         while at < order.len() && order[at].1 as usize == b {
             let slot = order[at].3;
             at += 1;
@@ -2920,6 +2949,13 @@ pub fn draw_retained(
                 continue;
             }
             bucket_slot.get_or_insert(slot);
+            if wants_box {
+                let sphere = crate::bound::Sphere {
+                    centre: [s.bound[0], s.bound[1], s.bound[2]],
+                    radius: s.bound[3],
+                };
+                blend_sphere = Some(blend_sphere.map_or(sphere, |all| crate::bound::union(&all, &sphere)));
+            }
             let first_instance = set.first_instance_of(slot);
             for &(first, count) in &s.ranges {
                 args.push(IndirectArgs {
@@ -2961,6 +2997,25 @@ pub fn draw_retained(
             key.stages = renderer.stage_shaders.id_with_scene_plane(&data);
         }
         let (vertices, indexes) = (Rc::as_ptr(&bucket.vertices) as usize, Rc::as_ptr(&bucket.indexes) as usize);
+        // The hook of the scene, for each bucket of the scene. When it draws (a clamp), the run so
+        // far draws first, and the bucket sets all of its state.
+        if let (Some(hook), Some(pass)) = (scene_hook.as_mut().filter(|_| view.target.is_none()), pass_slot.as_mut()) {
+            let mut flush = |pass: &mut wgpu::RenderPass<'static>, renderer: &mut Renderer| {
+                if let Some(call) = run.take() {
+                    renderer.draw_run(pass, call);
+                }
+            };
+            let scene_bucket = SceneBucket {
+                key,
+                sphere: blend_sphere,
+            };
+            if hook(pass, renderer, scene_bucket, &mut flush) {
+                bound = BoundDraw::default();
+                arrays_bound = false;
+                stages_bound = None;
+                shared_bound = false;
+            }
+        }
         let stages = (renderer.tier == crate::request::TextureTier::C)
             .then(|| renderer.stage_group(bucket.textures, bucket.samplers, view.target));
         let stages_same = match &stages {
@@ -2968,6 +3023,7 @@ pub fn draw_retained(
             None => arrays_bound,
         };
         let direct = renderer.indirect && args.len() <= renderer.indirect_capacity;
+        let pass = pass_slot.as_mut().expect("the pass");
         // A bucket that would set nothing that the bucket before did not set draws with the same state: its
         // arguments follow those of the bucket before in `args`, so one call draws both (D109 4B).
         let repeats = bound.key == Some(key)
@@ -3069,7 +3125,7 @@ pub fn draw_retained(
         }
         set.counts.calls += 1;
     }
-    if let Some(call) = run.take() {
+    if let (Some(call), Some(pass)) = (run.take(), pass_slot.as_mut()) {
         renderer.draw_run(pass, call);
     }
     probe.end(&mut set.counts.joins);
@@ -4026,7 +4082,10 @@ impl Player {
         // engine's order of display: with the split, as the engine path's blends of this place.
         let split = self.split_now(false);
         self.begin_pass();
-        let Some(pass) = self.pass.as_mut() else { return };
+        if self.pass.is_none() {
+            return;
+        }
+        self.scene_clamp.view = Some((facts.view, facts.projection));
         let view = RetainedView {
             scene_slot: 0,
             classes: !0,
@@ -4039,9 +4098,7 @@ impl Player {
             split: split.map(|(_, split)| split),
             land: self.land_grid.active(),
         };
-        pass.push_debug_group("retained instances");
-        draw_retained(pass, &mut self.renderer, &mut self.retained, &mut self.frame_args, &view);
-        pass.pop_debug_group();
+        self.draw_retained_view(&view, "retained instances");
         self.forget_bound();
         if let Some((SPLIT_FAR, _)) = split {
             let drawn = core::mem::take(&mut self.retained.order);
@@ -4348,11 +4405,7 @@ impl Player {
         v.target = self.pass_target;
         self.end_run();
         self.retained.kept_sorted = entries;
-        self.begin_pass();
-        let Some(pass) = self.pass.as_mut() else { return };
-        pass.push_debug_group("retained sorted blends");
-        draw_retained(pass, &mut self.renderer, &mut self.retained, &mut self.frame_args, &v);
-        pass.pop_debug_group();
+        self.draw_retained_view(&v, "retained sorted blends");
         self.forget_bound();
     }
 

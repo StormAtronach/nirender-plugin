@@ -42,11 +42,10 @@ pub(crate) struct Switches {
     /// `MGE_XE_MADE_LEVELS_MS=<ms>` (W770): the GPU time of the made levels of a frame where the
     /// fill stops (`made_levels::Limit::Time`). Unset: [`crate::made_levels::TARGET_MS`].
     pub(crate) made_levels_ms: Option<f64>,
-    /// `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha) to 1/255
-    /// after its store clamp (`request::store_wgsl`), for T1 of W766. The shader rounds before
-    /// the blend; the store of an 8-bit scene rounds after it, so a blended draw can still
-    /// differ. A test switch only; W766's commit 9 removes it.
-    pub(crate) round_draws: bool,
+    /// `MGE_XE_GLOBAL_CLAMP=0`: in a global tone mode, no clamp of the scene before the readers
+    /// of [`crate::scene_clamp::global_clamp_channels`] (W766). For the pictures of T5, which
+    /// show the clamp's loss. A test switch only.
+    pub(crate) no_global_clamp: bool,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
     pub(crate) gpu_time: bool,
     /// `MGE_XE_CAST_FRAMES=1`: a line for each cast of the table into a cascade of the sun's
@@ -131,7 +130,7 @@ impl Switches {
             made_levels_ms: read.parsed("MGE_XE_MADE_LEVELS_MS", "a number of ms above 0", |value| {
                 value.parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0)
             }),
-            round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
+            no_global_clamp: read.on("MGE_XE_GLOBAL_CLAMP") == Some(false),
             gpu_time: read.on("MGE_XE_GPU_TIME") == Some(true),
             cast_frames: read.on("MGE_XE_CAST_FRAMES") == Some(true),
             stage_shaders: read.on("MGE_XE_STAGE_SHADERS") != Some(false),

@@ -777,6 +777,9 @@ pub(crate) struct Counts {
     /// that are not among the world's lights: each a light the draw lost (W554, the
     /// Architect's counter).
     pub(crate) caster_own_not_world: u32,
+    /// The clamps of the float scene in all frames ([`crate::scene_clamp`]), and of those the
+    /// clamps before a resolve.
+    pub(crate) scene_clamps: crate::scene_clamp::ClampCounts,
     /// The shape records with a palette of bones, and the records of particle systems.
     pub(crate) shape_skinned: u32,
     pub(crate) shape_particles: u32,
@@ -1061,7 +1064,9 @@ mod tests {
 
     #[test]
     fn the_screen_shader_is_valid_wgsl() {
-        crate::assert_wgsl("screen draw", &format!("{SCREEN_SHADER}{}", crate::request::store_wgsl()));
+        let source = format!("{SCREEN_SHADER}{}", crate::request::store_wgsl());
+        crate::assert_wgsl("screen draw", &source);
+        crate::assert_entry_returns_through_the_store("screen draw", &source, "fs");
     }
 
     /// [`IndirectArgs`] has the fields of wgpu's indexed indirect arguments in their order: five

@@ -24,7 +24,9 @@ The sources that are no crate are fixed entries (`shader_sources`): the WGSL of
 block_compression, which numidium.exe holds as text (the submodule
 third_party/block_compression of this repository, W755), and the WGSL port of Khronos PBR
 Neutral, the tone curve `khronos_pbr_neutral` (the folder third_party/khronos_pbr_neutral of
-the MGE XE repository, W765). Their license files go into the file the same way; an entry
+the MGE XE repository, W765), and the three.js and Filament sources
+of the tone curve `agx` (the folders third_party/agx_threejs and third_party/agx_filament of
+the MGE XE repository, W766). Their license files go into the file the same way; an entry
 without a license file stops the run.
 """
 import argparse
@@ -230,12 +232,14 @@ express Statement of Purpose.
 STANDARD = {"MIT": MIT, "Zlib": ZLIB, "BSL-1.0": BSL, "CC0-1.0": CC0}
 BLOCK_COMPRESSION = os.path.join("third_party", "block_compression")
 KHRONOS_PBR_NEUTRAL = os.path.join("third_party", "khronos_pbr_neutral")
+AGX_THREEJS = os.path.join("third_party", "agx_threejs")
+AGX_FILAMENT = os.path.join("third_party", "agx_filament")
 
 
 def shader_sources(plugin=PLUGIN, mge=MGE):
     """The fixed entries: the sources inside the programs that are no crate, each with the folder of its license file
-    and its commit. The tree of `plugin` pins block_compression; the port of Khronos PBR Neutral in the MGE XE tree
-    `mge` names its commit in its README."""
+    and its commit. The tree of `plugin` pins block_compression; the port of Khronos PBR Neutral and the two sources
+    of the tone curve agx in the MGE XE tree `mge` name their commits in their READMEs."""
     pin = subprocess.run(["git", "-C", plugin, "ls-files", "-s", "--", BLOCK_COMPRESSION.replace("\\", "/")],
                          capture_output=True, text=True).stdout.split()
     return [{
@@ -254,6 +258,22 @@ def shader_sources(plugin=PLUGIN, mge=MGE):
         "from": "https://github.com/KhronosGroup/ToneMapping",
         "folder": os.path.join(mge, KHRONOS_PBR_NEUTRAL),
         "in": "numidium.exe: the tone curve khronos_pbr_neutral",
+    }, {
+        "name": "three.js AgX tone mapping (WGSL port, MIT)",
+        "version": "commit 7b690028",
+        "license": "MIT",
+        "authors": "three.js authors",
+        "from": "https://github.com/mrdoob/three.js",
+        "folder": os.path.join(mge, AGX_THREEJS),
+        "in": "numidium.exe: the tone curve agx (the matrices and the order of the steps)",
+    }, {
+        "name": "Filament AgX tone mapper (WGSL port, Apache-2.0)",
+        "version": "commit 0880ea05",
+        "license": "Apache-2.0",
+        "authors": "Copyright (C) 2021 The Android Open Source Project",
+        "from": "https://github.com/google/filament",
+        "folder": os.path.join(mge, AGX_FILAMENT),
+        "in": "numidium.exe: the tone curve agx (the polynomial of the curve)",
     }]
 
 
@@ -522,6 +542,9 @@ def self_test():
         # The port of Khronos PBR Neutral is in the MGE XE tree that the run names.
         khronos = shader_sources(mge=root)[1]
         assert khronos["folder"] == os.path.join(root, KHRONOS_PBR_NEUTRAL), khronos
+        # The two sources of the tone curve agx are in the same tree.
+        agx = [entry["folder"] for entry in shader_sources(mge=root)[2:]]
+        assert agx == [os.path.join(root, AGX_THREEJS), os.path.join(root, AGX_FILAMENT)], agx
     print("third_party_notices self-test: ok")
 
 

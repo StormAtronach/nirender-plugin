@@ -79,6 +79,9 @@ impl Player {
             return;
         };
         renderer.counts.times[TIME_DRAW_GROUPS] += clock.elapsed();
+        if self.pass_target.is_none() && key.blend[0] != 0 {
+            self.clamp_before_draw(draw, key);
+        }
         self.begin_pass();
         let renderer = &mut self.renderer;
         let clock = ticks::Clock::now();
@@ -752,6 +755,17 @@ impl Player {
             world: IDENTITY,
             record: [record, 0, 0, 0],
         });
+        // The draw's sphere for its box: for the clamp of the scene when its blend reads the
+        // destination or can store more than 1.
+        let blend = crate::d3d::blend_state(key.blend);
+        let wants_box = scene_clamp::produces_above_1(blend) || scene_clamp::needs_clamp(blend);
+        let blend_sphere = model_bound.filter(|_| wants_box).and_then(|model| {
+            let palette = self
+                .stream
+                .shape_bones
+                .and_then(|(first, count)| self.frame_bones.get(first as usize..(first + count) as usize));
+            crate::bound::draw_sphere(&model, draw_data.flags[3], &draw_data.world, palette)
+        });
         let draw = Rc::new(Draw {
             class,
             // The world scene of the game is 1, with the sky at its start; its sorted draws
@@ -767,6 +781,7 @@ impl Player {
             indexes: index_buffer,
             texture_handles: handles,
             sampler_values,
+            blend_sphere,
             range: (geometry_first + first_index, indexes),
             base_vertex,
             instances: (instance, 1),

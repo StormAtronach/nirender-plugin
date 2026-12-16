@@ -45,22 +45,14 @@ pub(crate) fn identity_ramp() -> Vec<f32> {
 pub(crate) struct Gamma {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
-    /// The ramp as 768 floats from 0 to 1 (192 vectors of 4): the identity until the game sets a
-    /// ramp that is not.
+    /// The ramp as 768 floats from 0 to 1 (192 vectors of 4, [`TABLE_BYTES`]): the identity until
+    /// the game sets a ramp that is not.
     table: wgpu::Buffer,
     /// The view of the back buffer and the group of the draw, kept while the back buffer stays
     /// the same. A cell: the callers hold the gamma pass as shared.
     kept: std::cell::RefCell<(gpu::KeptView, gpu::KeptGroup)>,
     /// The pipeline has the dither on ([`SDR_WGSL`]).
     dither: bool,
-}
-
-/// The dither of the SDR function: off until the scene is a float scene (W766 commit 5, the
-/// brief's section 2a), so that the gate of the 8-bit scene stays exactly equal. Without the
-/// rounding of [`sdr_levels`], the store moved exact 8-bit values with the dither by one level on
-/// a few pixels (W660's GPU test: 174 of 4096; T3 (b): 27924 of 1048576).
-pub(crate) fn dither_on() -> bool {
-    false
 }
 
 /// The SDR function of the output pass and of the scaled draw (`window_pass`), as WGSL, with the
@@ -70,9 +62,18 @@ pub(crate) fn dither_on() -> bool {
 /// - The ramp is linear between its 256 entries. A value within 1/16 of a level of an entry takes
 ///   the entry: an f16 scene keeps v/255 within 0.0623 of a level of v (half of its step of 2^-11
 ///   near 1, times 255), so each 8-bit value gives its own entry, as the look-up of Direct3D does.
-/// - The dither is W660's (moved from render-link's post chain): interleaved gradient noise of the
-///   pixel (Jimenez 2014), less than half a level of the target each way ([`dither_step`]), the
-///   same in every frame, so that a replay of a capture stays exact. Alpha keeps its value.
+/// - The dither's noise is the R2 sequence of the pixel (Roberts 2018), fract(0.7548776662 x +
+///   0.5698402910 y), the same in every frame, so that a replay of a capture stays exact. It
+///   replaced W660's interleaved gradient noise (Jimenez 2014) after the W766 dither study: 2
+///   band channels of 84 on the T8 (b) lines against 9 (the brief's entry of 19:25).
+///   From 1 to L - 1 levels of the target (L = 1 / [`dither_step`]) the noise is remapped to a
+///   triangular distribution (TPDF) on (-1, 1) levels (Gjoel, GDC 2016): it moves the pixels at
+///   every value, so a gradient that crosses a level makes no flat run (W766 T8 (b), the
+///   Architect's ruling in the brief f8ba15af). Below 1 level and above L - 1 it is uniform, less
+///   than half a level each way: a TPDF there would move a black of 0 to level 1 on 12.5 % of
+///   the pixels. Both have the mean 0 and keep the value in 0..1. Alpha keeps its value.
+/// - The uniform holds the ramp only, 3072 bytes: the downlevel profile of wgpu binds at most
+///   16 KiB (the Reviewer's verdict 1150 C2, [`TABLE_BYTES`]).
 pub(crate) const SDR_WGSL: &str = "
 @group(0) @binding(1) var<uniform> ramp: array<vec4f, 192>;
 override dither_on: bool = false;
@@ -92,8 +93,18 @@ fn ramp_of(channel: u32, value: f32) -> f32 {
     return mix(ramp_entry(channel, low), ramp_entry(channel, low + 1u), x - f32(low));
 }
 fn mge_xe_dither(color: vec4f, position: vec4f) -> vec4f {
-    let noise = fract(52.9829189 * fract(dot(floor(position.xy), vec2f(0.06711056, 0.00583715))));
-    return vec4f(color.rgb + (noise - 0.5) * 0.99 * dither_step, color.a);
+    if dither_step <= 0.0 {
+        return color;
+    }
+    let p = floor(position.xy);
+    let noise = vec3f(fract(0.7548776662 * p.x + 0.5698402910 * p.y));
+    let uniform = (noise - 0.5) * 0.99;
+    let r = 2.0 * noise - 1.0;
+    let triangular = sign(r) * (1.0 - sqrt(1.0 - abs(r)));
+    let x = color.rgb / dither_step;
+    let inner = (x >= vec3f(1.0)) & (x <= vec3f(1.0 / dither_step - 1.0));
+    let offset = select(uniform, triangular, inner);
+    return vec4f(color.rgb + offset * dither_step, color.a);
 }
 fn sdr_rounded(colour: vec4f) -> vec4f {
     if levels <= 0.0 {
@@ -128,8 +139,8 @@ pub(crate) fn sdr_levels(format: wgpu::TextureFormat) -> f64 {
     }
 }
 
-/// The step of a level that the dither moves a value by for a target of `format`, before its
-/// factor of 0.99 (the brief's section 2a: less than half a level each way): one level of the
+/// The step of a level of the dither for a target of `format` (the triangular form moves a value
+/// by less than one step, the uniform form at the ends by less than half a step): one level of the
 /// rounding ([`sdr_levels`]), 1/255 for an 8-bit sRGB target, and 0 (no dither) for a float
 /// target, which keeps the value as it is.
 pub(crate) fn dither_step(format: wgpu::TextureFormat) -> f64 {
@@ -155,6 +166,9 @@ pub(crate) fn sdr_constants(dither: bool, format: wgpu::TextureFormat) -> [(&'st
     ]
 }
 
+/// The size of the table of the pass: the ramp's 768 floats.
+pub(crate) const TABLE_BYTES: usize = RAMP_VALUES * 4;
+
 /// The output pass: a triangle over the whole target, from the index of the vertex, and the SDR
 /// function of each pixel of the scene.
 fn shader() -> String {
@@ -176,7 +190,8 @@ struct Quad {{ @builtin(position) position: vec4f }}
 }
 
 impl Gamma {
-    /// The pass into targets of `output_format`, with the dither on or off ([`dither_on`]).
+    /// The pass into targets of `output_format`, with the dither on or off. The game's passes
+    /// have it on (the scene is a float scene, W766 commit 5); the tests take both.
     pub(crate) fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat, dither: bool) -> Gamma {
         let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("output pass"),
@@ -241,9 +256,11 @@ impl Gamma {
             multiview_mask: None,
             cache: None,
         });
+        let ramp = floats_of(&identity_ramp());
+        debug_assert_eq!(ramp.len(), TABLE_BYTES);
         let table = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("output pass"),
-            contents: &floats_of(&identity_ramp()),
+            contents: &ramp,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         Gamma {
@@ -343,7 +360,7 @@ pub(crate) struct EightBitPoint {
 impl EightBitPoint {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> EightBitPoint {
         EightBitPoint {
-            pass: Gamma::new(device, format, dither_on()),
+            pass: Gamma::new(device, format, true),
             format,
             kept: Default::default(),
         }
@@ -444,16 +461,66 @@ mod tests {
         );
     }
 
+    /// Verdict 1150 C2: the table fits the uniform binding of the downlevel profile (16 KiB), so
+    /// that the pass's group is valid on an old graphics card (`MGE_XE_OLD_GPU=downlevel`). The
+    /// table of the dither study, the ramp and the blue noise, was 19456 bytes.
     #[test]
-    fn the_dither_moves_less_than_half_a_level_of_the_target_and_not_a_float_target() {
+    fn the_table_fits_the_uniform_binding_of_the_downlevel_profile() {
+        assert_eq!(floats_of(&identity_ramp()).len(), TABLE_BYTES);
+        let most = wgpu::Limits::downlevel_defaults().max_uniform_buffer_binding_size;
+        assert!(
+            TABLE_BYTES as u64 <= most,
+            "{TABLE_BYTES} bytes, the downlevel profile binds {most}"
+        );
+        // The shader's one uniform is the ramp, 192 vectors of 16 bytes.
+        assert_eq!(SDR_WGSL.matches("var<uniform>").count(), 1, "one uniform");
+        assert!(
+            SDR_WGSL.contains("var<uniform> ramp: array<vec4f, 192>;"),
+            "the uniform is the ramp"
+        );
+        assert_eq!(192 * 16, TABLE_BYTES);
+    }
+
+    #[test]
+    fn the_dither_moves_a_value_by_less_than_one_level_of_the_target_and_not_a_float_target() {
         use wgpu::TextureFormat::*;
         assert_eq!(dither_step(Rgba8Unorm), 1.0 / 255.0);
         assert_eq!(dither_step(Rgb10a2Unorm), 1.0 / 1023.0);
         assert_eq!(dither_step(Bgra8UnormSrgb), 1.0 / 255.0);
         assert_eq!(dither_step(Rgba16Float), 0.0);
         for format in [Rgba8Unorm, Bgra8Unorm, Rgb10a2Unorm] {
-            assert!(0.99 * dither_step(format) * sdr_levels(format) / 2.0 < 0.5, "{format:?}");
+            assert_eq!(dither_step(format) * sdr_levels(format), 1.0, "{format:?}");
         }
+        // The two forms of the shader on the noise values 0 to 1: the triangular one within
+        // (-1, 1] levels, the uniform one within half a level; the means about 0. The shape of
+        // the triangular one: P(|t| < a) = 1 - (1 - a)^2, so 0.75 below a half and 0.4375 below a
+        // quarter (a uniform remap on (-1, 1) would give 0.5 and 0.25).
+        let steps = 4096;
+        let (mut triangular_sum, mut uniform_sum) = (0.0f64, 0.0f64);
+        let (mut below_half, mut below_quarter) = (0u32, 0u32);
+        for at in 0..steps {
+            let noise = (f64::from(at) + 0.5) / f64::from(steps);
+            let r = 2.0 * noise - 1.0;
+            let triangular = r.signum() * (1.0 - (1.0 - r.abs()).sqrt());
+            let uniform = (noise - 0.5) * 0.99;
+            assert!(triangular.abs() < 1.0 && uniform.abs() < 0.5, "noise {noise}");
+            triangular_sum += triangular;
+            uniform_sum += uniform;
+            below_half += u32::from(triangular.abs() < 0.5);
+            below_quarter += u32::from(triangular.abs() < 0.25);
+        }
+        let share = |count: u32| f64::from(count) / f64::from(steps);
+        assert!((share(below_half) - 0.75).abs() < 0.01, "|t| < 0.5: {}", share(below_half));
+        assert!(
+            (share(below_quarter) - 0.4375).abs() < 0.01,
+            "|t| < 0.25: {}",
+            share(below_quarter)
+        );
+        assert!((triangular_sum / f64::from(steps)).abs() < 1e-9 && (uniform_sum / f64::from(steps)).abs() < 1e-9);
+        assert!(
+            SDR_WGSL.contains("sign(r) * (1.0 - sqrt(1.0 - abs(r)))"),
+            "the shader's remap"
+        );
     }
 
     #[test]
@@ -465,17 +532,125 @@ mod tests {
         assert!(read_ramp(&bytes[..1535]).is_none());
     }
 
-    /// A GPU device for the tests of the pass.
+    /// A GPU device for the tests of the pass, with the limits of `MGE_XE_OLD_GPU` when it is set
+    /// (verdict 1150 C2: the tests run with `MGE_XE_OLD_GPU=downlevel` too).
     fn test_device() -> (wgpu::Device, wgpu::Queue) {
         let instance = wgpu::Instance::default();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device")
+        let required_limits = crate::switches::switches()
+            .old_gpu
+            .map_or_else(wgpu::Limits::default, |old| old.limits(&adapter.limits()));
+        let descriptor = wgpu::DeviceDescriptor {
+            required_limits,
+            ..Default::default()
+        };
+        pollster::block_on(adapter.request_device(&descriptor)).expect("a device")
     }
 
     /// The f16 of `level / 255`: the value of an 8-bit level in the float scene.
     fn scene_value(level: u32) -> half::f16 {
         half::f16::from_f32(level as f32 / 255.0)
+    }
+
+    /// A texture of `size` and `format` for a test of the pass.
+    fn test_texture(
+        device: &wgpu::Device,
+        label: &str,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
+    ) -> wgpu::Texture {
+        device.counted_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    /// Submits `encoder` with a copy of `texture` (Rgba8Unorm or Rgb10a2Unorm) at its end, and
+    /// gives the levels of its pixels row by row.
+    fn read_levels(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> Vec<[u32; 4]> {
+        let (width, height) = (texture.width(), texture.height());
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = device.counted_buffer(&wgpu::BufferDescriptor {
+            label: Some("output read"),
+            size: u64::from(row * height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(height),
+                },
+            },
+            texture.size(),
+        );
+        queue.submit([encoder.finish()]);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.expect("the readback maps"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
+        let bytes = readback.slice(..).get_mapped_range().expect("the readback").to_vec();
+        let ten_bits = texture.format() == wgpu::TextureFormat::Rgb10a2Unorm;
+        bytes
+            .chunks_exact(row as usize)
+            .flat_map(|line| line[..(width * 4) as usize].as_chunks::<4>().0.iter().copied())
+            .map(|pixel| {
+                if ten_bits {
+                    let word = u32::from_le_bytes(pixel);
+                    [word & 0x3ff, (word >> 10) & 0x3ff, (word >> 20) & 0x3ff, word >> 30]
+                } else {
+                    pixel.map(u32::from)
+                }
+            })
+            .collect()
+    }
+
+    /// Draws `scene` (Rgba16Float) through the pass with `ramp` (or the identity) and `dither`
+    /// into a target of `format` (Rgba8Unorm or Rgb10a2Unorm), and gives the levels of its pixels
+    /// row by row.
+    fn through_pass(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &wgpu::Texture,
+        ramp: Option<&[u16]>,
+        dither: bool,
+        format: wgpu::TextureFormat,
+    ) -> Vec<[u32; 4]> {
+        let output = test_texture(
+            device,
+            "output",
+            (scene.width(), scene.height()),
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let pass = Gamma::new(device, format, dither);
+        pass.set(queue, ramp);
+        let output_view = output.counted_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        pass.draw(device, &mut encoder, scene, &output, &output_view);
+        read_levels(device, queue, encoder, &output)
     }
 
     /// Draws a scene of `size` in Rgba16Float, with `texel` at each pixel (red, green, blue,
@@ -496,28 +671,12 @@ mod tests {
             height,
             depth_or_array_layers: 1,
         };
-        let texture = |label, format, usage| {
-            device.counted_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-        };
-        let scene = texture(
+        let scene = test_texture(
+            device,
             "scene",
+            size,
             wgpu::TextureFormat::Rgba16Float,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        );
-        let output = texture(
-            "output",
-            format,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
         let texels: Vec<u8> = (0..height)
             .flat_map(|y| (0..width).map(move |x| (x, y)))
@@ -534,49 +693,7 @@ mod tests {
             },
             extent,
         );
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let readback = device.counted_buffer(&wgpu::BufferDescriptor {
-            label: Some("output read"),
-            size: u64::from(row * height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let pass = Gamma::new(device, format, dither);
-        pass.set(queue, ramp);
-        let output_view = output.counted_view(&Default::default());
-        let mut encoder = device.create_command_encoder(&Default::default());
-        pass.draw(device, &mut encoder, &scene, &output, &output_view);
-        encoder.copy_texture_to_buffer(
-            output.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: Some(height),
-                },
-            },
-            extent,
-        );
-        queue.submit([encoder.finish()]);
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, |result| result.expect("the readback maps"));
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
-        let bytes = readback.slice(..).get_mapped_range().expect("the readback").to_vec();
-        let ten_bits = format == wgpu::TextureFormat::Rgb10a2Unorm;
-        bytes
-            .chunks_exact(row as usize)
-            .flat_map(|line| line[..(width * 4) as usize].as_chunks::<4>().0.iter().copied())
-            .map(|pixel| {
-                if ten_bits {
-                    let word = u32::from_le_bytes(pixel);
-                    [word & 0x3ff, (word >> 10) & 0x3ff, (word >> 20) & 0x3ff, word >> 30]
-                } else {
-                    pixel.map(u32::from)
-                }
-            })
-            .collect()
+        through_pass(device, queue, &scene, ramp, dither, format)
     }
 
     /// T3 (a) of W766, with the dither off: each value v/255 of an Rgba16Float scene comes out of
@@ -636,8 +753,9 @@ mod tests {
     }
 
     /// T3 (b) of W766, with the dither on (the lasting test), into an 8-bit and a 10-bit target:
-    /// each pixel comes out as one of the two levels next to the value after the ramp (an exact
-    /// level as that level), the mean of its 64 x 64 block is that value within 0.05 of a level,
+    /// each pixel of an exact level v after the ramp comes out as v - 1, v or v + 1, and each pixel
+    /// of a value between levels as a level within 1.5 levels of it (the triangular dither, brief
+    /// f8ba15af), the mean of its 64 x 64 block is that value within 0.05 of a level,
     /// and the pattern is the same at each run. The identity ramp. The first scene has the 256
     /// values v/255; the second puts each value 3/8 of a level of the target above v/255.
     #[test]
@@ -668,34 +786,47 @@ mod tests {
                     [v, v, v, half::f16::ONE]
                 };
                 let pixels = draw_scene(&device, &queue, (side, side), texel, None, true, format);
-                let mut sums = vec![0u64; 256];
+                // The sums of the blocks for red, green and blue, so that a noise of its own in a
+                // channel would show.
+                let mut sums = vec![[0u64; 3]; 256];
                 let mut moved = 0usize;
                 let mut wrong = Vec::new();
                 for (at, pixel) in pixels.iter().enumerate() {
                     let (x, y) = (at as u32 % side, at as u32 / side);
                     let wanted = wanted_of(x, y);
-                    let far = |c: u32| (f64::from(c) - wanted).abs() >= 1.0 - 1e-6;
+                    let exact = (wanted - wanted.round()).abs() < 1e-6;
+                    let far = |c: u32| {
+                        let off = (f64::from(c) - wanted).abs();
+                        if exact {
+                            off > 1.0 + 1e-6
+                        } else {
+                            off >= 1.5 - 1e-6
+                        }
+                    };
                     if pixel[..3].iter().any(|&c| far(c)) || pixel[3] != opaque {
                         wrong.push(format!("({x}, {y}) of {wanted:.3}: {pixel:?}"));
                     }
                     moved += usize::from(f64::from(pixel[0]) != wanted.round());
-                    sums[block_value(x, y) as usize] += u64::from(pixel[0]);
+                    for (sum, &c) in sums[block_value(x, y) as usize].iter_mut().zip(&pixel[..3]) {
+                        *sum += u64::from(c);
+                    }
                 }
                 let what = format!("{format:?}, offset {offset}");
                 assert!(
                     wrong.is_empty(),
-                    "{what}: {} pixels a level or more away: {:?}",
+                    "{what}: {} pixels past the bound (1 level at an exact level, else 1.5): {:?}",
                     wrong.len(),
                     &wrong[..wrong.len().min(8)]
                 );
                 let count = f64::from(BLOCK * BLOCK);
+                let sums = &sums;
                 let far: Vec<String> = (0..256u32)
-                    .map(|v| {
+                    .flat_map(|v| {
                         let wanted = wanted_of(v % BLOCKS_A_ROW * BLOCK, v / BLOCKS_A_ROW * BLOCK);
-                        (v, sums[v as usize] as f64 / count - wanted)
+                        (0..3).map(move |c| (v, c, sums[v as usize][c] as f64 / count - wanted))
                     })
-                    .filter(|(_, off)| off.abs() > 0.05)
-                    .map(|(v, off)| format!("{v}: {off:+.3}"))
+                    .filter(|(_, _, off)| off.abs() > 0.05)
+                    .map(|(v, c, off)| format!("{v} {}: {off:+.3}", ["r", "g", "b"][c]))
                     .collect();
                 println!(
                     "{what}: the dither moved {moved} of {} pixels off the nearest level",
@@ -704,6 +835,272 @@ mod tests {
                 assert!(far.is_empty(), "{what}: block means more than 0.05 of a level away: {far:?}");
                 let again = draw_scene(&device, &queue, (side, side), texel, None, true, format);
                 assert!(pixels == again, "{what}: the pattern differs between two runs");
+            }
+        }
+    }
+
+    /// The ramp of T8 (a): 1024 pixels in a row, 8 rows (the dither differs from row to row).
+    const RAMP_SIZE: (u32, u32) = (1024, 8);
+
+    /// The value of the ramp at the centre of pixel `x`: 0.10 to 0.14 over the row.
+    fn ramp_value(x: u32) -> f64 {
+        0.10 + 0.04 * (f64::from(x) + 0.5) / f64::from(RAMP_SIZE.0)
+    }
+
+    /// The draw of the ramp into the scene, through the store of "mge" as a scene draw:
+    /// `layer_scale` and `layer_alpha` give the colour and the alpha of one layer.
+    const RAMP_DRAW: &str = "
+override layer_scale: f32 = 1.0;
+override layer_alpha: f32 = 1.0;
+struct Quad { @builtin(position) position: vec4f }
+@vertex fn vs(@builtin(vertex_index) index: u32) -> Quad {
+    let x = f32(i32(index & 1u) * 4 - 1);
+    let y = f32(i32(index >> 1u) * 4 - 1);
+    return Quad(vec4f(x, y, 0.0, 1.0));
+}
+@fragment fn fs(in: Quad) -> @location(0) vec4f {
+    let value = 0.10 + 0.04 * in.position.x / 1024.0;
+    return mge_xe_store(vec4f(vec3f(value * layer_scale), layer_alpha));
+}
+";
+
+    /// Draws the ramp into `target` (cleared to black) in `layers` draws: 1 draw with alpha 1, or
+    /// 8 draws with alpha 1/8 blended over each other (as fog layers), each with the colour
+    /// v / (1 - (7/8)^8) so that the 8 layers give v. Gives the encoder of the draws.
+    fn draw_ramp(device: &wgpu::Device, target: &wgpu::Texture, layers: u32) -> wgpu::CommandEncoder {
+        let source = format!("{RAMP_DRAW}{}", crate::request::store_wgsl());
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ramp"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let (scale, alpha, blend) = if layers == 1 {
+            (1.0, 1.0, None)
+        } else {
+            let alpha = 1.0 / f64::from(layers);
+            let cover = 1.0 - (1.0 - alpha).powi(layers as i32);
+            (1.0 / cover, alpha, Some(wgpu::BlendState::ALPHA_BLENDING))
+        };
+        let pipeline = device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ramp"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("layer_scale", scale), ("layer_alpha", alpha)],
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target.format(),
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let view = target.counted_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ramp"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipeline);
+            for _ in 0..layers {
+                pass.draw(0..3, 0..1);
+            }
+        }
+        encoder
+    }
+
+    /// The measures of banding of T8 along one row, in levels: the brief's (section 3, T8) and
+    /// the longest band.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Banding {
+        /// The count of distinct levels.
+        distinct: usize,
+        /// The longest flat run: pixels of one level in a row.
+        longest_run: usize,
+        /// The longest flat run under which the true ramp moves by more than half a level: a run
+        /// that the eye can see as a band. A shorter run of a level near which the true value
+        /// stays is the right picture of that value.
+        longest_band: usize,
+        /// After the average over 9 pixels: the largest step between two neighbours.
+        average_step: f64,
+        /// After the average over 9 pixels: the largest distance from the true ramp.
+        average_distance: f64,
+        /// The largest distance of a pixel from the true ramp.
+        distance: f64,
+    }
+
+    impl Banding {
+        /// The measures of `levels` against `truth` (the true ramp, in levels).
+        fn of(levels: &[u32], truth: &[f64]) -> Banding {
+            let mut banding = Banding {
+                distinct: levels.iter().collect::<std::collections::BTreeSet<_>>().len(),
+                ..Default::default()
+            };
+            let mut start = 0;
+            for end in 1..=levels.len() {
+                if end == levels.len() || levels[end] != levels[start] {
+                    let length = end - start;
+                    banding.longest_run = banding.longest_run.max(length);
+                    if (truth[end - 1] - truth[start]).abs() > 0.5 {
+                        banding.longest_band = banding.longest_band.max(length);
+                    }
+                    start = end;
+                }
+            }
+            let averages: Vec<f64> = levels
+                .windows(9)
+                .map(|window| window.iter().map(|&level| f64::from(level)).sum::<f64>() / 9.0)
+                .collect();
+            banding.average_step = averages.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0, f64::max);
+            banding.average_distance = averages
+                .iter()
+                .enumerate()
+                .map(|(at, average)| (average - truth[at + 4]).abs())
+                .fold(0.0, f64::max);
+            banding.distance = levels
+                .iter()
+                .zip(truth)
+                .map(|(&level, truth)| (f64::from(level) - truth).abs())
+                .fold(0.0, f64::max);
+            banding
+        }
+
+        /// The worst of each measure over the rows of `pixels` (red), against `truth`.
+        fn worst(pixels: &[[u32; 4]], truth: &[f64]) -> Banding {
+            let width = truth.len();
+            pixels
+                .chunks_exact(width)
+                .map(|row| Banding::of(&row.iter().map(|pixel| pixel[0]).collect::<Vec<_>>(), truth))
+                .fold(Banding::default(), |worst, row| Banding {
+                    distinct: worst.distinct.max(row.distinct),
+                    longest_run: worst.longest_run.max(row.longest_run),
+                    longest_band: worst.longest_band.max(row.longest_band),
+                    average_step: worst.average_step.max(row.average_step),
+                    average_distance: worst.average_distance.max(row.average_distance),
+                    distance: worst.distance.max(row.distance),
+                })
+        }
+    }
+
+    /// The ramp's value `value` through `ramp` as a continuous function (linear between its
+    /// entries, with no snap), in 8-bit levels: the true ramp of T8 with a ramp of the game.
+    fn smooth_ramp(ramp: &[u16], value: f64) -> f64 {
+        let x = value.clamp(0.0, 1.0) * 255.0;
+        let low = (x.floor() as usize).min(254);
+        let entry = |at: usize| f64::from(ramp[at]) / 65535.0 * 255.0;
+        entry(low) + (entry(low + 1) - entry(low)) * (x - low as f64)
+    }
+
+    /// T8 (a) of W766: banding of a dark ramp (0.10 to 0.14 over 1024 pixels, about 10 levels),
+    /// drawn in 1 draw and in 8 draws of alpha 1/8. Arm A draws into an 8-bit target, as the old
+    /// build stores the scene; arm B draws into Rgba16Float, then the SDR function with the dither
+    /// off; arm C the same with the dither on. With the identity ramp, and once with the ramp of
+    /// gamma 0.5 (the Architect's note 1: does the snap of 1/16 level leave steps; arm A then takes
+    /// the ramp's entry of its 8-bit level, as the device's look-up does). The rules, identity
+    /// ramp (the brief's section 6): C has no band and its 9-pixel average is within 0.6 level of
+    /// the true ramp; B's largest distance after the average is not more than A's in the 8-draw
+    /// form. The null part: B has a band longer than 16 pixels, so the measure can show one.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn t8_a_dark_ramp_has_no_band_through_the_float_scene_and_the_dither() {
+        let (device, queue) = test_device();
+        let (width, _) = RAMP_SIZE;
+        let eight_bit = wgpu::TextureFormat::Rgba8Unorm;
+        let gamma = engine_ramp(0.5);
+        for (ramp_name, ramp) in [("identity", None), ("gamma 0.5", Some(gamma.as_slice()))] {
+            let truth: Vec<f64> = (0..width)
+                .map(|x| match ramp {
+                    Some(ramp) => smooth_ramp(ramp, ramp_value(x)),
+                    None => ramp_value(x) * 255.0,
+                })
+                .collect();
+            for layers in [1, 8] {
+                let target = test_texture(
+                    &device,
+                    "arm A",
+                    RAMP_SIZE,
+                    eight_bit,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                );
+                let mut a = read_levels(&device, &queue, draw_ramp(&device, &target, layers), &target);
+                if let Some(ramp) = ramp {
+                    for pixel in &mut a {
+                        pixel[0] = (f64::from(ramp[pixel[0] as usize]) / 65535.0 * 255.0).round() as u32;
+                    }
+                }
+                let scene = test_texture(
+                    &device,
+                    "scene",
+                    RAMP_SIZE,
+                    wgpu::TextureFormat::Rgba16Float,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                queue.submit([draw_ramp(&device, &scene, layers).finish()]);
+                let b = through_pass(&device, &queue, &scene, ramp, false, eight_bit);
+                let c = through_pass(&device, &queue, &scene, ramp, true, eight_bit);
+                let [a, b, c] = [&a, &b, &c].map(|pixels| Banding::worst(pixels, &truth));
+                for (arm, banding) in [("A", a), ("B", b), ("C", c)] {
+                    println!(
+                        "T8 (a) {ramp_name}, {layers} draw(s), arm {arm}: {} levels, longest run {}, longest band {}, \
+                         9-pixel average: step {:.3}, distance {:.3}; largest distance {:.3}",
+                        banding.distinct,
+                        banding.longest_run,
+                        banding.longest_band,
+                        banding.average_step,
+                        banding.average_distance,
+                        banding.distance
+                    );
+                }
+                if ramp.is_some() {
+                    continue;
+                }
+                let what = format!("{layers} draw(s)");
+                assert!(b.longest_band > 16, "{what}: no band in B, the measure would not show one");
+                assert!(c.longest_band == 0, "{what}: C has a band of {} pixels", c.longest_band);
+                // R2 has a bound of 0.6 level: a row of its 2-D pattern moves a 1-D 9-pixel
+                // average more than interleaved gradient noise (0.494 at 8 draws). The brief's
+                // section 6, 19:26 (set after the study's numbers; a guard against regressions,
+                // which move the average by far more than 0.1).
+                let average_bound = 0.6;
+                assert!(
+                    c.average_distance <= average_bound,
+                    "{what}: C's 9-pixel average is {:.3} levels from the true ramp (bound {average_bound})",
+                    c.average_distance
+                );
+                if layers == 8 {
+                    assert!(
+                        b.average_distance <= a.average_distance,
+                        "{what}: B is {:.3} levels from the true ramp, A {:.3}",
+                        b.average_distance,
+                        a.average_distance
+                    );
+                }
             }
         }
     }

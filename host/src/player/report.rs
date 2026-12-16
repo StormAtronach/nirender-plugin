@@ -285,6 +285,15 @@ impl Player {
             most_seconds * 1e3,
             seconds_frame
         );
+        let clamps = c.scene_clamps;
+        println!(
+            "scene clamps (W766): {:.2} a frame over {:.0} pixels a frame; of them before a resolve {:.2} a frame over {:.0} pixels a frame; {} frames",
+            clamps.clamps as f64 / frames,
+            clamps.pixels as f64 / frames,
+            clamps.at_resolve as f64 / frames,
+            clamps.at_resolve_pixels as f64 / frames,
+            c.frames
+        );
         println!(
             "skinned shapes {}, particle systems {} ({} of them from INSTANCE_PARTICLES records)",
             c.shape_skinned, c.shape_particles, c.instance_particles

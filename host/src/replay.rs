@@ -51,6 +51,14 @@ pub trait Replay {
     fn replay(&mut self, pass: &mut wgpu::RenderPass<'static>, view: &ReplayView);
     /// The number of kept draws.
     fn count(&self) -> usize;
+    /// Call it before each draw of the extension into the scene that blends, with the blend state
+    /// of its pipeline (the whole state: the clamp judges its operation and the factors of the
+    /// colour and of the alpha) and its box in the pixels of the scene (`[left, top, right,
+    /// bottom]`; [`None`]: the viewport). The player clamps the scene there when the draw reads
+    /// values above 1 ([`crate::scene_clamp`], W766). It can draw into `pass`: the caller then
+    /// sets its pipeline, its groups, its stencil reference and its scissor again. The viewport is
+    /// the stream's.
+    fn scene_blend(&mut self, _pass: &mut wgpu::RenderPass<'static>, _blend: wgpu::BlendState, _pixels: Option<[u32; 4]>) {}
 
     /// Casts the table's instances into a cascade of the extension's sun shadow map (W437): see
     /// [`TableCast`]. The pass is the extension's cast pass of the cascade. The default casts
@@ -146,6 +154,10 @@ pub(crate) struct Draw {
     /// The sampler state of each stage with a texture (0 for the others): tier C makes the
     /// group of the draw from the handles and these (`Renderer::stage_group`).
     pub(crate) sampler_values: [[u32; 5]; STAGES],
+    /// The draw's sphere in the space where the shader sums its vertices (the space of its
+    /// `data.view`, which the box applies), for the box of the clamp of the scene
+    /// ([`crate::scene_clamp`]): made for a blend that the clamp needs; else [`None`].
+    pub(crate) blend_sphere: Option<crate::bound::Sphere>,
     /// The first index in the index buffer and the number of indexes, and the base vertex.
     pub(crate) range: (u32, u32),
     pub(crate) base_vertex: i32,
@@ -202,6 +214,9 @@ pub(crate) struct Replayer<'a> {
     pub(crate) kept: &'a [Rc<Draw>],
     /// The instances of the frame: the world matrices of the kept draws' instances.
     pub(crate) instances: &'a [Instance],
+    /// The clamp of the scene in a pass on the game's targets ([`Replay::scene_blend`]), else
+    /// [`None`].
+    pub(crate) clamp: Option<crate::scene_clamp::ClampSplit<'a>>,
     /// The table, for [`Replay::cast_table`]: only at the extension's call before the world,
     /// where the shadow map is drawn. [`None`] at the other calls.
     pub(crate) table: Option<&'a mut crate::retained::RetainedSet>,
@@ -223,6 +238,12 @@ pub(crate) fn multiply64(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 impl Replay for Replayer<'_> {
     fn count(&self) -> usize {
         self.kept.len()
+    }
+
+    fn scene_blend(&mut self, pass: &mut wgpu::RenderPass<'static>, blend: wgpu::BlendState, pixels: Option<[u32; 4]>) {
+        if let Some(clamp) = self.clamp.as_mut() {
+            clamp.before(self.renderer, pass, Some(blend), pixels);
+        }
     }
 
     fn cast_table(&mut self, pass: &mut wgpu::RenderPass<'static>, cast: &TableCast) -> CastCount {

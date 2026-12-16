@@ -7,9 +7,13 @@ use crate::*;
 impl Player {
     pub(crate) fn new(renderer: Renderer) -> Player {
         let point = Rc::new(gamma::EightBitPoint::new(&renderer.device, renderer.texture_format));
+        let stored_copy = picture::StoredCopy::new(&renderer.device);
+        let scene_clamp = scene_clamp::SceneClamp::new(&renderer.device, renderer.scene_format, renderer.depth_format);
         Player {
             renderer,
             point,
+            stored_copy,
+            scene_clamp,
             instances: HashMap::new(),
             instance_made: FxHashMap::default(),
             by_geometry: FxHashMap::default(),
@@ -265,7 +269,8 @@ impl Player {
     }
 
     /// Ends the pass on the game's targets, with the run of draws that is open. A pass that
-    /// has not begun begins and ends here when it clears; else nothing of it remains.
+    /// has not begun begins and ends here when it clears; else nothing of it remains. A pass with
+    /// samples clamps the scene before its resolve ([`Player::clamp_before_resolve`]).
     pub(crate) fn close_pass(&mut self) {
         if self.pending.as_ref().is_some_and(PendingPass::clears) {
             self.begin_pass();
@@ -274,6 +279,7 @@ impl Player {
         if let Some(pass) = self.pass.as_mut() {
             flush_run(pass, &mut self.renderer, &mut self.run_args, &mut self.frame_args);
         }
+        self.clamp_before_resolve();
         drop(self.pass.take());
     }
 
@@ -331,9 +337,17 @@ impl Player {
     /// stream's viewport is in the size that the game asked for; a texture made smaller takes it
     /// scaled.
     pub(crate) fn apply_viewport(&mut self) {
-        let (Some(pass), Some((rectangle, range))) = (self.pass.as_mut(), self.viewport) else {
-            return;
-        };
+        let viewport = self.viewport_now();
+        if let (Some(pass), Some(viewport)) = (self.pass.as_mut(), viewport) {
+            viewport.apply(pass);
+        }
+    }
+
+    /// The viewport of the stream for the pass, cut to the size of the targets: x, y, width,
+    /// height and the depth range. [`None`] without a viewport or when the cut leaves less than
+    /// a pixel.
+    pub(crate) fn viewport_now(&self) -> Option<Viewport> {
+        let (rectangle, range) = self.viewport?;
         let (sx, sy) = self.target_scale;
         let rectangle = [rectangle[0] * sx, rectangle[1] * sy, rectangle[2] * sx, rectangle[3] * sy];
         let (width, height) = (self.target_size.0 as f32, self.target_size.1 as f32);
@@ -342,9 +356,7 @@ impl Player {
             rectangle[1].min(height - 1.0).max(0.0),
         );
         let (w, h) = (rectangle[2].min(width - x), rectangle[3].min(height - y));
-        if w >= 1.0 && h >= 1.0 {
-            pass.set_viewport(x, y, w, h, range[0], range[1]);
-        }
+        (w >= 1.0 && h >= 1.0).then_some(Viewport([x, y, w, h], range))
     }
 
     /// Starts a frame that draws into these targets. Until the next start, the records
@@ -587,7 +599,9 @@ impl Player {
         result
     }
 
-    /// The commands that copy the back buffer into `last_picture`.
+    /// The commands that copy the back buffer into `last_picture`. Its reader, the gamma pass of
+    /// the window, clamps each channel to 0..1 before the ramp (`gamma::Gamma::draw`), so values
+    /// above 1 of the float scene need no clamp before the copy (W766).
     pub(crate) fn keep_picture(&mut self) -> Option<wgpu::CommandBuffer> {
         let source = self.back_buffer.as_ref()?;
         let (width, height) = (source.width(), source.height());
@@ -727,6 +741,7 @@ impl Player {
         self.color = None;
         self.depth = None;
         self.back_view = None;
+        self.renderer.counts.scene_clamps += self.scene_clamp.end_frame();
         if let Some(mut encoder) = self.encoder.take() {
             before_submit(&mut encoder);
             let renderer = &mut self.renderer;
@@ -761,6 +776,32 @@ impl Player {
         }
         crate::pass_report::end_frame();
         self.renderer.counts.times[TIME_END] += clock.elapsed();
+    }
+}
+
+/// A viewport of a pass: x, y, width and height in pixels, and the depth range.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Viewport([f32; 4], [f32; 2]);
+
+impl Viewport {
+    pub(crate) fn apply(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Viewport([x, y, w, h], [near, far]) = *self;
+        pass.set_viewport(x, y, w, h, near, far);
+    }
+
+    /// x, y, width and height in pixels.
+    pub(crate) fn area(&self) -> [f32; 4] {
+        self.0
+    }
+
+    /// The pixels that the viewport covers in a target of `size`, as `[left, top, right,
+    /// bottom]` with the right and the bottom outside.
+    pub(crate) fn pixels(&self, size: (u32, u32)) -> [u32; 4] {
+        let Viewport([x, y, w, h], _) = *self;
+        let (left, top) = (x.floor() as u32, y.floor() as u32);
+        let right = ((x + w).ceil() as u32).min(size.0);
+        let bottom = ((y + h).ceil() as u32).min(size.1);
+        [left.min(right), top.min(bottom), right, bottom]
     }
 }
 
@@ -851,6 +892,12 @@ mod tests {
 
     /// A player on a device of this machine, in a frame of a 64 x 64 back buffer.
     fn player_in_a_frame() -> crate::Player {
+        player_in_a_frame_of(wgpu::TextureFormat::Rgba8Unorm, false)
+    }
+
+    /// A player as [`player_in_a_frame`], with a back buffer of `format` that a test can write.
+    /// `keep`: the frame keeps the back buffer (no clear at its start).
+    fn player_in_a_frame_of(format: wgpu::TextureFormat, keep: bool) -> crate::Player {
         let (renderer, _) = crate::Renderer::new(
             wgpu::Backends::all(),
             None,
@@ -881,10 +928,122 @@ mod tests {
         };
         let attachment =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
-        let color = texture(wgpu::TextureFormat::Rgba8Unorm, attachment);
+        let color = texture(format, attachment | wgpu::TextureUsages::COPY_DST);
         let depth = texture(player.renderer.depth_format, attachment);
-        player.begin_frame(&color, std::rc::Rc::new(depth.counted_view(&Default::default())), false);
+        player.begin_frame(&color, std::rc::Rc::new(depth.counted_view(&Default::default())), keep);
         player
+    }
+
+    /// The copy of the picture that the post chain reads (`Player::copy_picture`, the path of
+    /// `post_process`; the water's refraction and the other reading calls take it too) follows
+    /// the tone mode (W766, the Architect's ruling of 2026-12-14): a value of 2.0 in the float
+    /// scene reaches the copy in a global mode, where the tone step at the end reads it, and
+    /// reads as 1.0 in "mge". The null: the copy of 0dcabf5, through the store of "mge" in every
+    /// mode, fails the global case.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_copy_of_the_picture_keeps_2_in_a_global_mode_and_reads_1_in_mge() {
+        let (width, height) = (64u32, 64u32);
+        let pixel: Vec<u8> = [2.0f32, 0.5, 3.0, 1.0]
+            .into_iter()
+            .flat_map(|value| half::f16::from_f32(value).to_le_bytes())
+            .collect();
+        let texels = pixel.repeat((width * height) as usize);
+        for (tone_at_end, wanted) in [(false, [1.0f32, 0.5, 1.0, 1.0]), (true, [2.0, 0.5, 3.0, 1.0])] {
+            // The frame keeps the back buffer: a clear at its start would come after the write.
+            let mut player = player_in_a_frame_of(wgpu::TextureFormat::Rgba16Float, true);
+            player.renderer.tone_at_end = tone_at_end;
+            let back_buffer = player.back_buffer.clone().expect("the back buffer of the frame");
+            player.renderer.queue.write_texture(
+                back_buffer.as_image_copy(),
+                &texels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 8),
+                    rows_per_image: Some(height),
+                },
+                back_buffer.size(),
+            );
+            // The copy texture of the player's own usage and COPY_SRC, so that the test reads it
+            // back: copy_picture keeps a copy of the back buffer's size and format.
+            let readable = crate::picture::target_texture(
+                &player.renderer.device,
+                width,
+                height,
+                back_buffer.format(),
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
+            );
+            let readable_view = readable.counted_view(&Default::default());
+            player.picture_copy = Some((readable, readable_view));
+            player.copy_picture("picture: the test").expect("a copy of the picture");
+            let copy = player.picture_copy.as_ref().expect("the copy").0.clone();
+            let device = player.renderer.device.clone();
+            let mut encoder = player.encoder.take().expect("the encoder of the frame");
+            // The back buffer (the precondition: it holds the written values) and the copy.
+            let readbacks: Vec<wgpu::Buffer> = [&back_buffer, &copy]
+                .into_iter()
+                .map(|texture| {
+                    let readback = device.counted_buffer(&wgpu::BufferDescriptor {
+                        label: Some("picture copy read"),
+                        size: u64::from(width * height * 8),
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    });
+                    encoder.copy_texture_to_buffer(
+                        texture.as_image_copy(),
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &readback,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(width * 8),
+                                rows_per_image: Some(height),
+                            },
+                        },
+                        texture.size(),
+                    );
+                    readback
+                })
+                .collect();
+            player.renderer.queue.submit([encoder.finish()]);
+            for readback in &readbacks {
+                readback
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, |result| result.expect("the readback maps"));
+            }
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
+            let pixels_of = |readback: &wgpu::Buffer| -> Vec<Vec<f32>> {
+                let bytes = readback.slice(..).get_mapped_range().expect("the readback").to_vec();
+                bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|pixel| {
+                        pixel
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|pair| half::f16::from_le_bytes(*pair).to_f32())
+                            .collect()
+                    })
+                    .collect()
+            };
+            let (scene, copied) = (pixels_of(&readbacks[0]), pixels_of(&readbacks[1]));
+            let written = [2.0f32, 0.5, 3.0, 1.0];
+            assert!(
+                scene.iter().all(|got| *got == written),
+                "tone at the end {tone_at_end}: the back buffer does not hold the written values; the first {:?}",
+                scene[0]
+            );
+            let wrong = copied.iter().filter(|got| **got != wanted).count();
+            assert_eq!(
+                wrong, 0,
+                "tone at the end {tone_at_end}: pixels other than {wanted:?}; the first {:?}",
+                copied[0]
+            );
+        }
     }
 
     /// The start of a scene of the world camera into the back buffer, as the plugin sends it.
@@ -965,6 +1124,7 @@ mod tests {
             indexes: buffer(),
             texture_handles: [0; crate::STAGES],
             sampler_values: [[0; 5]; crate::STAGES],
+            blend_sphere: None,
             range: (0, 0),
             base_vertex: 0,
             instances: (0, 0),

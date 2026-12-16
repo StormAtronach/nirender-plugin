@@ -605,6 +605,7 @@ impl Player {
             target_size: self.size_of_target(),
             frame: self.renderer.counts.frames as u64,
             samples: self.renderer.samples,
+            tone_at_end: self.renderer.tone_at_end,
             target: TARGET_SCENE,
             target_format: self.renderer.scene_format,
             depth_format: self.renderer.depth_format,
@@ -639,6 +640,8 @@ impl Player {
         pass_report::main_view();
         let clock = ticks::Clock::now();
         let parameters = extension.frame(&scene);
+        self.scene_clamp.global = self.renderer.tone_at_end;
+        self.scene_clamp.on = !self.renderer.tone_at_end || !switches().no_global_clamp;
         let clusters = &mut self.renderer.clusters;
         clusters.on = clusters.forced.unwrap_or(parameters.clustered_lights);
         clusters.world = switches().world_lights || parameters.world_lights;
@@ -669,6 +672,7 @@ impl Player {
         let scene = facts.view(&device, &queue, &commands);
         let part = self.part_begin("before the world (extension: terrain, distant statics, glows)");
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         let clear_depth = match self.pass.as_mut() {
             Some(pass) => {
                 let world = std::mem::take(&mut self.world_draws);
@@ -677,6 +681,7 @@ impl Player {
                     target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
+                    clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                     table: Some(&mut self.retained),
                 };
                 let clock = ticks::Clock::now();
@@ -743,6 +748,7 @@ impl Player {
                     target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
+                    clamp: None,
                     table: None,
                 };
                 let clock = ticks::Clock::now();
@@ -792,6 +798,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: None,
                 table: None,
             };
             let clock = ticks::Clock::now();
@@ -852,9 +859,10 @@ impl Player {
     }
 
     /// Copies the colour and the depth of the rendered texture that the open scene draws into,
-    /// outside of the pass, for what the post chain of a picture reads (`reads`). Returns the
-    /// views of the copies and the picture's own view with one sample, or `None` when the scene
-    /// has no texture or no encoder. The pass stays closed.
+    /// outside of the pass, for what the post chain of a picture reads (`reads`). A rendered
+    /// texture has the 8-bit format of the game's textures: it holds no value above 1 (W766).
+    /// Returns the views of the copies and the picture's own view with one sample, or `None`
+    /// when the scene has no texture or no encoder. The pass stays closed.
     fn copy_target_for_post(
         &mut self,
         reads: Reads,
@@ -1003,6 +1011,7 @@ impl Player {
         let mut scene = facts.view(&device, &queue, &commands);
         let part = self.part_begin("after the world (extension: grass)");
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
@@ -1010,6 +1019,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                 table: None,
             };
             let clock = ticks::Clock::now();
@@ -1064,6 +1074,9 @@ impl Player {
             && self.depth.is_some()
             && self.encoder.is_some()
         {
+            // The blend pass blends with wgpu's alpha blend (blend.rs of render-link): the clamp
+            // of the scene before it, in the pass that is open.
+            self.clamp_before_blend_pass(Some(wgpu::BlendState::ALPHA_BLENDING));
             self.close_pass();
         }
         if let (true, Some(before), Some(color), Some(depth), Some(encoder)) = (
@@ -1146,6 +1159,7 @@ impl Player {
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         let part = self.part_begin("held draws (extension: caustics, water volumes, far water)");
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
@@ -1153,6 +1167,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                 table: None,
             };
             let clock = ticks::Clock::now();
@@ -1190,6 +1205,7 @@ impl Player {
         let lights = self.renderer.extension_lights.handles();
         scene.lights = lights.as_ref().map(LightHandles::frame_lights);
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
@@ -1197,6 +1213,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                 table: None,
             };
             let clock = ticks::Clock::now();
@@ -1249,7 +1266,10 @@ impl Player {
         );
     }
 
-    /// Keeps the picture of the frame as it is now, for [`Extension::blend`].
+    /// Keeps the picture of the frame as it is now, for [`Extension::blend`]. The copy of the
+    /// float scene can hold values above 1: the blend's output goes through the store of the tone
+    /// mode (blend.rs of render-link), which clamps in "mge" and keeps the values in a global mode,
+    /// so no clamp of the scene comes before the copy (W766).
     pub(crate) fn keep_before(&mut self) {
         let Some(source) = self.back_buffer.clone().filter(|_| self.encoder.is_some()) else {
             return;
@@ -1332,9 +1352,10 @@ impl Player {
             .map(|copy| copy.depth.clone())
     }
 
-    /// Copies the picture of the frame, outside of the pass. The pass stays closed. `name`:
-    /// the copy's name for the GPU time and for the pass report, which notes the copy or why
-    /// it was not made.
+    /// Copies the picture of the frame, outside of the pass, by the tone mode
+    /// ([`picture::StoredCopy::copy`]): in "mge" through its store, so that a value above 1 of the
+    /// float scene reads as 1; in a global mode with the values kept. The pass stays closed. `name`: the copy's name for the GPU time and for the pass report, which notes the
+    /// copy or why it was not made.
     pub(crate) fn copy_picture(&mut self, name: &'static str) -> Option<wgpu::TextureView> {
         let copy = self.copy_picture_or_skip(name);
         pass_report::note_result(name, copy)
@@ -1345,17 +1366,23 @@ impl Player {
         if self.encoder.is_none() {
             return Err("no encoder (no frame in progress)");
         }
-        if !source.usage().contains(wgpu::TextureUsages::COPY_SRC) {
-            return Err("the back buffer cannot be copied");
+        if !source.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
+            return Err("the back buffer cannot be read as a texture");
         }
         let size = source.size();
-        if self.picture_copy.as_ref().is_none_or(|(copy, _)| copy.size() != size) {
+        if self
+            .picture_copy
+            .as_ref()
+            .is_none_or(|(copy, _)| copy.size() != size || copy.format() != source.format())
+        {
             let copy = target_texture(
                 &self.renderer.device,
                 size.width,
                 size.height,
                 source.format(),
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_DST,
             );
             let view = copy.counted_view(&Default::default());
             self.picture_copy = Some((copy, view));
@@ -1364,7 +1391,8 @@ impl Player {
         let encoder = self.encoder.as_mut().ok_or("no encoder (no frame in progress)")?;
         let at = stamp(&self.renderer.stamps, encoder, StampKind::Outside, name);
         let (copy, view) = self.picture_copy.as_ref().unwrap();
-        encoder.copy_texture_to_texture(source.as_image_copy(), copy.as_image_copy(), size);
+        self.stored_copy
+            .copy(&self.renderer.device, encoder, &source, copy, view, self.renderer.tone_at_end);
         stamp_end(&self.renderer.stamps, encoder, at);
         self.renderer.counts.picture_copies += 1;
         Ok(view.clone())
@@ -1647,6 +1675,7 @@ impl Player {
         scene.depth = depth.as_ref();
         scene.before_depth = before_depth.as_ref();
         self.begin_pass();
+        let clamp_parts = self.clamp_parts();
         if let Some(pass) = self.pass.as_mut() {
             let world = std::mem::take(&mut self.world_draws);
             let mut replayer = Replayer {
@@ -1654,6 +1683,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
                 table: None,
             };
             let clock = ticks::Clock::now();
@@ -1689,6 +1719,7 @@ impl Player {
             target: pass_target(self.pass_target.is_some()),
             kept: &world[range],
             instances: &self.frame_instances,
+            clamp: None,
             table: None,
         };
         replayer.replay(

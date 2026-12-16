@@ -99,6 +99,188 @@ pub(crate) fn multisampled_texture(
     })
 }
 
+/// The shader of [`StoredCopy`]: each pixel of the source through the store that keeps the values
+/// above 1 in a global tone mode (`request::store_keeping_wgsl`, which follows it): with its
+/// constant false, the store of "mge".
+const STORED_COPY_SHADER: &str = "
+@group(0) @binding(0) var source: texture_2d<f32>;
+
+@vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i32(index & 1u) * 4 - 1), f32(i32(index >> 1u) * 4 - 1), 0.0, 1.0);
+}
+
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return mge_xe_store(textureLoad(source, vec2i(position.xy), 0));
+}
+";
+
+/// The copy of the picture that the reading calls of an extension get (`Player::copy_picture`:
+/// the post chain, the water's refraction, the calls of the held draws and of a class). It
+/// follows the tone mode of the session (W766, the Architect's rulings after T1 and of
+/// 2026-12-14): in "mge" a draw gives each pixel through the store of "mge", so that a value
+/// above 1 of the float scene reads as 1, as the 8-bit copy of the old build gave it (a texture
+/// copy cannot clamp). In a global mode the copy keeps the values: a texture copy where one is
+/// valid, else the draw with the keeping store ([`StoredCopy::copy`]).
+pub(crate) struct StoredCopy {
+    layout: wgpu::BindGroupLayout,
+    /// The pipeline of each target format and store (true: the keeping store), made at its first
+    /// use: the back buffer is the scene or a render texture of the game, which stays 8-bit.
+    pipelines: std::cell::RefCell<HashMap<(wgpu::TextureFormat, bool), wgpu::RenderPipeline>>,
+    kept: std::cell::RefCell<(crate::gpu::KeptView, crate::gpu::KeptGroup)>,
+}
+
+impl StoredCopy {
+    pub(crate) fn new(device: &wgpu::Device) -> StoredCopy {
+        let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("stored copy"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        StoredCopy {
+            layout,
+            pipelines: Default::default(),
+            kept: Default::default(),
+        }
+    }
+
+    /// The full text of the shader, with the store.
+    pub(crate) fn source() -> String {
+        format!("{STORED_COPY_SHADER}{}", crate::request::store_keeping_wgsl())
+    }
+
+    /// `keeps`: the pipeline with the keeping store (a global tone mode).
+    fn pipeline(&self, device: &wgpu::Device, format: wgpu::TextureFormat, keeps: bool) -> wgpu::RenderPipeline {
+        if let Some(pipeline) = self.pipelines.borrow().get(&(format, keeps)) {
+            return pipeline.clone();
+        }
+        let constants = [(crate::request::KEEPS_ABOVE_1, f64::from(u8::from(keeps)))];
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("stored copy"),
+            source: wgpu::ShaderSource::Wgsl(StoredCopy::source().into()),
+        });
+        let layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("stored copy"),
+            bind_group_layouts: &[Some(&self.layout)],
+            immediate_size: 0,
+        });
+        let _long = crate::LongStep::begin();
+        let pipeline = device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("stored copy"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &constants,
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.pipelines.borrow_mut().insert((format, keeps), pipeline.clone());
+        pipeline
+    }
+
+    /// Copies `source` into `target` (of the same size and format, with its view `target_view`)
+    /// for a reading call. `keeps`: the session is in a global tone mode, and the copy keeps the
+    /// values: a texture copy when it is valid (one sample, `COPY_SRC` on the source, `COPY_DST` on
+    /// the target), else the draw with the keeping store. In "mge": the draw with the store of
+    /// "mge". The draw needs `TEXTURE_BINDING` on the source. True when it was a texture copy.
+    pub(crate) fn copy(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        target: &wgpu::Texture,
+        target_view: &wgpu::TextureView,
+        keeps: bool,
+    ) -> bool {
+        let valid = source.format() == target.format()
+            && source.size() == target.size()
+            && source.sample_count() == 1
+            && target.sample_count() == 1
+            && source.usage().contains(wgpu::TextureUsages::COPY_SRC)
+            && target.usage().contains(wgpu::TextureUsages::COPY_DST);
+        if keeps && valid {
+            encoder.copy_texture_to_texture(source.as_image_copy(), target.as_image_copy(), source.size());
+            return true;
+        }
+        self.draw(device, encoder, source, target, target_view, keeps);
+        false
+    }
+
+    /// Draws `source` through the store into `target` (of the same size and format), with its
+    /// view `target_view`. `keeps`: the keeping store.
+    fn draw(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        target: &wgpu::Texture,
+        target_view: &wgpu::TextureView,
+        keeps: bool,
+    ) {
+        let pipeline = self.pipeline(device, target.format(), keeps);
+        let mut kept = self.kept.borrow_mut();
+        let (source_view, kept_group) = &mut *kept;
+        let source_view = source_view.get(source);
+        let group = kept_group.get(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("stored copy"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(source_view),
+                }],
+            },
+        );
+        crate::gpu::note_other_pass("stored copy");
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("stored copy"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
 /// Adds the copy of a picture into a new buffer to the commands. Returns the buffer and the
 /// length of a row in it.
 pub(crate) fn copy_picture(
@@ -513,6 +695,144 @@ pub(crate) fn write_picture(path: &str, pixels: &[u8], width: u32, height: u32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stored_copy_is_valid_wgsl_and_returns_through_the_store() {
+        let source = StoredCopy::source();
+        crate::assert_wgsl("stored copy", &source);
+        crate::assert_entry_returns_through_the_store("stored copy", &source, "fs");
+    }
+
+    /// Copies `texels` (a texture of 256 x 1 in `format`, `bytes` a pixel) by [`StoredCopy::copy`]
+    /// into a texture of the same format, and gives the bytes of the copy and true when it was a
+    /// texture copy. `keeps`: a global tone mode; `copy_src`: the source has `COPY_SRC`.
+    fn stored_copy_of(
+        format: wgpu::TextureFormat,
+        bytes: u32,
+        texels: &[u8],
+        keeps: bool,
+        copy_src: bool,
+    ) -> (Vec<u8>, bool) {
+        use crate::objects::CreateView;
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let source = target_texture(
+            &device,
+            256,
+            1,
+            format,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | if copy_src {
+                    wgpu::TextureUsages::COPY_SRC
+                } else {
+                    wgpu::TextureUsages::empty()
+                },
+        );
+        queue.write_texture(
+            source.as_image_copy(),
+            texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256 * bytes),
+                rows_per_image: Some(1),
+            },
+            source.size(),
+        );
+        let copy = target_texture(
+            &device,
+            256,
+            1,
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        );
+        let view = copy.counted_view(&Default::default());
+        let readback = device.counted_buffer(&wgpu::BufferDescriptor {
+            label: Some("stored copy read"),
+            size: u64::from(256 * bytes),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let texture_copy = StoredCopy::new(&device).copy(&device, &mut encoder, &source, &copy, &view, keeps);
+        encoder.copy_texture_to_buffer(
+            copy.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256 * bytes),
+                    rows_per_image: Some(1),
+                },
+            },
+            copy.size(),
+        );
+        queue.submit([encoder.finish()]);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.expect("the readback maps"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the device waits");
+        let copied = readback.slice(..).get_mapped_range().expect("the readback").to_vec();
+        (copied, texture_copy)
+    }
+
+    /// The copy of the picture follows the tone mode (W766, the Architect's ruling of 2026-12-14).
+    /// In "mge" it gives each 8-bit value back exactly, in each channel, for the two formats of
+    /// the game's render textures, and from a float source it gives a value above 1 as 1 and keeps
+    /// the others (the Reviewer, verdict 1113 N3). In a global mode it keeps the float values: by a
+    /// texture copy when the source has `COPY_SRC`, else by the draw with the keeping store, which
+    /// keeps the alpha in 0..1.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_copy_of_the_picture_reads_a_float_above_1_as_1_in_mge_only() {
+        let texels: Vec<u8> = (0..=255u8).flat_map(|v| [v, 255 - v, v ^ 0x55, v.rotate_left(3)]).collect();
+        for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Bgra8Unorm] {
+            let (copied, texture_copy) = stored_copy_of(format, 4, &texels, false, true);
+            assert!(!texture_copy, "{format:?}: mge draws through its store");
+            assert!(copied == texels, "{format:?}: a value changed");
+        }
+        // The values v / 128 for v in 0..256: 0 to 2 in steps that f16 holds exactly.
+        let value = |v: u16, channel: u16| half::f16::from_f32(f32::from((v + 37 * channel) % 256) / 128.0);
+        let floats: Vec<u8> = (0..256u16)
+            .flat_map(|v| (0..4).map(move |channel| value(v, channel)))
+            .flat_map(half::f16::to_le_bytes)
+            .collect();
+        // keeps, copy_src, the texture copy, the bound of the colour and of the alpha.
+        let cases = [
+            (false, true, false, 1.0, 1.0),
+            (true, true, true, f32::MAX, f32::MAX),
+            (true, false, false, f32::MAX, 1.0),
+        ];
+        for (keeps, copy_src, wanted_copy, colour_bound, alpha_bound) in cases {
+            let (copied, texture_copy) = stored_copy_of(wgpu::TextureFormat::Rgba16Float, 8, &floats, keeps, copy_src);
+            assert_eq!(
+                texture_copy, wanted_copy,
+                "keeps {keeps}, COPY_SRC {copy_src}: the kind of the copy"
+            );
+            let wrong: Vec<String> = copied
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+                .filter_map(|(at, pair)| {
+                    let (v, channel) = ((at / 4) as u16, (at % 4) as u16);
+                    let bound = if channel == 3 { alpha_bound } else { colour_bound };
+                    let wanted = value(v, channel).to_f32().min(bound);
+                    let got = half::f16::from_le_bytes(*pair).to_f32();
+                    (got != wanted).then(|| format!("{v}/{channel}: {got}, wanted {wanted}"))
+                })
+                .collect();
+            assert!(
+                wrong.is_empty(),
+                "keeps {keeps}, COPY_SRC {copy_src}: {} float values wrong: {:?}",
+                wrong.len(),
+                &wrong[..wrong.len().min(8)]
+            );
+        }
+    }
 
     fn job(path: &str, bytes: usize) -> PictureJob {
         PictureJob {

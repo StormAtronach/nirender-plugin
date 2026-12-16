@@ -11,4 +11,5 @@ mod split;
 mod tiles;
 
 pub(crate) use draws::ParticleAnswers;
+pub(crate) use frame::Viewport;
 pub(crate) use tiles::{TileLoss, TileRead};
