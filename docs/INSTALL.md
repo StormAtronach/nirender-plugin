@@ -26,7 +26,8 @@ The Morrowind folder, the one with `Morrowind.exe`, gets:
 
 - the five game-folder files: `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`;
 - the `mge3` folder;
-- the readme and license files, and the `nirender docs` folder. The game does not need them. An install without a
+- the readme and license files, the `nirender docs` folder and the `MGE XE docs` folder (the docs of MGE XE and
+  the shader packs). The game does not need them. An install without a
   mod manager puts them into the Morrowind folder with the rest. The Mod Organizer 2 steps leave them out.
 
 `Data Files` gets:
@@ -272,7 +273,8 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 
 1. Remove the mod in Mod Organizer 2. Without Root Builder, also delete these from the Morrowind folder:
    - the five game-folder files and `mge3\MGE XE Default Statics Classifiers.toml`;
-   - the readme and license files and the `nirender docs` folder, if you copied them there.
+   - the readme and license files, the `nirender docs` folder and the `MGE XE docs` folder, if you copied them
+     there.
 2. If your MWSE is a mod, its `MWSE.dll` is used again. If your `MWSE.dll` was in the Morrowind folder, put your
    copy back.
 3. If your old MGE XE is a mod, tick it again. If it was in the Morrowind folder, put back the old files that you
@@ -287,7 +289,7 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
    - `mge3\MGE XE Default Statics Classifiers.toml`;
    - the readme and license files of the archive, also `MGE XE Renderer Reference.md` (in older builds,
      `MGE XE Renderer Readme.md`);
-   - the `nirender docs` folder;
+   - the `nirender docs` folder and the `MGE XE docs` folder;
    - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1` file, the log of the run before;
    - `nirender.log` (from an older build), `mgeXE-shaders.txt`, `mgeXE-last-start.toml` and the
      `nirender-captures` folder.
