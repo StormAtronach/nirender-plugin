@@ -241,11 +241,17 @@ pub const MESSAGES_WRITTEN: usize = 8;
 pub const MESSAGES_READ: usize = 16;
 /// The bytes of the head: the data starts here.
 pub const MESSAGES_HEAD: usize = 32;
+/// The plugin's own message to MGE XE (`MGE_StreamMessage`, no bytes): a new helper took over
+/// the stream after a failure (W849). MGE XE then sends its settings, its shader states and the
+/// state of its distant land again at its next Present (`StreamRestartedId` in
+/// mged3d8device.cpp). The plugin's own messages start at 0x100; the messages of the helper's
+/// extension have the numbers below it (1: the distant land).
+pub const MESSAGE_STREAM_RESTARTED: u32 = 0x100;
 
 /// The exit codes of the helper when the parts do not match. The helper's own table: 0 ok,
 /// 1 to 9 its IPC host mode (`error.rs` of mgeHost64), 10 to 29 a refusal with a message box
 /// (10 the stream format, 11 the extension format or no hello record, 20 to 29 the device or
-/// the window), 30 to 39 a stall or an end by the plugin, 40 to 49 a check of a replay (never a
+/// the window), 30 to 39 a stall, an end by the plugin or a lost device, 40 to 49 a check of a replay (never a
 /// live session). The plugin's `check_host` reads them with
 /// [`helper_said_why`]: the helper showed its message, the plugin shows none.
 pub const EXIT_STREAM_FORMAT: u32 = 10;
@@ -285,6 +291,11 @@ pub const EXIT_HELPER_TOO_OLD: u32 = 32;
 /// (`failure::Cause::StalledOnDisk`); a runner reads it in the plugin's line "own device: the
 /// host program ended with the exit code 0x21".
 pub const EXIT_STALLED_DISK: u32 = 33;
+/// The helper lost its graphics device (W849): the device-lost callback of wgpu, or a panic after
+/// the loss (wgpu 31 panics at a poll that is the first call to meet the loss). The frame loop and
+/// the panic hook end the helper with this code after their lines, with no minidump: the cause is
+/// the driver. The plugin's box names the loss (`failure::Cause::LostDevice`).
+pub const EXIT_DEVICE_LOST: u32 = 34;
 /// The seconds that a write to the disk has waited at a stall when the watchdog ends the
 /// helper with [`EXIT_STALLED_DISK`] in place of [`EXIT_STALLED`].
 pub const DISK_HELD_SECONDS: u64 = 2;
@@ -450,12 +461,6 @@ pub fn accept_header(header: &[u8], reader: &str) -> Result<Writer, String> {
     ))
 }
 
-/// The messages of the helper for the game process (`Extension::messages` of the host crate
-/// and the message memory of the stream): 1 is the distant land of MGE XE
-/// (`MGE_StreamMessage`); 2 says that the helper lost its graphics device (the data: the
-/// version word 1). The plugin ends the stream on it and runs the failure path.
-pub const MESSAGE_LOST_DEVICE: u32 = 2;
-
 /// The values of the switch `NIRENDER_WAKE_BATCH` (W415), the bytes of a batch for the wake for
 /// a batch. The wake for a batch is on by default (W467, the owner's D430): the game wakes the
 /// helper when a batch is full, after the records of a frame's end, at a full ring and at a
@@ -590,6 +595,8 @@ mod tests {
         assert!(!helper_said_why(0) && !helper_said_why(3) && !helper_said_why(30) && !helper_said_why(EXIT_PANIC));
         assert!(!helper_said_why(EXIT_STALLED) && !helper_said_why(EXIT_NOT_ANSWERING));
         assert!(!helper_said_why(EXIT_STALLED_DISK));
+        // The plugin shows the box of a lost device.
+        assert!(!helper_said_why(EXIT_DEVICE_LOST));
         // The plugin shows the box of a helper too old to refuse.
         assert!(!helper_said_why(EXIT_HELPER_TOO_OLD));
     }
@@ -682,6 +689,7 @@ mod tests {
         assert_eq!(limit(EXIT_STALLED, 30), Limit::Ending(10));
         assert_eq!(limit(EXIT_STALLED_DISK, 5), Limit::Ending(10));
         assert_eq!(limit(EXIT_PANIC, 5), Limit::Ending(10));
+        assert_eq!(limit(EXIT_DEVICE_LOST, 5), Limit::Ending(10));
         assert_eq!(limit(0xC000_0005, 30), Limit::Ending(10));
     }
 
@@ -699,6 +707,7 @@ mod tests {
             EXIT_NOT_ANSWERING,
             EXIT_HELPER_TOO_OLD,
             EXIT_STALLED_DISK,
+            EXIT_DEVICE_LOST,
             0xC000_0005,
         ] {
             assert!(!refusal_frees_the_game(ending), "{ending}");

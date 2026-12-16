@@ -14,8 +14,14 @@ pub enum StampKind {
     Outside,
     /// A part of the frame: it can span passes, and its time holds the copies inside it.
     Part,
-    /// A piece inside a part, or in an encoder of its own: a post shader, the statics cull.
+    /// A piece inside a part: a post shader.
     Detail,
+    /// Work in an encoder of its own that waits for the frame's next submit
+    /// (`FrameCommands::defer`): the shadow map, the statics cull. The submit puts it ahead
+    /// of the frame's part, so it is in no part's time and not in the frame's sum. It is
+    /// inside the span from the frame's first stamp to its last only when a flush sent the
+    /// frame's first part before it.
+    Before,
 }
 
 /// A started span: the pair it took, or none.
@@ -34,6 +40,8 @@ struct Inner {
     in_encoders: bool,
     in_passes: bool,
     names: Vec<(&'static str, StampKind)>,
+    /// The spans of the frame that found no free pair: they are not timed.
+    refused: u32,
 }
 
 /// The named stamps of the frame in progress. Off without `MGE_XE_GPU_TIME=1`.
@@ -52,6 +60,7 @@ impl Stamps {
             in_encoders,
             in_passes,
             names: Vec::new(),
+            refused: 0,
         })))
     }
 
@@ -64,7 +73,11 @@ impl Stamps {
         let mut inner = self.0.borrow_mut();
         let inner = inner.as_mut()?;
         let index = inner.names.len() as u32;
-        if index >= inner.room || !(if inside_pass { inner.in_passes } else { inner.in_encoders }) {
+        if !(if inside_pass { inner.in_passes } else { inner.in_encoders }) {
+            return None;
+        }
+        if index >= inner.room {
+            inner.refused += 1;
             return None;
         }
         inner.names.push((name, kind));
@@ -122,7 +135,16 @@ impl Stamps {
     pub(crate) fn clear(&self) {
         if let Some(inner) = self.0.borrow_mut().as_mut() {
             inner.names.clear();
+            inner.refused = 0;
         }
+    }
+
+    /// The spans of the frame that found no free pair. The count is then 0.
+    pub(crate) fn take_refused(&self) -> u32 {
+        self.0
+            .borrow_mut()
+            .as_mut()
+            .map_or(0, |inner| std::mem::take(&mut inner.refused))
     }
 
     /// The names of the frame's spans, in the order of their pairs. The list is then empty.

@@ -676,7 +676,7 @@ impl crate::Player {
     /// no known bound state.
     pub(crate) fn clamp_scene(&mut self, clamp: Clamp, size: (u32, u32)) {
         if !self.pass_wanted() {
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
         }
         self.begin_pass();
         self.end_run();

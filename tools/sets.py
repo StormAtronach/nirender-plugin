@@ -245,19 +245,24 @@ DATA_FILES = "data files/"
 MGE_ROOT_FILES = ("d3d8.dll", "dinput8.dll", "numidium.exe", "mgexegui.exe")
 MGE_DATA_FOLDERS = ("meshes/", "textures/", "shaders/", "mwse/mods/mge xe options/")
 MWSE_ROOT_FILES = ("mwse.dll", "lua51.dll")
+# The archive's folder of the docs and the shader packs (W328, the owner's D1372): it goes to the MGE XE mod's root,
+# as the archive puts it into the Morrowind folder. Its pack files are copies; port_plan places the packs from ports/.
+DOCS_FOLDER = "mge xe docs/"
 KINDS = ("mge", "nirender", "mwse", "test")
 # The kinds that a deploy places: no test files go into an install.
 DEPLOY_KINDS = ("mge", "nirender", "mwse")
 
 
 def never_placed(path):
-    """Why the set's file `path` is placed by no run and no deploy, or None. The set's own files (the manifest, the
-    patches, the plugin copy in the root), and what no deploy writes: a pdb, an esp or esm (it changes the load order),
-    the user's mgeXE.toml, a d3d9.dll."""
+    """Why the map places the set's file `path` for no run and no deploy, or None. The set's own files (the manifest,
+    the patches, the plugin copy in the root), the port files (port_plan places them), and what no deploy writes: a pdb,
+    an esp or esm (it changes the load order), the user's mgeXE.toml, a d3d9.dll."""
     low = path.lower()
     name = low.rsplit("/", 1)[-1]
     if low == MANIFEST.lower() or low.startswith(PATCHES + "/") or PLUGIN_COPY_RE.fullmatch(low):
         return "the set's own file"
+    if PORT_RE.fullmatch(path):
+        return "a port file: only the port rules of deploy_rest.py place it (port_plan)"
     if name.endswith((".pdb", ".esp", ".esm")) or name in ("mgexe.toml", "d3d9.dll"):
         return "no deploy writes it"
     return None
@@ -276,6 +281,8 @@ def place_of(path):
         if name in MWSE_ROOT_FILES:
             return "mwse", "Root/" + path
         return None
+    if low.startswith(DOCS_FOLDER):
+        return "mge", "Root/" + path
     if folder == "mge3" and name.endswith(".toml"):
         return "mge", "Root/" + path
     if not low.startswith(DATA_FILES):
@@ -347,6 +354,84 @@ def verify(folder):
     if faults:
         raise SetError("%s cannot be placed: %s" % (folder, "; ".join(faults)))
     return manifest
+
+
+# --- the port shaders (W821) ------------------------------------------------------------------------
+#
+# render-link keeps the wgpu ports of other mods' shaders in ports/<pack>/shaders/... (W609, D641). A set holds the
+# files below shaders/ of each pack in the same form, below PORTS (build_set.py, in the part render-link). No run
+# stages them: a run takes a port file by --add-file, and run_own_device.py warns when the instance's MGE XE mod has
+# one with other bytes. deploy_rest.py puts them into each install's MGE XE mod by port_plan.
+PORTS = "ports"
+PORT_RE = re.compile(r"ports/([^/]+)/shaders/(.+)", re.IGNORECASE)
+# How a deploy writes the port files of a folder below shaders/, by the folder in lower case. "add": a file that the
+# mod lacks is added, and one that differs is replaced (the owner's D1348). "replace": only a file that the mod has is
+# replaced. MGE XE uses every file of core-mods (D1350), and the helper reads every .wgsl of water/ at its start, where
+# one that reads the reflection keeps the reflection pass on in every frame (D1354). A port file of another folder is
+# not copied, with a line, until a decision names the folder (verdict 1190 f3).
+PORT_FOLDERS = {"xeshaders": "add", "core-mods": "replace", "water": "replace"}
+# The outcomes of port_plan for one path below shaders/.
+PORT_ADDED = "added"
+PORT_REPLACED = "replaced"
+PORT_SAME = "the same"
+PORT_SETS_OWN = "skipped (set's own)"
+PORT_CLASH = "skipped (in two packs)"
+PORT_NOT_ADDED = "not added"
+PORT_NO_RULE = "not copied (no folder rule)"
+PORT_OUTCOMES = (PORT_ADDED, PORT_REPLACED, PORT_SAME, PORT_SETS_OWN, PORT_CLASH, PORT_NOT_ADDED, PORT_NO_RULE)
+# The outcomes that copy the set's file into the mod.
+PORT_COPIES = (PORT_ADDED, PORT_REPLACED)
+
+
+def port_files(manifest):
+    """{set path: (pack, path below shaders/)} of the set's port files."""
+    found = {}
+    for path in manifest.get("files", {}):
+        match = PORT_RE.fullmatch(path)
+        if match:
+            found[path] = match.group(1), match.group(2)
+    return found
+
+
+def port_plan(manifest, have):
+    """The deploy of the set's port files into one MGE XE mod, as [(path in the mod, outcome, set path or None, packs)]
+    sorted by the path. `have(dest)` gives the md5 of the mod's file at `dest` ("shaders/<path below shaders/>"), or
+    None when the mod has no file there. The rules, in their order:
+
+    1. a path that the set's own Data Files/shaders holds is not copied: the set's file wins, and the map writes it;
+    2. a path that two packs hold with other bytes is not copied, and the mod keeps its file (D1349); two packs with
+       the same bytes are one file;
+    3. a path in a folder without a rule in PORT_FOLDERS is not copied (verdict 1190 f3);
+    4. a "replace" folder adds no file (D1350, D1354);
+    5. else the file is added, replaced, or the same.
+
+    The set path is None for the outcomes that copy nothing but "the same"."""
+    files = manifest.get("files", {})
+    own = {path.lower() for path in files}
+    by_path = {}
+    for path, (pack, below) in sorted(port_files(manifest).items()):
+        by_path.setdefault(below.lower(), []).append((pack, path, below))
+    plan = []
+    for low, entries in sorted(by_path.items()):
+        packs = [pack for pack, _, _ in entries]
+        source = entries[0][1]
+        dest = "shaders/" + entries[0][2]
+        # A file directly in shaders/ has no folder, and so no rule.
+        rule = PORT_FOLDERS.get(low.split("/", 1)[0]) if "/" in low else None
+        if DATA_FILES + "shaders/" + low in own:
+            outcome = PORT_SETS_OWN
+        elif len({files[path]["md5"] for _, path, _ in entries}) > 1:
+            outcome = PORT_CLASH
+        elif rule is None:
+            outcome = PORT_NO_RULE
+        else:
+            theirs = have(dest)
+            if theirs is None:
+                outcome = PORT_ADDED if rule == "add" else PORT_NOT_ADDED
+            else:
+                outcome = PORT_SAME if theirs == files[source]["md5"] else PORT_REPLACED
+        plan.append((dest, outcome, source if outcome in PORT_COPIES + (PORT_SAME,) else None, packs))
+    return plan
 
 
 # The batch file in SETS that names the current set (W500, the owner's D461; W521 D 2.5: one line): deploy_rest.py after
@@ -520,6 +605,83 @@ def self_test_placing():
     # Never placed: a pdb, an esm, mgeXE.toml and d3d9.dll; a pdb in the plugin's folder too.
     for withheld in ("d3d8.pdb", "Data Files/a.esm", "mge3/mgeXE.toml", "d3d9.dll", "Data Files/mwse/lib/akulakhan.pdb"):
         assert never_placed(withheld) == "no deploy writes it", withheld
+    # W821: a port file is placed by no run and by the deploy's map neither (port_plan places it); a file below ports/
+    # that is not below a pack's shaders/ has no place.
+    ported = dict(manifest["files"], **{"ports/Ultra Bloom - wgpu shaders/shaders/XEshaders/Bloom.wgsl": {}})
+    placed_ported, never_ported, unplaced_ported = placing({"files": ported})
+    assert placed_ported == placed and unplaced_ported == [], unplaced_ported
+    assert never_ported["ports/Ultra Bloom - wgpu shaders/shaders/XEshaders/Bloom.wgsl"].startswith("a port file")
+    assert placing({"files": ported}, DEPLOY_KINDS)[0] == deploy and placing_faults({"files": ported}) == []
+    assert part_of("ports/Ultra Bloom - wgpu shaders/shaders/XEshaders/Bloom.wgsl") == "render-link"
+    for odd in ("ports/README.md", "ports/Underwater Dust - wgpu shaders/LICENSE.txt"):
+        assert placing_faults({"files": dict(manifest["files"], **{odd: {}})}) == [
+            "the file %s has no place in a run or a deploy (sets.place_of)" % odd], odd
+    # W328: each file of the folder "MGE XE docs" goes to the MGE XE mod's root with its case, a pack copy too, which
+    # is no port file; port_plan places only the files below ports/.
+    docs_copy = "MGE XE docs/ports/Ultra Bloom - wgpu shaders/shaders/XEshaders/Bloom.wgsl"
+    docs_files = {"MGE XE docs/README.md": {}, "MGE XE docs/docs/core-mods.md": {}, docs_copy: {}}
+    with_docs = dict(manifest["files"], **docs_files)
+    assert placing_faults({"files": with_docs}) == [], placing_faults({"files": with_docs})
+    assert place_of("MGE XE docs/docs/core-mods.md") == ("mge", "Root/MGE XE docs/docs/core-mods.md")
+    assert place_of(docs_copy) == ("mge", "Root/" + docs_copy) and never_placed(docs_copy) is None
+    assert placing({"files": with_docs}, DEPLOY_KINDS)[0][docs_copy] == ("mge", "Root/" + docs_copy)
+
+
+def self_test_port_plan():
+    """W821: each rule of port_plan, with the case of the real ports at render-link b3340c37 where there is one."""
+    def port(pack, below):
+        return "%s/%s - wgpu shaders/shaders/%s" % (PORTS, pack, below)
+
+    files = {
+        "Data Files/shaders/XEshaders/Sunshafts.wgsl": "own",
+        port("A", "XEshaders/Sunshafts.wgsl"): "a1",          # the set's own wins (rule 1), also with two packs
+        port("B", "XEshaders/Sunshafts.wgsl"): "b1",
+        port("A", "core-mods/XE Mod Sky.wgsl"): "a2",         # two packs, other bytes: skipped (rule 2)
+        port("B", "core-mods/XE Mod Sky.wgsl"): "b2",
+        port("A", "XEshaders/Bloom.wgsl"): "same",            # two packs, the same bytes: one file
+        port("B", "XEshaders/Bloom.wgsl"): "same",
+        port("A", "XEshaders/New.wgsl"): "new",               # XEshaders, the mod lacks it: added (D1348)
+        port("A", "XEshaders/InspectIt/Bokeh.wgsl"): "bokeh",  # a subfolder of XEshaders is XEshaders
+        port("A", "XEshaders/Old.wgsl"): "old2",              # XEshaders, the mod's differs: replaced
+        port("A", "XEshaders/Kept.wgsl"): "kept",             # the mod's is the same
+        port("A", "core-mods/XE Mod Grass.wgsl"): "grass",    # core-mods, the mod lacks it: not added (D1350)
+        port("A", "core-mods/XE Mod Water.wgsl"): "water2",   # core-mods, the mod has it: replaced
+        port("A", "water/tw_foam.wgsl"): "foam",              # water, the mod lacks it: not added (D1354)
+        port("A", "water/tw_flowmap.wgsl"): "flow2",          # water, the mod has it: replaced
+        port("A", "distantland/x.wgsl"): "x",                 # no rule for the folder (1190 f3)
+        port("A", "top.wgsl"): "top",                         # directly in shaders/: no folder, no rule
+    }
+    manifest = {"files": {path: {"md5": digest} for path, digest in files.items()}}
+    mod = {"shaders/xeshaders/old.wgsl": "old1", "shaders/xeshaders/kept.wgsl": "kept", "shaders/core-mods/xe mod water.wgsl": "water1",
+           "shaders/water/tw_flowmap.wgsl": "flow1", "shaders/xeshaders/sunshafts.wgsl": "mod's", "shaders/core-mods/xe mod sky.wgsl": "mod's",
+           "shaders/distantland/x.wgsl": "mod's"}
+    asked = []
+
+    def have(dest):
+        asked.append(dest.lower())
+        return mod.get(dest.lower())
+
+    plan = {dest: (outcome, source, packs) for dest, outcome, source, packs in port_plan(manifest, have)}
+    expected = {
+        "shaders/XEshaders/Sunshafts.wgsl": (PORT_SETS_OWN, None, ["A - wgpu shaders", "B - wgpu shaders"]),
+        "shaders/core-mods/XE Mod Sky.wgsl": (PORT_CLASH, None, ["A - wgpu shaders", "B - wgpu shaders"]),
+        "shaders/XEshaders/Bloom.wgsl": (PORT_ADDED, port("A", "XEshaders/Bloom.wgsl"), ["A - wgpu shaders", "B - wgpu shaders"]),
+        "shaders/XEshaders/New.wgsl": (PORT_ADDED, port("A", "XEshaders/New.wgsl"), ["A - wgpu shaders"]),
+        "shaders/XEshaders/InspectIt/Bokeh.wgsl": (PORT_ADDED, port("A", "XEshaders/InspectIt/Bokeh.wgsl"), ["A - wgpu shaders"]),
+        "shaders/XEshaders/Old.wgsl": (PORT_REPLACED, port("A", "XEshaders/Old.wgsl"), ["A - wgpu shaders"]),
+        "shaders/XEshaders/Kept.wgsl": (PORT_SAME, port("A", "XEshaders/Kept.wgsl"), ["A - wgpu shaders"]),
+        "shaders/core-mods/XE Mod Grass.wgsl": (PORT_NOT_ADDED, None, ["A - wgpu shaders"]),
+        "shaders/core-mods/XE Mod Water.wgsl": (PORT_REPLACED, port("A", "core-mods/XE Mod Water.wgsl"), ["A - wgpu shaders"]),
+        "shaders/water/tw_foam.wgsl": (PORT_NOT_ADDED, None, ["A - wgpu shaders"]),
+        "shaders/water/tw_flowmap.wgsl": (PORT_REPLACED, port("A", "water/tw_flowmap.wgsl"), ["A - wgpu shaders"]),
+        "shaders/distantland/x.wgsl": (PORT_NO_RULE, None, ["A - wgpu shaders"]),
+        "shaders/top.wgsl": (PORT_NO_RULE, None, ["A - wgpu shaders"]),
+    }
+    assert plan == expected, {dest: (plan.get(dest), want) for dest, want in expected.items() if plan.get(dest) != want}
+    # The mod is read only where a rule lets the file in: not for the set's own, a clash or a folder without a rule.
+    assert not {"shaders/xeshaders/sunshafts.wgsl", "shaders/core-mods/xe mod sky.wgsl", "shaders/distantland/x.wgsl"} & set(asked), asked
+    # The null: with no port file there is no plan.
+    assert port_plan({"files": {"Data Files/shaders/core/a.fx": {"md5": "x"}}}, have) == []
 
 
 def self_test_current_bat():
@@ -538,6 +700,7 @@ def self_test_current_bat():
 def self_test():
     self_test_e_gate()
     self_test_placing()
+    self_test_port_plan()
     self_test_current_bat()
     commits = {"nirender": "6d1b214" + "0" * 33, "render-link": "d9741db" + "1" * 33, "mwse": "89198b53f0" + "2" * 30}
     assert set_name(commits) == "s-6d1b2140-d9741db1-89198b53"

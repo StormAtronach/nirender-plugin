@@ -59,6 +59,78 @@ pub trait Replay {
     /// sets its pipeline, its groups, its stencil reference and its scissor again. The viewport is
     /// the stream's.
     fn scene_blend(&mut self, _pass: &mut wgpu::RenderPass<'static>, _blend: wgpu::BlendState, _pixels: Option<[u32; 4]>) {}
+
+    /// Casts the table's instances into a cascade of the extension's sun shadow map (W437): see
+    /// [`TableCast`]. The pass is the extension's cast pass of the cascade. The default casts
+    /// nothing.
+    fn cast_table(&mut self, _pass: &mut wgpu::RenderPass<'static>, _cast: &TableCast) -> CastCount {
+        CastCount::default()
+    }
+
+    /// The cells whose map tile recorded every shape that casts in them (W437 (e')): the origin
+    /// cell of the grid and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. The
+    /// extension's casters of the loaded statics may skip a place in one of them, as the table
+    /// casts it. The default is [`None`]: no cell.
+    fn marked_cells(&self) -> Option<([i32; 2], u32)> {
+        None
+    }
+}
+
+/// One cast of the table into a cascade of the extension's sun shadow map ([`Replay::cast_table`]).
+///
+/// An instance casts when its class is in `classes`, its draw writes depth and does not add, and its
+/// bound is inside the cascade's box. A skinned instance casts only with `skinned`, and only
+/// within `reach` of `eye`: there the plugin sends its pose each frame.
+#[derive(Clone, Copy, Debug)]
+pub struct TableCast {
+    /// The cascade's matrix from the world of the game to its clip space, with the layout of
+    /// Direct3D: an orthographic box, depth 0 to 1 from the sun.
+    pub view_projection: [f64; 16],
+    /// The value of a cast is its depth times this, as the extension's own casters write it.
+    pub scale: f32,
+    /// The formats of the pass's colour and depth targets.
+    pub color_format: wgpu::TextureFormat,
+    pub depth_format: wgpu::TextureFormat,
+    /// The classes that cast, one bit for each (MGE_LINK_CLASS_*).
+    pub classes: u32,
+    pub skinned: bool,
+    /// The camera in the world of the game, and the reach of the shadow map from it
+    /// ([`FrameParameters::shadow_reach`]).
+    pub eye: [f64; 3],
+    pub reach: f32,
+    /// The index of the cascade, for the line of each cast (`MGE_XE_CAST_FRAMES`).
+    pub cascade: u32,
+}
+
+/// What one cast drew ([`Replay::cast_table`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CastCount {
+    /// The slots that cast, their calls, and their triangles. A call draws a cast group (W866
+    /// 4.1), or for an alpha cast of tier C, a bucket.
+    pub casters: u32,
+    pub calls: u32,
+    pub triangles: u64,
+    /// The skinned slots among them, and their triangles.
+    pub skinned: u32,
+    pub skinned_triangles: u64,
+    /// The slots of class 0 (the characters and the loose objects) and of class 12 (the objects),
+    /// for the log line of the first cast after a change of the switches.
+    pub characters: u32,
+    pub objects: u32,
+    /// The slots of class 0 that are not skinned: the loose objects that `cast_characters`
+    /// switches with the characters (verdict 1256 N2).
+    pub loose: u32,
+    /// The cast did not draw: no scene slot was free (verdict 1256 N3).
+    pub no_slot: bool,
+    /// The slots that would cast but whose cast is off (`tag::INSTANCE_CAST`: the engine does
+    /// not draw their shapes; W437 8.1, D1438), and their triangles.
+    pub withheld: u32,
+    pub withheld_triangles: u64,
+    /// The flushes of the group of the texture arrays in the cast (tier A; W866 4.B, verdicts 1275
+    /// C2 and f2 K1): our own count of the changes into an alpha pipeline from no pipeline or from
+    /// an opaque one, the first included. wgpu flushes the group at each of them, also with no new
+    /// set of it. With the opaque casts first: 1 for a cast with an alpha cast, else 0.
+    pub array_binds: u32,
 }
 
 /// One draw of the game, ready for the pass.
@@ -145,6 +217,9 @@ pub(crate) struct Replayer<'a> {
     /// The clamp of the scene in a pass on the game's targets ([`Replay::scene_blend`]), else
     /// [`None`].
     pub(crate) clamp: Option<crate::scene_clamp::ClampSplit<'a>>,
+    /// The table, for [`Replay::cast_table`]: only at the extension's call before the world,
+    /// where the shadow map is drawn. [`None`] at the other calls.
+    pub(crate) table: Option<&'a mut crate::retained::RetainedSet>,
 }
 
 /// A plane in the space of the world of the game, in the space of a draw whose world is
@@ -169,6 +244,17 @@ impl Replay for Replayer<'_> {
         if let Some(clamp) = self.clamp.as_mut() {
             clamp.before(self.renderer, pass, Some(blend), pixels);
         }
+    }
+
+    fn cast_table(&mut self, pass: &mut wgpu::RenderPass<'static>, cast: &TableCast) -> CastCount {
+        match self.table.as_deref_mut() {
+            Some(set) => crate::retained::cast_table(pass, self.renderer, set, cast),
+            None => CastCount::default(),
+        }
+    }
+
+    fn marked_cells(&self) -> Option<([i32; 2], u32)> {
+        self.table.as_deref().and_then(|set| set.map_marks())
     }
 
     fn replay(&mut self, pass: &mut wgpu::RenderPass<'static>, view: &ReplayView) {
@@ -240,7 +326,6 @@ impl Replay for Replayer<'_> {
             };
             let (start, n) = (kept.instances.0 as usize, kept.instances.1 as usize);
             let Some(first_instance) = self.renderer.copy_of_draw(&data, &self.instances[start..start + n]) else {
-                self.renderer.counts.no_record += 1;
                 continue;
             };
             self.renderer.counts.draw_copies[1] += 1;
@@ -254,13 +339,11 @@ impl Replay for Replayer<'_> {
                 let group = self.renderer.stage_group(kept.texture_handles, kept.sampler_values, None);
                 if !stages_bound.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &group)) {
                     pass.set_bind_group(1, &*group, &[]);
-                    crate::gpu::note_array_bind(crate::gpu::BindOrigin::Replay);
                     stages_bound = Some(group);
                 }
             } else if !arrays_bound {
                 let group = self.renderer.array_group_for(None);
                 pass.set_bind_group(1, &*group, &[]);
-                crate::gpu::note_array_bind(crate::gpu::BindOrigin::Replay);
                 arrays_bound = true;
             }
             pass.set_vertex_buffer(0, kept.vertices.slice(..));
@@ -268,14 +351,6 @@ impl Replay for Replayer<'_> {
             pass.set_vertex_buffer(2, self.renderer.instance_buffer.slice(..));
             let (first, count) = kept.range;
             let instances = first_instance..first_instance + kept.instances.1;
-            // `MGE_XE_REPLAY_DEBUG=1`: each draw that a replay issues, for a comparison of
-            // the two paths of the shapes.
-            if switches().replay_debug {
-                println!(
-                    "replay class {} blend {:?} depth {:?} cull {} fill {} origin {:?} range {:?} instances {:?} world {:?} view {:?} flags {:?} light_range {:?}",
-                    kept.class, key.blend, key.depth, key.cull, key.fill, kept.origin, kept.range, kept.instances, data.world[0], &data.view[12..16], data.flags, data.light_range
-                );
-            }
             pass.set_index_buffer(kept.indexes.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed(first..first + count, kept.base_vertex, instances);
             self.renderer.counts.replayed += 1;

@@ -1,13 +1,12 @@
-//! The errors of the GPU, and the counts of two kinds of work, for the whole program (it has
-//! one device).
+//! The errors of the GPU, for the whole program (it has one device).
 //!
 //! - wgpu ends the program at an error that no error scope takes. Here the log names the
 //!   error (with the label of the object) and the program goes on: the draw or the pass that
 //!   has the error does nothing.
 //! - A lost device (a reset of the driver) ends all drawing. The log says so, and the live
 //!   loop tells the game process (`live.rs`), whose plugin saves the game and shows the box.
-//! - `submit` and `frame_group` count the submits to the queue and the bind groups that are
-//!   made for one frame, with their CPU time, for the marks of a scenario.
+//!   wgpu 31 ends the program at a poll of a lost device, so the program polls only through
+//!   [`poll`], which makes no poll after the loss (W78).
 //! - `memory_lines` reports the GPU memory that wgpu's allocator holds, by the kind of object
 //!   (its label), and the counts of wgpu's objects, for a long run (risk 43, the growth of the
 //!   helper's memory; `MGE_XE_MEMORY_MINUTES`). The renderer adds the lines of the grow-only
@@ -28,10 +27,8 @@ static LAST_SUBMISSION: Mutex<Option<wgpu::SubmissionIndex>> = Mutex::new(None);
 static LOST: AtomicBool = AtomicBool::new(false);
 /// `test_loss` destroys the device: its loss is then handled as a loss for an unknown reason.
 static TEST_LOSS: AtomicBool = AtomicBool::new(false);
-static SUBMITS: AtomicU64 = AtomicU64::new(0);
-static SUBMIT_NANOS: AtomicU64 = AtomicU64::new(0);
-static GROUPS: AtomicU64 = AtomicU64::new(0);
-static GROUP_NANOS: AtomicU64 = AtomicU64::new(0);
+/// The polls that [`poll`] made, for its tests.
+static POLLS: AtomicU64 = AtomicU64::new(0);
 
 /// The errors that the log shows in full. After them, one line for each 1000.
 const ERRORS_SHOWN: u64 = 20;
@@ -79,17 +76,49 @@ pub fn errors() -> u64 {
     ERRORS.load(Ordering::Relaxed)
 }
 
-/// Destroys the device, and its loss is handled as a real one: the test of the loss. The poll
-/// gives the loss to the callback, as a submit or a poll does with a real loss.
-pub fn test_loss(device: &wgpu::Device) {
-    TEST_LOSS.store(true, Ordering::Relaxed);
-    device.destroy();
-    let _ = device.poll(wgpu::PollType::Poll);
-    // The callback can come later than the poll (wgpu 30, a test of 2026-10-21): the loss
-    // counts from here, as it would for the driver's own report.
-    if !LOST.swap(true, Ordering::Relaxed) {
-        println!("gpu: the device is lost (the test)");
+/// Polls `device`, unless the device is lost: wgpu 31 ends the program with a panic at a poll
+/// that meets a lost device, also at a poll that does not wait (W78). Gives false when the device
+/// is lost, before the poll or after it; the caller then takes its path with no data.
+///
+/// A loss that this poll is the first call to meet still ends the program in wgpu, as the device
+/// is lost only inside the poll. The panic hook names that case and ends the program with the
+/// code of the loss (`crash.rs`, W849).
+pub fn poll(device: &wgpu::Device, kind: wgpu::PollType) -> bool {
+    if lost() {
+        return false;
     }
+    POLLS.fetch_add(1, Ordering::Relaxed);
+    let _ = device.poll(kind);
+    !lost()
+}
+
+/// The polls that [`poll`] made since the start.
+#[cfg(test)]
+pub(crate) fn polls() -> u64 {
+    POLLS.load(Ordering::Relaxed)
+}
+
+/// Marks the device as lost with no device: for a test in a process of its own.
+#[cfg(test)]
+pub(crate) fn mark_lost_for_test() {
+    LOST.store(true, Ordering::Relaxed);
+}
+
+/// Destroys the device, and its loss is handled as a real one: the test of the loss. The poll
+/// gives the loss to the callback, as a submit or a poll does with a real loss. A second test
+/// does nothing.
+pub fn test_loss(device: &wgpu::Device) {
+    if TEST_LOSS.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    device.destroy();
+    poll(device, wgpu::PollType::Poll);
+    // The callback can come later than the poll (wgpu 30, a test of 2026-10-21): the loss
+    // counts from here, as it would for the driver's own report. The line comes once, also when
+    // the callback came: the runner knows a test of the loss by it
+    // (run_own_device.py `DEVICE_LOST_TEST_REASONS`).
+    LOST.store(true, Ordering::Relaxed);
+    println!("gpu: the device is lost (the test)");
 }
 
 /// Makes a GPU object under two error scopes, `Validation` and `Internal`, and gives it with the
@@ -107,17 +136,14 @@ pub fn guarded<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option
     (made, validation_error.or(internal_error).map(|error| error.to_string()))
 }
 
-/// `queue.submit`, counted. [`None`] when the submission failed (wgpu 31): wgpu gives that error
-/// to the handler of [`watch`] as well, so it counts in [`errors`] once, and the index of the last
-/// submit stays.
+/// `queue.submit`, with its index kept for [`last_submission`]. [`None`] when the submission
+/// failed (wgpu 31): wgpu gives that error to the handler of [`watch`] as well, so it counts in
+/// [`errors`] once, and the index of the last submit stays.
 pub fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(
     queue: &wgpu::Queue,
     buffers: I,
 ) -> Option<wgpu::SubmissionIndex> {
-    let start = Instant::now();
     let index = queue.submit(buffers);
-    SUBMITS.fetch_add(1, Ordering::Relaxed);
-    SUBMIT_NANOS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
     if let (Some(index), Ok(mut last)) = (index.as_ref(), LAST_SUBMISSION.lock()) {
         *last = Some(index.clone());
     }
@@ -130,15 +156,11 @@ pub fn last_submission() -> Option<wgpu::SubmissionIndex> {
     LAST_SUBMISSION.lock().ok().and_then(|last| last.clone())
 }
 
-/// `device.create_bind_group`, counted: for a bind group that is made for one frame. Its
-/// object counts at the line of the caller ([`crate::objects`]).
+/// `device.create_bind_group` for a bind group that is made for one frame. Its object counts at
+/// the line of the caller ([`crate::objects`]).
 #[track_caller]
 pub fn frame_group(device: &wgpu::Device, descriptor: &wgpu::BindGroupDescriptor) -> wgpu::BindGroup {
-    let start = Instant::now();
-    let group = device.counted_bind_group(descriptor);
-    GROUPS.fetch_add(1, Ordering::Relaxed);
-    GROUP_NANOS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    group
+    device.counted_bind_group(descriptor)
 }
 
 /// What one entry of a [`KeptGroup`] binds: the resources by their identity (wgpu compares
@@ -231,171 +253,47 @@ impl KeptGroup {
     }
 }
 
-/// The whole view of a texture, kept while the texture stays the same: a call with the same
-/// texture makes no view ([`crate::objects`]).
+/// The view of an aspect of a texture, kept while the texture and the aspect stay the same: a
+/// call with the same texture and aspect makes no view ([`crate::objects`]).
 #[derive(Default)]
 pub struct KeptView {
-    kept: Option<(wgpu::Texture, wgpu::TextureView)>,
+    kept: Option<(wgpu::Texture, wgpu::TextureAspect, wgpu::TextureView)>,
 }
 
 impl KeptView {
-    /// The view of `texture`: the kept one for the same texture, else a new one, which is kept.
-    /// A new view counts at the line of the caller ([`crate::objects`]).
+    /// The whole view of `texture` ([`KeptView::get_aspect`] with all its aspects).
     #[track_caller]
     pub fn get(&mut self, texture: &wgpu::Texture) -> &wgpu::TextureView {
-        if self.kept.as_ref().is_none_or(|(kept, _)| kept != texture) {
-            let view = crate::objects::CreateView::counted_view(texture, &Default::default());
-            self.kept = Some((texture.clone(), view));
-        }
-        &self.kept.as_ref().expect("a view, kept or made above").1
+        self.get_aspect(texture, wgpu::TextureAspect::All)
     }
-}
 
-/// Why a pass on the game's targets opened (`Player::open_pass`), for the census of the passes.
-#[derive(Clone, Copy)]
-pub enum PassReason {
-    FrameStart,
-    Flush,
-    Target,
-    Clear,
-    WorldStart,
-    AfterCopy,
-    AfterExtension,
-}
-
-/// The names of [`PassReason`], in its order.
-pub const PASS_REASONS: [&str; 7] = [
-    "the frame's start",
-    "a flush",
-    "a target",
-    "a clear",
-    "the world's start",
-    "after a copy",
-    "after the extension",
-];
-
-static PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static BEGUN_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static DRAWN_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static TABLE_PASSES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static ARRAY_BINDS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-
-/// The number of counts in [`passes`].
-pub const PASS_COUNTS: usize = 33;
-
-/// Who bound the group of the texture arrays, for the census of the passes.
-#[derive(Clone, Copy)]
-pub enum BindOrigin {
-    /// A draw of the game (`Player::issue`).
-    Game,
-    /// The table's draws in the game's pass (the main view, the sorted blends).
-    Table,
-    /// A replay for the extension: its own passes (the reflection, the shadows) or its calls.
-    Replay,
-    /// A draw of the game before the world or after the post chain, with the small group of
-    /// its own textures (`Renderer::small_array_group`).
-    Small,
-}
-
-/// A pass on the game's targets was asked for.
-pub fn note_pass(reason: PassReason) {
-    PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// A pass on the game's targets began (`Player::begin_pass`). `reason`: that of the last ask
-/// for it.
-pub fn note_pass_begun(reason: PassReason) {
-    BEGUN_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// A pass on the game's targets ended with a draw of the game or of the table; `table`: with
-/// a draw of the table.
-pub fn note_drawn_pass(reason: PassReason, table: bool) {
-    DRAWN_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
-    if table {
-        TABLE_PASSES[reason as usize].fetch_add(1, Ordering::Relaxed);
+    /// The view of `aspect` of `texture`: the kept one for the same texture and aspect, else a
+    /// new one, which is kept. A new view counts at the line of the caller ([`crate::objects`]).
+    #[track_caller]
+    pub fn get_aspect(&mut self, texture: &wgpu::Texture, aspect: wgpu::TextureAspect) -> &wgpu::TextureView {
+        if self
+            .kept
+            .as_ref()
+            .is_none_or(|(kept, kept_aspect, _)| kept != texture || *kept_aspect != aspect)
+        {
+            let view = crate::objects::CreateView::counted_view(
+                texture,
+                &wgpu::TextureViewDescriptor {
+                    aspect,
+                    ..Default::default()
+                },
+            );
+            self.kept = Some((texture.clone(), aspect, view));
+        }
+        &self.kept.as_ref().expect("a view, kept or made above").2
     }
 }
 
 /// A pass of another part opened: a copy, a merge, the overlay, the map tiles, the extension's
-/// own passes. `name`: the part's name in the census and in the pass report
-/// ([`crate::pass_report`]); the name of its GPU stamp where it has one.
+/// own passes. `name`: the part's name in the pass report ([`crate::pass_report`]); the name of
+/// its GPU stamp where it has one.
 pub fn note_other_pass(name: &'static str) {
     crate::pass_report::note_other_pass(name);
-}
-
-/// A pass of another part opened inside a part that notes itself: the census counts it by
-/// `name`, the pass report has no part for it ([`crate::pass_report::note_inner_pass`]).
-pub fn note_inner_pass(name: &'static str) {
-    crate::pass_report::note_inner_pass(name);
-}
-
-/// The bind group of the texture arrays was set in a pass.
-pub fn note_array_bind(origin: BindOrigin) {
-    ARRAY_BINDS[origin as usize].fetch_add(1, Ordering::Relaxed);
-}
-
-/// The census of the passes since the start, by [`PassReason`]: the passes asked for (0..7),
-/// begun (7..14), with a draw (14..21) and with a draw of the table (21..28); then the other
-/// passes (the sum of [`crate::pass_report`]'s passes by name), and the binds of the texture arrays by [`BindOrigin`] (29..33).
-pub fn passes() -> [u64; PASS_COUNTS] {
-    let mut out = [0u64; PASS_COUNTS];
-    for (slot, count) in out
-        .iter_mut()
-        .zip(PASSES.iter().chain(&BEGUN_PASSES).chain(&DRAWN_PASSES).chain(&TABLE_PASSES))
-    {
-        *slot = count.load(Ordering::Relaxed);
-    }
-    out[28] = crate::pass_report::passes().values().sum();
-    for (slot, count) in out[29..].iter_mut().zip(ARRAY_BINDS.iter()) {
-        *slot = count.load(Ordering::Relaxed);
-    }
-    out
-}
-
-/// The census as a line of the log: `delta` against the counts at the last mark, and `named`,
-/// the other passes by name against the same mark, for `frames` frames.
-pub fn pass_line(delta: &[u64; PASS_COUNTS], named: &[(&str, u64)], frames: u64) -> String {
-    let per = |n: u64| n as f64 / frames.max(1) as f64;
-    let others: Vec<String> = named
-        .iter()
-        .filter(|(_, n)| *n != 0)
-        .map(|(name, n)| format!("{name} {:.2}", per(*n)))
-        .collect();
-    let part = |counts: &[u64]| {
-        let reasons: Vec<String> = PASS_REASONS
-            .iter()
-            .zip(counts)
-            .filter(|(_, n)| **n != 0)
-            .map(|(name, n)| format!("{name} {:.2}", per(*n)))
-            .collect();
-        format!("{:.2} ({})", per(counts.iter().sum()), reasons.join(", "))
-    };
-    format!(
-        "passes: on the game's targets for each frame {} asked for, {} begun, {} with a draw, {} with a draw of the table; {:.2} other passes ({}); {:.2} binds of the whole texture arrays ({:.2} by the game's draws, {:.2} by the table, {:.2} by the replays), {:.2} binds of a small group",
-        part(&delta[..7]),
-        part(&delta[7..14]),
-        part(&delta[14..21]),
-        part(&delta[21..28]),
-        per(delta[28]),
-        others.join(", "),
-        per(delta[29] + delta[30] + delta[31]),
-        per(delta[29]),
-        per(delta[30]),
-        per(delta[31]),
-        per(delta[32])
-    )
-}
-
-/// The counts since the start: submits and their nanoseconds, bind groups made for a frame
-/// and their nanoseconds.
-pub fn work() -> [u64; 4] {
-    [
-        SUBMITS.load(Ordering::Relaxed),
-        SUBMIT_NANOS.load(Ordering::Relaxed),
-        GROUPS.load(Ordering::Relaxed),
-        GROUP_NANOS.load(Ordering::Relaxed),
-    ]
 }
 
 /// The game's window in the live mode, which gets WM_CLOSE after a refusal's box ([`refuse`]);
@@ -678,6 +576,19 @@ fn close_window(window: isize, lines: &mut ExitLines) {
 
 #[cfg(not(windows))]
 fn close_window(_window: isize, _lines: &mut ExitLines) {}
+
+/// The end of this program after the loss of its device (W849): the line of the end after
+/// `lines`, then [`exit_now`] with [`EXIT_DEVICE_LOST`](crate::stream_format::EXIT_DEVICE_LOST),
+/// which drains the log pipe first. No minidump: the cause is the driver, and no DLL detach then
+/// runs in a lost driver. The caller announced the code before its lines (`live::announce_exit`).
+pub(crate) fn end_lost(mut lines: ExitLines) -> ! {
+    let code = crate::stream_format::EXIT_DEVICE_LOST;
+    lines.line(&format!(
+        "gpu: the device is lost: the end with the exit code {code}, no minidump"
+    ));
+    lines.write_dropped_count();
+    exit_now(code)
+}
 
 /// Ends this program at once with `code`, for a refusal: TerminateProcess, not the orderly
 /// exit, so that no thread of the program (the loader, the device) can hold the end. The
@@ -1266,5 +1177,53 @@ mod submission_tests {
         let last = last_submission().expect("a submit was made");
         assert!(wait_for(Some(last)).is_ok());
         drop(second);
+    }
+}
+
+#[cfg(test)]
+mod kept_view_tests {
+    use super::*;
+
+    /// The kept view (W820): the same texture and aspect give the same view, as the blend pass
+    /// with one sample needs for its kept group; another aspect or another texture gives a new
+    /// one. Needs a GPU: `cargo test -p nirender-host -- --ignored kept_view`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_kept_view_stays_for_the_same_texture_and_aspect() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let depth = || {
+            crate::objects::Create::counted_texture(
+                &device,
+                &wgpu::TextureDescriptor {
+                    label: Some("kept view test"),
+                    size: wgpu::Extent3d {
+                        width: 4,
+                        height: 4,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: crate::data::DEPTH_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                },
+            )
+        };
+        let (first, second) = (depth(), depth());
+        let mut kept = KeptView::default();
+        let depth_only = kept.get_aspect(&first, wgpu::TextureAspect::DepthOnly).clone();
+        assert!(*kept.get_aspect(&first, wgpu::TextureAspect::DepthOnly) == depth_only);
+        let whole = kept.get(&first).clone();
+        assert!(whole != depth_only, "another aspect: another view");
+        assert!(
+            *kept.get_aspect(&second, wgpu::TextureAspect::All) != whole,
+            "another texture: another view"
+        );
     }
 }

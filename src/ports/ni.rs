@@ -28,6 +28,7 @@ pub const RTTI_BASE: usize = NiRTTI::baseRTTI;
 
 /// The slots of the map array of a `NiTexturingProperty` (`maps_storage`), by map type; the
 /// decals start at [`MAP_DECAL_0`].
+pub const MAP_BASE: usize = 0;
 pub const MAP_DARK: usize = 1;
 pub const MAP_DETAIL: usize = 2;
 pub const MAP_GLOSS: usize = 3;

@@ -10,7 +10,7 @@
 use super::*;
 use crate::objects::Create;
 
-/// The pass's name in the census and the pass report.
+/// The pass's name in the pass report.
 pub(crate) const NAME: &str = "output pass";
 
 /// The values of a ramp: red, green and blue, 256 each (a `D3DGAMMARAMP`).

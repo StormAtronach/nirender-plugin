@@ -7,7 +7,7 @@ use crate::objects::{Create, CreateView};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The bind group of the frame: the resources of the extension, the clusters of the lights,
-/// the lights and the bones of the frame, and the buffers of the retained instances.
+/// the lights and the bones of the frame, the buffers of the retained instances, and the land grid.
 #[track_caller]
 pub(crate) fn frame_group(
     kept: &mut crate::gpu::KeptGroup,
@@ -26,6 +26,7 @@ pub(crate) fn frame_group(
     retained_bones: &wgpu::Buffer,
     influences: &wgpu::Buffer,
     effect_entries: &wgpu::Buffer,
+    land_grid: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     kept.get(
         device,
@@ -97,9 +98,208 @@ pub(crate) fn frame_group(
                     binding: 14,
                     resource: effect_entries.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: land_grid.as_entire_binding(),
+                },
             ],
         },
     )
+}
+
+/// The entries of the layout of the frame group ([`frame_group`]): the extension's uniform, texture
+/// and sampler, the clusters of the lights, the lights, the bones and the records of the frame,
+/// the buffers of the retained instances, and the land grid. A function of its own, so that a test
+/// counts the storage buffers of each stage against the limits of the request.
+pub(crate) fn frame_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The clusters: only a pixel reads them. The vertex stage has room for 8
+        // storage buffers, the default limit of a stage (binding 13).
+        wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The lights and the bones of the frame.
+        wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The records of the draws of the frame.
+        wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The retained instances: the light indexes, the scene of the view (a
+        // dynamic offset selects it), the lights.
+        wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 10,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: core::num::NonZeroU64::new(SCENE_SIZE as u64),
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 11,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The bones of the skinned retained instances.
+        wgpu::BindGroupLayoutEntry {
+            binding: 12,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The bone influences of the shapes that the game skins in software. The vertex
+        // stage reads 7 storage buffers with it.
+        wgpu::BindGroupLayoutEntry {
+            binding: 13,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The texture matrices of the table's texture effects. The vertex stage reads 8
+        // storage buffers with it, the limit of `request::fixed_limits`.
+        wgpu::BindGroupLayoutEntry {
+            binding: 14,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        // The land grid of W811 (`land_grid.rs`): only a pixel of a land variant reads it. The
+        // fragment stage reads 7 storage buffers with it, the vertex stage 8: the limit of
+        // `request::fixed_limits`.
+        wgpu::BindGroupLayoutEntry {
+            binding: 15,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ]
+}
+
+/// The room of the cast arguments at first ([`Renderer::cast_args_room`]).
+const CAST_ARGS_AT_FIRST: usize = 4096;
+
+/// What a cast pipeline of the table depends on ([`Renderer::cast_pipeline`]): the vertex layout
+/// and the face cull of the draw's key, the alpha test, and the formats of the extension's pass.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct CastPipelineKey {
+    pub(crate) fvf: u32,
+    pub(crate) stride: u32,
+    pub(crate) topology: u32,
+    pub(crate) cull: u32,
+    pub(crate) alpha: bool,
+    pub(crate) color: wgpu::TextureFormat,
+    pub(crate) depth: wgpu::TextureFormat,
 }
 
 /// The buffer of the arguments of the indirect draws of a frame.
@@ -130,43 +330,6 @@ pub(crate) fn flush_run(
     renderer.counts.indirect_calls += 1;
     renderer.counts.indirect_draws += run_args.len() as u32;
     run_args.clear();
-}
-
-/// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of the draw data of each draw of
-/// that geometry, on the path it takes, for a comparison of the two paths.
-pub(crate) fn dump_wanted() -> u32 {
-    switches().draw_dump
-}
-
-/// The first line of the held dump ([`Renderer::held_dump`]): the names of its columns.
-pub(crate) const HELD_DUMP_HEADER: &str =
-    "serial\tunique\tvertices\tentries\tkind\tfvf\tbones_needed\tparticles\tdrawn_in\tframe";
-
-/// The lights of a draw of the dumped geometry, one line each: the position, the diffuse,
-/// the attenuation and the range.
-pub(crate) fn light_dump(path: &str, lights: &[LightData]) {
-    for (i, l) in lights.iter().enumerate() {
-        println!(
-            "light dump {path} {i}: type {} position {:?} diffuse {:?} ambient {:?} attenuation {:?} range {} radius {}",
-            l.position[3],
-            &l.position[..3],
-            &l.diffuse[..3],
-            &l.ambient[..3],
-            &l.attenuation[..3],
-            l.direction[3],
-            l.cone[2]
-        );
-    }
-}
-
-pub(crate) fn draw_dump(path: &str, geometry: u32, data: &DrawData) {
-    let wanted = dump_wanted();
-    if wanted == 0 || geometry != wanted {
-        return;
-    }
-    let words: &[u32] = bytemuck::cast_slice(bytemuck::bytes_of(data));
-    let text: Vec<String> = words.iter().map(|w| format!("{w:08x}")).collect();
-    println!("draw dump {path} geometry {wanted:#x}: {}", text.join(" "));
 }
 
 /// The records of the draws of a frame.
@@ -210,6 +373,22 @@ pub(crate) const TIMING_PASSES: u32 = 126;
 /// The named pairs of a frame (`stamps::Stamps`), after the pair of the frame.
 pub(crate) const TIMING_NAMED: u32 = 96;
 
+/// The staging buffers of the stamps: a frame whose resolve finds none free is not timed
+/// (W847). A replay on Vulkan with no wait for the GPU found none free in every other frame
+/// with three.
+pub(crate) const TIMING_STAGING: usize = 8;
+
+/// Takes a free staging buffer of `busy` for the frame, or counts the frame in `untimed`
+/// when none is free.
+pub(crate) fn take_staging(busy: &mut [bool], untimed: &mut u32) -> Option<usize> {
+    let Some(slot) = busy.iter().position(|busy| !busy) else {
+        *untimed += 1;
+        return None;
+    };
+    busy[slot] = true;
+    Some(slot)
+}
+
 /// The pairs of the parts of a frame, after the named pairs (W635): a frame goes to the GPU in
 /// parts at a flush (`flush_split`), and the sum of its parts' spans is the GPU time of its
 /// encoders' commands without the GPU's waits between them. A frame with more parts keeps
@@ -242,8 +421,9 @@ pub(crate) fn parts_sum(parts: impl IntoIterator<Item = (u64, u64)>) -> u64 {
 
 /// GPU time stamps: a pair for each render pass of the frame, and a pair for the frame
 /// (when the adapter writes them outside a pass). They are resolved at the end of the
-/// frame into one of three staging buffers, and read when the buffer is mapped, frames
-/// later, so the program never waits for the GPU.
+/// frame into one of [`TIMING_STAGING`] staging buffers, and read when the buffer is mapped,
+/// frames later. The program waits for the GPU only when all of them are busy, and before the
+/// report of a replay.
 pub(crate) struct Timing {
     pub(crate) set: wgpu::QuerySet,
     pub(crate) resolve: wgpu::Buffer,
@@ -273,7 +453,15 @@ pub(crate) struct Timing {
 
 /// Only with `MGE_XE_GPU_TIME=1`: the stamps cost time at the end of each frame.
 pub(crate) fn make_timing(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Timing> {
-    if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) || !switches().gpu_time {
+    if !switches().gpu_time {
+        return None;
+    }
+    timing_of(device, queue)
+}
+
+/// The stamps of `device`, or [`None`] when the adapter cannot write them.
+fn timing_of(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Timing> {
+    if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
         return None;
     }
     let size = TIMING_QUERIES as u64 * 8;
@@ -303,21 +491,21 @@ pub(crate) fn make_timing(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<
     Some(Timing {
         set,
         resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
-        staging: (0..3)
+        staging: (0..TIMING_STAGING)
             .map(|_| buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST))
             .collect(),
-        busy: vec![false; 3],
-        slot_passes: vec![0; 3],
+        busy: vec![false; TIMING_STAGING],
+        slot_passes: vec![0; TIMING_STAGING],
         ready,
         sender,
         passes: 0,
         period: queue.get_timestamp_period(),
         frame_stamps: device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
         stamps,
-        slot_names: vec![Vec::new(); 3],
+        slot_names: vec![Vec::new(); TIMING_STAGING],
         parts: 0,
         parts_overflow: false,
-        slot_parts: vec![(0, false); 3],
+        slot_parts: vec![(0, false); TIMING_STAGING],
     })
 }
 
@@ -378,7 +566,44 @@ impl Timing {
         encoder: &mut wgpu::CommandEncoder,
         counts: &mut Counts,
     ) -> Option<usize> {
-        let _ = device.poll(wgpu::PollType::Poll);
+        if self.busy.contains(&false) {
+            crate::gpu::poll(device, wgpu::PollType::Poll);
+        } else {
+            // The ring is full: the program is TIMING_STAGING frames ahead of the GPU (a replay
+            // with no marks has nothing else that waits). Wait for the GPU, so that this frame
+            // is timed too, and count the wait: the busy time of the frame holds it (W847).
+            counts.gpu_ring_waits += 1;
+            crate::gpu::poll(device, wgpu::PollType::wait_indefinitely());
+        }
+        self.read_ready(counts);
+        if self.frame_stamps {
+            // The end of the last part (with all pairs used, of the pair that stayed open).
+            if self.parts > 0 {
+                encoder.write_timestamp(&self.set, PARTS_FIRST + 2 * (self.parts - 1) + 1);
+            }
+            encoder.write_timestamp(&self.set, 2 * TIMING_PASSES + 1);
+        }
+        let slot = take_staging(&mut self.busy, &mut counts.gpu_untimed)?;
+        encoder.clear_buffer(&self.resolve, 0, None);
+        encoder.resolve_query_set(&self.set, 0..TIMING_QUERIES, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.staging[slot], 0, TIMING_QUERIES as u64 * 8);
+        self.slot_passes[slot] = self.passes;
+        self.slot_parts[slot] = (self.parts, self.parts_overflow);
+        self.slot_names[slot] = self.stamps.take_names();
+        counts.gpu_named_most = counts.gpu_named_most.max(self.slot_names[slot].len() as u32);
+        counts.gpu_named_refused += self.stamps.take_refused() as u64;
+        Some(slot)
+    }
+
+    /// Before the report of a replay: waits for the GPU and reads the staging buffers that
+    /// are still mapped or being mapped, so that the last frames are counted too (W847).
+    pub(crate) fn drain(&mut self, device: &wgpu::Device, counts: &mut Counts) {
+        crate::gpu::poll(device, wgpu::PollType::wait_indefinitely());
+        self.read_ready(counts);
+    }
+
+    /// Reads the stamps of each staging buffer whose map is done into `counts`, and frees it.
+    fn read_ready(&mut self, counts: &mut Counts) {
         while let Ok(slot) = self.ready.try_recv() {
             {
                 let mapped = self.staging[slot].slice(..).get_mapped_range().expect("the time stamps");
@@ -413,22 +638,6 @@ impl Timing {
             self.staging[slot].unmap();
             self.busy[slot] = false;
         }
-        if self.frame_stamps {
-            // The end of the last part (with all pairs used, of the pair that stayed open).
-            if self.parts > 0 {
-                encoder.write_timestamp(&self.set, PARTS_FIRST + 2 * (self.parts - 1) + 1);
-            }
-            encoder.write_timestamp(&self.set, 2 * TIMING_PASSES + 1);
-        }
-        let slot = self.busy.iter().position(|busy| !busy)?;
-        encoder.clear_buffer(&self.resolve, 0, None);
-        encoder.resolve_query_set(&self.set, 0..TIMING_QUERIES, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.staging[slot], 0, TIMING_QUERIES as u64 * 8);
-        self.busy[slot] = true;
-        self.slot_passes[slot] = self.passes;
-        self.slot_parts[slot] = (self.parts, self.parts_overflow);
-        self.slot_names[slot] = self.stamps.take_names();
-        Some(slot)
     }
 
     /// After the submit: asks for the map of the buffer of the frame.
@@ -568,165 +777,7 @@ impl Renderer {
         });
         let frame_layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("extension frame"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The clusters: only a pixel reads them. The vertex stage has room for 8
-                // storage buffers, the default limit of a stage (binding 13).
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The lights and the bones of the frame.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The records of the draws of the frame.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The retained instances: the light indexes, the scene of the view (a
-                // dynamic offset selects it), the lights.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 9,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 10,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: core::num::NonZeroU64::new(SCENE_SIZE as u64),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 11,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The bones of the skinned retained instances.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 12,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The bone influences of the shapes that the game skins in software. The vertex
-                // stage reads 7 storage buffers with it.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 13,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                // The texture matrices of the table's texture effects. The vertex stage reads 8
-                // storage buffers with it, the limit of `request::fixed_limits`.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 14,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &frame_layout_entries(),
         });
         let pipeline_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("draw"),
@@ -794,6 +845,7 @@ impl Renderer {
         let first_indirect = indirect_buffer(&device, RECORDS_AT_FIRST);
         let first_retained_bones = bone_buffer(&device, RETAINED_BONES_AT_FIRST);
         let first_effect_entries = effect_entry_buffer(&device, EFFECT_ENTRIES_AT_FIRST);
+        let land_grid_buffer = land_grid::grid_buffer(&device);
         let influences = crate::influences::Influences::new(&device);
         let mut frame_kept = crate::gpu::KeptGroup::default();
         let frame_group = Rc::new(frame_group(
@@ -813,21 +865,28 @@ impl Renderer {
             &first_retained_bones,
             &influences.buffer,
             &first_effect_entries,
+            &land_grid_buffer,
         ));
         let timing = make_timing(&device, &queue);
         let stamps = timing
             .as_ref()
             .map_or_else(|| Rc::new(crate::stamps::Stamps::off()), |timing| timing.stamps.clone());
+        let cast_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("table cast, opaque"),
+            bind_group_layouts: &[Some(&frame_layout)],
+            immediate_size: 0,
+        });
         let maker = PipelineMaker {
             device: device.clone(),
             layout: pipeline_layout.clone(),
+            cast_layout,
             vertex: shader.clone(),
             scene_format,
             texture_format,
             depth_format,
             wireframe,
             planted: source.contains(crate::CORE_MOD_FAULT_PLANT),
-            fault_key: crate::world_key_fault().then(|| crate::stage_shaders::first_world_key(samples)),
+            fault_key: None,
             times: Default::default(),
         };
         let stage_shaders = crate::stage_shaders::StageShaders::new(switches().stage_shaders, &source);
@@ -855,8 +914,11 @@ impl Renderer {
             bone_capacity: BONES_AT_FIRST,
             retained_bone_buffer: first_retained_bones,
             effect_entry_buffer: first_effect_entries,
+            land_grid_buffer,
             effect_entry_capacity: EFFECT_ENTRIES_AT_FIRST,
             retained_bone_capacity: RETAINED_BONES_AT_FIRST,
+            // Before the move of the device into the renderer.
+            cast_args: Rc::new(indirect_buffer(&device, CAST_ARGS_AT_FIRST)),
             device: Rc::new(device),
             scene_format,
             output_format,
@@ -875,11 +937,14 @@ impl Renderer {
             bound_lines: [0; 2],
             queue,
             shader,
-            runs_dump: switches().runs_dump,
             indirect: switches().indirect,
             indirect_buffer: Rc::new(first_indirect),
             indirect_capacity: RECORDS_AT_FIRST,
             indirect_written: 0,
+            cast_args_capacity: CAST_ARGS_AT_FIRST,
+            cast_args_used: 0,
+            cast_pipelines: FxHashMap::default(),
+            scene_slots_most: 1,
             record_buffer: Rc::new(first_records),
             record_capacity: RETAINED_AT_FIRST + RECORDS_AT_FIRST,
             record_limit,
@@ -903,8 +968,6 @@ impl Renderer {
             retained_instance_copy: Vec::new(),
             record_generation: 0,
             instance_generation: 0,
-            force_record_growth: false,
-            force_segment_growth: false,
             pinned_textures: Vec::new(),
             pinned_free: Vec::new(),
             pinned_index: FxHashMap::default(),
@@ -1349,6 +1412,36 @@ impl Renderer {
         }
     }
 
+    /// Puts the arguments of one cast of the table on the GPU now, after the casts of the frame
+    /// before it, and gives the buffer and the first argument's place. A new buffer when the room
+    /// is short: the calls already made keep the buffer of their time.
+    pub(crate) fn cast_args_room(&mut self, args: &[IndirectArgs]) -> (Rc<wgpu::Buffer>, usize) {
+        if self.cast_args_used + args.len() > self.cast_args_capacity {
+            self.cast_args_capacity = (self.cast_args_used + args.len()).next_power_of_two();
+            self.cast_args = Rc::new(indirect_buffer(&self.device, self.cast_args_capacity));
+            self.cast_args_used = 0;
+        }
+        let first = self.cast_args_used;
+        self.queue
+            .write_buffer(&self.cast_args, (first * ARGS_SIZE) as u64, bytemuck::cast_slice(args));
+        self.cast_args_used += args.len();
+        (self.cast_args.clone(), first)
+    }
+
+    /// The pipeline of a cast of the table ([`CastPipelineKey`]), made at its first use.
+    pub(crate) fn cast_pipeline(&mut self, key: CastPipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
+        if let Some(made) = self.cast_pipelines.get(&key) {
+            return made.clone();
+        }
+        let (built, error) = crate::gpu::guarded(&self.device, || self.maker.build_cast(key, &self.shader));
+        if let Some(error) = &error {
+            println!("table cast: the pipeline of {key:?} failed: {error}");
+        }
+        let made = built.filter(|_| error.is_none()).map(Rc::new);
+        self.cast_pipelines.insert(key, made.clone());
+        made
+    }
+
     /// Puts the instances of the frame into the instance buffer, with room after them for
     /// `copies` instances that the frame makes while it draws (`append_instances`).
     pub(crate) fn upload_instances(&mut self, instances: &[Instance], copies: usize) {
@@ -1418,7 +1511,7 @@ impl Renderer {
         let wanted = self.retained_records + self.record_count + copies;
         self.record_peak.note((wanted * RECORD_SIZE) as u64);
         let needed = wanted.min(self.record_limit);
-        if needed > self.record_capacity || std::mem::take(&mut self.force_record_growth) {
+        if needed > self.record_capacity {
             self.record_capacity = needed.next_power_of_two().min(self.record_limit).max(self.record_capacity);
             self.record_buffer = Rc::new(record_buffer(&self.device, self.record_capacity));
             self.record_written = 0;
@@ -1595,8 +1688,8 @@ impl Renderer {
 
     /// A texture record of one level that gets made levels (`made_levels`, W755): the texture
     /// with all its levels, level 0 written from `bytes`, a view of level 0 in place, and a job
-    /// for the rest. False when the record does not qualify (`made_levels::wanted`, a DXT1
-    /// cut-out, or the test switch `MGE_XE_NO_MADE_LEVELS`): the caller makes it as before.
+    /// for the rest. False when the record does not qualify (`made_levels::wanted`, or a DXT1
+    /// cut-out): the caller makes it as before.
     fn made_levels_texture(
         &mut self,
         handle: u32,
@@ -1615,9 +1708,7 @@ impl Renderer {
             };
             self.made_levels.counts.census[made_levels::census_bin(width, height)][kind] += 1;
         }
-        if crate::switches::switches().no_made_levels
-            || !made_levels::wanted(levels as u32, width, height, format, flags, decode)
-        {
+        if !made_levels::wanted(levels as u32, width, height, format, flags, decode) {
             return false;
         }
         let Some(block) = made_levels::Block::of_format(format) else {
@@ -2391,8 +2482,8 @@ impl Renderer {
     }
 
     /// The PBR maps of a draw whose stage 0 reads `base` (W755): the handles of the normal map
-    /// (0 for none) and of the spec map, and the flags of `pbr.z` ([`crate::PBR_NORMAL`],
-    /// [`crate::PBR_GREEN_FLIP`] and the plugin's). `None` when the base has no spec map, or when
+    /// (0 for none) and of the spec map, and the flags of `pbr.z` ([`crate::PBR_NORMAL`] and the
+    /// plugin's). `None` when the base has no spec map, or when
     /// the draw cannot take the PBR light ([`Renderer::pbr_stage`]): tier C, a map not held, or a
     /// stage 0 that does not multiply the texture by the light.
     pub(crate) fn pbr_maps(&mut self, data: &DrawData, base: u32) -> Option<[u32; 3]> {
@@ -2409,9 +2500,6 @@ impl Renderer {
         let mut flags = flags & 3;
         if normal != 0 {
             flags |= crate::PBR_NORMAL;
-        }
-        if crate::switches::switches().pbr_green_flip {
-            flags |= crate::PBR_GREEN_FLIP;
         }
         Some([normal, spec, flags])
     }
@@ -2571,35 +2659,6 @@ impl Renderer {
         crate::gpu::texture_sizes_line(&classes, (self.targets.len(), rendered))
     }
 
-    /// The lines of the held dump (`MGE_XE_HELD_DUMP`, W723 step B): the header, then one line
-    /// for each held geometry in the order of the plugin's serials, tab-separated. A script joins
-    /// them with the census of the game's scene graphs by the unique id. `vertices` is a count
-    /// of vertices ([`Geometry::vertices`]), not bytes; `frame` is the frame of the dump, in the
-    /// count of `drawn_in` (0 there: never drawn).
-    pub(crate) fn held_dump(&self) -> Vec<String> {
-        let mut serials: Vec<u32> = self.geometries.keys().copied().collect();
-        serials.sort_unstable();
-
-        let mut lines = Vec::with_capacity(serials.len() + 1);
-        lines.push(HELD_DUMP_HEADER.to_string());
-        for serial in serials {
-            let geometry = &self.geometries[&serial];
-            let unique = geometry.unique.map_or_else(|| "-".to_string(), |id| id.to_string());
-            let kind = if geometry.strips.is_empty() { "list" } else { "strips" };
-            lines.push(format!(
-                "{serial}\t{unique}\t{}\t{}\t{kind}\t{:#x}\t{}\t{}\t{}\t{}",
-                geometry.vertices(),
-                geometry.entries,
-                geometry.fvf,
-                geometry.bones_needed,
-                u8::from(geometry.particles),
-                geometry.drawn_in,
-                self.geometry_frame
-            ));
-        }
-        lines
-    }
-
     /// The geometry of a particle system for this frame, from the particles of its shape
     /// record: four vertices for each particle, a quad that faces the camera, as
     /// `NiDX8Renderer::RenderPoints` writes them (the position, the normal 0.3, the
@@ -2695,10 +2754,10 @@ impl Renderer {
     pub(crate) fn sampler(&mut self, values: [u32; 5]) -> Rc<wgpu::Sampler> {
         let device = &self.device;
         let anisotropy = self.anisotropy;
-        let sampler = self.samplers.entry(values).or_insert_with(|| {
-            let mip_nearest = crate::switches::switches().mip_nearest;
-            Rc::new(device.counted_sampler(&sampler_descriptor(values, anisotropy, mip_nearest)))
-        });
+        let sampler = self
+            .samplers
+            .entry(values)
+            .or_insert_with(|| Rc::new(device.counted_sampler(&sampler_descriptor(values, anisotropy))));
         sampler.clone()
     }
 
@@ -3106,6 +3165,10 @@ fn target_format_of(
 pub(crate) struct PipelineMaker {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
+    /// The layout of an opaque cast of the table (`fs_cast`): the frame group only, the same
+    /// group layout object as the first of `layout`. The opaque cast reads no texture, so a cast
+    /// pass that has no alpha cast sets no texture group (W866 4.B).
+    cast_layout: wgpu::PipelineLayout,
     vertex: wgpu::ShaderModule,
     /// The colour formats of [`TARGET_SCENE`] and [`TARGET_TEXTURE`] ([`Renderer::pass_format`]).
     scene_format: wgpu::TextureFormat,
@@ -3116,9 +3179,8 @@ pub(crate) struct PipelineMaker {
     /// entry point that the module lacks, so that it fails at the pipeline as a core mod that
     /// fails in the driver does (W317's test).
     planted: bool,
-    /// `MGE_XE_CORE_MOD_FAULT=world key`: the pipeline of this key fails in the same way whatever
-    /// the text, a fault that is no core mod's (the null of the probe of
-    /// [`Renderer::settle_world_shader`]).
+    /// The pipeline of this key fails in the same way whatever the text, a fault that is no core
+    /// mod's. Only the tests of the probe of [`Renderer::settle_world_shader`] set it.
     fault_key: Option<PipelineKey>,
     /// The times of the work of this maker and its clones.
     times: std::sync::Arc<MakingTimes>,
@@ -3201,7 +3263,6 @@ impl PipelineMaker {
         fragment: &wgpu::ShaderModule,
         constants: &[(&str, f64)],
     ) -> Option<wgpu::RenderPipeline> {
-        let present = attributes(key.fvf, key.stride)?;
         let topology = match key.topology {
             1 => wgpu::PrimitiveTopology::PointList,
             2 => wgpu::PrimitiveTopology::LineList,
@@ -3210,58 +3271,8 @@ impl PipelineMaker {
             5 => wgpu::PrimitiveTopology::TriangleStrip,
             _ => return None,
         };
-        let from_vertex: Vec<wgpu::VertexAttribute> = present
-            .iter()
-            .map(|a| wgpu::VertexAttribute {
-                format: a.format,
-                offset: a.offset,
-                shader_location: a.location,
-            })
-            .collect();
-        // An input that the vertex does not have comes from a buffer of zeros. A zero tangent
-        // is no tangent: the PBR draw takes the frame of the gradients (W767).
-        let tangent = (crate::tangents::TANGENT_LOCATION, wgpu::VertexFormat::Snorm8x4);
-        let from_defaults: Vec<wgpu::VertexAttribute> = (0..INPUT_FORMATS.len() as u32)
-            .map(|location| (location, INPUT_FORMATS[location as usize]))
-            .chain([tangent])
-            .filter(|(location, _)| !present.iter().any(|a| a.location == *location))
-            .map(|(location, format)| wgpu::VertexAttribute {
-                format,
-                offset: 0,
-                shader_location: location,
-            })
-            .collect();
-        // The world matrix of an instance: four columns at the locations 9 to 12; the
-        // record of the draw at 13.
-        let mut from_instances: Vec<wgpu::VertexAttribute> = (0..4)
-            .map(|column| wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: column as u64 * 16,
-                shader_location: 9 + column,
-            })
-            .collect();
-        from_instances.push(wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32x2,
-            offset: 64,
-            shader_location: 13,
-        });
-        let buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: key.stride as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &from_vertex,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &from_defaults,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: INSTANCE_SIZE as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &from_instances,
-            }),
-        ];
+        let layout = vertex_attributes(key.fvf, key.stride)?;
+        let buffers = vertex_buffers(key.stride, &layout);
         let blend = crate::d3d::blend_state(key.blend);
         // Direct3D culls the faces with this winding. A front face of the game is clockwise
         // [I: the cull values come from the cull table of the render state, ctor 0x6B7D70,
@@ -3345,6 +3356,126 @@ impl PipelineMaker {
         });
         Some(pipeline)
     }
+
+    /// The pipeline of a cast of the table into the extension's shadow map (W437): `vs_cast`, and
+    /// `fs_cast_alpha` or `fs_cast` of `fragment`, the general module. The draw's vertex layout and
+    /// face cull; the depth test and write as the extension's own casters have them (less or
+    /// equal), with no stencil and no blend. An opaque cast takes `cast_layout`, an alpha cast
+    /// `layout`. None for a vertex layout that has no pipeline.
+    pub(crate) fn build_cast(&self, key: CastPipelineKey, fragment: &wgpu::ShaderModule) -> Option<wgpu::RenderPipeline> {
+        let topology = match key.topology {
+            4 => wgpu::PrimitiveTopology::TriangleList,
+            5 => wgpu::PrimitiveTopology::TriangleStrip,
+            _ => return None,
+        };
+        let layout = vertex_attributes(key.fvf, key.stride)?;
+        let buffers = vertex_buffers(key.stride, &layout);
+        let cull_mode = match key.cull {
+            2 => Some(wgpu::Face::Front),
+            3 => Some(wgpu::Face::Back),
+            _ => None,
+        };
+        let pipeline = self.device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("table cast"),
+            layout: Some(if key.alpha { &self.layout } else { &self.cast_layout }),
+            vertex: wgpu::VertexState {
+                module: &self.vertex,
+                entry_point: Some("vs_cast"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology,
+                front_face: wgpu::FrontFace::Cw,
+                cull_mode,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: key.depth,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: fragment,
+                entry_point: Some(if key.alpha { "fs_cast_alpha" } else { "fs_cast" }),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: key.color,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Some(pipeline)
+    }
+}
+
+/// The vertex attributes of a world pipeline, by buffer: the mesh (by the draw's FVF), the
+/// buffer of defaults, and the instances. None for an FVF that has no layout.
+fn vertex_attributes(fvf: u32, stride: u32) -> Option<[Vec<wgpu::VertexAttribute>; 3]> {
+    let present = attributes(fvf, stride)?;
+    let from_vertex: Vec<wgpu::VertexAttribute> = present
+        .iter()
+        .map(|a| wgpu::VertexAttribute {
+            format: a.format,
+            offset: a.offset,
+            shader_location: a.location,
+        })
+        .collect();
+    // An input that the vertex does not have comes from a buffer of zeros. A zero tangent
+    // is no tangent: the PBR draw takes the frame of the gradients (W767).
+    let tangent = (crate::tangents::TANGENT_LOCATION, wgpu::VertexFormat::Snorm8x4);
+    let from_defaults: Vec<wgpu::VertexAttribute> = (0..INPUT_FORMATS.len() as u32)
+        .map(|location| (location, INPUT_FORMATS[location as usize]))
+        .chain([tangent])
+        .filter(|(location, _)| !present.iter().any(|a| a.location == *location))
+        .map(|(location, format)| wgpu::VertexAttribute {
+            format,
+            offset: 0,
+            shader_location: location,
+        })
+        .collect();
+    // The world matrix of an instance: four columns at the locations 9 to 12; the
+    // record of the draw at 13.
+    let mut from_instances: Vec<wgpu::VertexAttribute> = (0..4)
+        .map(|column| wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: column as u64 * 16,
+            shader_location: 9 + column,
+        })
+        .collect();
+    from_instances.push(wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32x2,
+        offset: 64,
+        shader_location: 13,
+    });
+    Some([from_vertex, from_defaults, from_instances])
+}
+
+/// The three vertex buffers of a world pipeline with the attributes of [`vertex_attributes`].
+fn vertex_buffers(stride: u32, attributes: &[Vec<wgpu::VertexAttribute>; 3]) -> [Option<wgpu::VertexBufferLayout<'_>>; 3] {
+    [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: stride as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attributes[0],
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: 64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attributes[1],
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: INSTANCE_SIZE as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attributes[2],
+        }),
+    ]
 }
 
 /// The bytes of a 2D texture or texture array as its format packs them: each level of each
@@ -3393,16 +3524,14 @@ fn bytes_of(texture: &wgpu::Texture) -> u64 {
 }
 
 /// The sampler of a game's sampler state `values` (address u, address v, magnify, minify, mip
-/// filter, as D3DTEXF values) at MGE XE's anisotropy. With the test switch `MGE_XE_MIP_NEAREST`
-/// (`mip_nearest`), every sampler reads the nearest level, with no anisotropy (W755 test 8).
-fn sampler_descriptor(values: [u32; 5], anisotropy: u16, mip_nearest: bool) -> wgpu::SamplerDescriptor<'static> {
+/// filter, as D3DTEXF values) at MGE XE's anisotropy.
+fn sampler_descriptor(values: [u32; 5], anisotropy: u16) -> wgpu::SamplerDescriptor<'static> {
     // D3DTEXF_NONE is 0: a texture without levels in use keeps its filter.
     let forced = anisotropy > 1
-        && !mip_nearest
         && filter(values[2]) == wgpu::FilterMode::Linear
         && filter(values[3]) == wgpu::FilterMode::Linear
         && known(values[4], 0) != 0;
-    let linear_levels = (filter(values[4]) == wgpu::FilterMode::Linear || forced) && !mip_nearest;
+    let linear_levels = filter(values[4]) == wgpu::FilterMode::Linear || forced;
     wgpu::SamplerDescriptor {
         address_mode_u: address(values[0]),
         address_mode_v: address(values[1]),
@@ -3428,32 +3557,17 @@ mod sampler_tests {
 
     /// The game's trilinear state (wrap, wrap, linear, linear, linear; the filter mode TRILERP of
     /// the engine's table, IDA 0x6BA840) at anisotropy 16: anisotropic, linear between levels.
-    /// The test switch: the nearest level and no anisotropy, the rest as before. The null: the
-    /// switch off gives the state of before.
     #[test]
-    fn the_mip_switch_reads_the_nearest_level() {
+    fn the_trilinear_state_reads_between_the_levels() {
         let trilinear = [1, 1, 2, 2, 2];
-        let usual = sampler_descriptor(trilinear, 16, false);
+        let usual = sampler_descriptor(trilinear, 16);
         assert_eq!(usual.mipmap_filter, wgpu::MipmapFilterMode::Linear);
         assert_eq!(usual.anisotropy_clamp, 16);
-        let nearest = sampler_descriptor(trilinear, 16, true);
-        assert_eq!(nearest.mipmap_filter, wgpu::MipmapFilterMode::Nearest);
-        assert_eq!(nearest.anisotropy_clamp, 1);
-        assert_eq!(nearest.min_filter, usual.min_filter);
-        assert_eq!(nearest.mag_filter, usual.mag_filter);
-        assert_eq!(nearest.lod_max_clamp, usual.lod_max_clamp);
         // At anisotropy 1 (a replay with --anisotropy 1, or with no mgeXE.toml) the game's linear
         // filter between levels.
-        assert_eq!(
-            sampler_descriptor(trilinear, 1, false).mipmap_filter,
-            wgpu::MipmapFilterMode::Linear
-        );
-        assert_eq!(
-            sampler_descriptor(trilinear, 1, true).mipmap_filter,
-            wgpu::MipmapFilterMode::Nearest
-        );
-        // D3DTEXF_NONE between levels keeps level 0 only, with the switch too.
-        assert_eq!(sampler_descriptor([1, 1, 2, 2, 0], 16, true).lod_max_clamp, 0.0);
+        assert_eq!(sampler_descriptor(trilinear, 1).mipmap_filter, wgpu::MipmapFilterMode::Linear);
+        // D3DTEXF_NONE between levels keeps level 0 only.
+        assert_eq!(sampler_descriptor([1, 1, 2, 2, 0], 16).lod_max_clamp, 0.0);
     }
 }
 
@@ -3472,7 +3586,7 @@ pub(crate) mod array_change {
 
 #[cfg(test)]
 mod frame_parts_tests {
-    use super::{pair_span, parts_sum, TIMING_PARTS, TIMING_QUERIES};
+    use super::{pair_span, parts_sum, take_staging, TIMING_PARTS, TIMING_QUERIES, TIMING_STAGING};
 
     /// The span from the first stamp to the last, as the frame's own pair gives it.
     fn span_of(parts: &[(u64, u64)]) -> u64 {
@@ -3513,6 +3627,31 @@ mod frame_parts_tests {
         assert!(TIMING_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES);
         assert_eq!(TIMING_PARTS, 256);
     }
+
+    #[test]
+    fn a_frame_with_no_free_staging_buffer_is_counted_as_not_timed() {
+        // A ring of three, as before W847: the fourth frame before a map finds none free.
+        let mut busy = [false; 3];
+        let mut untimed = 0;
+        for slot in 0..3 {
+            assert_eq!(take_staging(&mut busy, &mut untimed), Some(slot));
+        }
+        assert_eq!(take_staging(&mut busy, &mut untimed), None);
+        assert_eq!(take_staging(&mut busy, &mut untimed), None);
+        assert_eq!(untimed, 2);
+        // A map that finished frees its buffer for the next frame.
+        busy[1] = false;
+        assert_eq!(take_staging(&mut busy, &mut untimed), Some(1));
+        assert_eq!(untimed, 2);
+        // The ring of W847: eight frames in flight before a frame goes untimed.
+        let mut busy = [false; TIMING_STAGING];
+        let mut untimed = 0;
+        for _ in 0..TIMING_STAGING {
+            assert!(take_staging(&mut busy, &mut untimed).is_some());
+        }
+        assert_eq!(untimed, 0);
+        assert_eq!(TIMING_STAGING, 8);
+    }
 }
 
 #[cfg(test)]
@@ -3545,65 +3684,6 @@ mod array_change_tests {
 
         assert_eq!(renderer.frame_sampler_slot(states), slot);
         assert_eq!(crate::objects::take_noted_change(), None);
-    }
-}
-
-#[cfg(test)]
-mod held_dump_tests {
-    use super::*;
-
-    /// A `GEOMETRY` record as [`Renderer::geometry`] reads it: the handle, the unique id, a word
-    /// that it does not read, the fvf, the stride, the vertices, the index entries, the strips,
-    /// then the lengths of the strips (to a multiple of 4 bytes), the vertices and the indexes.
-    fn record(handle: u32, unique: u32, fvf: u32, stride: u32, vertices: u32, strips: &[u16]) -> Vec<u8> {
-        let entries: u32 = if strips.is_empty() {
-            vertices
-        } else {
-            strips.iter().map(|&n| u32::from(n)).sum()
-        };
-        let mut bytes: Vec<u8> = [handle, unique, 0, fvf, stride, vertices, entries, strips.len() as u32]
-            .iter()
-            .flat_map(|word| word.to_le_bytes())
-            .collect();
-        bytes.extend(strips.iter().flat_map(|length| length.to_le_bytes()));
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
-        for vertex in 0..vertices {
-            let floats = (stride / 4) as usize;
-            bytes.extend((0..floats).flat_map(|i| (vertex as f32 + i as f32).to_le_bytes()));
-        }
-        bytes.extend((0..entries as u16).flat_map(|index| index.to_le_bytes()));
-        bytes
-    }
-
-    /// A renderer with a list of 3 vertices (36 bytes) and a strip of 5 (160 bytes) dumps two
-    /// lines after the header, in the order of the serials: the vertices are counts, not bytes.
-    /// Needs a GPU: `cargo test -p nirender-host -- --ignored held_dump --test-threads=1`.
-    #[test]
-    #[ignore = "needs a GPU"]
-    fn held_dump_the_vertices_of_a_list_and_of_strips_are_counts() {
-        let (mut renderer, _) = Renderer::new(
-            wgpu::Backends::all(),
-            None,
-            wgpu::TextureFormat::Rgba8Unorm,
-            crate::extension::extension_shaders(None),
-            0,
-            1,
-        )
-        .expect("a device");
-        // D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1: 32 bytes. D3DFVF_XYZ: 12 bytes.
-        assert!(!renderer.geometry(&record(9, 90, 0x112, 32, 5, &[5])));
-        assert!(!renderer.geometry(&record(7, 70, 0x002, 12, 3, &[])));
-        assert_eq!(renderer.counts.geometry_bad, 0);
-
-        let lines = renderer.held_dump();
-        assert_eq!(
-            lines,
-            [
-                HELD_DUMP_HEADER,
-                "7\t70\t3\t3\tlist\t0x2\t0\t0\t0\t1",
-                "9\t90\t5\t5\tstrips\t0x112\t0\t0\t0\t1",
-            ]
-        );
     }
 }
 
@@ -3998,6 +4078,62 @@ mod link_decode_tests {
             (renderer.counts.texture_updates, renderer.counts.texture_updates_lost),
             (1, 0)
         );
+    }
+}
+
+#[cfg(test)]
+mod timing_gpu_tests {
+    use super::*;
+
+    /// A full ring of stamps (W847): the frame waits for the GPU and is timed, the wait is
+    /// counted, and the drain reads every buffer. The test holds the reads of frames 1 to 8 away
+    /// from the ring (it takes its receiver), so that all buffers stay busy. Needs a GPU with time
+    /// stamps: `cargo test -p nirender-host -- --ignored a_full_ring --test-threads=1`.
+    #[test]
+    #[ignore]
+    fn a_full_ring_waits_for_the_gpu_and_times_the_frame() {
+        let (renderer, _) = Renderer::new(
+            wgpu::Backends::all(),
+            None,
+            wgpu::TextureFormat::Rgba8Unorm,
+            crate::extension::extension_shaders(None),
+            0,
+            1,
+        )
+        .expect("a device");
+        let mut timing = timing_of(&renderer.device, &renderer.queue).expect("an adapter with time stamps");
+        let mut counts = Counts::default();
+        let frame = |timing: &mut Timing, counts: &mut Counts| {
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            timing.begin(&mut encoder);
+            let slot = timing.end(&renderer.device, &mut encoder, counts);
+            renderer.queue.submit([encoder.finish()]);
+            if let Some(slot) = slot {
+                timing.map(slot);
+            }
+            slot
+        };
+
+        // Frames 1 to 8 with the reads held: each takes a buffer, and the ring is full.
+        let (_, held) = std::sync::mpsc::channel();
+        let ready = std::mem::replace(&mut timing.ready, held);
+        for _ in 0..TIMING_STAGING {
+            assert!(frame(&mut timing, &mut counts).is_some());
+        }
+        assert!(!timing.busy.contains(&false));
+        assert_eq!(counts.gpu_ring_waits, 0);
+
+        // Frame 9 with the reads given back: it waits, reads the 8 frames and is timed.
+        timing.ready = ready;
+        assert!(frame(&mut timing, &mut counts).is_some());
+        assert_eq!(counts.gpu_ring_waits, 1);
+        assert_eq!(counts.gpu_untimed, 0);
+        assert_eq!(counts.gpu_frames, TIMING_STAGING as u32);
+
+        // The drain reads frame 9, and every buffer is free.
+        timing.drain(&renderer.device, &mut counts);
+        assert_eq!(counts.gpu_frames, TIMING_STAGING as u32 + 1);
+        assert!(!timing.busy.contains(&true));
     }
 }
 
@@ -5665,5 +5801,55 @@ mod tangent_pool_tests {
                 assert!(pipeline.is_some(), "{fvf:#x}, {stride}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_layout_tests {
+    use super::frame_layout_entries;
+
+    /// The storage buffers of the frame group that `stage` sees.
+    fn storage_buffers(stage: wgpu::ShaderStages) -> u32 {
+        let storage = |entry: &&wgpu::BindGroupLayoutEntry| {
+            matches!(
+                entry.ty,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { .. },
+                    ..
+                }
+            )
+        };
+        frame_layout_entries()
+            .iter()
+            .filter(|entry| entry.visibility.contains(stage))
+            .filter(storage)
+            .count() as u32
+    }
+
+    /// The frame group keeps the storage buffers of each stage in the limit that the request asks
+    /// for (W811, verdict 1198 L3). The land grid (binding 15) is for the fragment stage only, so
+    /// the vertex stage keeps its 8. The world pipeline's other group, the textures and the
+    /// samplers, has no storage buffer.
+    #[test]
+    fn the_frame_group_keeps_the_storage_buffers_of_each_stage_in_the_limit() {
+        let limit = crate::request::fixed_limits().max_storage_buffers_per_shader_stage;
+        let vertex = storage_buffers(wgpu::ShaderStages::VERTEX);
+        let fragment = storage_buffers(wgpu::ShaderStages::FRAGMENT);
+        assert!(
+            vertex <= limit && fragment <= limit,
+            "vertex {vertex}, fragment {fragment}, limit {limit}"
+        );
+        assert_eq!((vertex, fragment), (8, 7));
+
+        let entries = frame_layout_entries();
+        let grid = entries.iter().find(|entry| entry.binding == 15).unwrap();
+        assert_eq!(grid.visibility, wgpu::ShaderStages::FRAGMENT);
+        assert!(matches!(
+            grid.ty,
+            wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                ..
+            }
+        ));
     }
 }

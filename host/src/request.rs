@@ -104,7 +104,7 @@ impl OldGpu {
 pub enum TextureTier {
     /// The binding arrays of the frame: one group for the draws of a pass; a draw's record names
     /// the slot of each stage's texture and sampler. The adapter needs `array_features` and
-    /// the room of [`ARRAY_TEXTURES`] and [`ARRAY_SAMPLERS`].
+    /// the room of `ARRAY_TEXTURES` and `ARRAY_SAMPLERS`.
     A,
     /// No binding arrays: a group of the 8 textures and the 8 samplers of the stages for each
     /// set (`Renderer::stage_group`), bound before each draw or call of the table that takes
@@ -152,10 +152,15 @@ pub fn tier_c_shader_source(source: &str) -> String {
             &format!("t{stage}"),
         );
     }
-    // The PBR maps (W755, `pbr_map`): tier C has no draw with PBR_BIT (`Renderer::pbr_maps`), so the
-    // read takes stage 0's pair and nothing calls it.
-    assert!(out.contains(PBR_MAP_PAIR), "the world shader does not read the PBR maps");
-    out = out.replace(PBR_MAP_PAIR, "t0, s0");
+    // The PBR maps (W755, `pbr_map`) and the land textures (W811, `land_texel`): tier C has no draw
+    // with PBR_BIT (`Renderer::pbr_maps`) or LAND_BIT (a land variant is made on tier A only,
+    // `retained.rs`), so each read takes stage 0's pair and no draw takes its branch.
+    assert_eq!(
+        out.matches(SLOT_PAIR).count(),
+        2,
+        "the world shader reads a texture by its slot in the PBR maps and the land textures"
+    );
+    out = out.replace(SLOT_PAIR, "t0, s0");
     assert!(
         !out.contains("textures[") && !out.contains("samplers["),
         "the world shader reads the arrays in another place"
@@ -163,8 +168,9 @@ pub fn tier_c_shader_source(source: &str) -> String {
     out
 }
 
-/// The texture and the sampler of the read of a PBR map in the world shader (`pbr_map`).
-const PBR_MAP_PAIR: &str = "textures[slot], samplers[draws[record].stages[0].slots.y]";
+/// The texture and the sampler of a read of the texture in `slot` with stage 0's sampler in the
+/// world shader: a PBR map (`pbr_map`) and a land texture (`land_texel`).
+const SLOT_PAIR: &str = "textures[slot], samplers[draws[record].stages[0].slots.y]";
 
 /// The text of the world shader that reads the texture and the sampler of stage `stage` from the
 /// binding arrays: a stage of the record by its index, a later stage from the overflow record
@@ -180,7 +186,8 @@ fn array_pair_text(stage: usize) -> String {
 
 /// The source of the world shader with the text of an extension (its sky and draw parts):
 /// `shader.wgsl`, the depth functions after its `enable` directives, the cone of a spot light
-/// ([`crate::spot::WGSL`], for the shader and the extension), then the extension's text with
+/// ([`crate::spot::WGSL`], for the shader and the extension), the ground blend
+/// ([`crate::LAND_BLEND_WGSL`], for `land_texel`), then the extension's text with
 /// the record of the draw read as `draws[record]` and sent through the functions of the shader.
 /// A text without the line of `MGE_XE_TONE_AT_END` ([`crate::extension::tone_at_end_wgsl`]) gets
 /// the line of "mge" (false).
@@ -207,11 +214,12 @@ pub fn world_shader_source(extension_text: &str) -> String {
         PLAIN_PARTICLE_COLOR
     };
     format!(
-        "{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
+        "{}\n{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
         include_str!("shader.wgsl"),
         world_store_wgsl(),
         depth::wgsl(),
-        crate::spot::WGSL
+        crate::spot::WGSL,
+        crate::LAND_BLEND_WGSL
     )
 }
 
@@ -346,15 +354,14 @@ impl Request {
             println!("window: the present modes of the surface are {:?}", self.present_modes);
         }
         println!(
-            "depth: {:?}, {} (the adapter {} Depth32FloatStencil8{})",
+            "depth: {:?}, {} (the adapter {} Depth32FloatStencil8)",
             self.depth_format,
             if depth::reversed() { "reversed" } else { "plain" },
             if self.features.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8) {
                 "has"
             } else {
                 "lacks"
-            },
-            if switches().depth24 { "; MGE_XE_DEPTH_FORMAT=24" } else { "" }
+            }
         );
         println!("multisampling: {} samples for each pixel of the frame", self.samples);
         println!("formats: scene {:?}, output {:?}", self.scene_format, self.output_format);
@@ -432,18 +439,7 @@ impl RequestStep {
     fn from_code(code: u8) -> Option<RequestStep> {
         Self::ALL.into_iter().find(|step| *step as u8 == code)
     }
-
-    /// The step of `MGE_XE_REQUEST_STALL` (its name without "the ").
-    pub(crate) fn from_switch(word: &str) -> Option<RequestStep> {
-        Self::ALL
-            .into_iter()
-            .find(|step| step.name().strip_prefix("the ") == Some(word))
-    }
 }
-
-/// The sleep of `MGE_XE_REQUEST_STALL`: longer than the limit of the request and the plugin's
-/// limit of 60 s, so that the null test (`MGE_XE_WATCHDOG=0`) ends by the plugin's limit.
-pub(crate) const STALL_SECONDS_FOR_TEST: u64 = 120;
 
 /// A step of the request in progress ([`step_begins`]).
 struct StepInProgress {
@@ -453,19 +449,13 @@ struct StepInProgress {
 }
 
 /// The start of a step of the request: the check for a refusal in progress
-/// ([`gpu::after_request_step`]), its log line, its name for the watchdog, and the sleep of
-/// `MGE_XE_REQUEST_STALL` (once, so on the first backend).
+/// ([`gpu::after_request_step`]), its log line and its name for the watchdog.
 fn step_begins(backend: wgpu::Backends, step: RequestStep) -> StepInProgress {
     // The limit counts the whole request: the watchdog can refuse between the end of one step and
     // the start of the next. No new call of the driver after that.
     gpu::after_request_step();
     println!("gpu: {}: {}", backend_name(backend), step.name());
     crate::watchdog::request_step(backend, step as u8);
-    static STALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if switches().request_stall == Some(step) && !STALLED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        println!("gpu: MGE_XE_REQUEST_STALL: {} sleeps {STALL_SECONDS_FOR_TEST} s", step.name());
-        std::thread::sleep(std::time::Duration::from_secs(STALL_SECONDS_FOR_TEST));
-    }
     StepInProgress {
         backend,
         step,
@@ -791,7 +781,7 @@ fn try_backend(
     // The format of the depth: a float depth with a stencil when the adapter has it. A
     // float depth is reversed: near 1, far 0 (`depth`). A fixed-point depth gains nothing
     // from it.
-    let float_depth = features.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8) && !switches().depth24;
+    let float_depth = features.contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
     let depth_format = if float_depth {
         wgpu::TextureFormat::Depth32FloatStencil8
     } else {
@@ -851,13 +841,11 @@ fn try_backend(
             max_binding_array_sampler_elements_per_shader_stage: sampler_cap,
             ..fixed_limits()
         },
-        memory_hints: memory_hints(switches().memory_usage_hints),
         ..Default::default()
     }));
     step.end();
     let (device, queue) =
         made.map_err(|error| refuse(name.clone(), format!("the driver did not make the device ({error})")))?;
-    println!("{}", memory_hints_line(switches().memory_usage_hints));
     println!(
         "{}",
         crate::gpu::budget_line(crate::gpu::driver_memory_budget(&device), switches().gpu_budget_mib)
@@ -879,26 +867,6 @@ fn try_backend(
         features,
         limits,
     })
-}
-
-/// The memory hints of the device: [`wgpu::MemoryHints::MemoryUsage`] with
-/// `MGE_XE_MEMORY_HINTS=memory` (`memory_usage`), else wgpu's default,
-/// [`wgpu::MemoryHints::Performance`].
-fn memory_hints(memory_usage: bool) -> wgpu::MemoryHints {
-    if memory_usage {
-        wgpu::MemoryHints::MemoryUsage
-    } else {
-        wgpu::MemoryHints::Performance
-    }
-}
-
-/// The start line of the memory hints.
-fn memory_hints_line(memory_usage: bool) -> &'static str {
-    if memory_usage {
-        "memory hints: MemoryUsage (MGE_XE_MEMORY_HINTS)"
-    } else {
-        "memory hints: Performance"
-    }
 }
 
 /// The counts of samples that the WebGPU spec guarantees for the formats of the frame. A
@@ -1363,14 +1331,6 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_hints_are_wgpus_default_unless_the_switch_asks_for_memory() {
-        assert_eq!(memory_hints(false), wgpu::MemoryHints::default());
-        assert_eq!(memory_hints(true), wgpu::MemoryHints::MemoryUsage);
-        assert_eq!(memory_hints_line(false), "memory hints: Performance");
-        assert_eq!(memory_hints_line(true), "memory hints: MemoryUsage (MGE_XE_MEMORY_HINTS)");
-    }
-
-    #[test]
     fn the_samples_are_the_largest_count_that_stands() {
         let all = |_: u32| true;
         let guaranteed = |count: u32| GUARANTEED_SAMPLES.contains(&count);
@@ -1545,13 +1505,10 @@ mod tests {
     }
 
     #[test]
-    fn the_stall_switch_names_each_step() {
+    fn each_step_has_its_own_code() {
         for step in RequestStep::ALL {
             assert_eq!(RequestStep::from_code(step as u8), Some(step));
         }
-        assert_eq!(RequestStep::from_switch("device"), Some(RequestStep::Device));
-        assert_eq!(RequestStep::from_switch("instance"), Some(RequestStep::Instance));
-        assert_eq!(RequestStep::from_switch("the device"), None);
         assert_eq!(RequestStep::from_code(0), None);
     }
 

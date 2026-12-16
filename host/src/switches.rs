@@ -18,9 +18,6 @@ const PREFIXES: [&str; 3] = ["NIRENDER_", "MGE_XE_", "WGPU_"];
 /// The switches, as the environment of the process had them at the first read.
 #[derive(Clone, Debug)]
 pub(crate) struct Switches {
-    /// `MGE_XE_REPLAY_DEBUG=1`: a line for each draw a replay issues, and the values of the
-    /// world's start.
-    pub(crate) replay_debug: bool,
     /// `MGE_XE_CORES=0`: the threads are left to the scheduler.
     pub(crate) cores_to_scheduler: bool,
     /// `MGE_XE_CLUSTERS=1` or `0`: the clusters of the lights on or off, over the setting.
@@ -32,23 +29,10 @@ pub(crate) struct Switches {
     /// no set of the world's lights (no light events of MWSE) keeps the draws' own lights.
     /// `engine`: the lights the engine chose for the draw's node, for the A/B.
     pub(crate) world_lights: bool,
-    /// `NIRENDER_BLIND_LIGHT_KEY=0`: a lit draw whose colour cannot take light keeps its lights
-    /// ([`crate::light_keys`]). On by default; the switch is for a diagnostic.
-    pub(crate) blind_light_key: bool,
-    /// `NIRENDER_ZERO_LIGHT_KEY=0`: a lit draw with no lights does not take
-    /// [`crate::NO_LIGHTS_BIT`], and its shader keeps the light loop. On by default; the switch
-    /// is for a diagnostic.
-    pub(crate) zero_light_key: bool,
     /// `MGE_XE_PBR=1`: the PBR maps of a texture (`tag::TEXTURE_COMPANIONS`, W755) go into the
     /// draws whose base map has them, and those draws take [`crate::PBR_BIT`]. Off by default:
     /// the helper then ignores the record, and no draw has the bit.
     pub(crate) pbr: bool,
-    /// `MGE_XE_PBR_GREEN_FLIP=1`: the green of each normal map points the other way
-    /// ([`crate::PBR_GREEN_FLIP`]), for the test of the sign (W755 T5).
-    pub(crate) pbr_green_flip: bool,
-    /// `MGE_XE_NO_MADE_LEVELS=1`: a texture with one level keeps it (`made_levels`, W755), for
-    /// the replay test of the levels that the helper makes. A test switch only.
-    pub(crate) no_made_levels: bool,
     /// `MGE_XE_MADE_LEVELS=budget|all` (W762): `budget` keeps the block budget of each frame
     /// also in a replay, `all` makes all the queued levels in each frame also in the live game
     /// (`made_levels::MadeLevels::drain`, the arm "all at once" of the design's 4.6). Unset,
@@ -58,33 +42,18 @@ pub(crate) struct Switches {
     /// `MGE_XE_MADE_LEVELS_MS=<ms>` (W770): the GPU time of the made levels of a frame where the
     /// fill stops (`made_levels::Limit::Time`). Unset: [`crate::made_levels::TARGET_MS`].
     pub(crate) made_levels_ms: Option<f64>,
-    /// `MGE_XE_MADE_LEVELS_FRAMES=1` (W770 M4): a log line for each reading of the GPU time of
-    /// the made levels: the frame, its levels and tails, the predicted and the measured ms, the
-    /// delay, the time of each part and the limit of the frame. Off by default.
-    pub(crate) made_levels_frames: bool,
-    /// `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level, with no anisotropy
-    /// (wgpu wants all filters linear for it), for the softness test of the made levels (W755
-    /// test 8). A test switch only.
-    pub(crate) mip_nearest: bool,
     /// `MGE_XE_GLOBAL_CLAMP=0`: in a global tone mode, no clamp of the scene before the readers
     /// of [`crate::scene_clamp::global_clamp_channels`] (W766). For the pictures of T5, which
     /// show the clamp's loss. A test switch only.
     pub(crate) no_global_clamp: bool,
-    /// `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
-    pub(crate) draw_dump: u32,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
     pub(crate) gpu_time: bool,
-    /// `MGE_XE_LOAD_WATCH=1`: a log line for each frame around a load ([`crate::load_watch`]),
-    /// for the measurement of the first seconds after a load (W640). Off by default.
-    pub(crate) load_watch: bool,
+    /// `MGE_XE_CAST_FRAMES=1`: a line for each cast of the table into a cascade of the sun's
+    /// shadow map, with the frame, the casters and their triangles (W863, rule 2 of its check).
+    pub(crate) cast_frames: bool,
     /// `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
     /// (`crate::stage_shaders`); the world shader's own `fs` draws every draw. On by default.
     pub(crate) stage_shaders: bool,
-    /// `MGE_XE_RUNS_DUMP=1`: the runs of the table of each frame.
-    pub(crate) runs_dump: bool,
-    /// `MGE_XE_HELD_DUMP=<folder>`: a mark whose text starts with `held dump ` writes the
-    /// held geometries to a file in that folder (`Player::write_held_dump`, W723 step B).
-    pub(crate) held_dump: Option<PathBuf>,
     /// `MGE_XE_INDIRECT=0`: one draw call for each retained draw, no indirect runs: it rules
     /// the indirect runs out when a picture is wrong, and goes around a driver's fault in them.
     pub(crate) indirect: bool,
@@ -99,9 +68,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_SAMPLES=<n>`: the samples for each pixel of the targets of the frame (1, 2, 4
     /// or 8), over the setting of the extension: for an A/B of the multisampling.
     pub(crate) samples: Option<u32>,
-    /// `MGE_XE_DEPTH_FORMAT=24`: the depth of the frame in `Depth24PlusStencil8` even when the
-    /// adapter has `Depth32FloatStencil8`: for an A/B of the format and the test of its fallback.
-    pub(crate) depth24: bool,
     /// `MGE_XE_TABLE_ORDER=grouped|engine`: the order of the table's unsorted draws
     /// ([`crate::table_order::TableOrder`]), over the setting of the extension
     /// ([`crate::Extension::table_order`]); unset, or with a value that is not known, [`None`].
@@ -130,19 +96,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_WATCHDOG=0`: no watchdog of the frame thread and no limit of the request of the
     /// device ([`crate::watchdog`]): for a test of the plugin's own limit on a stalled helper.
     pub(crate) watchdog: bool,
-    /// `MGE_XE_REQUEST_STALL=instance|surface|adapter|device`: the request of the device sleeps
-    /// [`crate::request::STALL_SECONDS_FOR_TEST`] at the start of that step of its first
-    /// backend, for the test of the limit of a hang at the start ([`crate::watchdog::RequestWatch`]).
-    pub(crate) request_stall: Option<crate::request::RequestStep>,
-    /// `NIRENDER_FORCE_GROWTH=<n>`: every n frames the retained table grows on purpose, for
-    /// the test of its growth; 0 is never.
-    pub(crate) force_growth: u32,
-    /// `NIRENDER_GROWTH_SHOTS=<prefix>`: a picture after each forced growth, at that prefix.
-    pub(crate) growth_shots: Option<String>,
-    /// `NIRENDER_FORCE_SEGMENT_GROWTH=<n>`: the segment of the table doubles in the frame of the
-    /// n-th draw into a small rendered texture (a fog texture of the map), for the test of a
-    /// growth in the middle of a frame; 0 is never.
-    pub(crate) force_segment_growth: u32,
     /// `MGE_XE_BOX_SECONDS=<n>`: a message box of this program closes itself after n seconds
     /// (the harness mode of the boxes, [`crate::gpu::refuse`]); 0 or unset: the box waits
     /// for the click. The plugin and MGE XE's d3d8.dll read the same variable for their boxes.
@@ -162,13 +115,6 @@ pub(crate) struct Switches {
     /// for the check of a small card on a large one (W719); the use stays the driver's
     /// ([`crate::gpu::apply_budget_switch`]). Without a Vulkan budget it does nothing.
     pub(crate) gpu_budget_mib: Option<u64>,
-    /// `MGE_XE_MEMORY_HINTS=memory`: the device asks for [`wgpu::MemoryHints::MemoryUsage`],
-    /// smaller blocks of the allocator, for the measurement W1 of W719; unset or `performance`:
-    /// [`wgpu::MemoryHints::Performance`].
-    pub(crate) memory_usage_hints: bool,
-    /// `NIRENDER_OBJECTS_WARN_ALL=1`: each steady frame that makes GPU objects gives its
-    /// warning line ([`crate::objects`]). Unset: the first 10 such frames and then each 600th.
-    pub(crate) objects_warn_all: bool,
 }
 
 impl Switches {
@@ -176,38 +122,22 @@ impl Switches {
         use wgpu::PresentMode::{AutoNoVsync, Fifo, Immediate, Mailbox};
         let mut read = Read::default();
         let switches = Switches {
-            replay_debug: read.on("MGE_XE_REPLAY_DEBUG") == Some(true),
             cores_to_scheduler: read.on("MGE_XE_CORES") == Some(false),
             clusters: read.on("MGE_XE_CLUSTERS"),
             world_lights: read.choice("MGE_XE_LIGHTS", &["world", "engine"]) != Some("engine"),
-            blind_light_key: read.on("NIRENDER_BLIND_LIGHT_KEY") != Some(false),
-            zero_light_key: read.on("NIRENDER_ZERO_LIGHT_KEY") != Some(false),
             pbr: read.on("MGE_XE_PBR") == Some(true),
-            pbr_green_flip: read.on("MGE_XE_PBR_GREEN_FLIP") == Some(true),
-            no_made_levels: read.on("MGE_XE_NO_MADE_LEVELS") == Some(true),
             made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
             made_levels_ms: read.parsed("MGE_XE_MADE_LEVELS_MS", "a number of ms above 0", |value| {
                 value.parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0)
             }),
-            made_levels_frames: read.on("MGE_XE_MADE_LEVELS_FRAMES") == Some(true),
-            mip_nearest: read.on("MGE_XE_MIP_NEAREST") == Some(true),
             no_global_clamp: read.on("MGE_XE_GLOBAL_CLAMP") == Some(false),
-            draw_dump: read
-                .parsed("MGE_XE_DRAW_DUMP", "a geometry handle in hex", |v| {
-                    u32::from_str_radix(v.trim_start_matches("0x"), 16).ok()
-                })
-                .unwrap_or(0),
             gpu_time: read.on("MGE_XE_GPU_TIME") == Some(true),
-            load_watch: read.on("MGE_XE_LOAD_WATCH") == Some(true),
+            cast_frames: read.on("MGE_XE_CAST_FRAMES") == Some(true),
             stage_shaders: read.on("MGE_XE_STAGE_SHADERS") != Some(false),
-            runs_dump: read.on("MGE_XE_RUNS_DUMP") == Some(true),
-            // An empty value is off: it would name the working folder.
-            held_dump: path("MGE_XE_HELD_DUMP").filter(|folder| !folder.as_os_str().is_empty()),
             indirect: read.on("MGE_XE_INDIRECT") != Some(false),
             array_cap: read.number::<u32>("MGE_XE_ARRAY_CAP"),
             record_limit: read.number::<usize>("MGE_XE_RECORD_LIMIT").map(|n| n.max(1024)),
             samples: read.number::<u32>("MGE_XE_SAMPLES").map(|n| n.clamp(1, 8)),
-            depth24: read.choice("MGE_XE_DEPTH_FORMAT", &["24", "32"]) == Some("24"),
             table_order: read
                 .choice("MGE_XE_TABLE_ORDER", &crate::table_order::TableOrder::NAMES)
                 .map(|name| crate::table_order::TableOrder::of(Some(name))),
@@ -229,12 +159,6 @@ impl Switches {
                 }),
             game_window: read.choice("MGE_XE_WINDOW", &["game", "child"]) == Some("game"),
             watchdog: read.on("MGE_XE_WATCHDOG") != Some(false),
-            request_stall: read
-                .choice("MGE_XE_REQUEST_STALL", &["instance", "surface", "adapter", "device"])
-                .and_then(crate::request::RequestStep::from_switch),
-            force_growth: read.number("NIRENDER_FORCE_GROWTH").unwrap_or(0),
-            growth_shots: read.text("NIRENDER_GROWTH_SHOTS"),
-            force_segment_growth: read.number("NIRENDER_FORCE_SEGMENT_GROWTH").unwrap_or(0),
             // At most an hour: the timeout of the box is in ms, and a larger value overflows it.
             box_seconds: read
                 .parsed("MGE_XE_BOX_SECONDS", "a number of seconds", |v| v.trim().parse::<u32>().ok())
@@ -257,8 +181,6 @@ impl Switches {
             gpu_budget_mib: read.parsed("MGE_XE_GPU_BUDGET_MB", "a number of MiB above 0", |v| {
                 v.trim().parse::<u64>().ok().filter(|mib| *mib > 0)
             }),
-            memory_usage_hints: read.choice("MGE_XE_MEMORY_HINTS", &["performance", "memory"]) == Some("memory"),
-            objects_warn_all: read.on("NIRENDER_OBJECTS_WARN_ALL") == Some(true),
         };
         read.report();
         switches
@@ -346,12 +268,6 @@ pub fn path(name: &str) -> Option<PathBuf> {
 /// the renderer and the extension.
 pub fn gpu_time() -> bool {
     switches().gpu_time
-}
-
-/// One of the values in `allowed`: `None` when the switch is not set, or when it has another
-/// value, which the log names at once with the values allowed.
-pub fn choice<'a>(name: &str, allowed: &[&'a str]) -> Option<&'a str> {
-    read_now(|read| read.choice(name, allowed))
 }
 
 /// The value of a switch through `parse`; a value that `parse` refuses is named in the log
@@ -469,7 +385,6 @@ mod tests {
         assert_eq!(number(&words, 0.0), 0.0);
         assert_eq!(number(&test_switch("NOT_SET"), 0.0), 0.0);
         assert_eq!(on(&words), None);
-        assert_eq!(choice(&words, &["cpu", "gpu"]), None);
         assert_eq!(text(&words).as_deref(), Some("many"));
         assert_eq!(path(&words).as_deref(), Some(std::path::Path::new("many")));
         assert_eq!(

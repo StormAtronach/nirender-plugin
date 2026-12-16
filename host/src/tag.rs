@@ -112,6 +112,21 @@ pub const INSTANCE_SHOWN: u32 = 49;
 /// texture, the handle of its normal map, the handle of its spec map (0 for none), and the flags
 /// (`FLAG_HEIGHT` 1, `FLAG_SPEC_PBR` 2). It follows the TEXTURE records of the three.
 pub const TEXTURE_COMPANIONS: u32 = 50;
+/// The land grid (W811): the word 1, the origin in squares of 512 units (2 i32), then
+/// [`LAND_GRID_SQUARES`] texture handles of the base maps, row by row from the origin, 0 for no
+/// land; or the word 0 alone, "none": the land draws as before the grid (`land_grid.rs`).
+pub const LAND_GRID: u32 = 51;
+/// The squares of the land grid: 48 x 48, the 3 x 3 loaded cells of 16 x 16 squares.
+pub const LAND_GRID_SQUARES: usize = 48 * 48;
+/// The marked cells of the map tiles (W437 (e'), `map_casts.rs` of the plugin): the origin cell
+/// of the grid (2 i32) and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. A marked
+/// cell had a map tile in this load of it, and the tile recorded every shape that casts in it. A
+/// mask of 0 is "none".
+pub const MAP_MARKS: u32 = 53;
+/// The cast of a retained instance into the sun's shadow map (W437 8.1, D1438): its id, then 1
+/// when the cast leaves it out (the engine does not draw its shape) or 0 when it casts again. An
+/// `INSTANCE` record of the id sets the cast on.
+pub const INSTANCE_CAST: u32 = 55;
 
 /// The tags of the records that can need new GPU objects (a texture, morph targets, a new
 /// size, a new gamma ramp, a texture or a material that went from the arrays that groups
@@ -124,7 +139,7 @@ pub const CONTENT: [u32; 7] = [HEADER, SIZE, TEXTURE, TEXTURE_GONE, MATERIAL_GON
 
 /// Every tag of this build. A new tag goes here with its constant, read by the player or not:
 /// a test asks that each constant is here.
-pub const KNOWN: [u32; 47] = [
+pub const KNOWN: [u32; 50] = [
     TEXTURE,
     SCENE_BEGIN,
     SCENE_END,
@@ -172,6 +187,9 @@ pub const KNOWN: [u32; 47] = [
     EFFECT_CHAIN_GONE,
     INSTANCE_SHOWN,
     TEXTURE_COMPANIONS,
+    LAND_GRID,
+    MAP_MARKS,
+    INSTANCE_CAST,
 ];
 
 /// A tag that this build knows ([`KNOWN`]). A record of another tag comes from a plugin of
@@ -247,6 +265,12 @@ pub fn least_length(tag: u32) -> usize {
         INSTANCE_SHOWN => 4,
         // The texture, its normal map, its spec map and the flags.
         TEXTURE_COMPANIONS => 16,
+        // The first word: 1 for a grid, 0 for none.
+        LAND_GRID => 4,
+        // The origin and the mask.
+        MAP_MARKS => 12,
+        // The id and the state.
+        INSTANCE_CAST => 8,
         _ => 0,
     }
 }
@@ -289,6 +313,8 @@ pub fn needed(tag: u32, data: &[u8]) -> usize {
         INSTANCE_BONES => sum(&[24, count(4).saturating_mul(BONE_BYTES)]),
         EFFECT_CHAIN => sum(&[head, count(8).saturating_mul(crate::effect_turn::LINK_WORDS * 4)]),
         INSTANCE_SHOWN => sum(&[4, count(0).saturating_mul(4)]),
+        // A grid: the origin and the handles after the first word.
+        LAND_GRID if word(data, 0) == 1 => sum(&[4, 8, LAND_GRID_SQUARES * 4]),
         // The keys of the lights, the texture effects (flag 16), the fog (flag 32), the bones.
         SHAPE => {
             let flags = word(data, 8);
@@ -383,6 +409,9 @@ pub fn name(tag: u32) -> &'static str {
         EFFECT_CHAIN_GONE => "effect chain gone",
         INSTANCE_SHOWN => "instance shown",
         TEXTURE_COMPANIONS => "texture companions",
+        LAND_GRID => "land grid",
+        MAP_MARKS => "map marks",
+        INSTANCE_CAST => "instance cast",
         _ => "unknown",
     }
 }
@@ -392,7 +421,7 @@ mod tests {
     use super::*;
 
     /// Every tag the player reads: all the known tags.
-    const READ_TAGS: [u32; 47] = [
+    const READ_TAGS: [u32; 50] = [
         HEADER,
         TEXTURE,
         TEXTURE_UPDATE,
@@ -440,11 +469,14 @@ mod tests {
         EFFECT_CHAIN_GONE,
         INSTANCE_SHOWN,
         TEXTURE_COMPANIONS,
+        LAND_GRID,
+        MAP_MARKS,
+        INSTANCE_CAST,
     ];
 
     #[test]
     fn the_test_reads_every_known_tag() {
-        let known: Vec<u32> = (1..=TEXTURE_COMPANIONS).filter(|&tag| is_known(tag)).collect();
+        let known: Vec<u32> = (1..=INSTANCE_CAST).filter(|&tag| is_known(tag)).collect();
         let mut read = READ_TAGS.to_vec();
         read.sort();
         assert_eq!(read, known);
@@ -501,6 +533,10 @@ mod tests {
             INSTANCE_SHOWN => {
                 put(&mut record, 0, 2);
                 record.resize(4 + 2 * 4, 0);
+            }
+            LAND_GRID => {
+                put(&mut record, 0, 1);
+                record.resize(4 + 8 + LAND_GRID_SQUARES * 4, 0);
             }
             SHAPE => {
                 put(&mut record, 8, 16 | 32);
@@ -618,6 +654,9 @@ mod tests {
             SIZE,
             INSTANCE_SHOWN,
             TEXTURE_COMPANIONS,
+            LAND_GRID,
+            MAP_MARKS,
+            INSTANCE_CAST,
         ] {
             assert!(least_length(tag) > 0, "tag {tag} has no least length");
         }
@@ -664,7 +703,7 @@ mod tests {
         for tag in constants {
             assert!(is_known(tag), "tag {tag} is a constant but not in KNOWN");
         }
-        assert!(!is_known(0) && !is_known(TEXTURE_COMPANIONS + 1));
+        assert!(!is_known(0) && !is_known(INSTANCE_CAST + 1));
     }
 
     #[test]

@@ -107,6 +107,9 @@ struct Draw {
     // of the spec map, the flags (4 the draw has a normal map, 1 the normal map has a height, 2
     // the spec map is a PBR map), and the stage of the base map. All 0 for another draw.
     pbr: vec4u,
+    // The land variant of a land shape (LAND_BIT, W811, `lib.rs`): the shape's own square of 512
+    // units in the world (x and y), then 0 and 0. All 0 for another draw.
+    land: vec4i,
 }
 
 // The values of the extension for the frame, and its texture: see `FrameParameters`.
@@ -231,16 +234,16 @@ const FIXED_ALPHA_7: u32 = 0u;
 // STAGE FACTS END
 // The bits of `counts.w` that a stage key holds (`stage_shaders::SHADE_BITS`), and the sky's bits
 // among them, which the scene's part never has (`stage_shaders::SKY_BITS`).
-const SHADE_BITS: u32 = 48831u;
+const SHADE_BITS: u32 = 65215u;
 const SKY_BITS: u32 = 12u;
 // Stage 0 reads a BILERP map of the sky with W632's read (`lib.rs` AREA_READ_BIT, `sky_map_read`).
 const AREA_READ_BIT: u32 = 8192u;
-// Stage 0 has PBR maps (W755, `lib.rs` PBR_BIT, `draw_pbr`), and the flags of `pbr.z`: the draw
-// has a normal map (`lib.rs` PBR_NORMAL), the green of the normal map points the other way
-// (`lib.rs` PBR_GREEN_FLIP).
+// Stage 0 has PBR maps (W755, `lib.rs` PBR_BIT, `draw_pbr`), and the flag of `pbr.z`: the draw
+// has a normal map (`lib.rs` PBR_NORMAL).
 const PBR_BIT: u32 = 4096u;
 const PBR_NORMAL: u32 = 4u;
-const PBR_GREEN_FLIP: u32 = 8u;
+// The land variant of a land shape's first pass (W811, `lib.rs` LAND_BIT, `land_texel`).
+const LAND_BIT: u32 = 16384u;
 // The bits of `light_range.w` that a stage key holds: 4, 16 and 64.
 const LIGHT_FACT_BITS: u32 = 84u;
 
@@ -1054,10 +1057,7 @@ fn pbr_normal(normal: vec3f) -> vec3f {
     if (pbr.z & PBR_NORMAL) == 0u {
         return normal;
     }
-    var turned = pbr_map(pbr.x).xyz * 2.0 - 1.0;
-    if (pbr.z & PBR_GREEN_FLIP) != 0u {
-        turned.y = -turned.y;
-    }
+    let turned = pbr_map(pbr.x).xyz * 2.0 - 1.0;
     let how = draws[record].stages[0].coordinate;
     let set_zero = how.x == 0u && (how.y & 3u) == 0u && how.z == 0u;
     if set_zero && has_tangent_frame(normal, pixel_tangent) {
@@ -1113,8 +1113,8 @@ fn gradient_frame_normal(turned: vec3f, normal: vec3f, position_dx: vec3f, posit
 }
 // NORMAL FRAMES END
 
-// The first texture of the draw for `sky_map_read`: its size at level 0, its number of levels, a
-// read at an explicit level and a read with explicit gradients, with the stage's sampler.
+// The first texture of the draw for `sky_map_read`: its size at level 0, its number of levels and a
+// read at an explicit level, with the stage's sampler.
 fn first_map_size() -> vec2f {
     return vec2f(textureDimensions(textures[draws[record].stages[0].slots.x], 0));
 }
@@ -1124,23 +1124,15 @@ fn first_map_levels() -> u32 {
 fn first_map_level(uv: vec2f, level: f32) -> vec4f {
     return textureSampleLevel(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv, level);
 }
-fn first_map_grad(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
-    return textureSampleGrad(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv, dx, dy);
-}
 
 // SKY MAP READ BEGIN: the GPU test of `sky_read.rs` takes the text between the marks.
 // The read of stage 0 for a BILERP map of the sky with W632's `sky_map_filter` (AREA_READ_BIT of
 // `counts.w`; `sky_read::SkyMapFilter`). The engine reads level 0 of such a map: sharp, but a large
-// map drawn small changes at each sub-pixel move. `read` 1: the read between the levels with the level
-// moved by `bias` (a power of 2). 2: the area read, the mean of an n x n grid of reads across the
-// pixel's footprint, from a level still sharper than the pixel. 3: the area read with a tent over two
-// pixels. `dx` and `dy` are the gradients of the coordinate; `normal` is the stage's own read, which
-// a footprint of at most one texel of level 0 (a magnified map, as the sun's glare) keeps.
-fn sky_map_read(uv: vec2f, dx: vec2f, dy: vec2f, read: u32, bias: f32, normal: vec4f) -> vec4f {
-    if read == 1u {
-        let scale = exp2(bias);
-        return first_map_grad(uv, dx * scale, dy * scale);
-    }
+// map drawn small changes at each sub-pixel move. The area read is the mean of an n x n grid of reads
+// across the pixel's footprint, from a level still sharper than the pixel. `dx` and `dy` are the
+// gradients of the coordinate; `normal` is the stage's own read, which a footprint of at most one
+// texel of level 0 (a magnified map, as the sun's glare) keeps.
+fn sky_map_read(uv: vec2f, dx: vec2f, dy: vec2f, normal: vec4f) -> vec4f {
     let size = first_map_size();
     // The footprint: the longer side of the pixel, in texels of level 0.
     let f = max(length(dx * size), length(dy * size));
@@ -1149,40 +1141,88 @@ fn sky_map_read(uv: vec2f, dx: vec2f, dy: vec2f, read: u32, bias: f32, normal: v
     }
     // The level s: the footprint is at most 4 of its texels while the map has the levels.
     let s = clamp(ceil(log2(f / 4.0)), 0.0, f32(first_map_levels() - 1u));
-    var n = clamp(u32(ceil(f / exp2(s))), 2u, 8u);
-    // The box covers one pixel; the tent covers two, with twice the reads.
-    var span = 1.0;
-    if read == 3u {
-        n = min(n * 2u, 8u);
-        span = 2.0;
-    }
+    let n = clamp(u32(ceil(f / exp2(s))), 2u, 8u);
+    // The box of the grid covers one pixel.
     var sum = vec4f(0.0);
-    var weights = 0.0;
     for (var j = 0u; j < n; j++) {
-        let y = ((f32(j) + 0.5) / f32(n) - 0.5) * span;
+        let y = (f32(j) + 0.5) / f32(n) - 0.5;
         for (var i = 0u; i < n; i++) {
-            let x = ((f32(i) + 0.5) / f32(n) - 0.5) * span;
-            var weight = 1.0;
-            if read == 3u {
-                weight = (1.0 - abs(x)) * (1.0 - abs(y));
-            }
-            sum += weight * first_map_level(uv + x * dx + y * dy, s);
-            weights += weight;
+            let x = (f32(i) + 0.5) / f32(n) - 0.5;
+            sum += first_map_level(uv + x * dx + y * dy, s);
         }
     }
-    return sum / weights;
+    return sum / f32(n * n);
 }
 // SKY MAP READ END
 
+// LAND READ BEGIN: the GPU test of `land_grid.rs` takes the text between the marks.
+// The land grid of W811 (`land_grid.rs`): the origin of its 48 x 48 squares of 512 units, 1 when
+// the blend is in linear light, then the frame slot of each square's texture, row by row from the
+// origin. Slot 0 is "no land".
+struct LandGrid {
+    origin: vec2i,
+    linear: u32,
+    unused: u32,
+    slots: array<u32, 2304>,
+}
+@group(0) @binding(15) var<storage, read> land_grid: LandGrid;
+
+// The frame slot of the texture of `square`: 0 for no land and for a square outside the grid.
+fn land_slot(square: vec2i) -> u32 {
+    let at = square - land_grid.origin;
+    if any(at < vec2i(0)) || any(at >= vec2i(48)) {
+        return 0u;
+    }
+    return land_grid.slots[u32(at.y) * 48u + u32(at.x)];
+}
+
+// The texel of stage 0 of a land variant (LAND_BIT): the blend of 4 land textures (`land_blend`)
+// at `uv`, the coordinate of the pixel in the shape's own square (0 to 1 on each axis). `own` is
+// stage 0's own read: the sample of the own square, and of each neighbour with no land or outside
+// the grid. The neighbours read with stage 0's sampler and the gradients of its coordinate, so the
+// reads are valid in a branch. The neighbours with stage 0's own texture share one read of it: that
+// read is not `own`, whose gradients are implicit and can give another sample at some pixels
+// (W811 step 5b). Where it equals `own`, `land_blend_mix` makes no sum.
+fn land_texel(uv: vec2f, own: vec4f) -> vec4f {
+    let blend = land_blend(uv);
+    let square = draws[record].land.xy;
+    let own_slot = draws[record].stages[0].slots.x;
+    var samples = array<vec4f, 4>(own, own, own, own);
+    var own_texture_read = own;
+    var own_texture_read_made = false;
+    for (var at = 1; at < 4; at++) {
+        let slot = land_slot(square + blend.squares[at]);
+        if slot == 0u {
+            continue;
+        }
+        // The shared read of the own texture is this call for its first neighbour (texture,
+        // sampler, uv and gradients), so it is equal to each neighbour read that it replaces.
+        if slot == own_slot && own_texture_read_made {
+            samples[at] = own_texture_read;
+            continue;
+        }
+        samples[at] = textureSampleGrad(textures[slot], samplers[draws[record].stages[0].slots.y], uv, first_stage_dx, first_stage_dy);
+        if slot == own_slot {
+            own_texture_read = samples[at];
+            own_texture_read_made = true;
+        }
+    }
+    return land_blend_mix(samples, blend.weights, land_grid.linear != 0u);
+}
+// LAND READ END
+
 // The texel of stage 0: its own read (`texel`), or for a BILERP map of the sky with W632's read
-// (AREA_READ_BIT) `sky_map_read` with the code in stage 0's `alpha.w` and the bias in its
-// `luminance.z`. A stage pipeline without the bit drops the branch.
+// (AREA_READ_BIT) `sky_map_read`. A stage pipeline without the bit drops the branch. For the land variant of a land
+// shape (LAND_BIT, W811), the blend of 4 land textures (`land_texel`); a stage pipeline without
+// LAND_BIT drops that branch too.
 fn first_stage_texel(uv: vec2f, texel: vec4f) -> vec4f {
+    if (draw_counts_w() & LAND_BIT) != 0u {
+        return land_texel(uv, texel);
+    }
     if (draw_counts_w() & AREA_READ_BIT) == 0u {
         return texel;
     }
-    let first = draws[record].stages[0];
-    return sky_map_read(uv, first_stage_dx, first_stage_dy, first.alpha.w, first.luminance.z, texel);
+    return sky_map_read(uv, first_stage_dx, first_stage_dy, texel);
 }
 
 // The particle's draw adds to the picture: its fade goes to black, not to alpha 0.
@@ -1378,4 +1418,124 @@ fn fs_body(stage_in: StageOut) -> vec4f {
         return vec4f(extension_sky_color(normalize(inp.world_position), inp.clip.xy), current.a);
     }
     return vec4f(fogged(current.rgb, clear), current.a);
+}
+
+// The cast of a table draw into a cascade of the extension's sun shadow map (W437,
+// `retained::cast`). The value is that of the extension's own casters: the depth from the sun,
+// at least 0, times the scale in `scene.pixel.z`. The scene slot of the cast has the cascade's
+// matrix as its view and the identity as its projection.
+
+// The least alpha of a cast pixel of a draw that blends with no alpha test: the extension's own
+// casters keep a texel from 180 / 255 (`XE Shadowmap.wgsl` of MGE XE).
+const CAST_ALPHA_LEAST: f32 = 180.0 / 255.0;
+
+// The fragments write the depth of `clip` (`@builtin(position)`), the value of the depth test: the
+// cast has no depth bias. With an interpolated copy, two coplanar casters could pass the test
+// with values that differ in their last bits, and the texel would depend on the order of the
+// draws (W866 4.0).
+struct CastOut {
+    @builtin(position) clip: vec4f,
+    @location(1) coordinate0: vec4f,
+    // The alpha of the diffuse colour, as `vs` gives it to the stages.
+    @location(2) diffuse_alpha: f32,
+    @location(3) @interpolate(flat) record: u32,
+}
+
+// The place of a vertex in the space of the table, as `vs` makes it for a table draw: the
+// instance's world, the table's palette for a skinned draw, the list of influences, or the
+// vertex blend. Keep it in step with `vs`.
+fn cast_world_position(in: VertexIn) -> vec4f {
+    let local = vec4f(in.position, 1.0);
+    let weights = draws[record].flags.w;
+    if weights == 0u {
+        var world0 = draws[record].world[0];
+        if (draws[record].light_range.w & 2u) != 0u {
+            world0 = mat4x4f(in.instance0, in.instance1, in.instance2, in.instance3);
+        }
+        return world0 * local;
+    }
+    if weights == 4u {
+        let first = in.record.y;
+        var last = 1.0;
+        var position = vec4f(0.0);
+        for (var i = 0u; i < 3u; i++) {
+            last -= in.weights[i];
+            position += in.weights[i] * (retained_palette[first + in.bones[i]] * local);
+        }
+        return position + last * (retained_palette[first + in.bones[3]] * local);
+    }
+    if weights == 5u {
+        let first = in.record.y;
+        let at = u32(in.weights.x);
+        var position = vec4f(0.0);
+        for (var i = at; i < at + u32(in.weights.y); i++) {
+            position += influences[i].weight * (retained_palette[first + influences[i].bone] * local);
+        }
+        return position;
+    }
+    var last = 1.0;
+    var position = vec4f(0.0);
+    for (var i = 0u; i < weights; i++) {
+        last -= in.weights[i];
+        position += in.weights[i] * (draws[record].world[i] * local);
+    }
+    return position + last * (draws[record].world[weights] * local);
+}
+
+@vertex
+fn vs_cast(in: VertexIn) -> CastOut {
+    record = in.record.x;
+    let world_position = cast_world_position(in);
+    let view_position = scene.view * vec4f(world_position.xyz, 1.0);
+    var clip = scene.projection * view_position;
+    // What is nearer to the sun than the near plane stays, at the near plane.
+    clip.z = max(0.0, clip.z);
+
+    var out: CastOut;
+    out.clip = clip;
+    out.record = record;
+    // Stage 0 only: an alpha-tested draw takes its alpha from its first stage. The stage's
+    // coordinate needs no normal for the coordinates of the model.
+    let uvs = array<vec2f, 4>(in.uv0, in.uv1, in.uv2, in.uv3);
+    out.coordinate0 = stage_coordinate(0u, uvs, view_position.xyz, vec3f(0.0, 0.0, 1.0), world_position.xyz, vec3f(0.0, 0.0, 1.0));
+    // The alpha of the colour that `vs` gives the stages: the vertex colour's without light,
+    // else the diffuse source's.
+    var vertex_alpha = 1.0;
+    if draws[record].flags.z != 0u {
+        vertex_alpha = in.color.a;
+    }
+    out.diffuse_alpha = vertex_alpha;
+    if draw_lit() != 0u && (draw_counts_w() & 128u) == 0u && draws[record].more.x != 1u {
+        out.diffuse_alpha = draws[record].material_diffuse.a;
+    }
+    return out;
+}
+
+// A cast with no alpha test: the value only.
+@fragment
+fn fs_cast(in: CastOut) -> @location(0) vec4f {
+    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
+}
+
+// A cast with the draw's alpha test, on the result of its first stage.
+@fragment
+fn fs_cast_alpha(in: CastOut) -> @location(0) vec4f {
+    record = in.record;
+    let uv = final_coordinate(0u, in.coordinate0);
+    let texel = textureSample(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv);
+    let diffuse = vec4f(1.0, 1.0, 1.0, in.diffuse_alpha);
+    var alpha = in.diffuse_alpha;
+    if stage_count() > 0u {
+        alpha = stage_step(stage_color(0u), stage_alpha(0u), texel, diffuse, diffuse).a;
+    }
+    let test = draw_alpha_test();
+    if test != 0u {
+        if !compare(test, floor(alpha * 255.0 + 0.5), f32(draws[record].more.w)) {
+            discard;
+        }
+    } else if alpha < CAST_ALPHA_LEAST {
+        // A draw that blends with no alpha test: the rule of the extension's own casters.
+        discard;
+    }
+    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
 }

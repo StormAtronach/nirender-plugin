@@ -14,7 +14,7 @@
 use super::*;
 use crate::objects::Create;
 
-/// The load's name in the census and the pass report.
+/// The load's name in the pass report.
 pub(crate) const COLOUR_LOAD: &str = "colour load";
 
 pub(crate) struct Multisample {
@@ -201,8 +201,6 @@ impl Multisample {
                 }],
             },
         );
-        // A resolve runs inside a copy of the depth, which notes itself.
-        crate::gpu::note_inner_pass("depth resolve");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("depth resolve"),
             color_attachments: &[],

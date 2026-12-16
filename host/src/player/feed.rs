@@ -76,6 +76,10 @@ fn instance_lights(data: &[u8]) -> Option<(u32, Vec<u32>, u32)> {
 /// The lines of orphans in the log of a session; the report counts them all.
 const MOST_ORPHAN_LINES: u32 = 256;
 
+/// The draw of the film player whose frame the picture of `--shot-film` holds (the first is 1):
+/// a film starts from black.
+const FILM_SHOT_DRAW: u32 = 120;
+
 /// The ids of `held` that `listed` lacks, each once and in order.
 fn orphans_of(held: impl Iterator<Item = u32>, listed: &[u32]) -> Vec<u32> {
     let listed: FxHashSet<u32> = listed.iter().copied().collect();
@@ -83,6 +87,14 @@ fn orphans_of(held: impl Iterator<Item = u32>, listed: &[u32]) -> Vec<u32> {
     orphans.sort_unstable();
     orphans.dedup();
     orphans
+}
+
+/// The ids of `listed` that `held` lacks, each once: the plugin's instances of which no record
+/// came here (never drawn, or a capture that lacks them; W863).
+fn not_held_of(held: impl Iterator<Item = u32>, listed: &[u32]) -> usize {
+    let held: FxHashSet<u32> = held.collect();
+    let listed: FxHashSet<u32> = listed.iter().copied().collect();
+    listed.iter().filter(|id| !held.contains(id)).count()
 }
 
 impl Player {
@@ -319,7 +331,10 @@ impl Player {
             }
             tag::SHAPE if data.len() >= 144 => self.shape(data),
             tag::INSTANCE if data.len() >= 176 => self.instance(data, move_check),
-            tag::INSTANCE_MOVE => self.instance_move(data),
+            tag::INSTANCE_MOVE => {
+                self.renderer.counts.late_moves += u32::from(self.table_cast_ran);
+                self.instance_move(data);
+            }
             tag::INSTANCE_LIGHTS => {
                 if let Some((id, keys, ambient)) = instance_lights(data) {
                     self.retained
@@ -331,6 +346,7 @@ impl Player {
                 .retained
                 .set_shown((0..word(data, 0) as usize).map(|i| word(data, 4 + i * 4))),
             tag::INSTANCE_BONES if data.len() >= 24 => {
+                self.renderer.counts.late_bones += u32::from(self.table_cast_ran);
                 let bound = core::array::from_fn(|i| float(data, 8 + i * 4));
                 self.retained.set_bones(word(data, 0), word(data, 4), bound, &data[24..]);
             }
@@ -361,7 +377,6 @@ impl Player {
                 } else {
                     // A blend of the main view: the table draws it at its place in the shown
                     // list, so the place is not used.
-                    self.renderer.counts.walk_places_unused += 1;
                 }
             }
             tag::INSTANCE_DELETE if data.len() >= 4 => {
@@ -388,6 +403,27 @@ impl Player {
                 self.renderer.lights_known.remove(&word(data, 0));
                 self.renderer.counts.lights_gone += 1;
                 self.retained.light_gone(word(data, 0));
+            }
+            tag::LAND_GRID => {
+                // A changed grid takes its slots at once: the record comes at the start of the
+                // world scene, before the world's draws.
+                if self.land_grid.record(data) {
+                    let land_blend = self
+                        .extension
+                        .as_deref()
+                        .map_or(LandBlendMode::Off, |extension| extension.land_blend());
+                    self.land_grid.take_slots(&mut self.renderer, land_blend);
+                }
+            }
+            tag::MAP_MARKS if data.len() >= 12 => {
+                let origin = [word(data, 0) as i32, word(data, 4) as i32];
+                self.retained.set_map_marks(origin, word(data, 8));
+                self.renderer.counts.map_marks_records += 1;
+            }
+            tag::INSTANCE_CAST if data.len() >= 8 => {
+                let off = word(data, 4) != 0;
+                self.retained.set_cast(word(data, 0), !off);
+                self.renderer.counts.cast_records[usize::from(!off)] += 1;
             }
             tag::WORLD_LIGHTS if data.len() >= 4 => {
                 let count = (word(data, 0) as usize).min((data.len() - 4) / 4);
@@ -572,11 +608,10 @@ impl Player {
         );
         let vertices = &data[20..];
         if vertex_format != 0x144 || stride != 28 || !self.stream.back_buffer || !(4..=6).contains(&kind) {
-            self.renderer.counts.screen_draws_lost += 1;
             return;
         }
         self.film_draws += 1;
-        if self.film_draws >= self.film_shot_at {
+        if self.film_draws >= FILM_SHOT_DRAW {
             if let Some(path) = self.film_shot.take() {
                 self.shots.push(path);
             }
@@ -847,12 +882,21 @@ impl Player {
 
     /// The plugin's list of its instances ([`tag::INSTANCE_CENSUS`]). An instance held here that
     /// the list lacks lost its delete: nothing would hide it or remove it any more, and it
-    /// would stay drawn at its last place. It is logged, and removed.
+    /// would stay drawn at its last place. It is logged, and removed. A line gives the counts:
+    /// the ids listed, those of them not held here, and the orphans, with the frame (the check
+    /// of a capture's prologue, W863, compares the live helper's and the replay's lines).
     pub(crate) fn instance_census(&mut self, data: &[u8]) {
         let count = (word(data, 0) as usize).min((data.len() - 4) / 4);
         let listed: Vec<u32> = (0..count).map(|i| word(data, 4 + i * 4)).collect();
-        let held = self.instances.keys().copied().chain(self.retained.ids());
-        let orphans = orphans_of(held, &listed);
+        let held = || self.instances.keys().copied().chain(self.retained.ids());
+        let not_held = not_held_of(held(), &listed);
+        let orphans = orphans_of(held(), &listed);
+        println!(
+            "instance census: {} listed, {not_held} not held, {} orphans, frame {}",
+            listed.len(),
+            orphans.len(),
+            self.renderer.counts.frames
+        );
         self.renderer.counts.instance_censuses += 1;
         for id in orphans {
             self.renderer.counts.instance_orphans += 1;
@@ -973,6 +1017,9 @@ impl Player {
                 self.changed("instance into the table");
                 self.retained_insert(id, &retained);
             }
+            // The record sets the cast on (`tag::INSTANCE_CAST`): after a reset the plugin sends
+            // the state again only at a change from on.
+            self.retained.set_cast(id, true);
         } else {
             self.retained_remove(id);
         }
@@ -1006,22 +1053,18 @@ impl Player {
         let (handle, unique, set_flags) = (word(data, 0), word(data, 4), word(data, 8));
         let state: [f32; 4] = core::array::from_fn(|i| float(data, 12 + i * 4));
         let Some(geometry) = self.renderer.geometries.get(&handle).filter(|g| g.unique == Some(unique)) else {
-            self.renderer.counts.uv_missing += 1;
             return;
         };
         let set = set_flags & 0xFFFF;
         let uv = if set_flags >> 16 & 1 != 0 {
-            self.renderer.counts.uv_bases += 1;
             crate::uv_animation::UvAnimation {
                 set,
                 base: state,
                 now: state,
             }
         } else if let Some(uv) = geometry.uv.filter(|uv| uv.set == set) {
-            self.renderer.counts.uv_steps += 1;
             crate::uv_animation::UvAnimation { now: state, ..uv }
         } else {
-            self.renderer.counts.uv_missing += 1;
             return;
         };
         self.geometry_uv(handle, Some(uv));
@@ -1356,8 +1399,6 @@ impl Player {
             self.renderer.counts.shape_missing += 1;
             return;
         };
-        self.renderer.counts.shape_flat += (m.flags & material::SMOOTH == 0) as u32;
-        self.renderer.counts.shape_specular += (m.flags & material::SPECULAR != 0) as u32;
         let derived = match self.renderer.derived.get(&(material, sets)) {
             Some(d) => d.clone(),
             None => {
@@ -1582,7 +1623,7 @@ impl Player {
 
 #[cfg(test)]
 mod tests {
-    use super::{calls_target_draws, cell_of_scene, instance_lights, orphans_of, scene_record};
+    use super::{calls_target_draws, cell_of_scene, instance_lights, not_held_of, orphans_of, scene_record};
     use crate::SCENE_LIKE_EXTERIOR;
 
     /// A return from a texture to the back buffer: the device's call comes first, with the wish
@@ -1683,5 +1724,14 @@ mod tests {
         assert_eq!(orphans_of(held, &[9, 5, 11]), [7]);
         // Listed but not held here (made and not sent yet): no orphan.
         assert!(orphans_of([5].into_iter(), &[5, 6]).is_empty());
+    }
+
+    /// W863, test 5 of the page: the listed ids that the helper does not hold, each once; an
+    /// orphan is held and not listed, so it is not counted.
+    #[test]
+    fn a_census_counts_the_listed_ids_that_are_not_held() {
+        assert_eq!(not_held_of([5, 7, 9, 7].into_iter(), &[9, 5, 11, 12, 11]), 2);
+        assert_eq!(not_held_of([5].into_iter(), &[5]), 0);
+        assert_eq!(not_held_of(core::iter::empty(), &[1, 2]), 2);
     }
 }

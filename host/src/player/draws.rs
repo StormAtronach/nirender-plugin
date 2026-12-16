@@ -60,7 +60,6 @@ impl Player {
                     instances = (first, draw.instances.1)
                 }
                 None => {
-                    renderer.counts.no_record += 1;
                     // The record of the draw has the slots of the whole arrays.
                     small = None;
                 }
@@ -73,7 +72,6 @@ impl Player {
             }
             None => renderer.array_group_for(self.pass_target),
         };
-        let small = small.is_some();
         renderer.counts.times[TIME_DRAW_UPLOAD] += clock.elapsed();
         let clock = ticks::Clock::now();
         let Some(pipeline) = renderer.pipeline(key) else {
@@ -116,34 +114,9 @@ impl Player {
             new_run = true;
         }
         renderer.counts.pipeline_runs += new_run as u32;
-        // `MGE_XE_RUNS_DUMP=1`: a line for each draw, for a study of the runs offline.
-        if renderer.runs_dump {
-            println!(
-                "run frame {} pipeline {:?} stencil {} world {} class {} scene {} blend {:?} depth {:?} textures {:?} samplers {:?} vertices {:?} indexes {:?} range {:?} instances {:?}",
-                renderer.counts.frames,
-                Rc::as_ptr(&pipeline),
-                draw.stencil_reference,
-                draw.world as u8,
-                draw.class,
-                if self.target.is_some() { self.target_plan.scene_kind } else { self.plan.scene_kind },
-                draw.key.blend,
-                draw.key.depth,
-                draw.texture_handles,
-                (0..STAGES).map(|stage| draw.data.stage(stage).slots[1]).collect::<Vec<_>>(),
-                Rc::as_ptr(&draw.vertices),
-                Rc::as_ptr(&draw.indexes),
-                draw.range,
-                instances
-            );
-        }
         self.bound.set(pass, 0, &renderer.frame_group);
         if !self.pass_arrays.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &arrays)) {
             pass.set_bind_group(1, &*arrays, &[]);
-            crate::gpu::note_array_bind(if small {
-                crate::gpu::BindOrigin::Small
-            } else {
-                crate::gpu::BindOrigin::Game
-            });
             self.pass_arrays = Some(arrays);
         }
         if !self
@@ -304,21 +277,6 @@ impl Player {
     /// `indexes` entries of the index list of the geometry from `first_index`.
     /// Engine-rules R21 (the skill wgpu-renderer-dev).
     pub(crate) fn draw(&mut self, derived: &material::Derived, pass: &Pass, topology: u32, first_index: u32, indexes: u32) {
-        if self.segment_growth_at != 0
-            && self
-                .target
-                .and_then(|handle| self.renderer.targets.get(&handle))
-                .is_some_and(|texture| texture.size.0 <= 64)
-        {
-            self.segment_growth_at -= 1;
-            if self.segment_growth_at == 0 {
-                self.renderer.force_segment_growth = true;
-                println!(
-                    "buffers: the segment of the table grows on purpose, at frame {}",
-                    self.renderer.counts.frames
-                );
-            }
-        }
         if !self.stream.back_buffer {
             self.renderer.counts.other_target += 1;
             return;
@@ -382,7 +340,6 @@ impl Player {
         if in_back_buffer && class < 32 && watched & (1 << class) != 0 {
             if self.replaced & (1 << class) == 0 {
                 self.replaced |= 1 << class;
-                self.renderer.counts.class_calls += 1;
                 let facts = self.world_facts(false);
                 self.items.push(Item::Replace(class, Box::new(facts), self.world_draws.len()));
             }
@@ -424,9 +381,6 @@ impl Player {
             debug: 0,
         };
         let stencil_reference = stencil[2];
-        if self.stream.shape.geometry == crate::dump_wanted() {
-            println!("key dump record path: fvf {} stride {} topology {} blend {:?} depth {:?} cull {} fill {} color_write {} stencil {:?} reference {} textures {:?} samplers {:?} stages {} passes {} range {}+{} base {}", key.fvf, key.stride, key.topology, key.blend, key.depth, key.cull, key.fill, key.color_write, key.stencil, stencil_reference, pass.stages.iter().map(|s| s.texture).collect::<Vec<_>>(), pass.stages.iter().map(|s| s.sampler).collect::<Vec<_>>(), pass.stages.len(), derived.passes.len(), first_index, indexes, self.stream.shape.geometry);
-        }
         // The buffers of the geometry record of the shape.
         let frame = renderer.geometry_frame;
         let Some((vertex_buffer, index_buffer, base_vertex, geometry_first, particles, model_bound)) = renderer
@@ -488,11 +442,6 @@ impl Player {
         if let Some(uv) = renderer.geometries.get(&self.stream.shape.geometry).and_then(|g| g.uv) {
             crate::uv_animation::compose(&mut draw_data, &uv);
         }
-        crate::draw_dump("record path", self.stream.shape.geometry, &draw_data);
-        if self.stream.shape.geometry == crate::dump_wanted() {
-            let (first, count) = (draw_data.light_range[0] as usize, draw_data.light_range[1] as usize);
-            crate::light_dump("record path", &self.frame_lights[first..first + count]);
-        }
         let mut shaded = false;
         let mut shade_facts = None;
         let mut draw_lights = DrawLights::default();
@@ -510,11 +459,9 @@ impl Player {
                     particles,
                 };
                 draw_lights = extension.shade(&mut draw_data, &mut self.frame_lights[first..first + count], &facts);
-                crate::draw_dump("record path, shaded", self.stream.shape.geometry, &draw_data);
                 shaded = true;
                 shade_facts = Some(facts);
                 renderer.counts.caster_shaded += u32::from(caster);
-                renderer.counts.engine_light_particles += u32::from(particles && !draw_lights.takes_world());
             }
         }
         // The exact keys of the light (`light_keys`), from this frame's record. A draw whose
@@ -522,10 +469,7 @@ impl Player {
         // world. The extension still gets them as lights of the frame. A view that shows the
         // light of each draw keeps them (`FrameParameters::debug_view`).
         let light_view = self.parameters.as_ref().is_some_and(FrameParameters::lights_view);
-        let blind = shaded
-            && !light_view
-            && crate::switches::switches().blind_light_key
-            && crate::light_keys::colour_takes_no_light(&draw_data);
+        let blind = shaded && !light_view && crate::light_keys::colour_takes_no_light(&draw_data);
         if blind {
             draw_data.light_range[1] = 0;
             renderer.counts.blind_light_draws += 1;
@@ -634,9 +578,8 @@ impl Player {
                 .and_then(|model| crate::bound::draw_sphere(&model, draw_data.flags[3], &draw_data.world, palette));
             match (sphere, space) {
                 (_, None) if per_pixel => renderer.counts.pixel_world_no_space += 1,
-                (_, None) => renderer.counts.vertex_world_no_space += 1,
                 (None, Some(_)) if per_pixel => renderer.counts.pixel_world_no_bound += 1,
-                (None, Some(_)) => renderer.counts.vertex_world_no_bound += 1,
+                (_, None) | (None, Some(_)) => {}
                 (Some(sphere), Some(space)) => {
                     let world = &mut self.vertex_world;
                     let frame = renderer.counts.frames as u64 + 1;
@@ -704,10 +647,6 @@ impl Player {
                         renderer.counts.pixel_world_lists += 1;
                         renderer.counts.pixel_world_lights += added;
                         renderer.counts.pixel_world_most = renderer.counts.pixel_world_most.max(count);
-                    } else {
-                        renderer.counts.vertex_world_dropped += dropped;
-                        renderer.counts.vertex_world_lists += 1;
-                        renderer.counts.vertex_world_lights += added;
                     }
                     listed = !per_pixel;
                 }
@@ -747,7 +686,7 @@ impl Player {
             }
         }
         // A draw lit for each pixel with no lights of any source: its shader has no light loop.
-        if crate::switches::switches().zero_light_key && crate::light_keys::has_no_lights(&draw_data) {
+        if crate::light_keys::has_no_lights(&draw_data) {
             draw_data.counts[3] |= crate::NO_LIGHTS_BIT;
             renderer.counts.zero_light_draws += 1;
         }
@@ -758,7 +697,6 @@ impl Player {
         // scene and into every target, shaded or not.
         if particles && answers.hook {
             draw_data.counts[3] |= crate::PARTICLE_HOOK_BIT;
-            renderer.counts.particle_hook_draws += 1;
         }
         renderer.counts.times[TIME_DRAW_DATA] += clock.elapsed();
         let clock = ticks::Clock::now();

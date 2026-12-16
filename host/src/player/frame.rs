@@ -19,6 +19,7 @@ impl Player {
             by_geometry: FxHashMap::default(),
             move_check: None,
             retained: RetainedSet::new(),
+            land_grid: land_grid::LandGrid::new(),
             retained_values: None,
             fog_off_color: 0,
             table_shaded: None,
@@ -81,11 +82,7 @@ impl Player {
             tile_reads: Vec::new(),
             tile_pipelines: HashMap::new(),
             tile_losses_told: Vec::new(),
-            first_world_frames: super::FirstWorldFrames::default(),
             shots: Vec::new(),
-            growth_test: (switches().force_growth, switches().growth_shots.clone()),
-            growth_shot_next: None,
-            segment_growth_at: switches().force_segment_growth,
             early_pictures: Vec::new(),
             overlay_record: None,
             gamma_ramp: None,
@@ -94,7 +91,6 @@ impl Player {
             gone_materials: Vec::new(),
             gone_materials_new: false,
             film_shot: None,
-            film_shot_at: 1,
             film_draws: 0,
             extension: None,
             items: Vec::new(),
@@ -113,6 +109,7 @@ impl Player {
             frame_sorted: Vec::new(),
             replaced: 0,
             world_end_facts: None,
+            table_cast_ran: false,
             takes: 0,
             shadow_reach: 0.0,
             plane_ahead: None,
@@ -143,6 +140,7 @@ impl Player {
             post_copies: Vec::new(),
             world_depth: None,
             world_depth_kept: false,
+            blend_depth: Default::default(),
             late_before: None,
             late_after: None,
             late_depth: None,
@@ -156,9 +154,6 @@ impl Player {
             mark_draws: 0,
             mark_runs: 0,
             mark_gpu: Default::default(),
-            mark_work: [0; 4],
-            mark_passes: [0; crate::gpu::PASS_COUNTS],
-            mark_named: Default::default(),
             mark_errors: 0,
             bound: BoundGroups::default(),
             pass_pipeline: None,
@@ -172,7 +167,6 @@ impl Player {
             frame_change: Some("the first frame"),
             phase_world: false,
             phase_posted: false,
-            pass_draws_at_open: None,
             run_args: Vec::new(),
             frame_args: Vec::new(),
             size: (0, 0),
@@ -183,15 +177,12 @@ impl Player {
     /// Asks for a pass on the targets of the frame: it draws on what is there, or it clears
     /// first. The pass begins at its first draw ([`Player::begin_pass`]). A pass asked for
     /// before on the same targets that has not begun gives its clears to this one.
-    /// `reason`: why, for the census of the passes (`gpu::passes`).
     pub(crate) fn open_pass(
         &mut self,
-        reason: crate::gpu::PassReason,
         clear_color: Option<wgpu::Color>,
         clear_depth: Option<f32>,
         clear_stencil: Option<u32>,
     ) {
-        crate::gpu::note_pass(reason);
         let rendered = self.pass_target.and_then(|handle| self.renderer.targets.get(&handle));
         // A texture that the game draws into has one sample; the targets of the frame have
         // `Renderer::samples`, and the pass resolves its colour into the back buffer.
@@ -226,7 +217,6 @@ impl Player {
             clear_color: clear_color.or(carried.as_ref().and_then(|c| c.clear_color)),
             clear_depth: clear_depth.or(carried.as_ref().and_then(|c| c.clear_depth)),
             clear_stencil: clear_stencil.or(carried.as_ref().and_then(|c| c.clear_stencil)),
-            reason,
         });
         self.forget_bound();
     }
@@ -237,8 +227,6 @@ impl Player {
         let Some(pending) = self.pending.take().filter(|_| self.encoder.is_some()) else {
             return;
         };
-        crate::gpu::note_pass_begun(pending.reason);
-        self.pass_draws_at_open = Some((self.pass_draw_count(), self.retained.counts.calls, pending.reason));
         let stamps = self.renderer.timing.as_mut().and_then(Timing::next_pass);
         let pass = self
             .encoder
@@ -288,7 +276,6 @@ impl Player {
             self.begin_pass();
         }
         self.pending = None;
-        self.note_pass_end();
         if let Some(pass) = self.pass.as_mut() {
             flush_run(pass, &mut self.renderer, &mut self.run_args, &mut self.frame_args);
         }
@@ -299,21 +286,6 @@ impl Player {
     /// A pass on the game's targets is open or asked for.
     pub(crate) fn pass_wanted(&self) -> bool {
         self.pass.is_some() || self.pending.is_some()
-    }
-
-    /// The draws of the game and of the table so far, for the census of the passes.
-    fn pass_draw_count(&self) -> u64 {
-        self.renderer.counts.draws as u64 + self.retained.counts.calls
-    }
-
-    /// Counts the last pass begun on the game's targets as one with a draw when a draw came
-    /// since it began, and as one with a draw of the table when that draw was the table's.
-    pub(crate) fn note_pass_end(&mut self) {
-        if let Some((at_open, table_at_open, reason)) = self.pass_draws_at_open.take() {
-            if self.pass_draw_count() != at_open {
-                crate::gpu::note_drawn_pass(reason, self.retained.counts.calls != table_at_open);
-            }
-        }
     }
 
     /// With more than one sample: writes the back buffer into the multisampled colour target,
@@ -393,11 +365,6 @@ impl Player {
     /// clears the target.
     pub(crate) fn begin_frame(&mut self, color: &wgpu::Texture, depth: Rc<wgpu::TextureView>, keep: bool) {
         self.frame_size = (color.width(), color.height());
-        // `parameters` still holds the frame before: it is cleared below.
-        let world_before = self.parameters.is_some();
-        if let Some(line) = self.first_world_frames.frame_start(std::time::Instant::now(), world_before) {
-            println!("{line}");
-        }
         // A text of the world shader that failed gives way to the extension's next one here,
         // between two frames (W317).
         self.renderer.settle_world_shader(self.extension.as_deref_mut());
@@ -416,8 +383,17 @@ impl Player {
         if laid_out {
             self.renderer.pin_into_frame();
         }
+        // The land grid's slots before the first draw (W811).
+        let land_blend = self
+            .extension
+            .as_deref()
+            .map_or(LandBlendMode::Off, |extension| extension.land_blend());
+        self.land_grid.take_slots(&mut self.renderer, land_blend);
         self.retained_settle_late();
         self.renderer.scene_slots_used = 1;
+        // The table's casts write their arguments from the start of their buffer again: the
+        // last frame's calls were submitted before this frame's writes.
+        self.renderer.cast_args_used = 0;
         // The scene record of the last frame stays until the next one comes: the world's
         // facts are taken at the world's start, before the walk's record of the frame. Do not
         // clear it here. A stream without the record keeps None.
@@ -518,14 +494,9 @@ impl Player {
             self.back_view = None;
         }
         if keep {
-            self.open_pass(crate::gpu::PassReason::FrameStart, None, None, None);
+            self.open_pass(None, None, None);
         } else {
-            self.open_pass(
-                crate::gpu::PassReason::FrameStart,
-                Some(wgpu::Color::BLACK),
-                Some(depth::clear(1.0)),
-                Some(0),
-            );
+            self.open_pass(Some(wgpu::Color::BLACK), Some(depth::clear(1.0)), Some(0));
         }
     }
 
@@ -552,6 +523,7 @@ impl Player {
         self.frame_sorted.clear();
         self.replaced = 0;
         self.world_end_facts = None;
+        self.table_cast_ran = false;
         self.plane_ahead = None;
         self.split = None;
         self.split_slots = None;
@@ -618,7 +590,7 @@ impl Player {
                 timing.part_begin(&mut encoder);
             }
             self.encoder = Some(encoder);
-            self.open_pass(crate::gpu::PassReason::Flush, None, None, None);
+            self.open_pass(None, None, None);
         }
         if !held.is_empty() {
             let after = std::mem::replace(&mut self.items, held);
@@ -718,14 +690,15 @@ impl Player {
                 &player.renderer.queue,
                 player.renderer.commands.take().into_iter().chain([encoder.finish()]),
             );
-            // A device lost during the read: no pixels, and the game gets a width of 0.
+            // A device lost before or during the read: no pixels, and the game gets a width of 0.
             let mapped_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let flag = mapped_ok.clone();
             buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
                 flag.store(result.is_ok(), std::sync::atomic::Ordering::Release)
             });
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            if !mapped_ok.load(std::sync::atomic::Ordering::Acquire) || crate::gpu::lost() {
+            if !crate::gpu::poll(&device, wgpu::PollType::wait_indefinitely())
+                || !mapped_ok.load(std::sync::atomic::Ordering::Acquire)
+            {
                 return None;
             }
             let Ok(mapped) = buffer.slice(..).get_mapped_range() else {
@@ -1092,6 +1065,7 @@ mod tests {
             ("frame_sorted", player.frame_sorted.len().to_string()),
             ("replaced", player.replaced.to_string()),
             ("world_end_facts", player.world_end_facts.is_some().to_string()),
+            ("table_cast_ran", player.table_cast_ran.to_string()),
             ("plane_ahead", format!("{:?}", player.plane_ahead)),
             ("split", format!("{:?}", player.split)),
             ("split_slots", format!("{:?}", player.split_slots)),
@@ -1111,7 +1085,7 @@ mod tests {
 
     /// The fields of [`picture_state`] that [`dirty`] fills: all but `taken` and
     /// `held_sorted_wait`, which hold shapes of an extension.
-    const FILLED: usize = 20;
+    const FILLED: usize = 21;
 
     /// Gives each field of the picture's state that a test can fill a value that a new picture
     /// does not have.
@@ -1161,6 +1135,7 @@ mod tests {
         player.frame_sorted.push((crate::Waiting::Table(7), 0));
         player.replaced = 5;
         player.world_end_facts = Some(player.world_facts(false));
+        player.table_cast_ran = true;
         player.plane_ahead = Some([1.0, 2.0, 3.0, 4.0]);
         player.split = Some([5.0, 6.0, 7.0, 8.0]);
         player.split_slots = Some([2, 3]);
@@ -1174,6 +1149,7 @@ mod tests {
             sorted: crate::retained::Sorted::Only,
             samples: 1,
             split: None,
+            land: false,
         };
         player.split_kept.push((view, vec![(0, 0, 0, 0)]));
         player.phase_world = true;
@@ -1238,5 +1214,35 @@ mod tests {
             lost + 1,
             "the waiting place of the table"
         );
+    }
+
+    /// W78 2a: after a loss of the device, a read of the back buffer gives no pixels and makes no
+    /// poll, as wgpu 31 ends the program at a poll of a lost device. The loss is planted
+    /// (`gpu::test_loss` destroys the device). That does not make Vulkan answer "lost", so the
+    /// test shows the missing poll, not the panic. The null: `gpu::poll` without its check of the
+    /// loss polls, and the count moves. The loss is for the whole process, so the test runs in a
+    /// child. Needs a GPU: `cargo test -- --ignored read_after_a_lost_device` in `host`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_read_after_a_lost_device_gives_no_pixels_and_no_poll() {
+        crate::crash::tests::in_child_of(
+            module_path!(),
+            "a_read_after_a_lost_device_gives_no_pixels_and_no_poll_in_this_process",
+        );
+    }
+
+    #[test]
+    #[ignore = "loses the device of its process: run alone by a_read_after_a_lost_device_gives_no_pixels_and_no_poll"]
+    fn a_read_after_a_lost_device_gives_no_pixels_and_no_poll_in_this_process() {
+        let mut player = player_in_a_frame();
+        let polls = crate::gpu::polls();
+        assert!(player.read_pixels(0).is_some(), "the read before the loss");
+        assert!(crate::gpu::polls() > polls, "the read before the loss polls");
+
+        crate::gpu::test_loss(&player.renderer.device);
+        assert!(crate::gpu::lost(), "the planted loss");
+        let polls = crate::gpu::polls();
+        assert!(player.read_pixels(0).is_none(), "no pixels after the loss");
+        assert_eq!(crate::gpu::polls(), polls, "no poll after the loss");
     }
 }

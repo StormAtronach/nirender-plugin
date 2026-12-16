@@ -325,6 +325,24 @@ pub mod tag {
     /// none), and the flags (`pbr_maps::FLAG_*`). It follows the TEXTURE records of the three. The
     /// maps go with their texture: each map has its own [`TEXTURE_GONE`].
     pub const TEXTURE_COMPANIONS: u32 = 50;
+    /// The land grid (`land_grid`, W811). The first word is 1 for a grid: then the origin in
+    /// squares of 512 units (2 i32), then 48 x 48 texture handles of the base maps, row by row
+    /// from the origin, 0 for no land. The first word is 0 for "none", alone: the land draws as
+    /// before the grid. Sent at the start of a world scene when the grid changed, and again at
+    /// the start of a capture file.
+    pub const LAND_GRID: u32 = 51;
+    /// The marked cells of the map tiles (`map_casts`, W437 (e')): 3 words, the origin cell of the
+    /// grid (2 i32) and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. Each marked cell
+    /// had a map tile in this load of it, and the tile recorded every shape that casts in it. A
+    /// mask of 0 is "none". Sent at the start of a map scene and of a world scene when the marks
+    /// changed, and again at the start of a capture file.
+    pub const MAP_MARKS: u32 = 53;
+    /// The cast of a retained instance into the sun's shadow map (W437 8.1, D1438): its id, then
+    /// 1 when the cast leaves it out (the engine's walk of the main world scene does not reach
+    /// its shape: `animation::CastTest`) or 0 when it casts again. Sent at a change only. An
+    /// `INSTANCE` record of the id sets the cast on, so after a reset the state goes again at the
+    /// first test after the instance's record.
+    pub const INSTANCE_CAST: u32 = 55;
     /// The words of a [`TEXTURE_COMPANIONS`].
     pub const TEXTURE_COMPANIONS_WORDS: usize = 4;
 }
@@ -868,8 +886,7 @@ impl Ring {
 const REPLY_WAIT_SECONDS: i64 = 5;
 /// The host program did not answer a pixel read or a tile read in time: a hung or ended
 /// helper. The later reads look once and do not wait, so that the game does not wait
-/// [`REPLY_WAIT_SECONDS`] for each of them. Any answer clears it. A helper that lost its device
-/// answers at once with no pixels (`answer_lost` of the crate), and does not set it.
+/// [`REPLY_WAIT_SECONDS`] for each of them. Any answer clears it.
 static HELPER_SILENT: AtomicBool = AtomicBool::new(false);
 
 struct Reply {
@@ -1349,6 +1366,18 @@ impl FileTextures {
         first_times
     }
 
+    /// [`Self::wants`] with no change: a texture of the file with an unknown revision is not
+    /// wanted, and its revision stays unknown.
+    fn would_want(&self, handle: u32, revision: u32) -> bool {
+        if self.lacking.contains(&handle) {
+            return false;
+        }
+        match self.have.get(&handle) {
+            None => true,
+            Some(&seen) => seen != REVISION_UNKNOWN && seen != revision,
+        }
+    }
+
     /// True when a naming with this revision must read the texture for the file.
     fn wants(&mut self, handle: u32, revision: u32) -> bool {
         if self.lacking.contains(&handle) {
@@ -1504,7 +1533,9 @@ pub unsafe fn start(t: &MainThread, path: &str, warmup: u32, frames: u32) -> Res
 
 /// Starts a capture file from a direct stream: the file gets the header, the render states
 /// and all resources of the own host as they are now, and then a copy of each record of
-/// the stream for `frames` frames. The file plays alone, as a capture of the other kind.
+/// the stream for `frames` frames. The file plays alone, as a capture of the other kind. The
+/// end of its first main view's world scene sends the instances of the table that the scene
+/// did not draw (`instance_stream::prologue`, W863): the file holds the live helper's table.
 ///
 /// With 0 frames the file holds: it takes only the records that make or change resources,
 /// until `tee_frames` asks for frames, and it ends with `tee_end`. A tour of a test level
@@ -1545,6 +1576,8 @@ unsafe fn tee(t: &MainThread, lock: &DeviceLock, path: &str, frames: u32) -> Res
     crate::material_stream::reset(t);
     crate::effect_chain::reset(t);
     crate::light_stream::reset(t);
+    crate::land_grid::reset(t);
+    crate::map_casts::reset(t);
     crate::view_options::reset();
     crate::instance_stream::reset(t, "a capture file starts");
     if let Some(mut s) = state(&lock) {
@@ -1604,6 +1637,9 @@ pub unsafe fn tee_frames(t: &MainThread, frames: u32) -> bool {
     crate::effect_chain::reset(t);
     // The lights change in most frames: all of them again, into the frames.
     crate::light_stream::reset(t);
+    // The land grid goes again, so that the file has it before the next cell change.
+    crate::land_grid::reset(t);
+    crate::map_casts::reset(t);
     crate::instance_stream::reset(t, "a capture file that holds takes its frames");
     true
 }
@@ -1705,6 +1741,39 @@ pub unsafe fn start_direct(name: &str, megabytes: u32, width: u32, height: u32, 
     write_kept(&lock);
     crate::log!("stream: start with the device, a ring of {megabytes} MB with the name {name}");
     Ok(())
+}
+
+/// A new helper took over after a failure (`own_device::restart`, W849), on the stream that
+/// `start_direct` started: it has nothing of the stream before. After the HEADER and the kept
+/// records, it gets what a capture file that starts in the middle of a stream gets (`tee`): the
+/// resources of the own host, the tables of the modules from the start, and the purge at the
+/// next Present, which makes the game send its geometry and its textures again. The pictures
+/// of the rendered textures were in the helper that failed: the purge makes those textures
+/// again. MGE XE gets a message and sends its own state again at its next Present.
+///
+/// # Safety
+///
+/// On the main thread (`t`), outside the device lock, after `start_direct`. The resets change
+/// tables of the main thread and the set of `world_lights` under its own lock;
+/// `own_host::snapshot` takes the device lock itself.
+pub unsafe fn restarted(t: &MainThread) {
+    #[cfg(not(test))]
+    {
+        crate::link_client::stream_message(crate::stream_format::MESSAGE_STREAM_RESTARTED, &[]);
+        crate::own_host::snapshot();
+    }
+    crate::geometry_stream::reset(t);
+    crate::material_stream::reset(t);
+    crate::effect_chain::reset(t);
+    crate::light_stream::reset(t);
+    crate::land_grid::reset(t);
+    crate::view_options::reset();
+    crate::instance_stream::reset(t, "a new helper took over");
+    // At the next Present, outside the device lock and with the cell worker stalled
+    // (`run_pending_purge`).
+    PURGE_TEXTURES.store(true, Ordering::Relaxed);
+    PURGE_PENDING.store(true, Ordering::Release);
+    crate::log!("stream: a new helper took over: the resources of the own host went to it, the tables start again, and the purge at the next Present sends the geometry and the textures again");
 }
 
 /// The game made its renderer again at `width` x `height` with the device of the stream (a
@@ -2546,6 +2615,16 @@ pub unsafe fn instance_delete(id: u32) {
     write(tag::INSTANCE_DELETE, &[words(&[id])]);
 }
 
+/// The cast of an instance goes off or on again. See [`tag::INSTANCE_CAST`].
+///
+/// # Safety
+///
+/// Called on the game's thread: a write into the ring can wait and answer its windows' messages.
+pub unsafe fn instance_cast(id: u32, off: bool) {
+    let _lock = crate::sync::device_lock();
+    write(tag::INSTANCE_CAST, &[words(&[id, u32::from(off)])]);
+}
+
 /// The ids of the plugin's instances. See [`tag::INSTANCE_CENSUS`].
 ///
 /// # Safety
@@ -2671,6 +2750,36 @@ pub unsafe fn light_gone(key: u32) {
 pub unsafe fn world_lights(keys: &[u32]) {
     let _lock = crate::sync::device_lock();
     write(tag::WORLD_LIGHTS, &[words(&[keys.len() as u32]), words(keys)]);
+}
+
+/// The land grid, or "none" for `None`. See [`tag::LAND_GRID`].
+///
+/// # Safety
+///
+/// No condition of its own: the function reads no engine memory.
+pub unsafe fn land_grid(grid: Option<([i32; 2], &[u32])>) {
+    let (first, rest) = match grid {
+        Some((origin, handles)) => {
+            let mut rest = Vec::with_capacity(2 + handles.len());
+            rest.extend_from_slice(&[origin[0] as u32, origin[1] as u32]);
+            rest.extend_from_slice(handles);
+            (1, rest)
+        }
+        None => (0, Vec::new()),
+    };
+    let _lock = crate::sync::device_lock();
+    write(tag::LAND_GRID, &[words(&[first]), words(&rest)]);
+}
+
+/// The marked cells, or "none" for `None`. See [`tag::MAP_MARKS`].
+///
+/// # Safety
+///
+/// No condition of its own: the function reads no engine memory.
+pub unsafe fn map_marks(marks: Option<([i32; 2], u32)>) {
+    let ([x, y], mask) = marks.unwrap_or(([0, 0], 0));
+    let _lock = crate::sync::device_lock();
+    write(tag::MAP_MARKS, &[words(&[x as u32, y as u32, mask])]);
 }
 
 /// A material record. See [`tag::MATERIAL`].
@@ -2916,6 +3025,13 @@ pub fn file_open() -> bool {
     FILE_OPEN.load(Ordering::Relaxed)
 }
 
+/// True when a file from the stream takes the records of the frames now: it does not hold, or
+/// `tee_frames` asked for frames that are not done yet.
+pub fn file_takes_frames() -> bool {
+    let lock = crate::sync::device_lock();
+    state(&lock).is_some_and(|s| s.tee.as_ref().is_some_and(|tee| !s.tee_hold || tee.left > 0))
+}
+
 /// The back buffer and the depth buffer, as the stream names them: a file does not hold them.
 #[cfg(not(test))]
 unsafe fn exempt_surfaces() -> [u32; 2] {
@@ -3077,9 +3193,39 @@ unsafe fn name_companions(texture: usize, address: u32) {
     );
 }
 
+/// Whether [`name_texture`] would read `texture` (device texture `address`) into the capture
+/// file. It reads no file, changes nothing and calls no engine code: the prologue of a file
+/// (W863) asks it under the worker's hold.
+///
+/// # Safety
+///
+/// As [`name_texture`].
+#[cfg(not(test))]
+pub unsafe fn texture_wanted(texture: usize, address: u32) -> bool {
+    let Some((_, revision)) = crate::ports::textures::source_data_of(texture) else {
+        return false;
+    };
+    let handle = stream_handle(address);
+    let lock = crate::sync::device_lock();
+    let Some(s) = state(&lock) else { return false };
+    s.tee
+        .as_ref()
+        .is_some_and(|tee| handle != 0 && tee.textures.would_want(handle, revision))
+}
+
 /// The unit tests run without the game: no file is read.
 #[cfg(test)]
 pub unsafe fn name_texture(_texture: usize, _address: u32) {}
+
+/// The texture that the file of a unit test wants ([`texture_wanted`]), 0 for none.
+#[cfg(test)]
+pub static WANTED_IN_TEST: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// The unit tests run without the game: the file wants only the texture of [`WANTED_IN_TEST`].
+#[cfg(test)]
+pub unsafe fn texture_wanted(texture: usize, _address: u32) -> bool {
+    texture != 0 && texture == WANTED_IN_TEST.load(core::sync::atomic::Ordering::Relaxed)
+}
 
 /// Whether a texture goes level by level: [`None`] when its one record (the tables and all
 /// the pixels, with the record's head) fits the ring; else, for each level, whether that
@@ -3314,17 +3460,24 @@ unsafe fn frame_end(lock: &DeviceLock) {
     if !refusal_runs && STOP_ASKED.swap(false, Ordering::AcqRel) {
         stop();
     }
+    // A new helper took over after a failure: its first read ends the failure. A stream that
+    // stopped at this frame end has no ring to look at.
+    if crate::failure::restart_watched() {
+        let words = state(lock).and_then(|s| match s.out.as_ref() {
+            Some(Sink::Ring(ring)) => Some((
+                ring.counter(crate::stream_format::RING_READ).load(Ordering::Acquire),
+                ring.counter(crate::stream_format::RING_DONE_TIME).load(Ordering::Acquire),
+            )),
+            _ => None,
+        });
+        if let Some((read, done_time)) = words {
+            crate::failure::at_frame_end(read, done_time);
+        }
+    }
     // The messages of the host for MGE XE.
     let messages = state(&lock).and_then(|mut s| s.messages.as_mut().map(|messages| messages.take()));
     if let Some(messages) = messages {
         for (id, bytes) in messages {
-            // The host program lost its graphics device: it lives, and draws no more. The
-            // stream ends at the next frame, and the failure path runs.
-            if id == crate::stream_format::MESSAGE_LOST_DEVICE {
-                crate::failure::found(crate::failure::Cause::LostDevice);
-                host_gone(lock);
-                continue;
-            }
             #[cfg(not(test))]
             crate::link_client::stream_message(id, &bytes);
             #[cfg(test)]
@@ -3510,7 +3663,7 @@ mod capture_file_tests {
 mod tests {
     use super::{
         frame_end_records, picture_head, tag, FileTextures, CALL_COPY_PIXELS, CALL_CREATE_TEXTURE, CALL_RENDER_TARGET,
-        CALL_TEXTURE_LEVEL,
+        CALL_TEXTURE_LEVEL, REVISION_UNKNOWN,
     };
 
     fn bytes(words: &[u32]) -> Vec<u8> {
@@ -3599,6 +3752,23 @@ mod tests {
         let mut files = FileTextures::default();
         files.lacking.insert(3);
         assert!(!files.wants(3, 1));
+    }
+
+    /// The prologue's question (W863) answers as a naming would and changes nothing: a new
+    /// texture and a new revision are wanted, a failed one and one of unknown revision are not.
+    #[test]
+    fn the_question_of_a_wanted_texture_changes_nothing() {
+        let mut files = FileTextures::default();
+        files.lacking.insert(3);
+        files.have.insert(4, 7);
+        files.have.insert(5, REVISION_UNKNOWN);
+        let asked: Vec<bool> = [(2, 1), (3, 1), (4, 7), (4, 8), (5, 9)]
+            .iter()
+            .map(|&(handle, revision)| files.would_want(handle, revision))
+            .collect();
+        assert_eq!(asked, [true, false, false, true, false]);
+        assert_eq!(files.have.get(&5), Some(&REVISION_UNKNOWN));
+        assert!(!files.have.contains_key(&2));
     }
 
     #[test]

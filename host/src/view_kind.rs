@@ -55,8 +55,8 @@ impl ViewKind {
             ViewKind::Main => Additions::ALL,
             ViewKind::Picture => Additions::NONE,
             ViewKind::OtherScreen if after_ui => Additions::NONE,
-            // The stage-2 parts of Direct3D 9, made with the camera of the view.
-            ViewKind::OtherScreen => Additions::SHADOW_RECEIVE.with(Additions::SHADE).with(Additions::POST_COVER),
+            // The post chain covers the view, as the stage-2 parts of Direct3D 9.
+            ViewKind::OtherScreen => Additions::POST_COVER,
         }
     }
 
@@ -84,27 +84,18 @@ impl Additions {
     pub const GRASS: Additions = Additions(1 << 2);
     /// The glows of the distant lights.
     pub const GLOWS: Additions = Additions(1 << 3);
-    /// The casting of the shadows: the atlas made from the camera.
-    pub const SHADOW_CAST: Additions = Additions(1 << 4);
-    /// The receiving of the shadows: the overlay that samples the frame's atlas.
-    ///
-    /// No reader; the look is not decided. A draw of the table in a view takes the shadow when
-    /// its shade has the shadow bit, with this part or without it.
-    pub const SHADOW_RECEIVE: Additions = Additions(1 << 5);
     /// The water of MGE XE, in place of the water plane of the game. The reflection is a
     /// decision inside the water, not a part of its own.
     pub const WATER: Additions = Additions(1 << 6);
-    /// The sky shader.
-    pub const SKY_SHADER: Additions = Additions(1 << 7);
     /// The post chain covers the pixels of the view in the back buffer.
     pub const POST_COVER: Additions = Additions(1 << 8);
-    /// The per-pixel shade of the draws.
-    ///
-    /// No reader but a counter; the look is not decided. The shade of a view's draws comes from
-    /// `shade_choice` in `engine::views`, with this part or without it.
-    pub const SHADE: Additions = Additions(1 << 9);
-    /// Every part: a main view, each by its switch.
-    pub const ALL: Additions = Additions((1 << 10) - 1);
+    /// Every part: a main view, each by its switch. The bits 4, 5, 7 and 9 are free.
+    pub const ALL: Additions = Additions::LAND
+        .with(Additions::STATICS)
+        .with(Additions::GRASS)
+        .with(Additions::GLOWS)
+        .with(Additions::WATER)
+        .with(Additions::POST_COVER);
 
     /// The additions that a mod asks for a view (`mge.camera.setViewOptions`): the bits of
     /// `MGEApi.h` `ViewPart`, as the plugin's event `EVENT_VIEW_OPTIONS` carries them. Bits
@@ -143,8 +134,7 @@ impl Additions {
     /// shadow in these slices: the options (`ViewPart` of MGEApi) have no bit for them, and the
     /// shaders of the land and the statics in the view group have no shadow map binding. The
     /// draws of the table in a view are not these parts: they take the shadow when their shade
-    /// has the shadow bit. The shadow overlay is a part of the main view
-    /// ([`Additions::SHADOW_CAST`], [`Additions::SHADOW_RECEIVE`]).
+    /// has the shadow bit. The shadow overlay is a part of the main view only.
     pub const TIER_DRAWN: Additions = Additions::LAND
         .with(Additions::STATICS)
         .with(Additions::GRASS)
@@ -257,8 +247,8 @@ mod tests {
         assert_eq!(ViewKind::classify(false, false), ViewKind::OtherScreen);
     }
 
-    /// Main has every part, a picture none; another screen has the stage-2 parts of Direct3D 9
-    /// before the user interface scene and none after it.
+    /// Main has every part, a picture none; another screen has the post cover before the user
+    /// interface scene and nothing after it.
     #[test]
     fn each_kind_has_its_additions() {
         for part in [
@@ -266,34 +256,14 @@ mod tests {
             Additions::STATICS,
             Additions::GRASS,
             Additions::GLOWS,
-            Additions::SHADOW_CAST,
-            Additions::SHADOW_RECEIVE,
             Additions::WATER,
-            Additions::SKY_SHADER,
             Additions::POST_COVER,
-            Additions::SHADE,
         ] {
             assert!(ViewKind::Main.additions(false).contains(part));
             assert!(!ViewKind::Picture.additions(false).contains(part));
             assert!(!ViewKind::OtherScreen.additions(true).contains(part));
         }
-        let other = ViewKind::OtherScreen.additions(false);
-        assert!(
-            other.contains(Additions::SHADOW_RECEIVE)
-                && other.contains(Additions::SHADE)
-                && other.contains(Additions::POST_COVER)
-        );
-        for part in [
-            Additions::LAND,
-            Additions::STATICS,
-            Additions::GRASS,
-            Additions::GLOWS,
-            Additions::SHADOW_CAST,
-            Additions::WATER,
-            Additions::SKY_SHADER,
-        ] {
-            assert!(!other.contains(part));
-        }
+        assert_eq!(ViewKind::OtherScreen.additions(false), Additions::POST_COVER);
         assert!(ViewKind::Picture.additions(true).is_empty());
         // After the interface scene the kind Main keeps its parts: a frame has one main view.
         assert_eq!(ViewKind::Main.additions(true), Additions::ALL);
@@ -308,12 +278,8 @@ mod tests {
             Additions::STATICS,
             Additions::GRASS,
             Additions::GLOWS,
-            Additions::SHADOW_CAST,
-            Additions::SHADOW_RECEIVE,
             Additions::WATER,
-            Additions::SKY_SHADER,
             Additions::POST_COVER,
-            Additions::SHADE,
         ];
         let mut union = Additions::NONE;
         for part in parts {

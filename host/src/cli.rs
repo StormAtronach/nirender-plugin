@@ -92,9 +92,7 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
     if args.len() < 3 {
         let program = live::program_name();
         eprintln!("use: {program} <capture file> <picture.png> [--backend vulkan|dx12] [--frame N | --frames-at N,M,...] [--marks-every N]");
-        eprintln!(
-            "     {program} --live <name of the shared memory> [--backend vulkan|dx12] [--frames N] [--shot picture.png]"
-        );
+        eprintln!("     {program} --live <name of the shared memory> [--backend vulkan|dx12] [--shot picture.png]");
         std::process::exit(2);
     }
     let file = std::fs::read(&args[1]).expect("the capture file");
@@ -153,21 +151,11 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
     if width == 0 || height == 0 {
         (width, height) = (1280, 720);
     }
-    // W632: how the draws of the sky read their BILERP maps; the argument names the arm of a test
-    // (engine, trilinear, bias with `--sky-lod-bias`, area, area-tent). The header line names the
-    // choice.
-    let bias = option(&args, "--sky-lod-bias")
-        .and_then(|text| text.parse().ok())
-        .unwrap_or(-1.0);
-    let sky_map_filter = match option(&args, "--sky-map-filter") {
-        Some(name) => SkyMapFilter::parse(&name, bias).unwrap_or_else(|| {
-            eprintln!("--sky-map-filter {name}: engine, trilinear, bias, area or area-tent");
-            std::process::exit(2);
-        }),
-        None => extension
-            .as_ref()
-            .map_or(SkyMapFilter::Engine, |extension| extension.sky_map_filter()),
-    };
+    // W632: how the draws of the sky read their BILERP maps, from the extension's settings (the
+    // mgeXE.toml of the replay). The header line names the choice.
+    let sky_map_filter = extension
+        .as_ref()
+        .map_or(SkyMapFilter::Engine, |extension| extension.sky_map_filter());
     println!(
         "{} records, {frames} frames, frame {wanted} into {width} x {height}, sky map filter {}",
         records.len(),
@@ -283,12 +271,17 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
             // The bench waits for the GPU after each frame, out of the timed parts: a replay
             // records faster than the GPU draws, and a queue that is full stalls the submit.
             if marks_every != 0 {
-                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                crate::gpu::poll(&device, wgpu::PollType::wait_indefinitely());
             }
             if marks_every != 0 && frame % marks_every == 0 {
                 player.mark(&format!("replay frame {frame}"));
             }
         }
+    }
+    // The stamps of the last frames are still on their way: read them before the report.
+    let renderer = &mut player.renderer;
+    if let Some(timing) = renderer.timing.as_mut() {
+        timing.drain(&renderer.device, &mut renderer.counts);
     }
     player.print_counts();
     for line in &order_digests {

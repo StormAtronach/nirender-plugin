@@ -10,9 +10,8 @@
 //! lights its colour cannot take, so that the view shows where they reach. The zero key stays:
 //! no lights is the truth.
 //!
-//! The switches `NIRENDER_BLIND_LIGHT_KEY=0` and `NIRENDER_ZERO_LIGHT_KEY=0` turn the keys
-//! off. The draws of the retained table that the GPU makes (`retained`, by kind) do not take
-//! them.
+//! The draws of the retained table that the GPU makes (`retained`, by kind) do not take the
+//! keys.
 
 use crate::data::DrawData;
 
@@ -56,7 +55,7 @@ mod tests {
     use super::*;
 
     /// A lit draw of the material way with a black diffuse and ambient colour and 8 lights:
-    /// the particle draw of the NIF test level's 080 (W304b, `MGE_XE_DRAW_DUMP` of copy D6).
+    /// the particle draw of the NIF test level's 080 (W304b, a draw dump of copy D6).
     fn blind() -> DrawData {
         let mut data = DrawData::zeroed();
         data.flags = [1, 1, 1, 0];

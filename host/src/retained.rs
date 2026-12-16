@@ -26,6 +26,9 @@ use super::*;
 use crate::engine::views::SavedPlace;
 use crate::objects::Create;
 
+mod cast;
+pub(crate) use cast::cast_table;
+
 /// The size of a `Scene` uniform, the step of the dynamic offset (a multiple of the
 /// alignment of a uniform offset, 256).
 pub const SCENE_SIZE: usize = 512;
@@ -185,6 +188,42 @@ struct Bucket {
     samplers: [[u32; 5]; STAGES],
 }
 
+/// What the casts of the slots of a cast group share (W866 4.1): one cast pipeline and one pair
+/// of pools, so that a cascade pass draws a group with one call ([`cast::cast_table`]). The
+/// textures are not in the key: tier A's alpha casts read the texture arrays, the same for all.
+/// The blend is not in it either: a cast writes depth and does not blend.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CastGroupKey {
+    fvf: u32,
+    stride: u32,
+    topology: u32,
+    cull: u32,
+    /// The cast tests alpha ([`cast::cast_alpha`]).
+    alpha: bool,
+    vertices: usize,
+    indexes: usize,
+}
+
+impl CastGroupKey {
+    fn of(key: &PipelineKey, alpha: bool, vertices: usize, indexes: usize) -> CastGroupKey {
+        CastGroupKey {
+            fvf: key.fvf,
+            stride: key.stride,
+            topology: key.topology,
+            cull: key.cull,
+            alpha,
+            vertices,
+            indexes,
+        }
+    }
+}
+
+struct CastGroup {
+    key: CastGroupKey,
+    vertices: Rc<wgpu::Buffer>,
+    indexes: Rc<wgpu::Buffer>,
+}
+
 /// The index of each bucket by its key, and the number of slots that name it: a slot takes a
 /// use when it is made (`retained_insert`) and gives it back when it goes
 /// ([`RetainedSet::remove`]). An index whose last use went keeps its key until the next frame
@@ -283,7 +322,6 @@ type LateSlots = ([[u32; 2]; STAGES], [u32; 2]);
 
 /// One pass of one instance: a record and an instance of the segments.
 struct Slot {
-    #[allow(dead_code)]
     id: u32,
     /// The handles, the class, the flags and the colours the record was made from.
     geometry: u32,
@@ -297,6 +335,9 @@ struct Slot {
     world: [f32; 16],
     bound: [f32; 4],
     bucket: u32,
+    /// The slot's index in `cast_group_table` (W866 4.1): every slot has one, also a slot that
+    /// does not cast.
+    cast_group: u32,
     data: DrawData,
     /// A slot with more stages than a record holds ([`DrawData::overflows`]): the slot whose
     /// record is its overflow record. That slot stays `None` in the set, so no draw and no
@@ -335,6 +376,9 @@ struct Slot {
     /// draws the slot only in a view of its own whose kind draws held slots
     /// ([`ViewKind::draws_held`]).
     held: bool,
+    /// The cast into the sun's shadow map leaves the slot out ([`tag::INSTANCE_CAST`]): the
+    /// engine does not draw its shape.
+    no_cast: bool,
     /// The stages of `data` before the step of its geometry's UV controller, while it has one
     /// (`RetainedSet::set_uv`).
     uv_base: Option<Box<crate::uv_animation::StageBase>>,
@@ -347,9 +391,66 @@ struct Slot {
     /// then the world's point lights in reach ([`RetainedSet::refresh_world_runs`]). [`None`]
     /// until it is made, and after a change that makes it stale.
     world_run: Option<[u32; 2]>,
+    /// The slot's part in the ground blend of W811 ([`LandRole`]).
+    land: LandRole,
+}
+
+/// The part of a slot in the ground blend of W811 (design w811-near-ground-v2, section 3.3). A land
+/// shape whose passes are the base pass and the decal layers
+/// ([`crate::material::Derived::land_layers`]) gets one more slot while the blend is on and the
+/// device has tier A: the land variant, its first pass with [`crate::LAND_BIT`]. The main view
+/// draws the variant in the place of the passes while the land grid is active; every other view
+/// draws the passes as before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LandRole {
+    /// Not a land shape with a variant: every view draws the slot.
+    #[default]
+    None,
+    /// A pass of a land shape with a variant.
+    Pass,
+    /// The land variant of a land shape.
+    Variant,
+}
+
+impl LandRole {
+    /// Whether the blend reaches a shape of `class`: a land shape, the blend on (`mode`, the
+    /// extension's [`crate::Extension::land_blend`]) and a device of tier A.
+    fn blend_reaches(tier: crate::request::TextureTier, mode: crate::LandBlendMode, class: u32) -> bool {
+        tier == crate::request::TextureTier::A && mode != crate::LandBlendMode::Off && class == scene::CLASS_LANDSCAPE
+    }
+
+    /// The slots that the make gives a shape of `passes` passes, each as its pass and its role:
+    /// one for each pass, and with a `variant` one more for the land variant, of pass 0.
+    fn made(passes: usize, variant: bool) -> Vec<(usize, LandRole)> {
+        let pass_role = if variant { LandRole::Pass } else { LandRole::None };
+        (0..passes)
+            .map(|pass| (pass, pass_role))
+            .chain(variant.then_some((0, LandRole::Variant)))
+            .collect()
+    }
+
+    /// Marks the record of a slot of this role, before its stage key: a variant takes
+    /// [`crate::LAND_BIT`] and the square of its shape's world `bound`; the other roles keep
+    /// the record as it is.
+    fn mark(self, data: &mut DrawData, bound: &[f32; 4]) {
+        if self == LandRole::Variant {
+            data.counts[3] |= crate::LAND_BIT;
+            data.land = land_square(bound);
+        }
+    }
 }
 
 impl Slot {
+    /// Whether a view draws the slot. `land_view`: the view draws the land variants
+    /// ([`RetainedView::land`]).
+    fn in_view(&self, land_view: bool) -> bool {
+        match self.land {
+            LandRole::None => true,
+            LandRole::Pass => !land_view,
+            LandRole::Variant => land_view,
+        }
+    }
+
     /// Whether the slot draws with its world run: its kind is one of `kinds` (a bit for each
     /// [`slot_kind`]: the kinds lit for each vertex in the mode `world`, and the kinds lit for
     /// each pixel while the world has point lights with no end, [`RetainedSet::world_kinds`]),
@@ -457,6 +558,14 @@ pub struct RetainedCounts {
     pub upload_seconds: f64,
     /// The repeats between the draw calls of a view, and the time of [`draw_retained`].
     pub joins: JoinCounts,
+    /// The land variants (W811, [`LandRole::Variant`]): the slots that hold one, the variants that
+    /// the main view drew, the pass slots of their instances that it left out, and the land
+    /// instances made with the blend on that got no variant: their passes are not the base pass
+    /// and the decal layers ([`crate::material::Derived::land_layers`]).
+    pub land_variants: u32,
+    pub land_variants_drawn: u64,
+    pub land_passes_left: u64,
+    pub land_other_forms: u64,
 }
 
 impl RetainedCounts {
@@ -702,6 +811,9 @@ pub struct RetainedSet {
     /// new key takes it.
     buckets: Vec<Bucket>,
     bucket_table: BucketTable<BucketKey>,
+    /// The cast groups by their index in `cast_group_table`, as the buckets.
+    cast_groups: Vec<CastGroup>,
+    cast_group_table: BucketTable<CastGroupKey>,
     /// The lights the instances use: the slot of each key in the retained light buffer,
     /// their values, and the slots whose values changed.
     light_slot_of: HashMap<u32, u32>,
@@ -819,6 +931,9 @@ pub struct RetainedSet {
     /// `main_drawn` ([`RetainedSet::bound_lines`]). Off, the cull keeps nothing.
     keep_main_drawn: bool,
     main_drawn: Vec<u32>,
+    /// The marked cells of the plugin's last `MAP_MARKS` record (W437 (e')): the origin cell of
+    /// the grid and the mask of its 3 x 3 cells, or [`None`] for none.
+    map_marks: Option<([i32; 2], u32)>,
 }
 
 impl RetainedSet {
@@ -826,6 +941,7 @@ impl RetainedSet {
         RetainedSet {
             keep_main_drawn: false,
             main_drawn: Vec::new(),
+            map_marks: None,
             claimed: std::collections::HashSet::new(),
             effect_chains: HashMap::new(),
             chains_before: HashMap::new(),
@@ -845,6 +961,8 @@ impl RetainedSet {
             by_id: HashMap::new(),
             buckets: Vec::new(),
             bucket_table: BucketTable::new(),
+            cast_groups: Vec::new(),
+            cast_group_table: BucketTable::new(),
             order: Vec::new(),
             order_buffers: Default::default(),
             table_order: Default::default(),
@@ -930,12 +1048,14 @@ impl RetainedSet {
         for slot in slots {
             if let Some(taken) = self.slots[slot as usize].take() {
                 self.bucket_table.give(taken.bucket);
+                self.cast_group_table.give(taken.cast_group);
                 self.ranges_total -= taken.ranges.len();
                 self.refresh_cull(slot);
                 if let Some([first, count]) = taken.world_run {
                     self.light_runs.give(first..first + count);
                 }
                 pinned.extend(taken.pinned.iter().copied().filter(|&h| h != 0));
+                self.counts.land_variants -= u32::from(taken.land == LandRole::Variant);
                 for entry in taken.effect_entries {
                     self.release_entry(entry);
                 }
@@ -974,6 +1094,7 @@ impl RetainedSet {
         let slots = slots.clone();
         for slot in slots {
             let mut new_bound = false;
+            let mut new_square = false;
             if let Some(s) = self.slots[slot as usize].as_mut() {
                 s.world = world;
                 s.exact = exact;
@@ -983,9 +1104,19 @@ impl RetainedSet {
                     s.bound = r.bound;
                 }
                 s.data.world[0] = world;
+                // The engine reuses its land shapes at a cell change: a land variant can move to
+                // another square, and its record names the square (W811, verdict 1198 L2).
+                if s.land == LandRole::Variant {
+                    let square = land_square(&s.bound);
+                    new_square = s.data.land != square;
+                    s.data.land = square;
+                }
             }
             if new_bound {
                 self.world_stale_slot(slot);
+            }
+            if new_square {
+                self.dirty.push(slot);
             }
             self.cull[slot as usize] = CullEntry::of(self.slots[slot as usize].as_ref());
             self.moved.push(slot);
@@ -1547,24 +1678,6 @@ impl RetainedSet {
         out
     }
 
-    /// The lights of each slot of a geometry as the table resolves them: the run of the
-    /// slot and the shaded values behind the indexes (`MGE_XE_DRAW_DUMP`).
-    pub fn dump_lights(&self, geometry: u32, lights: &[LightData]) {
-        for slot in self.slots.iter().flatten() {
-            if slot.geometry != geometry {
-                continue;
-            }
-            let (first, count) = (slot.data.light_range[0] as usize, slot.data.light_range[1] as usize);
-            let indexes: Vec<u32> = self.light_indexes[first..(first + count).min(self.light_indexes.len())].to_vec();
-            println!(
-                "light dump retained table slot {} id {}: light_range {:?} counts {:?} indexes {:?} origin {:?} relative {}",
-                slot.bucket, slot.id, slot.data.light_range, slot.data.counts, indexes, self.origin, self.relative
-            );
-            let values: Vec<LightData> = indexes.iter().filter_map(|&i| lights.get(i as usize).copied()).collect();
-            crate::light_dump("retained table", &values);
-        }
-    }
-
     /// The ids of the instances of the table.
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.by_id.keys().copied()
@@ -1598,10 +1711,11 @@ impl RetainedSet {
         self.counts.shown_ids += self.shown.len() as u64;
     }
 
-    /// At the start of a frame: the buckets that no slot names since the last frame free their
-    /// indexes ([`BucketTable::frame_start`]).
+    /// At the start of a frame: the buckets and the cast groups that no slot names since the last
+    /// frame free their indexes ([`BucketTable::frame_start`]).
     pub fn free_unused_buckets(&mut self) {
         self.bucket_table.frame_start();
+        self.cast_group_table.frame_start();
     }
 
     /// The frame starts with no list: a frame without a record draws nothing from an old one.
@@ -1633,6 +1747,40 @@ impl RetainedSet {
                 self.keep_world_light(key, crate::lights::PlacedLight::of_record(key, slot, values));
             }
         }
+    }
+
+    /// The marked cells of a `MAP_MARKS` record: its origin cell and its mask, 0 for none.
+    pub fn set_map_marks(&mut self, origin: [i32; 2], mask: u32) {
+        self.map_marks = (mask != 0).then_some((origin, mask));
+    }
+
+    /// The marked cells ([`crate::replay::Replay::marked_cells`]).
+    pub fn map_marks(&self) -> Option<([i32; 2], u32)> {
+        self.map_marks
+    }
+
+    /// The cast of the instance's slots into the sun's shadow map goes on or off
+    /// ([`tag::INSTANCE_CAST`]). An id with no slots changes nothing: its `INSTANCE` record sets
+    /// the cast on.
+    pub fn set_cast(&mut self, id: u32, on: bool) {
+        let Some(slots) = self.by_id.get(&id) else { return };
+        for &slot in slots {
+            if let Some(s) = self.slots[slot as usize].as_mut() {
+                s.no_cast = !on;
+            }
+        }
+    }
+
+    /// The instances whose cast is off now.
+    pub fn cast_off_count(&self) -> usize {
+        self.by_id
+            .values()
+            .filter(|slots| {
+                slots
+                    .iter()
+                    .any(|&slot| self.slots[slot as usize].as_ref().is_some_and(|s| s.no_cast))
+            })
+            .count()
     }
 
     /// The lights of the world that are on: a slot for each key that has values.
@@ -2069,7 +2217,11 @@ impl RetainedSet {
 /// 7168 between 7038 and 7299 at Narsis). What stays is the rounding of the 32-bit
 /// projection's own near / far term: a few units, the same everywhere (7170.75 for 7168).
 pub fn view_planes(view: &[f32; 16], projection: &[f32; 16]) -> [[f32; 4]; 6] {
-    let m = crate::replay::multiply64(&view.map(f64::from), &projection.map(f64::from));
+    planes_of_product(&crate::replay::multiply64(&view.map(f64::from), &projection.map(f64::from)))
+}
+
+/// The planes of [`view_planes`] from the product `view * projection` itself.
+fn planes_of_product(m: &[f64; 16]) -> [[f32; 4]; 6] {
     let col = |c: usize| [m[c], m[4 + c], m[8 + c], m[12 + c]];
     let (c0, c1, c2, c3) = (col(0), col(1), col(2), col(3));
     let add = |a: [f64; 4], b: [f64; 4], sign: f64| {
@@ -2136,14 +2288,31 @@ fn slot_verdict(cull: &CullEntry, tests_planes: bool, planes: &[[f32; 4]; 6]) ->
     Verdict::Drawn
 }
 
-/// The slots of the listed instances, in the list's order and then in the order of each
-/// instance's slots, each with the number of its pass: its place among the slots of its
-/// instance. An id that the table does not have gives none.
-fn listed_passes<'a>(shown: &'a [u32], by_id: &'a HashMap<u32, Vec<u32>>) -> impl Iterator<Item = (u32, u32)> + 'a {
-    shown
-        .iter()
-        .filter_map(|id| by_id.get(id))
-        .flat_map(|slots| slots.iter().enumerate().map(|(pass, &slot)| (pass as u32, slot)))
+/// The slots of the listed instances that a view draws ([`Slot::in_view`]; `land_view`:
+/// [`RetainedView::land`]), in the list's order and then in the order of each instance's slots,
+/// each with the number of its pass: its place among those slots of its instance. An id that the
+/// table does not have gives none.
+fn listed_passes<'a>(
+    shown: &'a [u32],
+    by_id: &'a HashMap<u32, Vec<u32>>,
+    slots: &'a [Option<Slot>],
+    land_view: bool,
+) -> impl Iterator<Item = (u32, u32)> + 'a {
+    shown.iter().filter_map(|id| by_id.get(id)).flat_map(move |all| {
+        all.iter()
+            .copied()
+            .filter(move |&slot| slots[slot as usize].as_ref().is_none_or(|s| s.in_view(land_view)))
+            .enumerate()
+            .map(|(pass, slot)| (pass as u32, slot))
+    })
+}
+
+/// The square of 512 units of a land shape (W811): `floor(x / 512)` and `floor(y / 512)` of the
+/// centre of its bound in the world, as the plugin keys the squares of the land grid. The record
+/// of a land variant holds it ([`crate::data::DrawData::land`]).
+fn land_square(bound: &[f32; 4]) -> [i32; 4] {
+    let square = |at: f32| (at / 512.0).floor() as i32;
+    [square(bound[0]), square(bound[1]), 0, 0]
 }
 
 /// A light as the shader has it, from the `D3DLIGHT8` of 26 words of its record (after
@@ -2238,6 +2407,10 @@ pub struct RetainedView {
     pub samples: u32,
     /// The water-plane split of the main view (`Player::split_slots`), or [`None`].
     pub split: Option<SplitSlot>,
+    /// The view draws the land variants in the place of the passes of their shapes (W811,
+    /// [`LandRole`]): only the main view's walk of the table, while the land grid is active
+    /// ([`crate::land_grid::LandGrid::active`]).
+    pub land: bool,
 }
 
 /// The scene slot of one side of the water plane for the table's draws that blend and write no
@@ -2504,12 +2677,7 @@ impl Renderer {
     /// the frame. A new buffer gets the whole segment.
     pub fn retained_upload(&mut self, set: &mut RetainedSet) {
         self.upload_effect_entries(set);
-        let slots = if std::mem::take(&mut self.force_segment_growth) {
-            set.slots.len().max(self.retained_records + 1)
-        } else {
-            set.slots.len()
-        };
-        self.retained_room(slots);
+        self.retained_room(set.slots.len());
         let all = set.all_dirty
             || self.record_generation != set.record_generation
             || self.instance_generation != set.instance_generation;
@@ -2545,8 +2713,6 @@ impl Renderer {
                     bytemuck::cast_slice(&self.retained_instance_copy[..]),
                 );
             }
-            self.counts.instance_uploads_whole += 1;
-            self.counts.upload_all_seconds += case_began.elapsed().as_secs_f64();
             set.dirty.clear();
             set.moved.clear();
         } else {
@@ -2557,8 +2723,6 @@ impl Renderer {
                     slot.records(i, room, |at, bytes| {
                         self.queue
                             .write_buffer(&self.record_buffer, (at as usize * RECORD_SIZE) as u64, bytes);
-                        self.counts.record_writes += 1;
-                        self.counts.record_write_bytes += RECORD_SIZE as u64;
                         self.counts.frame_writes += 1;
                     });
                 }
@@ -2579,8 +2743,6 @@ impl Renderer {
                     self.queue
                         .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&copy[..room]));
                 }
-                self.counts.instance_uploads_origin += 1;
-                self.counts.upload_origin_seconds += case_began.elapsed().as_secs_f64();
                 set.moved.clear();
             }
             // Without a new origin the entries go up as runs: slots at most `RUN_GAP` apart share
@@ -2589,11 +2751,9 @@ impl Renderer {
             while k < set.moved.len() {
                 let first = set.moved[k] as usize;
                 let mut last = first;
-                let mut entries = 1;
                 k += 1;
                 while k < set.moved.len() && set.moved[k] as usize <= last + 1 + RUN_GAP {
                     last = set.moved[k] as usize;
-                    entries += 1;
                     k += 1;
                 }
                 let run = &copy[first..=last];
@@ -2602,17 +2762,10 @@ impl Renderer {
                     (first * INSTANCE_SIZE) as u64,
                     bytemuck::cast_slice(run),
                 );
-                self.counts.instance_upload_runs += 1;
-                self.counts.instance_upload_bytes += (run.len() * INSTANCE_SIZE) as u64;
-                self.counts.instance_entries_moved += entries as u64;
-                self.counts.instance_gap_bytes += ((run.len() - entries) * INSTANCE_SIZE) as u64;
             }
             // After the case of a new origin the two lists are empty: no run went up here.
             if !instances {
-                let seconds = case_began.elapsed().as_secs_f64();
-                self.counts.upload_changed_cases += 1;
-                self.counts.upload_changed_seconds += seconds;
-                self.counts.frame_write_seconds += seconds;
+                self.counts.frame_write_seconds += case_began.elapsed().as_secs_f64();
             }
             set.dirty.clear();
             set.moved.clear();
@@ -2843,12 +2996,6 @@ pub(crate) fn draw_retained(
         {
             key.stages = renderer.stage_shaders.id_with_scene_plane(&data);
         }
-        // Scene slot 0 is the main view of the table; a replay has a slot of its own.
-        let origin = if view.scene_slot == 0 {
-            crate::gpu::BindOrigin::Table
-        } else {
-            crate::gpu::BindOrigin::Replay
-        };
         let (vertices, indexes) = (Rc::as_ptr(&bucket.vertices) as usize, Rc::as_ptr(&bucket.indexes) as usize);
         // The hook of the scene, for each bucket of the scene. When it draws (a clamp), the run so
         // far draws first, and the bucket sets all of its state.
@@ -2932,13 +3079,11 @@ pub(crate) fn draw_retained(
         if let Some(group) = stages {
             if !stages_same {
                 pass.set_bind_group(1, &*group, &[]);
-                crate::gpu::note_array_bind(origin);
                 stages_bound = Some(group);
             }
         } else if !arrays_bound {
             let group = renderer.array_group_for(view.target);
             pass.set_bind_group(1, &*group, &[]);
-            crate::gpu::note_array_bind(origin);
             arrays_bound = true;
         }
         probe.note(
@@ -3035,14 +3180,15 @@ impl RetainedSet {
     /// Puts the entries of every slot of an instance into `entries` (a run of [`Sorted::Only`]
     /// for a view of its own), in the order of its slots. The slots the extension holds are left
     /// out unless the view draws them (`draws_held`, [`ViewKind::draws_held`]). A skinned slot
-    /// without its bones is always left out.
+    /// without its bones is always left out, and so is a land variant: a view of its own draws
+    /// the passes of a land shape ([`Slot::in_view`]).
     fn view_entries(&self, id: u32, draws_held: bool, entries: &mut Vec<(u64, u32, u32, u32)>) {
         for &slot in self.by_id.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
             let Some(s) = self.slots[slot as usize].as_ref() else {
                 continue;
             };
             let without_bones = s.flags & INSTANCE_SKINNED != 0 && s.bones_first == NO_BONES;
-            if (!s.held || draws_held) && !without_bones {
+            if (!s.held || draws_held) && !without_bones && s.in_view(false) {
                 entries.push((0, s.bucket, 0, slot));
             }
         }
@@ -3080,7 +3226,7 @@ impl RetainedSet {
         }
         // The listed slots with their buckets, but those of the classes the view does not draw.
         let (slots, buckets) = (&self.slots, &self.buckets);
-        let listed = listed_passes(&self.shown, &self.by_id)
+        let listed = listed_passes(&self.shown, &self.by_id, slots, view.land)
             .filter_map(|(pass, slot)| Some((slots[slot as usize].as_ref()?.bucket as usize, pass, slot)))
             .filter(|&(b, _, _)| view.classes & (1 << buckets[b].class.min(31)) != 0);
         for (b, pass, slot) in listed {
@@ -3100,6 +3246,11 @@ impl RetainedSet {
                 continue;
             };
             self.counts.drawn += 1;
+            if s.land == LandRole::Variant {
+                // The variant draws in the place of its instance's other slots, its passes.
+                self.counts.land_variants_drawn += 1;
+                self.counts.land_passes_left += self.by_id.get(&s.id).map_or(0, |all| all.len() as u64 - 1);
+            }
             sequence += 1;
             if keep_drawn {
                 self.main_drawn.push(slot);
@@ -3115,11 +3266,11 @@ impl RetainedSet {
             self.order.push((0, b as u32, pass, slot));
         }
         let main_view = view.sorted == Sorted::Keep;
-        self.order_keys(main_view);
+        self.order_keys(main_view, view.land);
         self.order.sort_unstable();
         self.sorted_order.sort_unstable();
         if main_view {
-            self.add_to_digest();
+            self.add_to_digest(view.land);
         }
         match view.sorted {
             Sorted::Keep => {
@@ -3134,9 +3285,10 @@ impl RetainedSet {
     /// Writes the key of each entry of `order` for the order of the switch
     /// ([`table_order::keys`]). The entries stand in the order of the shown list, the entries
     /// of one instance as neighbours, each with the number of its pass in the place of
-    /// `within`. An instance is judged on ALL its slots, in view or not. `main_view`: the
-    /// counts of the order go to the report.
-    fn order_keys(&mut self, main_view: bool) {
+    /// `within`. An instance is judged on ALL the slots that the view draws ([`Slot::in_view`],
+    /// `land_view`: [`RetainedView::land`]), in the frustum or not. `main_view`: the counts of the
+    /// order go to the report.
+    fn order_keys(&mut self, main_view: bool, land_view: bool) {
         let order = self.table_order;
         let (slots, buckets, by_id, entries) = (&self.slots, &self.buckets, &self.by_id, &self.order);
         let buffers = &mut self.order_buffers;
@@ -3153,7 +3305,10 @@ impl RetainedSet {
             &mut buffers.first_of_bucket,
             |id| {
                 let all = by_id.get(&id).map_or(&[][..], Vec::as_slice);
-                let passes = all.iter().filter_map(|&slot| slots[slot as usize].as_ref());
+                let passes = all
+                    .iter()
+                    .filter_map(|&slot| slots[slot as usize].as_ref())
+                    .filter(|s| s.in_view(land_view));
                 let first = passes.clone().next();
                 table_order::Instance::of(
                     first.is_some_and(|s| s.alpha_test),
@@ -3184,18 +3339,24 @@ impl RetainedSet {
     }
 
     /// Adds the main view's unsorted draws, in the order in which they go to the GPU, to the
-    /// digest that the replay asked for.
-    fn add_to_digest(&mut self) {
+    /// digest that the replay asked for. The pass of a draw is its place among the slots of its
+    /// instance that the view draws ([`Slot::in_view`], `land_view`: [`RetainedView::land`]).
+    fn add_to_digest(&mut self, land_view: bool) {
         let Some(digest) = self.frame_digest.as_mut() else {
             return;
         };
         for entry in &self.order {
             let slot = entry.3;
             let id = self.slots[slot as usize].as_ref().map_or(0, |s| s.id);
+            let slots = &self.slots;
             let pass = self
                 .by_id
                 .get(&id)
-                .and_then(|all| all.iter().position(|&other| other == slot))
+                .and_then(|all| {
+                    all.iter()
+                        .filter(|&&other| slots[other as usize].as_ref().is_none_or(|s| s.in_view(land_view)))
+                        .position(|&other| other == slot)
+                })
                 .unwrap_or(0);
             digest.add(id, pass as u32);
         }
@@ -3399,7 +3560,18 @@ impl Player {
             .filter(|facts| self.extension.as_ref().is_some_and(|extension| extension.claims(facts)));
         let mut slots = Vec::new();
         let sky = self.renderer.sky_filter(r.class);
-        for pass in 0..derived.passes.len() {
+        // The land variant (W811): a land shape of the base pass and the decal layers gets its first
+        // pass once more, with the blend of 4 land textures, while the blend is on (tier A only).
+        let mode = self
+            .extension
+            .as_deref()
+            .map_or(crate::LandBlendMode::Off, |extension| extension.land_blend());
+        let land_shape = LandRole::blend_reaches(self.renderer.tier, mode, r.class);
+        let variant = land_shape && derived.land_layers();
+        if land_shape && !variant {
+            self.retained.counts.land_other_forms += 1;
+        }
+        for (pass, land) in LandRole::made(derived.passes.len(), variant) {
             let p = Pass::new(
                 &derived,
                 pass,
@@ -3438,7 +3610,6 @@ impl Player {
             };
             let mut dummy = Vec::new();
             let mut data = self.stream.draw_data(&derived, &p, &mut self.renderer.counts, &mut dummy);
-            crate::draw_dump("retained table, before the record bits", r.geometry, &data);
             data.world[0] = self.retained.world_of(r);
             // A skinned instance blends four bones of its instance for each vertex, or each
             // influence of a shape that the game skins in software.
@@ -3466,7 +3637,6 @@ impl Player {
                 data.fog_color = color(colour);
                 data.fog = [start, end, 2.0, derived.range_fog as u32 as f32];
             }
-            crate::draw_dump("retained table, with the record bits", r.geometry, &data);
             let mut handles = [0u32; STAGES];
             let mut sampler_values = [[0u32; 5]; STAGES];
             for stage in 0..STAGES {
@@ -3477,9 +3647,6 @@ impl Player {
                     handles[stage] = handle;
                     sampler_values[stage] = p.stages[stage].sampler;
                 }
-            }
-            if r.geometry == crate::dump_wanted() {
-                println!("key dump retained table: fvf {} stride {} topology {} blend {:?} depth {:?} cull {} fill {} color_write {} stencil {:?} reference {} textures {:?} samplers {:?} stages {} passes {} ranges {:?} base {}", key.fvf, key.stride, key.topology, key.blend, key.depth, key.cull, key.fill, key.color_write, key.stencil, stencil[2], handles, sampler_values, data.counts[1], derived.passes.len(), ranges, base_vertex);
             }
             let mut pinned = [0u32; PINNED];
             // The pinned slots of the stages, and whether one of them is not in the arrays of
@@ -3562,6 +3729,7 @@ impl Player {
                 data.stage_mut(stage).slots[2] = entry + 1;
                 effect_entries.push(entry);
             }
+            land.mark(&mut data, &r.bound);
             // The stage key of the slot's record: the fragment shader made for its stages.
             let key = PipelineKey {
                 stages: self.renderer.stage_shaders.id_of(&data),
@@ -3596,6 +3764,26 @@ impl Player {
                 }
                 debug_assert_eq!(set.buckets.len(), set.bucket_table.places());
             }
+            let alpha_test = m.flags & crate::material::ALPHA_TEST != 0;
+            let group_key = CastGroupKey::of(
+                &key,
+                cast::cast_alpha(alpha_test, &key),
+                Rc::as_ptr(&vertex) as usize,
+                Rc::as_ptr(&index) as usize,
+            );
+            let (cast_group, is_new) = set.cast_group_table.take(group_key.clone());
+            if is_new {
+                let made = CastGroup {
+                    key: group_key,
+                    vertices: vertex.clone(),
+                    indexes: index.clone(),
+                };
+                match set.cast_groups.get_mut(cast_group as usize) {
+                    Some(free) => *free = made,
+                    None => set.cast_groups.push(made),
+                }
+                debug_assert_eq!(set.cast_groups.len(), set.cast_group_table.places());
+            }
             let (slot, overflow) = set.take_slots(&data);
             // A late entry of an earlier instance in this slot has no meaning now.
             set.late.retain(|&(s, _)| s != slot);
@@ -3610,12 +3798,8 @@ impl Player {
                 NO_BONES
             };
             // The engine's sorter takes the instance: the plugin's mark of its alpha property
-            // (stream format 10), outside the sky. The helper's rule from the derived material
-            // stays as the check.
+            // (stream format 10), outside the sky.
             let sorted = r.flags & INSTANCE_SORTED_BLEND != 0 && !scene::sky_class(r.class);
-            if sorted != crate::engine::alpha::sorted_by_engine(r.class, &derived.blends, derived.no_sorter) {
-                self.renderer.counts.sort_mark_differs += 1;
-            }
             set.slots[slot as usize] = Some(Slot {
                 id,
                 geometry: r.geometry,
@@ -3627,12 +3811,13 @@ impl Player {
                 world,
                 bound: r.bound,
                 bucket,
+                cast_group,
                 data,
                 overflow,
                 ranges: ranges.clone(),
                 base_vertex,
                 sorted,
-                alpha_test: m.flags & crate::material::ALPHA_TEST != 0,
+                alpha_test,
                 fog_map: m.fog_map.present,
                 pinned,
                 bones_first,
@@ -3640,11 +3825,14 @@ impl Player {
                 no_lights: derived.no_lights,
                 claim,
                 held: false,
+                no_cast: false,
                 uv_base: None,
                 effect_entries,
                 engine_run: [0; 2],
                 world_run: None,
+                land,
             });
+            set.counts.land_variants += u32::from(land == LandRole::Variant);
             set.world_stale_slot(slot);
             set.ranges_total += ranges.len();
             set.cull[slot as usize] = CullEntry::of(set.slots[slot as usize].as_ref());
@@ -3884,18 +4072,9 @@ impl Player {
         if let Some(shade) = shade {
             apply_shade(&mut scene, &shade);
         }
-        if crate::dump_wanted() != 0 {
-            self.retained.dump_lights(crate::dump_wanted(), &lights);
-        }
         self.lights_drawn = Some(lights);
         self.renderer.scene_main = scene;
         self.renderer.write_scene(0, &scene);
-        if crate::dump_wanted() != 0 {
-            println!(
-                "scene dump: fog_color {:?} fog {:?} ambient {:?} counts {:?} extension5 {:?} extension7 {:?}",
-                scene.fog_color, scene.fog, scene.scene_ambient, scene.counts, scene.extension5, scene.extension7
-            );
-        }
         // The cull is in the space of the world: the bounds of the slots are the engine's.
         let planes = view_planes(&facts.view, &facts.projection);
         let held = self.retained_hold(facts, &planes);
@@ -3917,6 +4096,7 @@ impl Player {
             sorted: Sorted::Keep,
             samples: self.pass_samples,
             split: split.map(|(_, split)| split),
+            land: self.land_grid.active(),
         };
         self.draw_retained_view(&view, "retained instances");
         self.forget_bound();
@@ -4025,16 +4205,7 @@ impl Player {
         if late {
             crate::pass_report::on_request(&[super::player::LATE_BEFORE]);
             self.copy_depth(3, super::player::LATE_BEFORE);
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
-        }
-        if crate::dump_wanted() != 0 {
-            println!(
-                "sorted blends: {} without a place (not drawn), {} of the engine's path, pass open {}, frame {}",
-                without_place,
-                deferred.len(),
-                self.pass.is_some(),
-                self.renderer.counts.frames
-            );
+            self.open_pass(None, None, None);
         }
         if deferred.is_empty() {
             return;
@@ -4042,7 +4213,7 @@ impl Player {
         self.renderer.counts.merged_blends +=
             deferred.iter().filter(|e| matches!(e.0, crate::Waiting::Draw(_))).count() as u64;
         if !self.pass_wanted() {
-            self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
+            self.open_pass(None, None, None);
         }
         // The order of the flush is a plan made from the kinds of the queue (`SortedPlan`); the
         // steps run here in that order.
@@ -4405,6 +4576,7 @@ impl Player {
             sorted: Sorted::Only,
             samples: self.pass_samples,
             split: None,
+            land: false,
         };
         self.retained
             .draw_from_copies(places, self.renderer.retained_instances as u32);
@@ -4470,10 +4642,7 @@ impl Player {
         self.renderer.write_scene(slot, &scene);
         let g = self.views.group_mut(group)?;
         g.slot = Some(slot);
-        let (kind, additions) = (g.kind, g.additions);
         self.renderer.counts.views += 1;
-        self.renderer.counts.view_kinds[kind as usize] += 1;
-        self.renderer.counts.view_with_shade += u64::from(additions.contains(Additions::SHADE));
         Some(slot)
     }
 }
@@ -4604,7 +4773,7 @@ mod bucket_tests {
 mod list_tests {
     use super::*;
 
-    fn slot(id: u32) -> Slot {
+    pub(super) fn slot(id: u32) -> Slot {
         Slot {
             id,
             geometry: 0,
@@ -4616,6 +4785,7 @@ mod list_tests {
             world: [0.0; 16],
             bound: [0.0, 0.0, 0.0, 1.0],
             bucket: 0,
+            cast_group: 0,
             data: bytemuck::Zeroable::zeroed(),
             overflow: None,
             ranges: Vec::new(),
@@ -4629,10 +4799,12 @@ mod list_tests {
             no_lights: false,
             claim: None,
             held: false,
+            no_cast: false,
             uv_base: None,
             effect_entries: Vec::new(),
             engine_run: [0; 2],
             world_run: None,
+            land: LandRole::None,
         }
     }
 
@@ -4668,11 +4840,24 @@ mod list_tests {
         set.bucket_table.take(bucket_key).0
     }
 
+    /// A use of the cast group of the pools `vertices`, as `retained_insert` takes it for a slot.
+    /// The list of cast groups has no group at the index, as with [`bucket_use`].
+    pub(super) fn group_use(set: &mut RetainedSet, key: &PipelineKey, alpha: bool, vertices: usize) -> u32 {
+        set.cast_group_table.take(CastGroupKey::of(key, alpha, vertices, 2)).0
+    }
+
+    /// A use of the bucket of `texture` and of its cast group, for `slot`.
+    fn uses(set: &mut RetainedSet, slot: &mut Slot, texture: u32) {
+        slot.bucket = bucket_use(set, texture);
+        let key = set.bucket_table.keys[slot.bucket as usize].key;
+        slot.cast_group = group_use(set, &key, false, 1);
+    }
+
     /// A slot of the instance `id` in the table, as `retained_insert` puts it.
     fn put(set: &mut RetainedSet, id: u32) {
         let index = set.slots.len() as u32;
         let mut made = slot(id);
-        made.bucket = bucket_use(set, 0);
+        uses(set, &mut made, 0);
         set.slots.push(Some(made));
         set.cull.push(CullEntry::of(set.slots.last().and_then(Option::as_ref)));
         set.by_id.entry(id).or_default().push(index);
@@ -4697,19 +4882,63 @@ mod list_tests {
             for id in 0..100u32 {
                 let index = set.take_slot();
                 let mut made = slot(id);
-                made.bucket = bucket_use(&mut set, 1 + cycle * 1000 + id);
+                uses(&mut set, &mut made, 1 + cycle * 1000 + id);
                 set.slots[index as usize] = Some(made);
                 set.by_id.entry(id).or_default().push(index);
             }
             assert_eq!(set.bucket_table.in_use, 100, "cycle {cycle}");
+            // One cast group: the textures are not in its key.
+            assert_eq!(set.cast_group_table.in_use, 1, "cycle {cycle}");
             for id in 0..100u32 {
                 let _ = set.remove(id);
             }
             set.free_unused_buckets();
             assert_eq!(set.bucket_table.places(), 100, "cycle {cycle}");
+            assert_eq!(set.cast_group_table.places(), 1, "cycle {cycle}");
         }
         assert_eq!(set.bucket_table.in_use, 0);
         assert!(set.bucket_table.index_of.is_empty());
+        assert_eq!(set.cast_group_table.in_use, 0);
+        assert!(set.cast_group_table.index_of.is_empty());
+    }
+
+    /// A cast group whose last slot went keeps its index and its key until the next frame starts:
+    /// a cast of this frame can still name it. A slot of the same key in the frame takes the same
+    /// index again; after the frame's start, a new key takes the freed index (W866 4.1).
+    #[test]
+    fn a_cast_group_index_is_free_only_at_the_next_frame() {
+        let mut set = RetainedSet::new();
+        let key = set_key();
+        let first = group_use(&mut set, &key, false, 1);
+        set.cast_group_table.give(first);
+        assert_eq!(set.cast_group_table.in_use, 0);
+        // The same key in the frame: the same index.
+        assert_eq!(group_use(&mut set, &key, false, 1), first);
+        set.cast_group_table.give(first);
+        // Another key in the frame: a new index, the old one still holds its key.
+        let other = group_use(&mut set, &key, true, 1);
+        assert_ne!(other, first);
+        set.free_unused_buckets();
+        // After the frame's start, a third key takes the freed index.
+        assert_eq!(group_use(&mut set, &key, false, 7), first);
+    }
+
+    fn set_key() -> PipelineKey {
+        PipelineKey {
+            fvf: 0x112,
+            stride: 32,
+            topology: 4,
+            blend: [0; 3],
+            depth: [1, 1, 4],
+            cull: 1,
+            fill: 0,
+            stencil: [0; 7],
+            color_write: 15,
+            samples: 1,
+            target: TARGET_SCENE,
+            stages: 0,
+            debug: 0,
+        }
     }
 
     /// A draw of 8 stages takes a second slot for its overflow record, as `retained_insert` does
@@ -4726,7 +4955,7 @@ mod list_tests {
             let mut taken = slot(id);
             taken.data = data;
             taken.overflow = overflow;
-            taken.bucket = bucket_use(set, 0);
+            uses(set, &mut taken, 0);
             set.slots[index as usize] = Some(taken);
             set.by_id.entry(id).or_default().push(index);
             (index, overflow)
@@ -5374,16 +5603,131 @@ mod list_tests {
             sorted: Sorted::Keep,
             samples: 1,
             split: None,
+            land: false,
         }
     }
 
     /// The slots that the view draws, by the list and the verdicts of `collect_order` (a bucket
     /// needs a device, so the classes are not tested here).
     fn drawn(set: &RetainedSet, view: &RetainedView) -> Vec<u32> {
-        listed_passes(&set.shown, &set.by_id)
+        listed_passes(&set.shown, &set.by_id, &set.slots, view.land)
             .map(|(_, slot)| slot)
             .filter(|&slot| slot_verdict(&set.cull[slot as usize], tests_planes(view), &view.planes) == Verdict::Drawn)
             .collect()
+    }
+
+    /// The make gives a land shape a variant slot only on a device of tier A with the blend on,
+    /// and the variant repeats pass 0 after the passes (W811). Without a variant every slot is
+    /// [`LandRole::None`], as before W811.
+    #[test]
+    fn a_land_shape_gets_a_variant_only_when_the_blend_reaches_it() {
+        use crate::request::TextureTier;
+        use crate::LandBlendMode;
+
+        let land = scene::CLASS_LANDSCAPE;
+        assert!(LandRole::blend_reaches(TextureTier::A, LandBlendMode::Gamma, land));
+        assert!(LandRole::blend_reaches(TextureTier::A, LandBlendMode::Linear, land));
+        assert!(
+            !LandRole::blend_reaches(TextureTier::A, LandBlendMode::Off, land),
+            "the blend off"
+        );
+        assert!(!LandRole::blend_reaches(TextureTier::C, LandBlendMode::Gamma, land), "tier C");
+        assert!(
+            !LandRole::blend_reaches(TextureTier::A, LandBlendMode::Gamma, 4),
+            "another class"
+        );
+
+        assert_eq!(LandRole::made(2, false), [(0, LandRole::None), (1, LandRole::None)]);
+        assert_eq!(
+            LandRole::made(2, true),
+            [(0, LandRole::Pass), (1, LandRole::Pass), (0, LandRole::Variant)]
+        );
+
+        // The variant's record takes LAND_BIT and the square of the bound; a pass keeps its record.
+        let bound = [-700.0, 1300.0, 0.0, 400.0];
+        let mut variant: DrawData = bytemuck::Zeroable::zeroed();
+        variant.counts[3] = crate::PBR_BIT;
+        LandRole::Variant.mark(&mut variant, &bound);
+        assert_eq!(variant.counts[3], crate::PBR_BIT | crate::LAND_BIT);
+        assert_eq!(variant.land, [-2, 2, 0, 0]);
+        let zero: DrawData = bytemuck::Zeroable::zeroed();
+        for role in [LandRole::None, LandRole::Pass] {
+            let mut pass = zero;
+            role.mark(&mut pass, &bound);
+            assert_eq!(bytemuck::bytes_of(&pass), bytemuck::bytes_of(&zero), "{role:?}");
+        }
+    }
+
+    /// The main view with the land grid active draws a land shape's variant in the place of its
+    /// passes, and every other view draws the passes. Each view numbers its passes among the slots
+    /// that it draws, so the variant is pass 0 (W811). An instance with no variant is drawn whole
+    /// in both views.
+    #[test]
+    fn a_view_draws_either_the_land_passes_or_the_variant() {
+        let mut set = RetainedSet::new();
+        for land in [LandRole::Pass, LandRole::Pass, LandRole::Variant] {
+            put(&mut set, 1);
+            set.slots.last_mut().unwrap().as_mut().unwrap().land = land;
+        }
+        put(&mut set, 2);
+        set.set_shown([1, 2]);
+
+        let passes = |land_view: bool| listed_passes(&set.shown, &set.by_id, &set.slots, land_view).collect::<Vec<_>>();
+        assert_eq!(passes(false), [(0, 0), (1, 1), (0, 3)]);
+        assert_eq!(passes(true), [(0, 2), (0, 3)]);
+
+        let land_view = RetainedView {
+            land: true,
+            ..main_view()
+        };
+        assert_eq!(drawn(&set, &main_view()), [0, 1, 3]);
+        assert_eq!(drawn(&set, &land_view), [2, 3]);
+    }
+
+    /// The engine reuses its land shapes at a cell change. A land variant that moves to another
+    /// square names the new square in its record, and its slot goes to `dirty`, because `moved`
+    /// writes only the instances (W811, verdict 1198 L2). A move inside the square leaves `dirty`
+    /// empty, and a pass slot keeps no square.
+    #[test]
+    fn a_land_variant_moved_to_another_square_is_written_again() {
+        let mut set = RetainedSet::new();
+        for land in [LandRole::Pass, LandRole::Variant] {
+            put(&mut set, 7);
+            let slot = set.slots.last_mut().unwrap().as_mut().unwrap();
+            slot.land = land;
+            slot.bound = [100.0, 100.0, 0.0, 300.0];
+            if land == LandRole::Variant {
+                slot.data.land = land_square(&slot.bound);
+            }
+        }
+        let place = |x: f32| Retained {
+            class: 0,
+            flags: 0,
+            geometry: 0,
+            material: 0,
+            rotation: [0.0; 12],
+            exact: [0.0; 3],
+            stored: [0.0; 3],
+            colours: [0.0; 14],
+            bound: [x, 100.0, 0.0, 300.0],
+        };
+
+        assert!(set.update_place(7, &place(200.0)));
+        assert!(set.dirty.is_empty(), "a move inside the square");
+        assert_eq!(set.moved, [0, 1]);
+
+        assert!(set.update_place(7, &place(-300.0)));
+        assert_eq!(set.dirty, [1]);
+        assert_eq!(set.slots[1].as_ref().unwrap().data.land, [-1, 0, 0, 0]);
+        assert_eq!(set.slots[0].as_ref().unwrap().data.land, [0; 4], "a pass slot");
+    }
+
+    /// The square of a land shape is the floor of its bound's centre over 512 units, below 0 too.
+    #[test]
+    fn the_land_square_is_the_floor_of_the_centre() {
+        assert_eq!(land_square(&[0.0, 511.9, 7.0, 400.0]), [0, 0, 0, 0]);
+        assert_eq!(land_square(&[512.0, -0.5, 0.0, 400.0]), [1, -1, 0, 0]);
+        assert_eq!(land_square(&[-4096.0, -4097.0, 0.0, 400.0]), [-8, -9, 0, 0]);
     }
 
     #[test]

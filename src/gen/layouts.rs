@@ -199,6 +199,26 @@ pub mod Cell {
     pub const waterLevel_or_region: usize = 0x90;
 }
 
+pub mod Cell_ExteriorData {
+    pub const SIZE: usize = 0x10;
+    /// `Cell::Color`, 0x4 bytes
+    pub const regionMapColour: usize = 0x0;
+    /// `unsigned __int8`, 0x1 bytes
+    pub const regionMapColour_r: usize = 0x0;
+    /// `unsigned __int8`, 0x1 bytes
+    pub const regionMapColour_g: usize = 0x1;
+    /// `unsigned __int8`, 0x1 bytes
+    pub const regionMapColour_b: usize = 0x2;
+    /// `unsigned __int8`, 0x1 bytes
+    pub const regionMapColour_pad_3: usize = 0x3;
+    /// `Land *`, 0x4 bytes
+    pub const land: usize = 0x4;
+    /// `int`, 0x4 bytes
+    pub const gridX: usize = 0x8;
+    /// `int`, 0x4 bytes
+    pub const gridY: usize = 0xc;
+}
+
 pub mod CellMappingVisuals {
     pub const SIZE: usize = 0x18;
     /// `void *`, 0x4 bytes
@@ -657,6 +677,74 @@ pub mod DataHandler {
     pub const exteriorCellDataBufferSize: usize = 0xb550;
     /// `DataHandler::LandscapeData *`, 0x4 bytes
     pub const exteriorCellDataBuffer: usize = 0xb554;
+}
+
+pub mod DataHandler_ExteriorData {
+    pub const SIZE: usize = 0xc;
+    /// `int`, 0x4 bytes
+    pub const loadingFlags: usize = 0x0;
+    /// `Cell *`, 0x4 bytes
+    pub const cell: usize = 0x4;
+    /// `DataHandler::LandscapeData *`, 0x4 bytes
+    pub const landscape: usize = 0x8;
+}
+
+pub mod DataHandler_LandscapeData {
+    pub const SIZE: usize = 0x10c;
+    /// `Land *`, 0x4 bytes
+    pub const land: usize = 0x0;
+    /// `NiNode *[16]`, 0x40 bytes
+    pub const arrayNodes: usize = 0x4;
+    /// `float *[16]`, 0x40 bytes
+    pub const arrayHeightData: usize = 0x44;
+    /// `__int8 *[16]`, 0x40 bytes
+    pub const arrayNormalData: usize = 0x84;
+    /// `NiPackedColor *[16]`, 0x40 bytes
+    pub const arrayColourData: usize = 0xc4;
+    /// `NiPointer`, 0x4 bytes
+    pub const sgNode: usize = 0x104;
+    /// `NiObjectUnion`, 0x4 bytes
+    pub const sgNode_ptr: usize = 0x104;
+    /// `int`, 0x4 bytes
+    pub const flags: usize = 0x108;
+}
+
+pub mod Entity {
+    pub const SIZE: usize = 0x28;
+    /// `InterfaceNPC *`, 0x4 bytes
+    pub const vtbl: usize = 0x0;
+    /// `char[4]`, 0x4 bytes
+    pub const tag: usize = 0x4;
+    /// `unsigned int`, 0x4 bytes
+    pub const recordFlags: usize = 0x8;
+    /// `TES3File *`, 0x4 bytes
+    pub const sourceMod: usize = 0xc;
+    /// `NiNode *`, 0x4 bytes
+    pub const sceneNode: usize = 0x10;
+    /// `EntityList *`, 0x4 bytes
+    pub const owningCollection: usize = 0x14;
+    /// `Reference *`, 0x4 bytes
+    pub const referenceToThis: usize = 0x18;
+    /// `Entity *`, 0x4 bytes
+    pub const prevInCollection: usize = 0x1c;
+    /// `Entity *`, 0x4 bytes
+    pub const nextInCollection: usize = 0x20;
+    /// `NiPointer`, 0x4 bytes
+    pub const sgCollisionRoot: usize = 0x24;
+    /// `NiObjectUnion`, 0x4 bytes
+    pub const sgCollisionRoot_ptr: usize = 0x24;
+}
+
+pub mod EntityList {
+    pub const SIZE: usize = 0x10;
+    /// `int`, 0x4 bytes
+    pub const count: usize = 0x0;
+    /// `Entity *`, 0x4 bytes
+    pub const first: usize = 0x4;
+    /// `Entity *`, 0x4 bytes
+    pub const last: usize = 0x8;
+    /// `Cell *`, 0x4 bytes
+    pub const cell: usize = 0xc;
 }
 
 pub mod InterfaceNiAVObject {
@@ -1293,6 +1381,90 @@ pub mod InterfaceTHashMap {
     pub const makeKeyValuePair: usize = 0xc;
     /// `void (__thiscall *)(THashMap *, void *)`, 0x4 bytes
     pub const dtorKeyValuePair: usize = 0x10;
+}
+
+pub mod Land {
+    pub const SIZE: usize = 0x240;
+    /// `Record`, 0x10 bytes
+    pub const super_: usize = 0x0;
+    /// `InterfaceRecord *`, 0x4 bytes
+    pub const vtbl: usize = 0x0;
+    /// `char[4]`, 0x4 bytes
+    pub const tag: usize = 0x4;
+    /// `unsigned int`, 0x4 bytes
+    pub const recordFlags: usize = 0x8;
+    /// `TES3File *`, 0x4 bytes
+    pub const sourceMod: usize = 0xc;
+    /// `NiAVObject *`, 0x4 bytes
+    pub const sgLand: usize = 0x10;
+    /// `LandFlags`, 0x4 bytes
+    pub const flags: usize = 0x14;
+    /// `int`, 0x4 bytes
+    pub const fileOffset: usize = 0x18;
+    /// `NiNode **`, 0x4 bytes
+    pub const arrayLandPatchNodes: usize = 0x1c;
+    /// `_UNKNOWN *`, 0x4 bytes
+    pub const positionData: usize = 0x20;
+    /// `_UNKNOWN *`, 0x4 bytes
+    pub const textureUVData: usize = 0x24;
+    /// `_UNKNOWN *`, 0x4 bytes
+    pub const colourData: usize = 0x28;
+    /// `__int16[256]`, 0x200 bytes
+    pub const textureIndices: usize = 0x2c;
+    /// `NiPointer`, 0x4 bytes
+    pub const sgCellBorderVisual: usize = 0x22c;
+    /// `NiObjectUnion`, 0x4 bytes
+    pub const sgCellBorderVisual_ptr: usize = 0x22c;
+    /// `int`, 0x4 bytes
+    pub const gridX: usize = 0x230;
+    /// `int`, 0x4 bytes
+    pub const gridY: usize = 0x234;
+    /// `float`, 0x4 bytes
+    pub const landscapeMinHeight: usize = 0x238;
+    /// `float`, 0x4 bytes
+    pub const landscapeMaxHeight: usize = 0x23c;
+}
+
+pub mod MapController {
+    pub const SIZE: usize = 0x38;
+    /// `std_vector_MapTilesY`, 0x10 bytes
+    pub const localMapTileVector: usize = 0x0;
+    /// `char`, 0x1 bytes
+    pub const localMapTileVector_tag: usize = 0x0;
+    /// `std_vector_MapTilesX *`, 0x4 bytes
+    pub const localMapTileVector_begin: usize = 0x4;
+    /// `std_vector_MapTilesX *`, 0x4 bytes
+    pub const localMapTileVector_end: usize = 0x8;
+    /// `std_vector_MapTilesX *`, 0x4 bytes
+    pub const localMapTileVector_storageEnd: usize = 0xc;
+    /// `unsigned __int16`, 0x2 bytes
+    pub const tileCountY: usize = 0x10;
+    /// `unsigned __int16`, 0x2 bytes
+    pub const tileCountX: usize = 0x12;
+    /// `int`, 0x4 bytes
+    pub const field_14: usize = 0x14;
+    /// `void *`, 0x4 bytes
+    pub const field_18: usize = 0x18;
+    /// `float`, 0x4 bytes
+    pub const northMarkerRotationDegrees: usize = 0x1c;
+    /// `NiNode *`, 0x4 bytes
+    pub const nodePick: usize = 0x20;
+    /// `NiNode *`, 0x4 bytes
+    pub const nodeObjects: usize = 0x24;
+    /// `NiNode *`, 0x4 bytes
+    pub const nodeLand: usize = 0x28;
+    /// `NiNode *`, 0x4 bytes
+    pub const nodeWater: usize = 0x2c;
+    /// `NiNode *`, 0x4 bytes
+    pub const waterNodeParent: usize = 0x30;
+    /// `char`, 0x1 bytes
+    pub const cachedPickNodeCulled: usize = 0x34;
+    /// `char`, 0x1 bytes
+    pub const cachedObjectsNodeCulled: usize = 0x35;
+    /// `char`, 0x1 bytes
+    pub const cachedLandNodeCulled: usize = 0x36;
+    /// `char`, 0x1 bytes
+    pub const cachedWaterNodeCulled: usize = 0x37;
 }
 
 pub mod Moon {
@@ -6459,6 +6631,22 @@ pub mod NiDynamicEffectState_InternalList {
     pub const effect: usize = 0x4;
 }
 
+pub mod NiExtraData {
+    pub const SIZE: usize = 0x14;
+    /// `NiObject`, 0x8 bytes
+    pub const super_: usize = 0x0;
+    /// `InterfaceNiObjectUnion`, 0x4 bytes
+    pub const vtbl: usize = 0x0;
+    /// `int`, 0x4 bytes
+    pub const refCount: usize = 0x4;
+    /// `unsigned int`, 0x4 bytes
+    pub const genericDataLength: usize = 0x8;
+    /// `char *`, 0x4 bytes
+    pub const genericData: usize = 0xc;
+    /// `NiExtraData *`, 0x4 bytes
+    pub const next: usize = 0x10;
+}
+
 pub mod NiFltAnimationNode {
     pub const SIZE: usize = 0xdc;
     /// `NiSwitchNode`, 0xd8 bytes
@@ -10099,6 +10287,70 @@ pub mod PlayerAnimController {
     pub const shadowCameraMatrix_m2_y: usize = 0x11c;
     /// `float`, 0x4 bytes
     pub const shadowCameraMatrix_m2_z: usize = 0x120;
+}
+
+pub mod Record {
+    pub const SIZE: usize = 0x10;
+    /// `InterfaceRecord *`, 0x4 bytes
+    pub const vtbl: usize = 0x0;
+    /// `char[4]`, 0x4 bytes
+    pub const tag: usize = 0x4;
+    /// `unsigned int`, 0x4 bytes
+    pub const recordFlags: usize = 0x8;
+    /// `TES3File *`, 0x4 bytes
+    pub const sourceMod: usize = 0xc;
+}
+
+pub mod Reference {
+    pub const SIZE: usize = 0x50;
+    /// `Entity`, 0x28 bytes
+    pub const super_: usize = 0x0;
+    /// `InterfaceNPC *`, 0x4 bytes
+    pub const vtbl: usize = 0x0;
+    /// `char[4]`, 0x4 bytes
+    pub const tag: usize = 0x4;
+    /// `unsigned int`, 0x4 bytes
+    pub const recordFlags: usize = 0x8;
+    /// `TES3File *`, 0x4 bytes
+    pub const sourceMod: usize = 0xc;
+    /// `NiNode *`, 0x4 bytes
+    pub const sceneNode: usize = 0x10;
+    /// `EntityList *`, 0x4 bytes
+    pub const owningCollection: usize = 0x14;
+    /// `Reference *`, 0x4 bytes
+    pub const referenceToThis: usize = 0x18;
+    /// `Entity *`, 0x4 bytes
+    pub const prevInCollection: usize = 0x1c;
+    /// `Entity *`, 0x4 bytes
+    pub const nextInCollection: usize = 0x20;
+    /// `NiPointer`, 0x4 bytes
+    pub const sgCollisionRoot: usize = 0x24;
+    /// `NiObjectUnion`, 0x4 bytes
+    pub const sgCollisionRoot_ptr: usize = 0x24;
+    /// `EntityUnion`, 0x4 bytes
+    pub const entity: usize = 0x28;
+    /// `vec3`, 0xc bytes
+    pub const orientation: usize = 0x2c;
+    /// `float`, 0x4 bytes
+    pub const orientation_x: usize = 0x2c;
+    /// `float`, 0x4 bytes
+    pub const orientation_y: usize = 0x30;
+    /// `float`, 0x4 bytes
+    pub const orientation_z: usize = 0x34;
+    /// `vec3`, 0xc bytes
+    pub const position: usize = 0x38;
+    /// `float`, 0x4 bytes
+    pub const position_x: usize = 0x38;
+    /// `float`, 0x4 bytes
+    pub const position_y: usize = 0x3c;
+    /// `float`, 0x4 bytes
+    pub const position_z: usize = 0x40;
+    /// `RefrData_Base *`, 0x4 bytes
+    pub const attachments: usize = 0x44;
+    /// `int`, 0x4 bytes
+    pub const sourceID: usize = 0x48;
+    /// `int`, 0x4 bytes
+    pub const targetID: usize = 0x4c;
 }
 
 pub mod ShadowManager {

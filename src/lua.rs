@@ -250,7 +250,7 @@ unsafe extern "C" fn overlay(l: LuaState) -> i32 {
 /// sends these from its sliders (the row "water (renderer)" of its shader list).
 ///
 /// `crash panic plugin` is a panic of the plugin on purpose, for a test of its crash data
-/// (`crash`); the helper takes `crash panic` and `crash fault` the same way.
+/// (`crash`).
 unsafe extern "C" fn tune(l: LuaState) -> i32 {
     let command = arg_str(l, 1).unwrap_or_default();
     if command.trim() == "crash panic plugin" {
@@ -341,29 +341,38 @@ unsafe extern "C" fn debug_shape(l: LuaState) -> i32 {
     1
 }
 
-/// `nirender.hostState()` returns nil while the host program is well, else `{ code, word }`:
-/// its exit code (0 for a lost graphics device) and the words of the failure, for the
-/// autosave of failure.lua of the mod. It makes no table while nil.
+/// `nirender.hostState()` returns nil while the host program is well, else `{ code, word,
+/// save, restart }`: its exit code (0 for a helper that never ran), the words of the failure,
+/// whether failure.lua of the mod saves the game first (the first failure of a series only),
+/// and whether a new helper takes over (else the box comes). It makes no table while nil.
 unsafe extern "C" fn host_state(l: LuaState) -> i32 {
     match crate::failure::host_state() {
         None => lua_pushnil(l),
-        Some((code, word)) => {
-            lua_createtable(l, 0, 2);
-            lua_pushnumber(l, code as f64);
+        Some(state) => {
+            lua_createtable(l, 0, 4);
+            lua_pushnumber(l, state.code as f64);
             lua_setfield(l, -2, c"code".as_ptr());
-            push_str(l, &word);
+            push_str(l, &state.word);
             lua_setfield(l, -2, c"word".as_ptr());
+            lua_pushboolean(l, state.save as i32);
+            lua_setfield(l, -2, c"save".as_ptr());
+            lua_pushboolean(l, state.restart as i32);
+            lua_setfield(l, -2, c"restart".as_ptr());
         }
     }
     1
 }
 
 /// `nirender.failureHandled(saveName, why)`: the mod saved the game as `saveName` after the
-/// failure of the host program, or could not (`why`). The plugin shows the one box of the
-/// failure then.
+/// failure of the host program, could not (`why`), or did not try (both nil). With a restart it
+/// returns the text for the player, and a new helper takes over; else it returns nil, and the
+/// plugin shows the one box of the failure.
 unsafe extern "C" fn failure_handled(l: LuaState) -> i32 {
-    crate::failure::handled(arg_str(l, 1), arg_str(l, 2));
-    0
+    match crate::failure::handled(arg_str(l, 1), arg_str(l, 2)) {
+        Some(text) => push_str(l, &text),
+        None => lua_pushnil(l),
+    }
+    1
 }
 
 /// `nirender.portTimes(n)` returns the `n` ports with the most time of the main thread since
@@ -669,6 +678,14 @@ unsafe extern "C" fn world_lights(l: LuaState) -> i32 {
         push_str(l, line);
         lua_rawseti(l, -2, i as i32 + 1);
     }
+    1
+}
+
+/// `nirender.landGrid()`: one line of the land grid's counts and the walk's time
+/// (`land_grid::report`), for the counts of W811 step 3 in a live session.
+unsafe extern "C" fn land_grid(l: LuaState) -> i32 {
+    let t = &MainThread::claim();
+    push_str(l, &crate::land_grid::report(t));
     1
 }
 
@@ -984,6 +1001,7 @@ pub unsafe extern "C" fn luaopen_akulakhan(l: LuaState) -> i32 {
     set_fn(l, "instanceCensus", instance_census);
     set_fn(l, "retained", retained);
     set_fn(l, "worldLights", world_lights);
+    set_fn(l, "landGrid", land_grid);
     set_fn(l, "captureFrames", capture_frames);
     set_fn(l, "captureEnd", capture_end);
     set_fn(l, "stream", stream);

@@ -57,62 +57,25 @@ impl Player {
             };
             println!("  {}", gpu_line(&between, None));
         }
-        let work = gpu::work();
-        let delta: Vec<u64> = work.iter().zip(self.mark_work).map(|(now, before)| now - before).collect();
-        println!(
-            "  work: {:.2} submits, {:.3} ms in them; {:.2} bind groups made for the frame, {:.3} ms in them; for each frame",
-            delta[0] as f64 / frames.max(1) as f64,
-            delta[1] as f64 / 1e6 / frames.max(1) as f64,
-            delta[2] as f64 / frames.max(1) as f64,
-            delta[3] as f64 / 1e6 / frames.max(1) as f64
-        );
-        let passes = gpu::passes();
-        let delta: [u64; gpu::PASS_COUNTS] = core::array::from_fn(|i| passes[i] - self.mark_passes[i]);
-        let named = pass_report::passes();
-        let named_delta: Vec<(&str, u64)> = named
-            .iter()
-            .map(|(name, now)| (*name, now - self.mark_named.get(name).copied().unwrap_or(0)))
-            .collect();
-        println!("  {}", gpu::pass_line(&delta, &named_delta, frames as u64));
-        self.mark_passes = passes;
-        self.mark_named = named;
         println!("  {}", self.renderer.held_line());
+        println!(
+            "  {}",
+            self.land_grid
+                .mark_line(self.renderer.counts.most_frame_textures, &self.retained.counts)
+        );
         if let Some(line) = self.renderer.pbr_line() {
             println!("  {line}");
-        }
-        if let Some(file) = crate::switches::switches()
-            .held_dump
-            .as_deref()
-            .and_then(|folder| held_dump_file(folder, text))
-        {
-            self.write_held_dump(&file);
         }
         let errors = gpu::errors();
         if errors != self.mark_errors {
             println!("  gpu errors: {}", errors - self.mark_errors);
         }
-        self.mark_work = work;
         self.mark_errors = errors;
         self.mark_gpu = gpu_mark(counts);
         self.mark_times = counts.times;
         self.mark_frames = counts.frames;
         self.mark_draws = counts.draws;
         self.mark_runs = counts.pipeline_runs;
-    }
-
-    /// Writes the held dump ([`Renderer::held_dump`]) to `file`, and one line of the mark
-    /// report with the count and the file, or with the error of the write.
-    fn write_held_dump(&self, file: &std::path::Path) {
-        let lines = self.renderer.held_dump();
-        let geometries = lines.len() - 1;
-        let written = file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(file, lines.join("\n") + "\n"));
-        match written {
-            Ok(()) => println!("  held dump: {geometries} geometries to {}", file.display()),
-            Err(error) => println!("  held dump: not written to {}: {error}", file.display()),
-        }
     }
 
     pub(crate) fn print_counts(&self) {
@@ -178,16 +141,8 @@ impl Player {
             c.caster_shaded, c.caster_world_lights, c.caster_own_not_world
         );
         println!(
-            "world lights: {} frames of the mode world had no set of the world's lights (no light events of MWSE) and kept the draws' own lights",
-            c.world_without_set
-        );
-        println!(
             "world space: {} draws in the world's own space took the world's lights; scenes whose draws in that space kept their own: {} not lit as the world, {} with no world view, {} for the view, {} for the projection, {} with a camera origin",
             c.world_space_lights, c.world_space_refused[0], c.world_space_refused[1], c.world_space_refused[2], c.world_space_refused[3], c.world_space_refused[4]
-        );
-        println!(
-            "vertex world: {} draws lit for each vertex took the world's lights ({} lights, {} left out by the cap); {} kept their own for want of a bound, {} for want of a space of the world's lights",
-            c.vertex_world_lists, c.vertex_world_lights, c.vertex_world_dropped, c.vertex_world_no_bound, c.vertex_world_no_space
         );
         println!(
             "pixel world: {} draws lit for each pixel took the world's lights with no end in their lists ({} lights, {} left out by the cap, the most in one list {}); {} kept their own for want of a bound, {} for want of a space; {} took none, as the last frame's world had no light with no end; {} lights with no end left out of the world's clusters over the frames",
@@ -198,24 +153,12 @@ impl Player {
             "vertex world own lights: {} own point lights kept in the draws' lists, {} of them within the reach of the draw, {} beyond it (the largest gap {:.2} of the reach), {} not among the world's lights",
             own.lights, own.in_reach, own.beyond, own.largest_gap, own.not_in_set
         );
-        println!(
-            "particle light: {} particle draws took the engine's light",
-            c.engine_light_particles
-        );
-        println!(
-            "particle hook: {} particle draws took the extension's colour function",
-            c.particle_hook_draws
-        );
         println!("instances: {} records and {} moves ({} checked against a full record, {} different), {} draws from them, {} draws of an instance not known, {} blends of the engine merged into the sorted list", c.instance_records, c.instance_moves, c.moves_checked, c.moves_different, c.instance_draws, c.instance_missing, c.merged_blends);
         println!(
-            "sorted queue: {} places of the table's blends drawn in the engine's order, {} of an instance not known, {} outside the world scene, {} of an instance the table does not sort; {} sorted blends of the table without a place, not displayed by the engine ({} of them in frames with no place at all); {} places after the frame's first sorted blends; {} items of the table's blends before a depth clear after the world (the queue still open); {} instances whose sort mark differs from the rule of their material",
-            c.queued_places, c.queued_unknown, c.queued_outside, c.queued_not_sorted, c.sorted_without_place, c.sorted_without_place_no_places, c.queued_late_places, c.blends_before_clear, c.sort_mark_differs
+            "sorted queue: {} places of the table's blends drawn in the engine's order, {} of an instance not known, {} outside the world scene, {} of an instance the table does not sort; {} sorted blends of the table without a place, not displayed by the engine ({} of them in frames with no place at all); {} places after the frame's first sorted blends; {} items of the table's blends before a depth clear after the world (the queue still open)",
+            c.queued_places, c.queued_unknown, c.queued_outside, c.queued_not_sorted, c.sorted_without_place, c.sorted_without_place_no_places, c.queued_late_places, c.blends_before_clear
         );
         println!("{}", self.retained.counts.order.line(self.retained.table_order));
-        println!(
-            "main view's walk places not used: {} places of the table's blends in the engine's walk (the main view draws such a blend at its place in the shown list)",
-            c.walk_places_unused
-        );
         println!(
             "views of their own: {} views drawn (a save's picture, a mod's camera), {} places drawn in them, {} of an instance with no slot to draw, {} not drawn because their scene has no view, {} of an instance not known; {} views not drawn because the scene slots were full; {} views of another camera with the last frame's shade",
             c.views, c.view_places, c.view_places_empty, c.view_places_no_view, c.view_unknown, c.views_dropped, c.view_shade_late
@@ -223,10 +166,6 @@ impl Player {
         println!(
             "water-plane split of the table: {} pictures whose table blends drew without it because the scene slots were full",
             c.split_slots_dropped
-        );
-        println!(
-            "view kinds: of the views drawn, {} main (the world camera on a root of its own), {} pictures (a texture), {} of another screen; {} of them have the shade in their additions",
-            c.view_kinds[ViewKind::Main as usize], c.view_kinds[ViewKind::Picture as usize], c.view_kinds[ViewKind::OtherScreen as usize], c.view_with_shade
         );
         if c.tier_views != 0 || c.tier_ends != 0 || c.tier_posts != 0 || c.tier_unserved != 0 {
             println!(
@@ -333,33 +272,6 @@ impl Player {
             "morphs: {} records of targets, {} steps made on the GPU, {} not made, {} for a geometry not held",
             c.morph_targets, morph_steps, morph_skipped, c.morph_missing
         );
-        println!(
-            "uv controllers: {} records with the state of the vertices, {} steps, {} for a geometry not held",
-            c.uv_bases, c.uv_steps, c.uv_missing
-        );
-        println!(
-            "retained instance uploads: {} whole, {} of the instances alone for a new origin in {:.3} s, {} runs of changed entries with {:.1} MB",
-            c.instance_uploads_whole,
-            c.instance_uploads_origin,
-            c.upload_origin_seconds,
-            c.instance_upload_runs,
-            c.instance_upload_bytes as f64 / 1e6
-        );
-        println!(
-            "table upload (D109 gain 3): case changed {} frames, {:.3} s; case all {} frames, {:.3} s; {} record writes with {:.1} MB (record {} bytes, instance entry {} bytes); {} entries moved in {} runs, {:.1} MB of runs of which {:.1} MB gap",
-            c.upload_changed_cases,
-            c.upload_changed_seconds,
-            c.instance_uploads_whole,
-            c.upload_all_seconds,
-            c.record_writes,
-            c.record_write_bytes as f64 / 1e6,
-            crate::data::RECORD_SIZE,
-            crate::data::INSTANCE_SIZE,
-            c.instance_entries_moved,
-            c.instance_upload_runs,
-            c.instance_upload_bytes as f64 / 1e6,
-            c.instance_gap_bytes as f64 / 1e6
-        );
         let ((most_writes, writes_frame), (most_seconds, seconds_frame)) = c.write_frame_most();
         println!(
             "draw copies (W125): {} for a plane split, {} for an extension's pass of kept draws, {} with the fog range of a view into a texture, 2 writes each; {} instances; {:.3} s; the most of a frame: {} writes (copies and changed records) in frame {}, {:.3} ms (copies and the case changed) in frame {}",
@@ -383,12 +295,12 @@ impl Player {
             c.frames
         );
         println!(
-            "rules of the engine not followed: {} shapes with flat shading, {} shapes with specular lighting",
-            c.shape_flat, c.shape_specular
-        );
-        println!(
             "skinned shapes {}, particle systems {} ({} of them from INSTANCE_PARTICLES records)",
             c.shape_skinned, c.shape_particles, c.instance_particles
+        );
+        println!(
+            "table shadow casts (W437): {} bone records and {} move records came after the cast of their picture; the most scene slots of a frame {}",
+            c.late_bones, c.late_moves, self.renderer.scene_slots_most
         );
         match self.renderer.particle_quads_made() {
             Some((systems, particles)) => {
@@ -402,15 +314,28 @@ impl Player {
             c.draws_sorted_lost, c.places_sorted_lost
         );
         println!(
-            "classes of the extension: {} calls at a draw of the class, {} calls in frames without a draw of the class",
-            c.class_calls, c.class_calls_without_draw
-        );
-        println!(
             "lights: {} records, {} destroyed, {} known now, {} lights of a shape without a record",
             c.light_records,
             c.lights_gone,
             self.renderer.lights_known.len(),
             c.light_missing
+        );
+        println!(
+            "instance casts (W437 8.1): {} records off, {} records on; {} instances left out of the cast now",
+            c.cast_records[0],
+            c.cast_records[1],
+            self.retained.cast_off_count()
+        );
+        let marks = self.retained.map_marks();
+        println!(
+            "map marks (W437 e'): {} records; now {}",
+            c.map_marks_records,
+            marks.map_or("none".to_string(), |(origin, mask)| format!(
+                "{} cells from ({}, {})",
+                mask.count_ones(),
+                origin[0],
+                origin[1]
+            ))
         );
         println!(
             "clusters: {:.1} lights and {:.0} entries for each frame, {} frames with more lights than a mask holds; {:.3} ms of the helper for each frame (with the world mode's shade of the table's lights)",
@@ -455,7 +380,14 @@ impl Player {
         );
         // With `MGE_XE_GPU_TIME=1`: the GPU time of all timed frames (a replay has no marks).
         if c.gpu_frames != 0 {
-            println!("{}", gpu_line(&gpu_mark(c), c.gpu_first));
+            // The frames that found no free staging buffer are not timed, and the frames that
+            // waited for the GPU at a full ring have the wait in their busy time (W847).
+            println!(
+                "{}; {} frames not timed: no free staging buffer; {} waits for the GPU at a full ring",
+                gpu_line(&gpu_mark(c), c.gpu_first),
+                c.gpu_untimed,
+                c.gpu_ring_waits
+            );
             // The named spans (`stamps::Stamps`) by kind, the most time first. The parts do not
             // overlap one another; a part's time holds the copies and the details inside it.
             let frames = c.gpu_frames as f64;
@@ -487,7 +419,7 @@ impl Player {
                 );
             }
             if of(stamps::StampKind::Detail).next().is_some() {
-                println!("gpu details (inside a part, or in an encoder of their own before the frame):");
+                println!("gpu details (inside a part):");
                 for (name, _, time, count) in of(stamps::StampKind::Detail) {
                     println!(
                         "  {:7.3} ms  {name} ({:.2} for each frame)",
@@ -496,11 +428,18 @@ impl Player {
                     );
                 }
             }
+            println!("{}", before_line(&named, c.gpu_frames));
+            println!(
+                "gpu named spans: at most {} in a timed frame, room for {}; {} spans found no free pair and are not timed",
+                c.gpu_named_most,
+                crate::renderer::TIMING_NAMED,
+                c.gpu_named_refused
+            );
         }
         println!("not drawn: other target {}, vertex format {}", c.other_target, c.no_layout);
         println!(
-            "not complete: draws with a texture that is not in the stream {}, more than 6 stages {}; draws with a made or moved texture coordinate {}; the most lights of a draw {}",
-            c.missing_textures, c.more_stages, c.coordinate_work, c.most_lights
+            "not complete: draws with a texture that is not in the stream {}; draws with a made or moved texture coordinate {}; the most lights of a draw {}",
+            c.missing_textures, c.coordinate_work, c.most_lights
         );
         println!(
             "texture levels written again {}, not written {}; textures with a block format made as pixels {}",
@@ -525,11 +464,6 @@ impl Player {
             "map tiles copied {}, tile reads given to the game {}, tiles not copied {}",
             c.tile_copies, c.tile_reads, c.tiles_lost
         );
-        println!(
-            "draws in screen coordinates {}, not drawn {}",
-            c.screen_draws, c.screen_draws_lost
-        );
-        println!("copies of a draw without room in the records of the frame {}", c.no_record);
         println!(
             "draw records: room for {} in one binding; draws not drawn past it {}, retained slots past it {}",
             self.renderer.record_limit, c.records_over_limit, c.retained_over_limit
@@ -582,7 +516,7 @@ impl Player {
         }
         let influences = self.renderer.influences.report();
         println!(
-            "geometry pools: {:.1} MB of vertices in {} buffers of {:.0} MB in all, {:.1} MB of indexes in {} buffers of {:.0} MB in all, {} bytes of bone influences in a buffer of {} bytes that grew {} times, {} vertex and {} index ranges of another buffer given back and ignored",
+            "geometry pools: {:.1} MB of vertices in {} buffers of {:.0} MB in all, {:.1} MB of indexes in {} buffers of {:.0} MB in all, {} bytes of bone influences in a buffer of {} bytes that grew {} times",
             self.renderer.vertex_pool.used as f64 / 1e6,
             self.renderer.vertex_pool.chunks(),
             self.renderer.vertex_pool.capacity() as f64 / 1e6,
@@ -591,15 +525,10 @@ impl Player {
             self.renderer.index_pool.capacity() as f64 / 1e6,
             influences.0,
             influences.1,
-            influences.2,
-            self.renderer.vertex_pool.ignored_gives,
-            self.renderer.index_pool.ignored_gives
+            influences.2
         );
         for (format, count) in &c.texture_formats {
             println!("texture format {format:#x} not made: {count}");
-        }
-        for line in pass_report::exit_lines() {
-            println!("{line}");
         }
         // The checks, always and last: a tool reads these lines, not the sentences above.
         for check in self.checks() {
@@ -635,14 +564,23 @@ impl Player {
     }
 }
 
-/// The text of a mark that asks for the held dump starts with this.
-const HELD_DUMP_MARK: &str = "held dump ";
-
-/// The file of the held dump for a mark in `folder`: `held-<the rest of the mark's text, with
-/// spaces as _>.tsv`. [`None`] when the mark does not ask for the dump, or names no label.
-fn held_dump_file(folder: &std::path::Path, mark: &str) -> Option<std::path::PathBuf> {
-    let label = mark.strip_prefix(HELD_DUMP_MARK).filter(|label| !label.is_empty())?;
-    Some(folder.join(format!("held-{}.tsv", label.replace(' ', "_"))))
+/// The line of the spans of kind [`stamps::StampKind::Before`] (`named`: the name, the kind,
+/// nanoseconds and the count of each), in the form of the helper's line before W847, so that
+/// its readers (validate_retained.py, the docs scripts) keep the names and the unit: the mean
+/// of each time that a span ran, and how many times. The tail gives the timed frames: a span
+/// is counted only in a frame whose stamps were read, so a reader divides by them.
+fn before_line(named: &[(&'static str, stamps::StampKind, f64, u64)], timed_frames: u32) -> String {
+    let parts: Vec<String> = named
+        .iter()
+        .filter(|(_, kind, _, count)| *kind == stamps::StampKind::Before && *count > 0)
+        .map(|(name, _, time, count)| format!("{name} {:.3} ms ({count} times)", time / 1e6 / *count as f64))
+        .collect();
+    let parts = if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    };
+    format!("gpu of the parts before the frame: {parts}; {timed_frames} timed frames")
 }
 
 /// The GPU totals of [`Counts`] for a mark ([`data::GpuMark`]).
@@ -695,31 +633,6 @@ pub(crate) fn gpu_line(totals: &crate::data::GpuMark, first: Option<(f64, f64, u
 }
 
 #[cfg(test)]
-mod held_dump_file_tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn a_held_dump_mark_names_its_file_with_spaces_as_underscores() {
-        let folder = Path::new("C:/tmp/run-held");
-        assert_eq!(
-            held_dump_file(folder, "held dump return 2"),
-            Some(folder.join("held-return_2.tsv"))
-        );
-        assert_eq!(held_dump_file(folder, "held dump w3"), Some(folder.join("held-w3.tsv")));
-    }
-
-    /// The null: other marks, a mark with no label, and a mark without the space write nothing.
-    #[test]
-    fn other_marks_ask_for_no_held_dump() {
-        let folder = Path::new("C:/tmp/run-held");
-        for mark in ["return 2", "replay frame 10", "held dump ", "held dumpx", "held  dump a"] {
-            assert_eq!(held_dump_file(folder, mark), None, "{mark}");
-        }
-    }
-}
-
-#[cfg(test)]
 mod gpu_line_tests {
     use super::gpu_line;
     use crate::data::GpuMark;
@@ -766,5 +679,27 @@ mod gpu_line_tests {
             overflows: 0,
         };
         assert!(gpu_line(&one, Some((2.0e6, 2.0e6, 1))).ends_with("the others none"));
+    }
+
+    #[test]
+    fn the_before_line_has_the_spans_of_kind_before_only_with_the_timed_frames() {
+        use super::before_line;
+        use crate::stamps::StampKind;
+        // The shadow map in 29 of 29 timed frames, 1.5 ms each; the reflection in 12, 0.5 ms each.
+        let named = [
+            ("shadow map", StampKind::Before, 29.0 * 1.5e6, 29),
+            ("the post chain", StampKind::Part, 40.0e6, 29),
+            ("reflection", StampKind::Before, 12.0 * 0.5e6, 12),
+            ("post: the depth frame", StampKind::Detail, 3.0e6, 29),
+            ("a copy", StampKind::Outside, 1.0e6, 29),
+        ];
+        assert_eq!(
+            before_line(&named, 29),
+            "gpu of the parts before the frame: shadow map 1.500 ms (29 times), reflection 0.500 ms (12 times); 29 timed frames"
+        );
+        assert_eq!(
+            before_line(&named[1..2], 30),
+            "gpu of the parts before the frame: none; 30 timed frames"
+        );
     }
 }

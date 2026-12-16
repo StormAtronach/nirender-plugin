@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! nirender-host <capture file> <picture.png> [--backend vulkan|dx12] [--frame N] [--anisotropy N]
-//! nirender-host --live <name of the shared memory> [--backend vulkan|dx12] [--frames N] [--shot picture.png]
+//! nirender-host --live <name of the shared memory> [--backend vulkan|dx12] [--shot picture.png]
 //!               [--embed] [--window-shots]
 //! ```
 //!
@@ -39,10 +39,12 @@ pub mod debug_lines;
 pub mod depth;
 mod depth_merge;
 mod gamma;
+mod land_blend;
+pub use land_blend::{land_blend, LandBlend, LandBlendMode, LAND_BLEND_WGSL};
+mod land_grid;
 mod late_depth;
 mod line_pass;
 mod live;
-mod load_watch;
 mod multisample;
 mod picture;
 pub mod spot;
@@ -52,7 +54,7 @@ mod checks;
 mod cli;
 use cli::*;
 mod crash;
-pub use crash::{hold_next_dump, rotate_log};
+pub use crash::rotate_log;
 #[cfg(test)]
 mod exit_drain_tests;
 mod log_pipe;
@@ -117,11 +119,10 @@ mod request;
 mod stage_groups;
 mod stage_shaders;
 /// The request of the GPU and what a check of a shader without a GPU takes from it (the
-/// helper of MGE XE, `shader_check` of mgeHost64), and the exit code of a refusal.
+/// helper of MGE XE, `shader_check` of mgeHost64).
 pub use request::{
     fixed_limits, keeps_above_1_constant, required_features, required_features_of, store_keeping_wgsl, store_wgsl,
-    tier_c_shader_source, world_shader_source, world_variant_source, Refusal, TextureTier, ARRAY_SAMPLERS, ARRAY_TEXTURES,
-    KEEPS_ABOVE_1, SAMPLED_TEXTURES,
+    tier_c_shader_source, world_shader_source, world_variant_source, TextureTier, KEEPS_ABOVE_1,
 };
 use stage_groups::{StageGroups, StageKey};
 pub use stage_shaders::stage_rewrite_refusals;
@@ -281,8 +282,6 @@ struct PendingPass {
     clear_color: Option<wgpu::Color>,
     clear_depth: Option<f32>,
     clear_stencil: Option<u32>,
-    /// The reason of the last ask for the pass, for the census.
-    reason: gpu::PassReason,
 }
 
 impl PendingPass {
@@ -428,10 +427,8 @@ pub const CLOUDS_HOOK_BIT: u32 = 1 << 10;
 pub const PARTICLE_HOOK_BIT: u32 = 1 << 11;
 
 /// Bit 8192 of `counts.w`, set by this crate: stage 0 reads a BILERP map of the sky with its own
-/// read of W632's `graphics.sky_map_filter` ([`SkyMapFilter`]): the area read, or a bias of the
-/// level for a replay arm (`sky_map_read` in `shader.wgsl`; the code of the read is in stage 0's
-/// `alpha.w`, the bias in its `luminance.z`). A fact of the stage key: no other draw's shader has
-/// the read's code. A line of the stage pipeline list from before W632 has the bit clear, which
+/// read of W632's `graphics.sky_map_filter` ([`SkyMapFilter`]): the area read (`sky_map_read` in
+/// `shader.wgsl`). A fact of the stage key: no other draw's shader has the read's code. A line of the stage pipeline list from before W632 has the bit clear, which
 /// is the same pipeline as before.
 pub const AREA_READ_BIT: u32 = 1 << 13;
 
@@ -448,21 +445,19 @@ pub const PBR_BIT: u32 = 1 << 12;
 /// are the plugin's flags: 1 the normal map has a height in its alpha, 2 the spec map is a PBR map.
 pub const PBR_NORMAL: u32 = 4;
 
-/// Bit 8 of `pbr.z` of a draw with [`PBR_BIT`]: the green of the normal map points the other way
-/// (the switch `MGE_XE_PBR_GREEN_FLIP=1`, for the test of the sign, W755 T5).
-pub const PBR_GREEN_FLIP: u32 = 8;
+/// Bit 16384 of `counts.w`, set by this crate (W811, design w811-near-ground-v2 section 3.3): the
+/// land variant of a land shape's first pass, which the main view draws in the place of the
+/// shape's passes while the ground blend is on and the land grid exists. Stage 0 reads 4 land
+/// textures and blends them (`land_texel` in `shader.wgsl`, [`LAND_BLEND_WGSL`]); the record's
+/// `land` holds the shape's own square ([`crate::data::DrawData::land`]). A fact of the stage key:
+/// no other draw's shader reads the land grid. A line of the stage pipeline list from before W811
+/// has the bit clear, which is the same pipeline as before.
+pub const LAND_BIT: u32 = 1 << 14;
 
-/// A line of WGSL that an extension puts into its text only for W317's test of a core mod that
-/// fails in the driver: each world pipeline of a text with it names a fragment entry point that
-/// the module lacks, so the pipeline fails with an error of the device, after naga.
+/// A line of WGSL that the host's tests put into a shader text, for W317's test of a core mod
+/// that fails in the driver: each world pipeline of a text with it names a fragment entry point
+/// that the module lacks, so the pipeline fails with an error of the device, after naga.
 pub const CORE_MOD_FAULT_PLANT: &str = "// core mod fault plant: each world pipeline of this text fails (W317)";
-
-/// `MGE_XE_CORE_MOD_FAULT=world key` (W317's test): the pipeline of the first world key fails
-/// whatever the world shader's text, as a fault of the driver that is no core mod's would. The
-/// probe with the built-in text then fails too, and no core mod is dropped.
-pub(crate) fn world_key_fault() -> bool {
-    std::env::var("MGE_XE_CORE_MOD_FAULT").is_ok_and(|plant| plant.trim() == "world key")
-}
 
 /// The lines `early world draws: ...` of a run: one for each scene whose world draws reached the
 /// target before its world began, for the first ones only.
@@ -563,15 +558,15 @@ struct PassStage {
 struct Pass {
     /// Blend on, source, destination.
     blend: [u32; 3],
-    stages: [PassStage; 8],
+    stages: [PassStage; STAGES],
     /// The alpha test in place of that of the material (on, function, reference), and the
     /// colour channels that the draw writes (D3DCOLORWRITEENABLE: red 1, green 2, blue 4,
     /// alpha 8): for the draws of the Code Patch into the picture of the character.
     alpha_test: Option<[u32; 3]>,
     color_write: u32,
-    /// The read of stage 0 when it has a sky BILERP map with a read of its own (the bias or the
-    /// area read of [`SkyMapFilter`]): the record gets [`AREA_READ_BIT`] (`Stream::draw_data`).
-    first_read: Option<SkyMapFilter>,
+    /// Stage 0 has a sky BILERP map with the area read of [`SkyMapFilter`]: the record gets
+    /// [`AREA_READ_BIT`] (`Stream::draw_data`).
+    area_read: bool,
 }
 
 impl Pass {
@@ -603,7 +598,7 @@ impl Pass {
         let blend = d.blends.get(pass).copied().unwrap_or([0; 3]);
         let blend = if blend[0] != 0 { [1, blend[1], blend[2]] } else { [0, 2, 1] };
         let mut stages = [NONE; 8];
-        let mut first_read = None;
+        let mut area_read = false;
         for (index, (stage, st)) in stages.iter_mut().zip(&d.passes[pass]).enumerate() {
             let effect = effects
                 .and_then(|e| match st.source {
@@ -638,7 +633,7 @@ impl Pass {
                 sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), made, read);
             }
             if index == 0 && st.texture != 0 {
-                first_read = read.filter(|read| read.code() != 0);
+                area_read = read == Some(SkyMapFilter::Area);
             }
             *stage = PassStage {
                 color: st.color,
@@ -663,7 +658,7 @@ impl Pass {
             stages,
             alpha_test,
             color_write: 15,
-            first_read,
+            area_read,
         }
     }
 
@@ -825,7 +820,7 @@ struct Renderer {
     /// filters that the game asks for.
     anisotropy: u16,
     /// How the draws of the sky read their BILERP maps ([`Renderer::sky_filter`]; W632), from the
-    /// extension's settings (`graphics.sky_map_filter`) or the replay's `--sky-map-filter`.
+    /// extension's settings (`graphics.sky_map_filter`), in the game and in a replay.
     sky_map_filter: SkyMapFilter,
     /// The extension tones the scene at the end of the frame ([`Extension::tone_at_end`], W766
     /// commit 6): a constant of the session, set once where the extension joins the player. Every
@@ -877,8 +872,6 @@ struct Renderer {
     /// the frame draws (`append_instances`), from the end of the room.
     instance_len: usize,
     instance_extras: usize,
-    /// `MGE_XE_RUNS_DUMP=1`: a line for each draw of a pass, for a study of the runs.
-    runs_dump: bool,
     /// The draws of a run (one pipeline, one stencil reference, the buffers of one chunk) as
     /// one indirect call. `MGE_XE_INDIRECT=0` draws them one by
     /// one. The buffer of the arguments of the frame's draws, its room (arguments), and how
@@ -887,6 +880,18 @@ struct Renderer {
     indirect_buffer: Rc<wgpu::Buffer>,
     indirect_capacity: usize,
     indirect_written: usize,
+    /// The arguments of the table's casts into the extension's shadow map (W437,
+    /// `retained::cast`). They have a buffer of their own, written by a queue write in each
+    /// cast: the extension can submit its casts before the frame's arguments reach the GPU.
+    /// Its room, and the arguments written in the frame.
+    cast_args: Rc<wgpu::Buffer>,
+    cast_args_capacity: usize,
+    cast_args_used: usize,
+    /// The cast pipelines by their key ([`Renderer::cast_pipeline`]); [`None`] for a key that
+    /// failed.
+    cast_pipelines: FxHashMap<renderer::CastPipelineKey, Option<Rc<wgpu::RenderPipeline>>>,
+    /// The most scene slots that one frame took (W437, verdict 1256 N3), for the report.
+    scene_slots_most: u32,
     /// The lights of all draws of the frame, and the number of them that the buffer holds.
     light_buffer: wgpu::Buffer,
     light_capacity: usize,
@@ -911,12 +916,6 @@ struct Renderer {
     retained_instance_copy: Vec<Instance>,
     record_generation: u32,
     instance_generation: u32,
-    /// A test (`NIRENDER_FORCE_GROWTH`): the next `upload_records` makes its buffer again, as a
-    /// growth does.
-    force_record_growth: bool,
-    /// A test (`NIRENDER_FORCE_SEGMENT_GROWTH`): the next `retained_upload` doubles the segment
-    /// of the table.
-    force_segment_growth: bool,
     /// The textures and the samplers with a slot of the arrays that stays from frame to
     /// frame, for the records of the retained instances. A texture slot counts the stages of
     /// the instances that use it; at 0 it is free (handle 0, the white view) and a later
@@ -938,6 +937,10 @@ struct Renderer {
     /// The texture matrices of the table's texture effects, and its room.
     effect_entry_buffer: wgpu::Buffer,
     effect_entry_capacity: usize,
+    /// The land grid of the land variants (W811, [`land_grid::LandGrid`]): its origin and the frame
+    /// slots of its textures. It always exists, so that the frame group always has it; at the start
+    /// every square is "no land".
+    land_grid_buffer: wgpu::Buffer,
     retained_bone_capacity: usize,
     /// The lights that came as records, by key: a `D3DLIGHT8`.
     lights_known: HashMap<u32, [u8; 104]>,
@@ -1124,6 +1127,8 @@ struct Player {
     /// The instances the helper draws from its table (`retained.rs`), and the ambient
     /// light and the fog of the frame for their draws (`RETAINED_SCENE`).
     retained: RetainedSet,
+    /// The land grid of the plugin's `LAND_GRID` records (W811), and its buffer.
+    land_grid: land_grid::LandGrid,
     retained_values: Option<(u32, Option<[u32; 4]>)>,
     /// The colour of the game's fog property in a scene record with the fog off; 0 when the
     /// record has no colour (no flag `SCENE_FOG_COLOR`).
@@ -1194,19 +1199,8 @@ struct Player {
     tile_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     /// The kinds of tile losses that the log named already, one line each.
     tile_losses_told: Vec<player::TileLoss>,
-    /// The starts of the world frames and the time of the first frame after each (W369).
-    first_world_frames: player::FirstWorldFrames,
     /// The picture files that the game asked for: the frame in progress goes into them.
     shots: Vec<String>,
-    /// A test of the growth of the buffers (`NIRENDER_FORCE_GROWTH=<frames>`,
-    /// `NIRENDER_GROWTH_SHOTS=<prefix>`): every so many world frames the record buffer is made
-    /// again; the frame of each growth while the table holds instances, and the frame after it,
-    /// go into pictures. The picture of the next frame waits here.
-    growth_test: (u32, Option<String>),
-    growth_shot_next: Option<String>,
-    /// A test (`NIRENDER_FORCE_SEGMENT_GROWTH`): the draws into a small rendered texture until
-    /// the segment of the table grows; 0 is never.
-    segment_growth_at: u32,
     /// The pictures of the frame from before the interface of the game, for an extension:
     /// the buffer, the length of a row, the size, the file. Saved at the end of the frame.
     early_pictures: Vec<(wgpu::Buffer, usize, u32, u32, String)>,
@@ -1217,11 +1211,10 @@ struct Player {
     /// mode (`gamma.rs`), and true until the window takes a new ramp.
     gamma_ramp: Option<Vec<u16>>,
     gamma_new: bool,
-    /// A picture file for a frame with a draw of the film player (`--shot-film`, the
-    /// `--shot-film-frame`th such draw: a film starts from black): a film holds the main loop
-    /// of the game, so the game cannot ask for it in time.
+    /// A picture file for a frame with a draw of the film player (`--shot-film`, at a fixed
+    /// draw of the film, because a film starts from black): a film holds the main loop of the
+    /// game, so the game cannot ask for it in time.
     film_shot: Option<String>,
-    film_shot_at: u32,
     film_draws: u32,
     /// A program that draws more than the game does.
     extension: Option<Box<dyn Extension>>,
@@ -1270,6 +1263,10 @@ struct Player {
     /// The facts of the world at its end in this frame: the camera of the world for the call
     /// of a class that no draw brought (`replace_missing_classes`).
     world_end_facts: Option<WorldFacts>,
+    /// The extension's call at the start of the world ran in this picture, with the table for
+    /// its shadow casts: bones and moves that come after it reach the casts of the next picture
+    /// only (`Counts::late_bones`, `Counts::late_moves`).
+    table_cast_ran: bool,
     /// The classes of the game that the helper draws itself, one bit for each, for the
     /// plugin: the water plane while the extension draws the water.
     /// The live loop writes it into the head of the ring after each record.
@@ -1344,6 +1341,9 @@ struct Player {
     world_depth: Option<DepthTarget>,
     world_depth_kept: bool,
     world_depth_projection: Option<[f32; 16]>,
+    /// The depth view of the frame's depth for the blend pass with one sample (W820): kept, so
+    /// that a steady frame makes no view and the blend's group stays.
+    blend_depth: gpu::KeptView,
     /// The depth of the frame before and after a late sorted run, and the pass that puts what
     /// the run wrote into the copy of the world depth ([`late_depth`]).
     late_before: Option<DepthTarget>,
@@ -1362,12 +1362,7 @@ struct Player {
     mark_draws: u32,
     mark_runs: u32,
     mark_gpu: data::GpuMark,
-    /// [`gpu::work()`] and [`gpu::errors()`] at the last mark.
-    mark_work: [u64; 4],
-    /// The census of the passes at the last mark (`gpu::passes`).
-    mark_passes: [u64; gpu::PASS_COUNTS],
-    /// The other passes by name at the last mark (`pass_report::passes`).
-    mark_named: std::collections::BTreeMap<&'static str, u64>,
+    /// [`gpu::errors()`] at the last mark.
     mark_errors: u64,
     /// The groups that the pass of the game has now.
     bound: BoundGroups,
@@ -1395,9 +1390,6 @@ struct Player {
     /// The world began and the post chain ran, among the items run so far in the frame.
     phase_world: bool,
     phase_posted: bool,
-    /// The draws so far and the table's draws so far when the last pass on the game's targets
-    /// began, and its reason, until its end is counted (`note_pass_end`).
-    pass_draws_at_open: Option<(u64, u64, gpu::PassReason)>,
     /// The arguments of the draws of the run that is open, and of all the runs of the frame
     /// (`flush_run`).
     run_args: Vec<IndirectArgs>,

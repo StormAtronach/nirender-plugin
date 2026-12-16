@@ -18,18 +18,35 @@
 //! one Alt+F4 on it, or the time of `MGE_XE_BOX_SECONDS=<n>` in a test) its thread posts
 //! `WM_CLOSE` to the game's window, and the game closes as from its own close button (the
 //! failure-path design, section 5 "The close rule"). The save is made before the box.
+//!
+//! A new helper can take over in place of the box (W849, the restart design, sections 4 and 5):
+//! after a crash, a stall, an end for no answer or a lost device ([`Cause::restarts`]), at most
+//! `MOST_RESTARTS` times in a row, with one restart forgiven for each
+//! `FORGIVE_SECONDS` of play since the last failure (`Restarts`). The game is saved at the
+//! first failure of a series only. `handled` then starts the new helper on a new stream
+//! (`own_device::restart`) and gives the Lua side a text for the player in place of the box.
+//! A failure of the new helper before it read its first record counts in the same series
+//! (verdict 1216 D2); its first read ends the failure (`at_frame_end`). The fourth failure
+//! takes the box, which names the save of the first one.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::capture::{ticks, ticks_per_second};
-use crate::stream_format::{EXIT_HELPER_TOO_OLD, EXIT_NOT_ANSWERING, EXIT_STALLED, EXIT_STALLED_DISK, STALL_SECONDS};
+use crate::stream_format::{
+    EXIT_DEVICE_LOST, EXIT_HELPER_TOO_OLD, EXIT_NOT_ANSWERING, EXIT_STALLED, EXIT_STALLED_DISK, STALL_SECONDS,
+};
 
 #[link(name = "user32")]
 extern "system" {
     fn MessageBoxW(window: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn PostMessageW(window: isize, message: u32, w: usize, l: isize) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetTickCount64() -> u64;
 }
 
 /// `MessageBoxTimeoutW` of user32: a box that closes itself after the milliseconds. Exported
@@ -47,6 +64,13 @@ const LUA_WAIT_SECONDS: i64 = 3;
 /// failure.lua tries the save again (`RETRY_SECONDS` there), and 5 s more. After them the box
 /// goes up without a save: the handler of the mod fails at each frame, or it hangs.
 const LUA_ANSWER_SECONDS: i64 = 15;
+/// The most restarts in a row: the next failure takes the box (the restart design, 5.2).
+const MOST_RESTARTS: u32 = 3;
+/// One restart is forgiven for each full period of play since the last failure.
+/// `NIRENDER_RESTART_FORGIVE_SECONDS` changes it for a test (verdict 1273 Q4).
+const FORGIVE_SECONDS: u64 = 5 * 60;
+/// The exit code of an end by a person (Ctrl+C, a console close): not a crash (verdict 1273 Q3).
+const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
 
 /// What stopped the helper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +91,7 @@ pub enum Cause {
     /// The plugin ended it (`EXIT_HELPER_TOO_OLD`): an older build than the plugin, too old to
     /// refuse a stream of another format (`stream_format::helper_too_old`).
     TooOld,
-    /// The helper lost its graphics device and said so (`MESSAGE_LOST_DEVICE`); it lives on.
+    /// The helper lost its graphics device and ended with `EXIT_DEVICE_LOST` (W849).
     LostDevice,
     /// The plugin could not start the helper (`own_device::start_stream`): the game would run
     /// with no picture and no box (W412, D386).
@@ -158,12 +182,12 @@ impl Cause {
             EXIT_STALLED_DISK => Cause::StalledOnDisk(step_seconds),
             EXIT_NOT_ANSWERING => Cause::NotAnswering(NOT_ANSWERING_AFTER.load(Ordering::Relaxed)),
             EXIT_HELPER_TOO_OLD => Cause::TooOld,
+            EXIT_DEVICE_LOST => Cause::LostDevice,
             other => Cause::Crashed(other),
         }
     }
 
-    /// The exit code for the Lua side: 0 for a lost device, whose helper lives on, and for a
-    /// helper that never ran.
+    /// The exit code for the Lua side: 0 for a helper that never ran.
     pub fn code(self) -> u32 {
         match self {
             Cause::Crashed(code) => code,
@@ -171,7 +195,8 @@ impl Cause {
             Cause::StalledOnDisk(_) => EXIT_STALLED_DISK,
             Cause::NotAnswering(_) => EXIT_NOT_ANSWERING,
             Cause::TooOld => EXIT_HELPER_TOO_OLD,
-            Cause::LostDevice | Cause::NotStarted(_) => 0,
+            Cause::LostDevice => EXIT_DEVICE_LOST,
+            Cause::NotStarted(_) => 0,
         }
     }
 
@@ -186,8 +211,68 @@ impl Cause {
             Cause::StalledOnDisk(seconds) => format!("stalled for {seconds} s while the disk held its writes; another program can keep the disk busy (exit code {EXIT_STALLED_DISK})"),
             Cause::NotAnswering(seconds) => format!("did not answer for {seconds} s (exit code {EXIT_NOT_ANSWERING})"),
             Cause::TooOld => format!("is an older build than akulakhan.dll: install akulakhan.dll, numidium.exe and d3d8.dll from one archive (exit code {EXIT_HELPER_TOO_OLD})"),
-            Cause::LostDevice => "lost its graphics device".to_string(),
+            Cause::LostDevice => format!("lost its graphics device (exit code {EXIT_DEVICE_LOST})"),
             Cause::NotStarted(kind) => format!("did not start: {}", kind.why(windows_error_text)),
+        }
+    }
+
+    /// True when a new helper can take over after this end (the restart design, 5.1). A refusal
+    /// of the helper's own (10 to 29) never comes to `found`. An older helper, a helper that did
+    /// not start and any other code take the box: 0, 1 (`taskkill /F`) and the end by a person
+    /// among them (verdict 1216 D1, verdict 1273 Q3).
+    pub fn restarts(self) -> bool {
+        match self {
+            Cause::LostDevice | Cause::Stalled(_) | Cause::StalledOnDisk(_) | Cause::NotAnswering(_) => true,
+            // An NTSTATUS error code: the fast fail of a panic (0xC0000409), an access violation,
+            // a stack overflow.
+            Cause::Crashed(code) => code >= 0xC000_0000 && code != STATUS_CONTROL_C_EXIT,
+            Cause::TooOld | Cause::NotStarted(_) => false,
+        }
+    }
+}
+
+/// What the plugin does at a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// A new helper takes over. With `save`, the Lua side saves the game first: at the first
+    /// failure since the last forgiveness only (verdict 1216 N1).
+    Restart { save: bool },
+    /// The box, after the save when `save`.
+    Stop { save: bool },
+}
+
+impl Decision {
+    fn save(self) -> bool {
+        match self {
+            Decision::Restart { save } | Decision::Stop { save } => save,
+        }
+    }
+}
+
+/// The failures of a series, by the clock of Windows in ms (`GetTickCount64`, verdict 1216 N2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Restarts {
+    /// The restarts that are not forgiven.
+    count: u32,
+    last_failure_ms: u64,
+}
+
+impl Restarts {
+    /// The decision at a failure of `cause` at `now_ms`; `forgive_ms` is the period of one
+    /// forgiveness. The forgiveness comes first: one restart for each full period since the
+    /// last failure.
+    fn on_failure(&mut self, cause: Cause, now_ms: u64, forgive_ms: u64) -> Decision {
+        if self.count > 0 && forgive_ms > 0 {
+            let periods = now_ms.saturating_sub(self.last_failure_ms) / forgive_ms;
+            self.count = self.count.saturating_sub(u32::try_from(periods).unwrap_or(u32::MAX));
+        }
+        let save = self.count == 0;
+        self.last_failure_ms = now_ms;
+        if cause.restarts() && self.count < MOST_RESTARTS {
+            self.count += 1;
+            Decision::Restart { save }
+        } else {
+            Decision::Stop { save }
         }
     }
 }
@@ -195,15 +280,82 @@ impl Cause {
 /// The failure that was found, and where its path stands.
 struct Failure {
     cause: Cause,
+    decision: Decision,
+    /// The number of the helper that failed: 0 for the first one of the session, n for the one
+    /// of the n-th restart (its log and its minidump have `-restart<n>` in their names).
+    helper: u32,
     /// The ticks of the performance counter when the cause was found.
     found_at: i64,
     /// The ticks of the first ask of the Lua side for the state, or 0 before it: it is there,
     /// and it calls `handled`.
     asked_at: i64,
-    box_shown: bool,
+    /// The Lua side or `after_present` handled it: the box is up, or a new helper started.
+    answered: bool,
 }
 
 static FAILURE: Mutex<Option<Failure>> = Mutex::new(None);
+
+/// The restarts of the session, and the name of the save of the first failure of the series.
+struct Series {
+    restarts: Restarts,
+    first_save: Option<String>,
+}
+
+impl Series {
+    /// The decision at a failure of `cause` (`Restarts::on_failure`). A failure of the helper that
+    /// took over (`restarting`) has no save of its own: the series has its save. A series that
+    /// starts again forgets the save of the one before.
+    fn decide(&mut self, cause: Cause, now_ms: u64, forgive_ms: u64, restarting: bool) -> Decision {
+        let decision = match self.restarts.on_failure(cause, now_ms, forgive_ms) {
+            Decision::Restart { .. } if restarting => Decision::Restart { save: false },
+            Decision::Stop { .. } if restarting => Decision::Stop { save: false },
+            decision => decision,
+        };
+        if decision.save() {
+            self.first_save = None;
+        }
+        decision
+    }
+}
+
+static SERIES: Mutex<Series> = Mutex::new(Series {
+    restarts: Restarts {
+        count: 0,
+        last_failure_ms: 0,
+    },
+    first_save: None,
+});
+
+/// The number of the helper that runs now: 0, then 1 after the first restart of the session,
+/// and so on. The ring of the stream and the log of the helper take it in their names.
+static HELPER: AtomicU32 = AtomicU32::new(0);
+
+/// A restart runs: the new helper has not read its first record, or has not shown its first
+/// frame. `at_frame_end` looks at the new ring only while this is true.
+static WATCHED: AtomicBool = AtomicBool::new(false);
+
+/// The restart that `at_frame_end` follows.
+struct Watch {
+    helper: u32,
+    /// The ticks of the performance counter when the end of the helper before was found.
+    old_end: i64,
+    read: bool,
+}
+
+static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+
+/// The period of one forgiveness, in ms: [`FORGIVE_SECONDS`], or the value of
+/// `NIRENDER_RESTART_FORGIVE_SECONDS` for a test, which one log line names.
+fn forgive_ms() -> u64 {
+    static PERIOD: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *PERIOD.get_or_init(|| {
+        let seconds = crate::switches::number_from_to("NIRENDER_RESTART_FORGIVE_SECONDS", FORGIVE_SECONDS, 1, 86_400);
+        if seconds != FORGIVE_SECONDS {
+            crate::log!("failure: one restart is forgiven for each {seconds} s of play (NIRENDER_RESTART_FORGIVE_SECONDS)");
+        }
+        seconds * 1000
+    })
+}
 
 /// The seconds without a read after which the plugin ended the helper, for the word of
 /// [`Cause::NotAnswering`]: set by `capture.rs` before `end_host`.
@@ -214,42 +366,185 @@ pub fn not_answering_after(seconds: u64) {
     NOT_ANSWERING_AFTER.store(seconds, Ordering::Relaxed);
 }
 
-/// Keeps the first cause that is found. The log names it.
+/// Keeps the cause and decides: a new helper, or the box. While a restart runs, a failure of
+/// the new helper counts in the same series and takes the place of the one before, with no
+/// save (verdict 1216 D2). Else the first cause stays. The log names the cause and the decision.
 pub fn found(cause: Cause) {
     let mut failure = FAILURE.lock().unwrap();
-    if failure.is_some() {
+    let restarting = failure.as_ref().is_some_and(Failure::restart_runs);
+    if failure.is_some() && !restarting {
         return;
     }
+    // SAFETY: a call of kernel32 with no arguments.
+    let now_ms = unsafe { GetTickCount64() };
+    let decision = SERIES.lock().unwrap().decide(cause, now_ms, forgive_ms(), restarting);
+    let helper = HELPER.load(Ordering::Relaxed);
+    let restart = if helper == 0 {
+        String::new()
+    } else {
+        format!(" (restart {helper})")
+    };
     crate::log!(
-        "failure: {} {}; the game is saved, then the message box",
+        "failure: {}{restart} {}; {}",
         crate::own_device::host_program(),
-        cause.word()
+        cause.word(),
+        decision_text(decision)
     );
     *failure = Some(Failure {
         cause,
+        decision,
+        helper,
         found_at: ticks(),
         asked_at: 0,
-        box_shown: false,
+        answered: false,
     });
 }
 
-/// For `nirender.hostState()`: the exit code and the word of the cause that was found and
-/// not handled yet; `None` while the helper is well, and after the box.
-pub fn host_state() -> Option<(u32, String)> {
+impl Failure {
+    /// A new helper took over after this failure: its failure before its first read counts in
+    /// the same series.
+    fn restart_runs(&self) -> bool {
+        self.answered && matches!(self.decision, Decision::Restart { .. })
+    }
+}
+
+/// The words of the log line of `found` after the cause.
+fn decision_text(decision: Decision) -> &'static str {
+    match decision {
+        Decision::Restart { save: true } => "the game is saved, then a new helper takes over",
+        Decision::Restart { save: false } => "a new helper takes over, with no save (the series has its save)",
+        Decision::Stop { save: true } => "the game is saved, then the message box",
+        Decision::Stop { save: false } => "the message box, with no save (the series has its save)",
+    }
+}
+
+/// The part of a name of a helper after its program's stem: nothing for the first helper of the
+/// session, `-restart<n>` for the helper of the n-th restart.
+pub fn helper_suffix(helper: u32) -> String {
+    if helper == 0 {
+        String::new()
+    } else {
+        format!("-restart{helper}")
+    }
+}
+
+/// The failure for the Lua side (`nirender.hostState()`).
+pub struct HostState {
+    /// The exit code of the helper, 0 for a helper that never ran.
+    pub code: u32,
+    /// The words of the cause, after "It".
+    pub word: String,
+    /// The Lua side saves the game first.
+    pub save: bool,
+    /// A new helper takes over after `handled`; else the box goes up.
+    pub restart: bool,
+}
+
+/// For `nirender.hostState()`: the failure that was found and not handled yet; `None` while the
+/// helper is well, after the box, and while a new helper takes over.
+pub fn host_state() -> Option<HostState> {
     let mut failure = FAILURE.lock().unwrap();
-    let failure = failure.as_mut().filter(|failure| !failure.box_shown)?;
+    let failure = failure.as_mut().filter(|failure| !failure.answered)?;
     if failure.asked_at == 0 {
         failure.asked_at = ticks();
     }
-    Some((failure.cause.code(), failure.cause.word()))
+    Some(HostState {
+        code: failure.cause.code(),
+        word: failure.cause.word(),
+        save: failure.decision.save(),
+        restart: matches!(failure.decision, Decision::Restart { .. }),
+    })
 }
 
-/// For `nirender.failureHandled(saveName, why)`: the Lua side saved the game as `save`, or
-/// could not (`why`, for example "in this state"). The box goes up, from Lua's frame on the
-/// main thread, outside the device lock.
-pub fn handled(save: Option<String>, why: Option<String>) {
-    if let Some(text) = take_box(&now_line(save.as_deref(), why.as_deref())) {
-        show(&text);
+/// For `nirender.failureHandled(saveName, why)`: the Lua side saved the game as `save`, could
+/// not (`why`, for example "in this state"), or did not try (`host_state` said no save). With a
+/// restart the new helper starts, and the text for the player comes back. Else the box goes up
+/// and names the save of the first failure of the series, from Lua's frame on the main thread,
+/// outside the device lock. A call that is not on the main thread gives the box too: the restart
+/// gives the new helper the state of the stream with the main thread's proof only.
+pub fn handled(save: Option<String>, why: Option<String>) -> Option<String> {
+    let main_thread = crate::main_thread::MainThread::here();
+    let restart = {
+        let mut failure = FAILURE.lock().unwrap();
+        let failure = failure.as_mut().filter(|failure| !failure.answered)?;
+        if let Some(save) = &save {
+            SERIES.lock().unwrap().first_save = Some(save.clone());
+        }
+        match failure.decision {
+            Decision::Restart { .. } if main_thread.is_some() => {
+                failure.answered = true;
+                Some((failure.cause, failure.found_at))
+            }
+            Decision::Restart { .. } => {
+                crate::log!("failure: the call of the Lua side is not on the main thread: no restart, the message box");
+                None
+            }
+            Decision::Stop { .. } => None,
+        }
+    };
+    let Some(((cause, old_end), t)) = restart.zip(main_thread) else {
+        let first_save = SERIES.lock().unwrap().first_save.clone();
+        if let Some(text) = take_box(&now_line(save.as_deref().or(first_save.as_deref()), why.as_deref())) {
+            show(&text);
+        }
+        return None;
+    };
+    let helper = HELPER.fetch_add(1, Ordering::Relaxed) + 1;
+    *WATCH.lock().unwrap() = Some(Watch {
+        helper,
+        old_end,
+        read: false,
+    });
+    WATCHED.store(true, Ordering::Release);
+    // SAFETY: from Lua on the main thread (`t`), outside the device lock. `check_host` found the
+    // end of the helper before, so no process of the old stream runs (the restart design, 4.2).
+    unsafe { crate::own_device::restart(helper, &t) };
+    Some(restart_text(cause))
+}
+
+/// The text for the player after a restart (the restart design, 5.3 item 5).
+fn restart_text(cause: Cause) -> String {
+    format!("Numidium, the renderer, {} and starts again.", cause.word())
+}
+
+/// True while a restart runs: the frame end gives [`at_frame_end`] the words of the new ring.
+pub fn restart_watched() -> bool {
+    WATCHED.load(Ordering::Acquire)
+}
+
+/// At the end of a frame of the new stream while a restart runs: `read` is the bytes that the
+/// new helper read, `done_time` the ticks when it showed its last frame (the ring words
+/// `RING_READ` and `RING_DONE_TIME`, 0 before). The first read ends the failure (verdict 1216
+/// D2); a log line gives each of the two pauses from the end of the helper before (N4).
+pub fn at_frame_end(read: u64, done_time: u64) {
+    let mut watch = WATCH.lock().unwrap();
+    let Some(restart) = watch.as_mut() else {
+        WATCHED.store(false, Ordering::Release);
+        return;
+    };
+    let program = crate::own_device::host_program();
+    let ms = |since: i64| since as f64 * 1000.0 / ticks_per_second() as f64;
+    if !restart.read && read > 0 {
+        restart.read = true;
+        let mut failure = FAILURE.lock().unwrap();
+        // A failure of the new helper found at this frame end stays for its own path.
+        if failure.as_ref().is_some_and(Failure::restart_runs) {
+            *failure = None;
+        }
+        crate::log!(
+            "failure: the new {program} (restart {}) read its first record {:.0} ms after the end of the one before; the failure is over",
+            restart.helper,
+            ms(ticks() - restart.old_end)
+        );
+    }
+    if restart.read && done_time != 0 {
+        crate::log!(
+            "failure: the new {program} (restart {}) showed its first frame {:.0} ms after the end of the one before",
+            restart.helper,
+            ms(done_time as i64 - restart.old_end)
+        );
+        *watch = None;
+        WATCHED.store(false, Ordering::Release);
     }
 }
 
@@ -262,7 +557,7 @@ pub fn after_present() {
         let failure = FAILURE.lock().unwrap();
         failure
             .as_ref()
-            .filter(|failure| !failure.box_shown)
+            .filter(|failure| !failure.answered)
             .and_then(|failure| lua_late(failure.found_at, failure.asked_at, now, second))
     };
     let Some(why) = late else { return };
@@ -288,9 +583,14 @@ fn lua_late(found_at: i64, asked_at: i64, now: i64, second: i64) -> Option<&'sta
 /// state's lock is free again before the modal box goes up.
 fn take_box(now: &str) -> Option<String> {
     let mut failure = FAILURE.lock().unwrap();
-    let failure = failure.as_mut().filter(|failure| !failure.box_shown)?;
-    failure.box_shown = true;
-    Some(box_text(failure.cause, now, &crate::own_device::host_program()))
+    let failure = failure.as_mut().filter(|failure| !failure.answered)?;
+    failure.answered = true;
+    Some(box_text(
+        failure.cause,
+        now,
+        &crate::own_device::host_program(),
+        failure.helper,
+    ))
 }
 
 /// Shows the box (the failure-path design, section 5.1): each line of its text goes into the
@@ -389,21 +689,25 @@ fn now_line(save: Option<&str>, why: Option<&str>) -> String {
 }
 
 /// The text of the box: WHAT, WHY, NOW, WHERE (the failure-path design, section 5). `program`
-/// is the file name of the host program (`own_device::host_program`).
-fn box_text(cause: Cause, now: &str, program: &str) -> String {
+/// is the file name of the host program (`own_device::host_program`), `helper` the number of
+/// the helper that failed (its log and its minidump have [`helper_suffix`] in their names).
+fn box_text(cause: Cause, now: &str, program: &str, helper: u32) -> String {
     if let Cause::NotStarted(kind) = cause {
         return not_started_box_text(kind, now, program, windows_error_text);
     }
-    // The minidump has the name of the program (`host/src/crash.rs`, `dump_path`).
-    let dump = std::path::Path::new(program).with_extension("dmp");
+    // The minidump has the name of the program and the suffix of the helper's log
+    // (`host/src/crash.rs`, `dump_path`).
+    let suffix = helper_suffix(helper);
+    let stem = std::path::Path::new(program)
+        .file_stem()
+        .map_or_else(|| program.to_string(), |stem| stem.to_string_lossy().into_owned());
     format!(
         "Numidium, the renderer of MGE XE ({program}), has stopped.\n\
          It {}.\n\n\
          {now}\n\n\
-         The folder of the game has the details: the logs nirender-host.log and mgeXE.log (its lines \
-         that start with \"akulakhan.dll: \"), and the minidump {} after a crash of the renderer.",
-        cause.word(),
-        dump.display()
+         The folder of the game has the details: the logs nirender-host{suffix}.log and mgeXE.log (its lines \
+         that start with \"akulakhan.dll: \"), and the minidump {stem}{suffix}.dmp after a crash of the renderer.",
+        cause.word()
     )
 }
 
@@ -471,8 +775,9 @@ mod tests {
         assert_eq!(Cause::of_exit_code(31, 5).word(), "did not answer for 10 s (exit code 31)");
         assert_eq!(Cause::NotAnswering(35).word(), "did not answer for 35 s (exit code 31)");
         assert_eq!(Cause::of_exit_code(0, 5).word(), "ended without a reason (exit code 0)");
-        assert_eq!(Cause::LostDevice.word(), "lost its graphics device");
-        assert_eq!(Cause::LostDevice.code(), 0);
+        assert_eq!(Cause::of_exit_code(34, 5), Cause::LostDevice);
+        assert_eq!(Cause::LostDevice.word(), "lost its graphics device (exit code 34)");
+        assert_eq!(Cause::LostDevice.code(), 34);
         assert_eq!(Cause::of_exit_code(32, 0), Cause::TooOld);
         assert_eq!(Cause::TooOld.code(), 32);
         assert!(Cause::TooOld.word().contains("from one archive"), "{}", Cause::TooOld.word());
@@ -485,6 +790,7 @@ mod tests {
             Cause::Stalled(5),
             &now_line(Some("MGE XE autosave 2026-10-27 12:00"), None),
             "numidium.exe",
+            0,
         );
         assert!(text.starts_with(
             "Numidium, the renderer of MGE XE (numidium.exe), has stopped.\nIt stalled for 5 s (exit code 30).\n\n"
@@ -492,9 +798,19 @@ mod tests {
         assert!(text.contains("The game was saved as \"MGE XE autosave 2026-10-27 12:00\". Close this box: the game closes. Start it again and load the save."));
         assert!(text.ends_with("the minidump numidium.dmp after a crash of the renderer."));
         // The harness starts nirender-host.exe: the box names that program and its minidump.
-        let harness = box_text(Cause::Stalled(5), "", "nirender-host.exe");
+        let harness = box_text(Cause::Stalled(5), "", "nirender-host.exe", 0);
         assert!(harness.starts_with("Numidium, the renderer of MGE XE (nirender-host.exe), has stopped."));
         assert!(harness.ends_with("the minidump nirender-host.dmp after a crash of the renderer."));
+        // The helper of the second restart: its own log and minidump.
+        let second = box_text(Cause::LostDevice, "", "numidium.exe", 2);
+        assert!(
+            second.contains("the logs nirender-host-restart2.log and mgeXE.log"),
+            "{second}"
+        );
+        assert!(
+            second.ends_with("the minidump numidium-restart2.dmp after a crash of the renderer."),
+            "{second}"
+        );
         assert_eq!(
             now_line(None, Some("in this state")),
             "No save was possible in this state. Close this box: the game closes. Start it again."
@@ -528,18 +844,23 @@ mod tests {
     #[test]
     fn the_state_goes_from_found_to_the_lua_side_once() {
         // The tests of this module share the one state: this is the only one that sets it.
-        assert_eq!(host_state(), None);
+        assert!(host_state().is_none());
         found(Cause::Crashed(0xc000_0409));
         found(Cause::LostDevice);
-        let (code, word) = host_state().expect("the cause");
-        assert_eq!((code, word.as_str()), (0xc000_0409, "crashed (exit code 0xc0000409)"));
+        let state = host_state().expect("the cause");
+        assert_eq!(
+            (state.code, state.word.as_str()),
+            (0xc000_0409, "crashed (exit code 0xc0000409)")
+        );
+        // The first failure of the session: a restart, after a save.
+        assert!(state.save && state.restart);
         // The Lua side is there: the plugin waits for its call and shows no box of its own.
         after_present();
         assert!(FAILURE
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|failure| failure.asked_at != 0 && !failure.box_shown));
+            .is_some_and(|failure| failure.asked_at != 0 && !failure.answered));
     }
 
     #[test]
@@ -556,6 +877,127 @@ mod tests {
         assert_eq!(
             lua_late(0, 1_000, 16_000, second),
             Some("because the Lua mod of Numidium (MWSE\\mods\\nirender) did not answer")
+        );
+    }
+
+    const MINUTE: u64 = 60_000;
+    const FORGIVE: u64 = 5 * MINUTE;
+
+    #[test]
+    fn each_end_of_the_table_restarts_or_stops() {
+        for (cause, restarts) in [
+            (Cause::LostDevice, true),
+            (Cause::Stalled(5), true),
+            (Cause::StalledOnDisk(5), true),
+            (Cause::NotAnswering(10), true),
+            (Cause::Crashed(0xC000_0409), true),
+            (Cause::Crashed(0xC000_0005), true),
+            (Cause::Crashed(0xC000_00FD), true),
+            (Cause::Crashed(STATUS_CONTROL_C_EXIT), false),
+            (Cause::Crashed(0), false),
+            (Cause::Crashed(1), false),
+            (Cause::Crashed(41), false),
+            (Cause::Crashed(0x8000_0003), false),
+            (Cause::TooOld, false),
+            (Cause::NotStarted(NotStarted::NoProgram), false),
+        ] {
+            assert_eq!(cause.restarts(), restarts, "{cause:?}");
+        }
+        // The exit codes of the table come to these causes.
+        for code in [30, 31, 33, 34] {
+            assert!(Cause::of_exit_code(code, 5).restarts(), "{code}");
+        }
+        assert!(!Cause::of_exit_code(32, 5).restarts());
+    }
+
+    #[test]
+    fn three_restarts_then_the_box_with_one_save() {
+        let mut restarts = Restarts::default();
+        let cause = Cause::LostDevice;
+        assert_eq!(restarts.on_failure(cause, 1_000, FORGIVE), Decision::Restart { save: true });
+        assert_eq!(restarts.on_failure(cause, 2_000, FORGIVE), Decision::Restart { save: false });
+        assert_eq!(restarts.on_failure(cause, 3_000, FORGIVE), Decision::Restart { save: false });
+        assert_eq!(restarts.on_failure(cause, 4_000, FORGIVE), Decision::Stop { save: false });
+    }
+
+    #[test]
+    fn one_restart_is_forgiven_for_each_full_period() {
+        let mut restarts = Restarts::default();
+        let cause = Cause::Crashed(0xC000_0409);
+        restarts.on_failure(cause, 0, FORGIVE);
+        restarts.on_failure(cause, MINUTE, FORGIVE);
+        assert_eq!(restarts.count, 2);
+        // Just under one period since the last failure: nothing is forgiven.
+        assert_eq!(
+            restarts.on_failure(cause, MINUTE + FORGIVE - 1, FORGIVE),
+            Decision::Restart { save: false }
+        );
+        assert_eq!(restarts.count, 3);
+        // Two full periods: two are forgiven, then this one counts.
+        let later = MINUTE + FORGIVE - 1 + 2 * FORGIVE;
+        assert_eq!(restarts.on_failure(cause, later, FORGIVE), Decision::Restart { save: false });
+        assert_eq!(restarts.count, 2);
+        // All forgiven: the series starts again, with its save.
+        let much_later = later + 10 * FORGIVE;
+        assert_eq!(
+            restarts.on_failure(cause, much_later, FORGIVE),
+            Decision::Restart { save: true }
+        );
+        assert_eq!(restarts.count, 1);
+    }
+
+    #[test]
+    fn an_end_that_does_not_restart_takes_the_box_and_saves_first_in_a_series() {
+        let mut restarts = Restarts::default();
+        assert_eq!(
+            restarts.on_failure(Cause::Crashed(1), 0, FORGIVE),
+            Decision::Stop { save: true }
+        );
+        let mut restarts = Restarts::default();
+        restarts.on_failure(Cause::LostDevice, 0, FORGIVE);
+        assert_eq!(
+            restarts.on_failure(Cause::Crashed(1), 1_000, FORGIVE),
+            Decision::Stop { save: false }
+        );
+    }
+
+    #[test]
+    fn a_failure_of_the_helper_that_took_over_counts_with_no_save() {
+        let mut series = Series {
+            restarts: Restarts::default(),
+            first_save: None,
+        };
+        assert_eq!(
+            series.decide(Cause::LostDevice, 0, FORGIVE, false),
+            Decision::Restart { save: true }
+        );
+        series.first_save = Some("MGE XE autosave".to_string());
+        // The new helper fails before its first read, even after a full period: no second save,
+        // and the save of the series stays for the box.
+        assert_eq!(
+            series.decide(Cause::Crashed(0xC000_0409), 2 * FORGIVE, FORGIVE, true),
+            Decision::Restart { save: false }
+        );
+        assert_eq!(series.first_save.as_deref(), Some("MGE XE autosave"));
+        assert_eq!(
+            series.decide(Cause::Crashed(1), 2 * FORGIVE + 1, FORGIVE, true),
+            Decision::Stop { save: false }
+        );
+        // A new series after its forgiveness forgets the save of the one before.
+        assert_eq!(
+            series.decide(Cause::LostDevice, 20 * FORGIVE, FORGIVE, false),
+            Decision::Restart { save: true }
+        );
+        assert_eq!(series.first_save, None);
+    }
+
+    #[test]
+    fn the_names_and_the_text_of_a_restart() {
+        assert_eq!(helper_suffix(0), "");
+        assert_eq!(helper_suffix(3), "-restart3");
+        assert_eq!(
+            restart_text(Cause::LostDevice),
+            "Numidium, the renderer, lost its graphics device (exit code 34) and starts again."
         );
     }
 }

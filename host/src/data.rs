@@ -72,17 +72,6 @@ impl Geometry {
             None => bound,
         })
     }
-
-    /// The number of vertices, not bytes. A geometry record's vertices are the bytes of its
-    /// range divided by the stride: the pool rounds a range up to a multiple of 4, and each FVF
-    /// stride is a multiple of 4 already. The quads of particles have no range of a pool: 4
-    /// vertices for each 6 index entries.
-    pub(crate) fn vertices(&self) -> u32 {
-        match &self.vertex_range {
-            Some(range) => (range.size / u64::from(self.stride.max(1))) as u32,
-            None => self.entries / 6 * 4,
-        }
-    }
 }
 
 pub(crate) const COMMAND_TRANSFORM: u32 = 3;
@@ -284,6 +273,10 @@ pub struct DrawData {
     /// slot of the spec map, the flags ([`crate::PBR_NORMAL`] and the plugin's), and the stage of
     /// the base map (0). All 0 for another draw.
     pub pbr: [u32; 4],
+    /// The land variant of a land shape ([`crate::LAND_BIT`], W811): the shape's own square of
+    /// 512 units, `floor(x / 512)` and `floor(y / 512)` of its bound's centre in the world, then
+    /// 0 and 0. All 0 for another draw.
+    pub land: [i32; 4],
     /// The stages after the first `RECORD_STAGES`: not in the record.
     pub later: LaterStages,
 }
@@ -583,9 +576,6 @@ pub(crate) struct Counts {
     /// The runs of draws in a row with one pipeline and one stencil reference: what one
     /// indirect call could draw.
     pub(crate) pipeline_runs: u32,
-    /// Copies of a draw (clipped, replayed, with the fog range of its view) that found no room
-    /// in the records or the instances of the frame, and were drawn as they are or not at all.
-    pub(crate) no_record: u32,
     /// The draws of the frame not drawn because the records reached the device's limit of a
     /// storage binding (`record_limit`), and the retained slots past it.
     pub(crate) records_over_limit: u32,
@@ -595,25 +585,6 @@ pub(crate) struct Counts {
     pub(crate) overflow_records: u64,
     /// The draws of the frames by their number of stages (0 to [`STAGES`]), in all frames.
     pub(crate) draws_by_stages: [u64; STAGES + 1],
-    /// The uploads of the retained segment of the instances: whole, and as runs of changed
-    /// slots with their bytes (`retained_upload`).
-    pub(crate) instance_uploads_whole: u64,
-    pub(crate) instance_upload_runs: u64,
-    pub(crate) instance_upload_bytes: u64,
-    /// The counters of D109 gain 3, for the table's upload (`retained_upload`): the frames of
-    /// the case "changed" and their time, the time of the case "all" (its count is
-    /// `instance_uploads_whole`), the records that went up one write each and their bytes, the
-    /// entries of the changed and the moved slots, and the bytes of a run that are not such an
-    /// entry (the gap that a run writes again).
-    pub(crate) upload_changed_cases: u64,
-    pub(crate) upload_changed_seconds: f64,
-    pub(crate) upload_all_seconds: f64,
-    /// The frames of the case "a new origin" (the instances whole, no record: the origin of the
-    /// set moved to the camera, `RetainedSet::rebase`) and their time.
-    pub(crate) instance_uploads_origin: u64,
-    pub(crate) upload_origin_seconds: f64,
-    pub(crate) record_writes: u64,
-    pub(crate) record_write_bytes: u64,
     /// The copies of a draw with a record of their own (`Renderer::copy_of_draw`, two writes
     /// each: the record and the instances), by the origin: 0 a draw split by a plane
     /// (`Player::draw`), 1 a kept draw that an extension's pass draws again (`Replayer`), 2 a
@@ -631,8 +602,6 @@ pub(crate) struct Counts {
     pub(crate) frame_writes_most: (u64, u32),
     pub(crate) frame_write_seconds: f64,
     pub(crate) frame_write_seconds_most: (f64, u32),
-    pub(crate) instance_entries_moved: u64,
-    pub(crate) instance_gap_bytes: u64,
     /// The textures that came again for a handle with a slot of the arrays.
     pub(crate) textures_replaced: u32,
     /// The pinned textures whose last use went (their slot is free for another).
@@ -744,11 +713,6 @@ pub(crate) struct Counts {
     pub(crate) tangent_none: u64,
     pub(crate) tangent_split: u64,
     pub(crate) tangent_ticks: u64,
-    /// The `GEOMETRY_UV` records: with the state of the vertices just sent, with a new state,
-    /// and those of a geometry not held (or of another unique id).
-    pub(crate) uv_bases: u32,
-    pub(crate) uv_steps: u32,
-    pub(crate) uv_missing: u32,
     /// The `MORPH_TARGETS` records, and the `MORPH_WEIGHTS` records for a geometry not held
     /// or before any targets.
     pub(crate) morph_targets: u32,
@@ -783,17 +747,9 @@ pub(crate) struct Counts {
     /// world's lights.
     pub(crate) caster_shaded: u32,
     pub(crate) caster_world_lights: u32,
-    /// The draws of the world lit for each vertex in the mode `world` that took a list of their
-    /// own lights and the world's point lights, the world's lights added to those lists, and
-    /// those the cap of 64 left out ([`crate::lights::world_lights_in_reach`]). Such draws with
-    /// no bound, and those in no space of the world's lights ([`crate::lights::DrawSpace`]),
-    /// keep the engine's lights only.
-    pub(crate) vertex_world_lists: u32,
-    pub(crate) vertex_world_lights: u64,
-    pub(crate) vertex_world_dropped: u32,
-    pub(crate) vertex_world_no_bound: u32,
-    pub(crate) vertex_world_no_space: u32,
-    /// The engine's own point lights of the draws with a world list, against their bounds.
+    /// The engine's own point lights of the draws of the world lit for each vertex in the mode
+    /// `world` that took a list of their own lights and the world's point lights
+    /// ([`crate::lights::world_lights_in_reach`]), against their bounds.
     pub(crate) vertex_world_own: crate::lights::OwnLights,
     /// The same for the draws of the world lit for each pixel in the mode `world` (W587): their
     /// lists, the world's lights added, those the cap left out, the most lights in one list,
@@ -821,19 +777,6 @@ pub(crate) struct Counts {
     /// that are not among the world's lights: each a light the draw lost (W554, the
     /// Architect's counter).
     pub(crate) caster_own_not_world: u32,
-    /// The frames of the mode `world` with no set of the world's lights (no light events of
-    /// MWSE): their draws kept their own lights.
-    pub(crate) world_without_set: u32,
-    /// The particle draws that the extension gave only their own lights
-    /// ([`crate::DrawLights::OwnOnly`]).
-    pub(crate) engine_light_particles: u32,
-    /// The particle draws with the extension's colour function ([`crate::PARTICLE_HOOK_BIT`]).
-    pub(crate) particle_hook_draws: u32,
-    /// The shapes with a rule of the engine that this program does not follow: a material
-    /// without the smooth flag (the game sets `D3DSHADE_FLAT` for it), and a material with
-    /// the specular flag (the game sets `D3DRS_SPECULARENABLE`).
-    pub(crate) shape_flat: u32,
-    pub(crate) shape_specular: u32,
     /// The clamps of the float scene in all frames ([`crate::scene_clamp`]), and of those the
     /// clamps before a resolve.
     pub(crate) scene_clamps: crate::scene_clamp::ClampCounts,
@@ -851,6 +794,11 @@ pub(crate) struct Counts {
     pub(crate) instance_draws: u32,
     /// The `INSTANCE_PARTICLES` records: the particles of a particle instance's draw.
     pub(crate) instance_particles: u32,
+    /// The `INSTANCE_BONES` and `INSTANCE_MOVE` records that came after the extension's call at
+    /// the start of the world in their picture (`Player::table_cast_ran`): the table's shadow
+    /// casts of that picture had the values from before them.
+    pub(crate) late_bones: u32,
+    pub(crate) late_moves: u32,
     pub(crate) instance_missing: u32,
     /// The `INSTANCE_CENSUS` records, and the instances they showed the plugin does not list.
     pub(crate) instance_censuses: u32,
@@ -868,18 +816,11 @@ pub(crate) struct Counts {
     pub(crate) sorted_without_place: u64,
     /// Of those, the ones in frames with no place at all (risk 34: a cause of the frame).
     pub(crate) sorted_without_place_no_places: u64,
-    /// The instances whose sort mark of the plugin differs from the helper's rule of the derived
-    /// material (`engine::alpha::sorted_by_engine`): the check of the mark.
-    pub(crate) sort_mark_differs: u64,
     /// The places that came after the frame's first sorted blends (a later generation).
     pub(crate) queued_late_places: u64,
     /// The items of the table's sorted blends that went before a depth clear after the world
     /// (the engine's queue still open there, `Plan::depth_clear`).
     pub(crate) blends_before_clear: u64,
-    /// The places of the main view's blends in the engine's walk ([`tag::INSTANCE_WALK`] with
-    /// no view of its own open) that came and were not used: the main view draws such a blend
-    /// at its place in the shown list.
-    pub(crate) walk_places_unused: u64,
     /// The views of their own (`engine::views`): the views drawn, the places drawn in them,
     /// the places of an instance with no slot to draw, the places not drawn because their
     /// scene has no view (the scene did not set its camera), the places of an instance not known,
@@ -897,10 +838,6 @@ pub(crate) struct Counts {
     /// of the frame were full (`Player::split_slots`).
     pub(crate) split_slots_dropped: u64,
     pub(crate) view_shade_late: u64,
-    /// The views drawn by kind ([`ViewKind`]: main, picture, other screen), and the ones whose
-    /// additions have the shade ([`Additions::SHADE`]).
-    pub(crate) view_kinds: [u64; 3],
-    pub(crate) view_with_shade: u64,
     /// The scenes of a view of its own that got the call of [`Extension::view_before_world`],
     /// the ones where the extension answered that it drew (it asked for the depth to clear), and
     /// the ones with parts of the full tier that the call could not serve (no extension, no
@@ -930,10 +867,6 @@ pub(crate) struct Counts {
     /// the `SetRenderTarget` calls gave was another one.
     pub(crate) scene_targets: u64,
     pub(crate) scene_target_changed: u64,
-    /// The calls of [`Extension::draw_class`]: at the first draw of the class, and at the
-    /// world's end of a frame that brought no draw of the class.
-    pub(crate) class_calls: u64,
-    pub(crate) class_calls_without_draw: u64,
     /// The draws of a world view (the world camera's scenes, the first-person scene) with an
     /// orthographic projection: the old test of the projection would have left them out.
     pub(crate) orthographic_world_draws: u64,
@@ -942,6 +875,11 @@ pub(crate) struct Counts {
     pub(crate) light_records: u32,
     pub(crate) lights_gone: u32,
     pub(crate) light_missing: u32,
+    /// The `MAP_MARKS` records (W437 (e')).
+    pub(crate) map_marks_records: u32,
+    /// The `INSTANCE_CAST` records (W437 8.1, D1438): those that set the cast off, and those
+    /// that set it on again.
+    pub(crate) cast_records: [u32; 2],
     /// The lights and the entries of the clusters of the frames.
     pub(crate) cluster_lights: u64,
     pub(crate) cluster_entries: u64,
@@ -967,6 +905,12 @@ pub(crate) struct Counts {
     pub(crate) gpu_frame: f64,
     pub(crate) gpu_frames: u32,
     pub(crate) gpu_frame_span: f64,
+    /// The frames that found no free staging buffer (`renderer::TIMING_STAGING`): those are
+    /// not timed.
+    pub(crate) gpu_untimed: u32,
+    /// The frames that found all staging buffers busy and waited for the GPU: the busy time
+    /// holds those waits.
+    pub(crate) gpu_ring_waits: u32,
     /// The parts of the timed frames, and the frames with more parts than pairs
     /// (`renderer::TIMING_PARTS`): their last pair holds the rest of the frame, waits too.
     pub(crate) gpu_frame_parts: u64,
@@ -976,10 +920,12 @@ pub(crate) struct Counts {
     /// The GPU time of each named span of the frame (`stamps::Stamps`), in nanoseconds, and
     /// how many there were.
     pub(crate) gpu_named: Vec<(&'static str, crate::stamps::StampKind, f64, u64)>,
+    /// The most named spans of one timed frame, and the spans that found no free pair
+    /// (`renderer::TIMING_NAMED`) in all frames: those are not timed.
+    pub(crate) gpu_named_most: u32,
+    pub(crate) gpu_named_refused: u64,
     /// The CPU time of each view group (`view_times`).
     pub(crate) view_times: crate::view_times::ViewTimes,
-    pub(crate) screen_draws: u32,
-    pub(crate) screen_draws_lost: u32,
     pub(crate) target_copies: u32,
     pub(crate) target_draws: u32,
     /// The kept draws that were drawn again for an extension.
@@ -1007,7 +953,6 @@ pub(crate) struct Counts {
     pub(crate) textures_decoded: u32,
     pub(crate) texture_formats: HashMap<u32, u32>,
     pub(crate) missing_textures: u32,
-    pub(crate) more_stages: u32,
     /// The most lights that a draw had.
     pub(crate) most_lights: u32,
     pub(crate) coordinate_work: u32,
@@ -1177,7 +1122,7 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(RECORD_SIZE, 1728, "the record of a draw of 6 stages");
+        assert_eq!(RECORD_SIZE, 1744, "the record of a draw of 6 stages");
     }
 
     /// A draw of more than [`RECORD_STAGES`] stages writes its record with the index of its

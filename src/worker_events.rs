@@ -130,6 +130,77 @@ static DESTROYED_INSTANCES: AtomicU64 = AtomicU64::new(0);
 const NOTES_KEPT: usize = 16;
 static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static NOTES_LOGGED: AtomicU64 = AtomicU64::new(0);
+/// The main thread runs a walk under [`hold`]: it holds the queue's lock, and a call into the
+/// queue from that walk would wait on itself.
+static HELD: AtomicBool = AtomicBool::new(false);
+/// The calls into the queue that a walk under [`hold`] made, and that did nothing.
+static HELD_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// True on the main thread during a walk under [`hold`]: the call does nothing, and is counted.
+fn held_here() -> bool {
+    if !HELD.load(Ordering::Acquire) || !crate::shadow::on_main_thread() {
+        return false;
+    }
+    // A panic here would poison the queue's lock that the walk holds: the count goes into the
+    // report, and the tests read it.
+    HELD_CALLS.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+/// Clears [`HELD`] when the walk ends, also on a panic.
+struct HeldFlag;
+
+impl HeldFlag {
+    fn set() -> Self {
+        HELD.store(true, Ordering::Release);
+        HeldFlag
+    }
+}
+
+impl Drop for HeldFlag {
+    fn drop(&mut self) {
+        HELD.store(false, Ordering::Release);
+    }
+}
+
+/// Runs `walk` on the main thread while no object can leave the plugin's tables: the events
+/// that wait are applied first, and the queue's lock stays held until the walk ends. The cell
+/// worker writes the event of a destroy under that lock, before the free, so the worker waits
+/// in the destructor and every shape of the tables stays alive during the walk. The walk must
+/// not call engine code that waits for the cell worker. [`None`] when the lock is poisoned or
+/// a hold is already in progress.
+///
+/// Under a hold the main thread can take the device lock. Thus no thread may wait for the queue
+/// of the worker events while it holds the device lock.
+///
+/// # Safety
+///
+/// As [`drain`]. `t` is the proof of the main thread. The caller holds no table that the
+/// applied events open.
+pub unsafe fn hold<R>(t: &MainThread, walk: impl FnOnce() -> R) -> Option<R> {
+    if HELD.load(Ordering::Acquire) {
+        return None;
+    }
+    drain();
+    let mut queue = QUEUE.lock().ok()?;
+    // The events that came between the drain and the lock.
+    WAITING.store(false, Ordering::Relaxed);
+    queue.keys.clear();
+    KEYED.store(0, Ordering::Relaxed);
+    let events = core::mem::take(&mut queue.events);
+    let _held = HeldFlag::set();
+    for event in events {
+        apply(t, event);
+    }
+    let result = walk();
+    drop(queue);
+    Some(result)
+}
+
+/// The calls into the queue that a walk under [`hold`] made (0 in a correct build).
+pub fn held_calls() -> u64 {
+    HELD_CALLS.load(Ordering::Relaxed)
+}
 
 /// Writes an event when the call came from another thread (on the main thread the port's own
 /// code does the work at once).
@@ -157,6 +228,9 @@ pub(crate) fn waits_for_test(key: Key) -> bool {
 }
 
 fn enqueue(event: Event) {
+    if held_here() {
+        return;
+    }
     if let Ok(mut queue) = QUEUE.lock() {
         queue.events.push(event);
         // The key and the count under the lock: a lookup that reads the count after the free
@@ -172,6 +246,9 @@ fn enqueue(event: Event) {
 
 /// Takes the frees of renderer data at `data` out of the queue: the address is in use again.
 pub fn drop_texture_freed(data: usize) {
+    if held_here() {
+        return;
+    }
     if let Ok(mut queue) = QUEUE.lock() {
         let before = queue.events.len();
         queue
@@ -198,7 +275,7 @@ pub fn drop_texture_freed(data: usize) {
 /// The caller holds no table that the applied events open: a shape's event opens
 /// `instance_stream`'s tables, a light's event `light_stream`'s lists.
 pub unsafe fn settle(t: &MainThread, key: Key) {
-    if KEYED.load(Ordering::Acquire) == 0 {
+    if KEYED.load(Ordering::Acquire) == 0 || held_here() {
         return;
     }
     let settled = {
@@ -369,7 +446,7 @@ pub fn install() {
 /// shapes, lights and geometry data that the worker threads saw go, which the function only
 /// forgets.
 pub unsafe fn drain() {
-    if !crate::shadow::on_main_thread() {
+    if !crate::shadow::on_main_thread() || held_here() {
         return;
     }
     // The check above: this is the main thread, and the events open its table.
@@ -622,6 +699,65 @@ mod tests {
         unsafe { settle(&t, waiting) };
         assert!(!waits_for_test(waiting));
         assert!(SETTLED[0].load(Ordering::Relaxed) > settled_before);
+    }
+
+    /// A call into the queue from a walk under the hold does nothing and is counted: it would
+    /// wait on the lock that the walk holds. A lookup (`settle`) returns before the lock: the
+    /// hold leaves no keyed event, and the worker cannot write one. After the walk the calls
+    /// work again.
+    #[test]
+    fn a_walk_under_the_hold_makes_no_call_into_the_queue() {
+        let _turn = crate::main_thread::TestTurn::take();
+        let before = crate::shadow::main_thread_for_test();
+        let t = unsafe { crate::main_thread::MainThread::claim() };
+        let key = Key::Shape(0x7E57_0200);
+        let calls = held_calls();
+        let walked = unsafe {
+            hold(&t, || {
+                drain();
+                drop_texture_freed(0x7E57_0204);
+                settle(&t, key);
+                7
+            })
+        };
+        assert_eq!(walked, Some(7));
+        assert_eq!(held_calls() - calls, 2, "the drain and the drop of a free");
+        assert!(!HELD.load(Ordering::Acquire));
+        queue_for_test(key);
+        unsafe { settle(&t, key) };
+        assert!(!waits_for_test(key), "a settle after the hold applies its key");
+        assert_eq!(held_calls() - calls, 2);
+        crate::shadow::restore_main_thread(before);
+    }
+
+    /// A destroy on another thread waits in its hook until the walk under the hold ends, and
+    /// then goes into the queue: the shape stays alive during the walk.
+    #[test]
+    fn a_destroy_on_another_thread_waits_for_the_end_of_the_hold() {
+        let _turn = crate::main_thread::TestTurn::take();
+        let before = crate::shadow::main_thread_for_test();
+        let t = unsafe { crate::main_thread::MainThread::claim() };
+        let key = Key::Shape(0x7E57_0208);
+        let queued = std::sync::Arc::new(AtomicBool::new(false));
+        // No assert in the walk: a panic there poisons the queue's lock for the other tests.
+        let (worker, queued_in_walk) = unsafe {
+            hold(&t, || {
+                let on_worker = queued.clone();
+                let worker = std::thread::spawn(move || {
+                    queue_for_test(key);
+                    on_worker.store(true, Ordering::Release);
+                });
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                (worker, queued.load(Ordering::Acquire))
+            })
+        }
+        .expect("the hold");
+        worker.join().unwrap();
+        assert!(!queued_in_walk, "the destroy went in during the walk");
+        assert!(queued.load(Ordering::Acquire));
+        assert!(waits_for_test(key));
+        unsafe { settle(&t, key) };
+        crate::shadow::restore_main_thread(before);
     }
 
     /// The mark of the old texture is still in the list when its free waits in the queue.

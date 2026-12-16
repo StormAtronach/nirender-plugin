@@ -341,11 +341,18 @@ pub(crate) fn save_picture(
     blue_first: bool,
     path: &str,
 ) {
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |result| result.expect("the read of the picture"));
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let mapped = buffer.slice(..).get_mapped_range().expect("the bytes of the picture");
+    // A map fails only with a lost device; the mapped range then fails too.
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    let mapped = match crate::gpu::poll(device, wgpu::PollType::wait_indefinitely())
+        .then(|| buffer.slice(..).get_mapped_range().ok())
+        .flatten()
+    {
+        Some(mapped) => mapped,
+        None => {
+            println!("picture: {path} was not written: the GPU device is lost");
+            return;
+        }
+    };
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height as usize {
         pixels.extend_from_slice(&mapped[y * row..y * row + width as usize * 4]);
