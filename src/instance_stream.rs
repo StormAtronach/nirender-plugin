@@ -1005,8 +1005,11 @@ struct PrologueCounts {
     /// The shape's class has no draw of the table: particles and lines ([`ShapeCheck::NoDrawKind`]).
     no_table_draw: u32,
     /// A texture of the material needs the texture manager, which the prologue does not call
-    /// under the hold ([`crate::material_stream::note_loaded_only`]).
+    /// under the hold ([`crate::material_stream::note_held`]).
     needs_manager: u32,
+    /// A texture of the material is not in the capture file: its read between the holds failed,
+    /// or it is new since the first pass.
+    not_in_file: u32,
 }
 
 /// What the send of a checked instance did ([`prologue_send`]).
@@ -1016,6 +1019,8 @@ enum PrologueSent {
     Sent { posed: bool },
     /// A texture of the material needs the texture manager: nothing went.
     NeedsManager,
+    /// A texture of the material is not in the capture file: nothing went.
+    NotInFile,
     /// A note or the exact translation failed.
     Failed,
 }
@@ -1257,15 +1262,17 @@ unsafe fn outside_scene_graphs(mt: &MainThread, candidate: &Candidate, roots: &[
     Some(triangles)
 }
 
-/// The walk of the prologue: the groups of the table, then for each candidate in the order of
-/// the ids the guard (`check`), the test of the scene graphs (`outside`: the triangles of an
-/// outside shape), the class and the send (`send`).
-fn prologue_walk(
+/// A candidate that passed the checks of the walk, with the kind of its draw and its model data.
+type Checked = (Candidate, u32, usize);
+
+/// The checks of the prologue's walk: the groups of the table, then for each candidate in the
+/// order of the ids the guard (`check`), the test of the scene graphs (`outside`: the triangles
+/// of an outside shape) and the class. Returns the counts and the candidates that passed.
+fn prologue_candidates(
     mt: &MainThread,
     mut check: impl FnMut(&Candidate) -> ShapeCheck,
     mut outside: impl FnMut(&Candidate) -> Option<u32>,
-    mut send: impl FnMut(&Candidate, u32, usize) -> PrologueSent,
-) -> PrologueCounts {
+) -> (PrologueCounts, Vec<Checked>) {
     let mut counts = PrologueCounts::default();
     let mut candidates = Vec::new();
     for (&shape, instance) in &tables(mt).instances {
@@ -1284,13 +1291,14 @@ fn prologue_walk(
         }
     }
     candidates.sort_unstable_by_key(|candidate| candidate.id);
-    for candidate in &candidates {
-        let found = check(candidate);
+    let mut checked = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        let found = check(&candidate);
         if found == ShapeCheck::NotTheShape {
             counts.skipped += 1;
             continue;
         }
-        if let Some(triangles) = outside(candidate) {
+        if let Some(triangles) = outside(&candidate) {
             counts.outside += 1;
             counts.outside_triangles += triangles;
             continue;
@@ -1299,9 +1307,25 @@ fn prologue_walk(
             counts.no_table_draw += 1;
             continue;
         };
-        match send(candidate, kind, model_data) {
+        checked.push((candidate, kind, model_data));
+    }
+    (counts, checked)
+}
+
+/// The walk of the prologue: the checks ([`prologue_candidates`]), then the send (`send`) of
+/// each candidate that passed.
+fn prologue_walk(
+    mt: &MainThread,
+    check: impl FnMut(&Candidate) -> ShapeCheck,
+    outside: impl FnMut(&Candidate) -> Option<u32>,
+    mut send: impl FnMut(&Candidate, u32, usize) -> PrologueSent,
+) -> PrologueCounts {
+    let (mut counts, checked) = prologue_candidates(mt, check, outside);
+    for (candidate, kind, model_data) in &checked {
+        match send(candidate, *kind, *model_data) {
             PrologueSent::Failed => counts.failed += 1,
             PrologueSent::NeedsManager => counts.needs_manager += 1,
+            PrologueSent::NotInFile => counts.not_in_file += 1,
             PrologueSent::Sent { posed } => {
                 counts.sent += 1;
                 if candidate.skinned {
@@ -1317,9 +1341,9 @@ fn prologue_walk(
 /// Sends an instance as its display would (`display_work`), without the display: the notes of
 /// the material and the geometry, the `INSTANCE` record with the exact translation, and the
 /// bones of a skinned instance. No controllers run, and no lights go: they go at its next
-/// display. The material's note calls no texture manager. When a texture needs it, or when a
-/// note or the exact translation fails, the instance stays unsent, and its next display sends
-/// it.
+/// display. The material's note calls no texture manager and reads no texture into the file.
+/// When a texture needs the manager or is not in the file, or when a note or the exact
+/// translation fails, the instance stays unsent, and its next display sends it.
 ///
 /// # Safety
 ///
@@ -1331,8 +1355,10 @@ unsafe fn prologue_send(mt: &MainThread, renderer: usize, shape: usize, kind: u3
     };
     let property_state: usize = rd(shape, GEOMETRY_PROPERTY_STATE);
     let effect_state: usize = rd(shape, GEOMETRY_EFFECT_STATE);
-    let Some(material) = crate::material_stream::note_loaded_only(mt, renderer, property_state, effect_state) else {
-        return PrologueSent::NeedsManager;
+    let material = match crate::material_stream::note_held(mt, renderer, property_state, effect_state) {
+        Ok(material) => material,
+        Err(crate::material_stream::HeldRefusal::NeedsManager) => return PrologueSent::NeedsManager,
+        Err(crate::material_stream::HeldRefusal::NotInFile) => return PrologueSent::NotInFile,
     };
     let skin = if skinned { rd(shape, GEOMETRY_SKIN) } else { 0 };
     let geometry = crate::geometry_stream::note(mt, kind, model_data, skin, shape);
@@ -1387,14 +1413,61 @@ unsafe fn prologue_send(mt: &MainThread, renderer: usize, shape: usize, kind: u3
     }
 }
 
+/// The first pass of the prologue, under the worker's hold: the textures that the materials of
+/// the checked instances name and that the capture file wants, each once, with its device
+/// texture. Each listed texture gets a reference, so that it lives until its read after the
+/// hold ([`read_wanted_textures`]).
+///
+/// # Safety
+///
+/// On the main thread, under the worker's hold; `renderer` is the live `NiDX8Renderer`. The
+/// tables are not open.
+unsafe fn prologue_wanted(mt: &MainThread, renderer: usize, roots: &[usize], frame: u32) -> Vec<(usize, u32)> {
+    let (_, checked) = prologue_candidates(
+        mt,
+        |candidate| check_shape(mt, candidate.shape, candidate.kind, candidate.geometry),
+        |candidate| outside_scene_graphs(mt, candidate, roots, frame),
+    );
+    let mut wanted = Vec::new();
+    for (candidate, _, _) in &checked {
+        let property_state: usize = rd(candidate.shape, GEOMETRY_PROPERTY_STATE);
+        let effect_state: usize = rd(candidate.shape, GEOMETRY_EFFECT_STATE);
+        // A texture that needs the texture manager refuses the send of the second pass.
+        let _ = crate::material_stream::wanted_textures(mt, renderer, property_state, effect_state, &mut wanted);
+    }
+    wanted.sort_unstable_by_key(|&(texture, _)| texture);
+    wanted.dedup_by_key(|&mut (texture, _)| texture);
+    for &(texture, _) in &wanted {
+        crate::ports::ni::add_reference(texture);
+    }
+    wanted
+}
+
+/// Reads the textures of the prologue's first pass into the capture file, out of the worker's
+/// hold, as the draws of a scene do, and gives back their references.
+///
+/// # Safety
+///
+/// On the main thread, out of the worker's hold; each texture has the reference of
+/// [`prologue_wanted`].
+unsafe fn read_wanted_textures(wanted: &[(usize, u32)]) {
+    for &(texture, address) in wanted {
+        capture::name_texture(texture, address);
+        crate::ports::ni::release(texture);
+    }
+}
+
 /// The prologue of a capture file (W863): at the end of the first main view's world scene
 /// after a reset, each instance of the table that the scene did not send goes as its display
 /// would send it, into the file and into the stream. So the replay's table at the file's start
-/// is the live helper's table, also the casters out of the view. The walk runs under the
-/// worker's hold, and the guard of each kept shape comes before any other read of it. Under
-/// the hold, no engine call can take a lock: the material's note calls no texture manager. An
-/// instance whose shape is in no scene graph is named and not sent. A census follows: the
-/// helper counts the listed ids that it does not hold.
+/// is the live helper's table, also the casters out of the view.
+///
+/// Two passes run under the worker's hold, and the guard of each kept shape comes before any
+/// other read of it in each. Under a hold, no engine call can take a lock: the material's note
+/// calls no texture manager and reads no texture file. The first pass lists the textures that
+/// the file wants. Between the holds the textures go into the file, before the records that
+/// name them. The second pass sends. An instance whose shape is in no scene graph is named and
+/// not sent. A census follows: the helper counts the listed ids that it does not hold.
 ///
 /// # Safety
 ///
@@ -1407,9 +1480,19 @@ unsafe fn prologue(mt: &MainThread) {
     }
     let start = capture::ticks();
     let calls_before = crate::worker_events::held_calls();
+    let walk_inputs = || (scene_roots(mt), tables(mt).frame);
+    let wanted = crate::worker_events::hold(mt, || {
+        let (roots, frame) = walk_inputs();
+        prologue_wanted(mt, renderer, &roots, frame)
+    });
+    let Some(wanted) = wanted else {
+        crate::log!("capture: prologue: no hold of the worker (a hold in progress, or its lock failed); nothing sent");
+        send_census(mt);
+        return;
+    };
+    read_wanted_textures(&wanted);
     let counts = crate::worker_events::hold(mt, || {
-        let roots = scene_roots(mt);
-        let frame = tables(mt).frame;
+        let (roots, frame) = walk_inputs();
         prologue_walk(
             mt,
             |candidate| check_shape(mt, candidate.shape, candidate.kind, candidate.geometry),
@@ -1420,7 +1503,7 @@ unsafe fn prologue(mt: &MainThread) {
     let ms = (capture::ticks() - start) as f64 * 1000.0 / capture::ticks_per_second() as f64;
     match counts {
         Some(c) => crate::log!(
-            "capture: prologue: {} sent ({} skinned, {} of them with no bones), {} drawn by the scene, {} not filled, {} drawn at their place, {} failed, {} skipped: not the shape of the instance, {} outside the scene graphs ({} triangles), {} of a class with no draw of the table, {} with a texture that needs the texture manager, {ms:.1} ms, {} calls into the worker's queue",
+            "capture: prologue: {} sent ({} skinned, {} of them with no bones), {} drawn by the scene, {} not filled, {} drawn at their place, {} failed, {} skipped: not the shape of the instance, {} outside the scene graphs ({} triangles), {} of a class with no draw of the table, {} with a texture that needs the texture manager, {} with a texture not in the file, {} textures read between the holds, {ms:.1} ms, {} calls into the worker's queue",
             c.sent,
             c.skinned,
             c.no_bones,
@@ -1433,9 +1516,14 @@ unsafe fn prologue(mt: &MainThread) {
             c.outside_triangles,
             c.no_table_draw,
             c.needs_manager,
+            c.not_in_file,
+            wanted.len(),
             crate::worker_events::held_calls() - calls_before
         ),
-        None => crate::log!("capture: prologue: no hold of the worker (a hold in progress, or its lock failed); nothing sent"),
+        None => crate::log!(
+            "capture: prologue: no second hold of the worker (a hold in progress, or its lock failed); {} textures read, nothing sent",
+            wanted.len()
+        ),
     }
     send_census(mt);
 }
@@ -4689,7 +4777,7 @@ mod tests {
         let before = crate::shadow::main_thread_for_test();
         let mt = unsafe { MainThread::claim() };
         let kept = core::mem::take(&mut tables(&mt).instances);
-        let shapes: [usize; 8] = core::array::from_fn(|i| 0x7703_0000 + i * 0x1000);
+        let shapes: [usize; 9] = core::array::from_fn(|i| 0x7703_0000 + i * 0x1000);
         {
             let mut t = tables(&mt);
             t.instances
@@ -4708,6 +4796,8 @@ mod tests {
                 .insert(shapes[6], prologue_instance(107, CLASS_OBJECT, true, false, false));
             t.instances
                 .insert(shapes[7], prologue_instance(108, CLASS_OBJECT, true, false, false));
+            t.instances
+                .insert(shapes[8], prologue_instance(109, CLASS_OBJECT, true, false, false));
         }
         let live = |candidate: &Candidate| match candidate.id {
             108 => ShapeCheck::NoDrawKind,
@@ -4724,6 +4814,7 @@ mod tests {
             |candidate, _, _| match candidate.id {
                 106 => PrologueSent::Failed,
                 107 => PrologueSent::NeedsManager,
+                109 => PrologueSent::NotInFile,
                 108 => panic!("a class with no draw of the table was sent"),
                 id => {
                     tables(&mt).instances.get_mut(&candidate.shape).unwrap().sent = true;
@@ -4748,10 +4839,15 @@ mod tests {
                 outside_triangles: 0,
                 no_table_draw: 1,
                 needs_manager: 1,
+                not_in_file: 1,
             }
         );
         assert!(!tables(&mt).instances[&shapes[5]].sent, "the failed instance counts as sent");
         assert!(!tables(&mt).instances[&shapes[6]].sent, "the refused instance counts as sent");
+        assert!(
+            !tables(&mt).instances[&shapes[8]].sent,
+            "the instance with no texture in the file counts as sent"
+        );
         let mut again = Vec::new();
         let counts = prologue_walk(
             &mt,
@@ -4762,8 +4858,8 @@ mod tests {
                 PrologueSent::Failed
             },
         );
-        assert_eq!(again, [106, 107]);
-        assert_eq!((counts.drawn, counts.failed, counts.no_table_draw), (3, 2, 1));
+        assert_eq!(again, [106, 107, 109]);
+        assert_eq!((counts.drawn, counts.failed, counts.no_table_draw), (3, 3, 1));
         tables(&mt).instances = kept;
         crate::shadow::restore_main_thread(before);
     }

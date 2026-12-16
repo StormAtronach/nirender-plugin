@@ -542,24 +542,128 @@ pub unsafe fn report(t: &MainThread) -> String {
     )
 }
 
-/// While it is not [`None`], [`note`] takes the device textures only from loaded static
-/// textures, and it makes no record when a texture needs the texture manager: the value
-/// becomes `Some(true)` then ([`note_loaded_only`]).
-static LOADED_ONLY: MainCell<Option<bool>> = MainCell::new(None);
+/// The state of a held note ([`note_held`], [`wanted_textures`]): the note of the prologue of a
+/// capture file (W863), which runs under the worker's hold. A held note calls no texture
+/// manager and reads no texture into the file: both take locks of the engine that the cell
+/// worker can hold while it waits for the hold.
+#[derive(Default)]
+struct HeldNote {
+    /// A texture needs the texture manager.
+    needs_manager: bool,
+    /// The capture file does not have a texture yet.
+    not_in_file: bool,
+    /// When set, the note lists the textures that the file wants, with their device textures,
+    /// and it never makes a record.
+    wanted: Option<Vec<(usize, u32)>>,
+}
 
-/// [`note`] with no call of the texture manager, for the prologue of a capture file (W863),
-/// which runs under the worker's hold: `PrepareTextureForRendering` takes the engine's lock of
-/// its source texture data. [`None`] when a texture of the material needs the manager: then no
-/// record went, and the next display of the shape notes its material.
+/// The held note in progress, or [`None`] for a note of a draw.
+static HELD_NOTE: MainCell<Option<HeldNote>> = MainCell::new(None);
+
+/// Why a held note made no record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldRefusal {
+    /// A texture needs the texture manager.
+    NeedsManager,
+    /// The capture file does not have a texture yet.
+    NotInFile,
+}
+
+/// [`note`] under the worker's hold, for the prologue of a capture file (W863). It takes the
+/// device textures only from loaded static textures, and it makes no record when a texture
+/// needs the texture manager or is not in the capture file yet. Then the next display of the
+/// shape notes its material.
 ///
 /// # Safety
 ///
 /// As [`note`].
-pub unsafe fn note_loaded_only(t: &MainThread, renderer: usize, property_state: usize, effect_state: usize) -> Option<u32> {
-    *LOADED_ONLY.get(t) = Some(false);
+pub unsafe fn note_held(
+    t: &MainThread,
+    renderer: usize,
+    property_state: usize,
+    effect_state: usize,
+) -> Result<u32, HeldRefusal> {
+    *HELD_NOTE.get(t) = Some(HeldNote::default());
     let handle = note(t, renderer, property_state, effect_state);
-    let refused = LOADED_ONLY.get(t).take() == Some(true);
-    (!refused).then_some(handle)
+    let held = HELD_NOTE.get(t).take().unwrap_or_default();
+    if held.needs_manager {
+        Err(HeldRefusal::NeedsManager)
+    } else if held.not_in_file {
+        Err(HeldRefusal::NotInFile)
+    } else {
+        Ok(handle)
+    }
+}
+
+/// Adds to `wanted` the textures of the material that the capture file wants, each with its
+/// device texture, as a held note finds them. It makes no record. For the first pass of the
+/// prologue (W863): the prologue reads these textures into the file after the hold.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn wanted_textures(
+    t: &MainThread,
+    renderer: usize,
+    property_state: usize,
+    effect_state: usize,
+    wanted: &mut Vec<(usize, u32)>,
+) -> Result<(), HeldRefusal> {
+    *HELD_NOTE.get(t) = Some(HeldNote {
+        wanted: Some(core::mem::take(wanted)),
+        ..HeldNote::default()
+    });
+    note(t, renderer, property_state, effect_state);
+    let held = HELD_NOTE.get(t).take().unwrap_or_default();
+    *wanted = held.wanted.unwrap_or_default();
+    if held.needs_manager {
+        Err(HeldRefusal::NeedsManager)
+    } else {
+        Ok(())
+    }
+}
+
+/// True when a held note is in progress and a texture refused it, or when it lists the wanted
+/// textures: [`note`] makes no record then.
+fn held_note_makes_no_record(t: &MainThread) -> bool {
+    HELD_NOTE
+        .get(t)
+        .as_ref()
+        .is_some_and(|held| held.needs_manager || held.not_in_file || held.wanted.is_some())
+}
+
+/// True when a texture effect of `effect_state` has a texture with no renderer data. For such
+/// a texture, `NiDX8TextureManager::GetFormatFromTexture` makes the renderer data, and that
+/// takes the engine's lock of the source texture data. The test reads every effect of the
+/// lists, also those that give no stage.
+///
+/// # Safety
+///
+/// `effect_state` is 0 or a live dynamic effect state whose effects are each 0 or live.
+unsafe fn effect_texture_without_data(effect_state: usize) -> bool {
+    if effect_state == 0 {
+        return false;
+    }
+    let lacks_data = |effect: usize| {
+        let texture: usize = if effect != 0 { rd(effect, EFFECT_TEXTURE) } else { 0 };
+        texture != 0 && rd::<usize>(texture, NI_TEXTURE_RENDERER_DATA) == 0
+    };
+    let list_lacks_data = |head: usize| {
+        let mut node = head;
+        let mut nodes = 0;
+        while node != 0 && nodes < 64 {
+            if lacks_data(rd(node, LIST::effect)) {
+                return true;
+            }
+            node = rd(node, LIST::next);
+            nodes += 1;
+        }
+        false
+    };
+    list_lacks_data(rd(effect_state, DES::projLights))
+        || list_lacks_data(rd(effect_state, DES::projShadows))
+        || lacks_data(rd(effect_state, DES::environmentMap))
+        || lacks_data(rd(effect_state, DES::fogMap))
 }
 
 /// The address of the device texture of a loaded static texture, from its renderer data
@@ -573,34 +677,44 @@ unsafe fn loaded_static_address(texture: usize) -> Option<u32> {
     (rd::<u8>(texture, SOURCE_TEXTURE_IS_STATIC) != 0).then_some(address)
 }
 
-/// The address of the device texture of `texture` while [`LOADED_ONLY`] is set: that of a
-/// loaded static texture, 0 without a texture. Any other texture needs the texture manager:
-/// the function marks the note as refused and gives 0.
+/// The address of the device texture of `texture` in a held note: that of a loaded static
+/// texture, 0 without a texture. A texture that needs the texture manager refuses the note and
+/// gives 0. A texture that the capture file wants goes into the list of the note, or refuses
+/// the note when it has no list. Nothing is read into the file.
 ///
 /// # Safety
 ///
 /// `texture` is 0 or a live texture of the scene graph.
-unsafe fn loaded_only_address(t: &MainThread, texture: usize) -> u32 {
+unsafe fn held_address(t: &MainThread, texture: usize) -> u32 {
     if texture == 0 {
         return 0;
     }
-    loaded_static_address(texture).unwrap_or_else(|| {
-        *LOADED_ONLY.get(t) = Some(true);
-        0
-    })
+    let mut held_open = HELD_NOTE.get(t);
+    let Some(held) = held_open.as_mut() else {
+        return 0;
+    };
+    let Some(address) = loaded_static_address(texture) else {
+        held.needs_manager = true;
+        return 0;
+    };
+    if crate::capture::texture_wanted(texture, address) {
+        match held.wanted.as_mut() {
+            Some(wanted) => wanted.push((texture, address)),
+            None => held.not_in_file = true,
+        }
+    }
+    address
 }
 
 /// The device texture of a texture of the scene graph, from the texture manager of the
 /// renderer (slot 2 of its table: `PrepareTextureForRendering`), as the stream names it (its
-/// serial, `own_host::serial_of`). 0 without a texture. While [`LOADED_ONLY`] is set, the
-/// manager is not called ([`loaded_only_address`]).
+/// serial, `own_host::serial_of`). 0 without a texture. In a held note, the manager is not
+/// called and no texture is read into the file ([`held_address`]).
 unsafe fn device_texture(t: &MainThread, renderer: usize, texture: usize) -> u32 {
-    let loaded_only = LOADED_ONLY.get(t).is_some();
-    let address = if loaded_only {
-        loaded_only_address(t, texture)
-    } else {
-        device_texture_address(renderer, texture)
-    };
+    if HELD_NOTE.get(t).is_some() {
+        return crate::capture::stream_handle(held_address(t, texture));
+    }
+    let address = device_texture_address(renderer, texture);
     if crate::capture::file_open() && texture != 0 {
         crate::capture::name_texture(texture, address);
     }
@@ -851,7 +965,14 @@ pub unsafe fn note(t: &MainThread, renderer: usize, property_state: usize, effec
         flags |= SPECULAR;
     }
 
-    // The dynamic effects.
+    // The dynamic effects. A held note stops before the stage tests when an effect texture
+    // has no renderer data ([`effect_texture_without_data`]).
+    if let Some(held) = HELD_NOTE.get(t).as_mut() {
+        if effect_texture_without_data(effect_state) {
+            held.needs_manager = true;
+            return 0;
+        }
+    }
     if effect_state != 0 {
         use crate::ports::texture_pass_b::{effect_gives_stage, effect_stages_before, EffectStage};
         let stages_before = effect_stages_before(renderer, effect_state);
@@ -898,7 +1019,7 @@ pub unsafe fn note(t: &MainThread, renderer: usize, property_state: usize, effec
             flags |= PROJECTED_SHADOWS;
         }
     }
-    if *LOADED_ONLY.get(t) == Some(true) {
+    if held_note_makes_no_record(t) {
         return 0;
     }
     w[1] = flags;
@@ -1166,11 +1287,49 @@ mod tests {
         assert!(line.contains("0 after 8 stages, 0 without a device texture"), "{line}");
     }
 
-    /// Under [`note_loaded_only`] (W863, C1 of verdict 1269 f2), a texture that is not loaded or
-    /// not static refuses the note, and a loaded static texture gives its own device texture.
-    /// Neither calls the texture manager.
+    /// A texture that the capture file wants (D1 of verdict 1269 f3): the listing note of the
+    /// prologue's first pass lists it with its device texture and makes no record, and the held
+    /// note of the second pass refuses it as not in the file. Neither reads it into the file.
     #[test]
-    fn a_texture_that_needs_the_manager_refuses_the_loaded_only_note() {
+    fn a_texture_that_the_file_wants_is_listed_then_refused() {
+        let t = crate::main_thread::MainThread::for_test();
+        let mut data = vec![0u32; layouts::NiDX8SourceTextureData::SIZE / 4];
+        data[0] = VTBL_SOURCE_TEXTURE_DATA;
+        data[SOURCE_DATA_D3D_TEXTURE / 4] = 0x2345_6780;
+        let mut texture = vec![0u8; layouts::NiSourceTexture::SIZE];
+        texture[NI_TEXTURE_RENDERER_DATA..NI_TEXTURE_RENDERER_DATA + 4]
+            .copy_from_slice(&(data.as_ptr() as u32).to_le_bytes());
+        texture[SOURCE_TEXTURE_IS_STATIC] = 1;
+        let at = texture.as_ptr() as usize;
+        crate::capture::WANTED_IN_TEST.store(at, core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: the texture is a block of the size of an `NiSourceTexture` whose renderer data
+        // is a block of the size of an `NiDX8SourceTextureData`.
+        unsafe {
+            *HELD_NOTE.get(&t) = Some(HeldNote {
+                wanted: Some(Vec::new()),
+                ..HeldNote::default()
+            });
+            assert_eq!(held_address(&t, at), 0x2345_6780);
+            assert!(held_note_makes_no_record(&t), "a listing note made a record");
+            let listing = HELD_NOTE.get(&t).take().unwrap();
+            assert_eq!(listing.wanted, Some(vec![(at, 0x2345_6780)]));
+            assert!(!listing.not_in_file && !listing.needs_manager);
+
+            *HELD_NOTE.get(&t) = Some(HeldNote::default());
+            assert_eq!(held_address(&t, at), 0x2345_6780);
+            assert!(HELD_NOTE.get(&t).as_ref().is_some_and(|held| held.not_in_file));
+            assert!(held_note_makes_no_record(&t));
+            *HELD_NOTE.get(&t) = None;
+        }
+        crate::capture::WANTED_IN_TEST.store(0, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// In a held note (W863, C1 of verdict 1269 f2), a texture that is not loaded or not static
+    /// refuses the note, and a loaded static texture gives its own device texture. Neither
+    /// calls the texture manager. An effect texture with no renderer data refuses a held note
+    /// too (D2 of verdict 1269 f3), in an effect list and as a map.
+    #[test]
+    fn a_texture_that_needs_the_manager_refuses_the_held_note() {
         let t = crate::main_thread::MainThread::for_test();
         let texture = |data: usize, is_static: u8| {
             let mut bytes = vec![0u8; layouts::NiSourceTexture::SIZE];
@@ -1184,19 +1343,53 @@ mod tests {
         let loaded = texture(data.as_ptr() as usize, 1);
         let not_static = texture(data.as_ptr() as usize, 0);
         let not_loaded = texture(0, 1);
+        let refused = |t: &MainThread| HELD_NOTE.get(t).as_ref().is_some_and(|held| held.needs_manager);
         // SAFETY: each texture is a block of the size of an `NiSourceTexture`, and its renderer
         // data is 0 or a block of the size of an `NiDX8SourceTextureData`.
         unsafe {
-            *LOADED_ONLY.get(&t) = Some(false);
-            assert_eq!(loaded_only_address(&t, 0), 0);
-            assert_eq!(loaded_only_address(&t, loaded.as_ptr() as usize), 0x1234_5670);
-            assert_eq!(*LOADED_ONLY.get(&t), Some(false), "a loaded static texture refused the note");
+            *HELD_NOTE.get(&t) = Some(HeldNote::default());
+            assert_eq!(held_address(&t, 0), 0);
+            assert_eq!(held_address(&t, loaded.as_ptr() as usize), 0x1234_5670);
+            assert!(!refused(&t), "a loaded static texture refused the note");
+            assert!(!held_note_makes_no_record(&t));
             for (name, texture) in [("not static", &not_static), ("not loaded", &not_loaded)] {
-                *LOADED_ONLY.get(&t) = Some(false);
-                assert_eq!(loaded_only_address(&t, texture.as_ptr() as usize), 0, "{name}");
-                assert_eq!(*LOADED_ONLY.get(&t), Some(true), "{name}");
+                *HELD_NOTE.get(&t) = Some(HeldNote::default());
+                assert_eq!(held_address(&t, texture.as_ptr() as usize), 0, "{name}");
+                assert!(refused(&t), "{name}");
+                assert!(held_note_makes_no_record(&t), "{name}");
             }
-            *LOADED_ONLY.get(&t) = None;
+            *HELD_NOTE.get(&t) = None;
+        }
+
+        let effect_of = |texture: &Vec<u8>| {
+            let mut words = vec![0u32; layouts::NiTextureEffect::SIZE / 4 + 1];
+            words[EFFECT_TEXTURE / 4] = texture.as_ptr() as u32;
+            words
+        };
+        let with_data = effect_of(&loaded);
+        let without_data = effect_of(&not_loaded);
+        let mut node = vec![0u32; LIST::SIZE / 4 + 1];
+        node[LIST::effect / 4] = without_data.as_ptr() as u32;
+        let state = |field: usize, value: usize| {
+            let mut words = vec![0u32; DES::SIZE / 4 + 1];
+            words[field / 4] = value as u32;
+            words
+        };
+        let cases = [
+            ("no effects", state(DES::environmentMap, 0), false),
+            (
+                "a map with data",
+                state(DES::environmentMap, with_data.as_ptr() as usize),
+                false,
+            ),
+            ("a map without data", state(DES::fogMap, without_data.as_ptr() as usize), true),
+            ("a list without data", state(DES::projShadows, node.as_ptr() as usize), true),
+        ];
+        for (name, effect_state, lacks) in &cases {
+            // SAFETY: each state is a block of the size of an `NiDynamicEffectState`, whose
+            // effects and list nodes are blocks of their sizes.
+            let found = unsafe { effect_texture_without_data(effect_state.as_ptr() as usize) };
+            assert_eq!(found, *lacks, "{name}");
         }
     }
 }
