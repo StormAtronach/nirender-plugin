@@ -357,6 +357,22 @@ pub(crate) const TIMING_PASSES: u32 = 126;
 /// The named pairs of a frame (`stamps::Stamps`), after the pair of the frame.
 pub(crate) const TIMING_NAMED: u32 = 96;
 
+/// The staging buffers of the stamps: a frame whose resolve finds none free is not timed
+/// (W847). A replay on Vulkan with no wait for the GPU found none free in every other frame
+/// with three.
+pub(crate) const TIMING_STAGING: usize = 8;
+
+/// Takes a free staging buffer of `busy` for the frame, or counts the frame in `untimed`
+/// when none is free.
+pub(crate) fn take_staging(busy: &mut [bool], untimed: &mut u32) -> Option<usize> {
+    let Some(slot) = busy.iter().position(|busy| !busy) else {
+        *untimed += 1;
+        return None;
+    };
+    busy[slot] = true;
+    Some(slot)
+}
+
 /// The pairs of the parts of a frame, after the named pairs (W635): a frame goes to the GPU in
 /// parts at a flush (`flush_split`), and the sum of its parts' spans is the GPU time of its
 /// encoders' commands without the GPU's waits between them. A frame with more parts keeps
@@ -389,8 +405,8 @@ pub(crate) fn parts_sum(parts: impl IntoIterator<Item = (u64, u64)>) -> u64 {
 
 /// GPU time stamps: a pair for each render pass of the frame, and a pair for the frame
 /// (when the adapter writes them outside a pass). They are resolved at the end of the
-/// frame into one of three staging buffers, and read when the buffer is mapped, frames
-/// later, so the program never waits for the GPU.
+/// frame into one of [`TIMING_STAGING`] staging buffers, and read when the buffer is mapped,
+/// frames later, so the program never waits for the GPU.
 pub(crate) struct Timing {
     pub(crate) set: wgpu::QuerySet,
     pub(crate) resolve: wgpu::Buffer,
@@ -450,21 +466,21 @@ pub(crate) fn make_timing(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<
     Some(Timing {
         set,
         resolve: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
-        staging: (0..3)
+        staging: (0..TIMING_STAGING)
             .map(|_| buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST))
             .collect(),
-        busy: vec![false; 3],
-        slot_passes: vec![0; 3],
+        busy: vec![false; TIMING_STAGING],
+        slot_passes: vec![0; TIMING_STAGING],
         ready,
         sender,
         passes: 0,
         period: queue.get_timestamp_period(),
         frame_stamps: device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
         stamps,
-        slot_names: vec![Vec::new(); 3],
+        slot_names: vec![Vec::new(); TIMING_STAGING],
         parts: 0,
         parts_overflow: false,
-        slot_parts: vec![(0, false); 3],
+        slot_parts: vec![(0, false); TIMING_STAGING],
     })
 }
 
@@ -567,11 +583,10 @@ impl Timing {
             }
             encoder.write_timestamp(&self.set, 2 * TIMING_PASSES + 1);
         }
-        let slot = self.busy.iter().position(|busy| !busy)?;
+        let slot = take_staging(&mut self.busy, &mut counts.gpu_untimed)?;
         encoder.clear_buffer(&self.resolve, 0, None);
         encoder.resolve_query_set(&self.set, 0..TIMING_QUERIES, &self.resolve, 0);
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.staging[slot], 0, TIMING_QUERIES as u64 * 8);
-        self.busy[slot] = true;
         self.slot_passes[slot] = self.passes;
         self.slot_parts[slot] = (self.parts, self.parts_overflow);
         self.slot_names[slot] = self.stamps.take_names();
@@ -3420,7 +3435,7 @@ pub(crate) mod array_change {
 
 #[cfg(test)]
 mod frame_parts_tests {
-    use super::{pair_span, parts_sum, TIMING_PARTS, TIMING_QUERIES};
+    use super::{pair_span, parts_sum, take_staging, TIMING_PARTS, TIMING_QUERIES, TIMING_STAGING};
 
     /// The span from the first stamp to the last, as the frame's own pair gives it.
     fn span_of(parts: &[(u64, u64)]) -> u64 {
@@ -3460,6 +3475,31 @@ mod frame_parts_tests {
         assert_eq!(TIMING_QUERIES, 958);
         assert!(TIMING_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES);
         assert_eq!(TIMING_PARTS, 256);
+    }
+
+    #[test]
+    fn a_frame_with_no_free_staging_buffer_is_counted_as_not_timed() {
+        // A ring of three, as before W847: the fourth frame before a map finds none free.
+        let mut busy = [false; 3];
+        let mut untimed = 0;
+        for slot in 0..3 {
+            assert_eq!(take_staging(&mut busy, &mut untimed), Some(slot));
+        }
+        assert_eq!(take_staging(&mut busy, &mut untimed), None);
+        assert_eq!(take_staging(&mut busy, &mut untimed), None);
+        assert_eq!(untimed, 2);
+        // A map that finished frees its buffer for the next frame.
+        busy[1] = false;
+        assert_eq!(take_staging(&mut busy, &mut untimed), Some(1));
+        assert_eq!(untimed, 2);
+        // The ring of W847: eight frames in flight before a frame goes untimed.
+        let mut busy = [false; TIMING_STAGING];
+        let mut untimed = 0;
+        for _ in 0..TIMING_STAGING {
+            assert!(take_staging(&mut busy, &mut untimed).is_some());
+        }
+        assert_eq!(untimed, 0);
+        assert_eq!(TIMING_STAGING, 8);
     }
 }
 

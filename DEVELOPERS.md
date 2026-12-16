@@ -422,9 +422,10 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
     `TIMESTAMP_QUERY_INSIDE_PASSES`: without them, those stamps are not written.
   - The stamps cost GPU time at the end of each frame. Do not compare a frame time with the
     switch against a frame time without it.
-  - At the end of each frame the helper resolves the stamps into one of three staging buffers.
+  - At the end of each frame the helper resolves the stamps into one of eight staging buffers.
     It reads a buffer when its map is done, a few frames later, and it never waits for the GPU.
-    A frame that finds all three buffers busy is not timed.
+    A frame that finds all eight buffers busy is not timed. The run's `gpu:` line ends with the
+    count of those frames: `N frames not timed: no free staging buffer`.
   - The numbers come in three places. Each mark (`nirender.streamMark(text)` live, or
     `--marks-every` in a replay) prints a `gpu:` line for the timed frames since the mark before.
     The counts at the end of a session or a replay print the `gpu:` line of all timed frames, then

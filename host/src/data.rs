@@ -892,6 +892,9 @@ pub(crate) struct Counts {
     pub(crate) gpu_frame: f64,
     pub(crate) gpu_frames: u32,
     pub(crate) gpu_frame_span: f64,
+    /// The frames that found no free staging buffer (`renderer::TIMING_STAGING`): those are
+    /// not timed.
+    pub(crate) gpu_untimed: u32,
     /// The parts of the timed frames, and the frames with more parts than pairs
     /// (`renderer::TIMING_PARTS`): their last pair holds the rest of the frame, waits too.
     pub(crate) gpu_frame_parts: u64,
