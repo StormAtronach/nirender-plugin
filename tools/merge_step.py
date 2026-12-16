@@ -340,7 +340,7 @@ import types
 # The modules of this folder, also under `python -I`.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_mwse_sites import MISSING, MISSING_FEATURE_EXIT  # noqa: E402
-from deploy_rest import MWSE_DEPLOYS, REFUSED_EXIT  # noqa: E402
+from deploy_rest import MWSE_DEPLOYS, MWSE_REPO, REFUSED_EXIT  # noqa: E402
 from instance_ab import NOT_RUN as NOT_RUN_CODE  # noqa: E402
 import build_set  # noqa: E402  (the maker's trees and the round's set, W521)
 import gate_game  # noqa: E402  (the round's gate game folder, W609 step 5 part 0)
@@ -2332,6 +2332,107 @@ def remove_gate_game(stages):
                 say("the gate game folder is removed: %s" % folder)
 
 
+def quick_trees(tree, kind, sibling_option):
+    """(the sibling tree, whether the round uses it, the main render-link tree or None) of a --quick round of `tree`."""
+    sibling = os.path.abspath(sibling_option) if sibling_option else sibling_of(kind, tree)
+    sibling_used = kind == "mge" or (os.path.isdir(sibling) and repo_kind(sibling) == "mge")
+    main_mge = main_render_link(tree) if kind == "plugin" and not sibling_used else None
+    return sibling, sibling_used, main_mge
+
+
+def round_checkouts(kind, repo, sibling, mwse, docs):
+    """The checkouts that a round of a tree of `kind` ("plugin", "mge" or "mwse") uses, as (path, use) for its run marker
+    (W861; round_marker.py). "head": the round reads the HEAD or a branch, builds in it, or moves its refs: `repo`, and
+    `sibling` (the other tree of the pair; for an MWSE round the plugin's main checkout, where its stages run). "files":
+    the round reads files only: the docs checkout (slot.py, check_cites.py, build_luajit.bat), and for a plugin tree MWSE,
+    whose SharedSE/LuaJIT.targets the check "build sets" of checks.py reads (build_set.py --self-test)."""
+    head = [repo] + ([sibling] if sibling else [])
+    files = ([mwse] if kind == "plugin" and mwse else []) + ([docs] if docs else [])
+    return [(path, "head") for path in head] + [(path, "files") for path in files]
+
+
+def round_plan(args):
+    """(label, kind, checkouts) of the run marker of this run, or None: a dry run, or no tree that a round knows."""
+    if args.dry_run:
+        return None
+    docs = checkout_of(HARNESS) if os.path.isdir(HARNESS) else None
+    repo = os.path.abspath(args.repo or os.getcwd())
+    if args.quick:
+        kind = repo_kind(repo)
+        if kind is None:
+            return None
+        sibling, sibling_used, main_mge = quick_trees(repo, kind, args.sibling)
+        return ("merge_step.py: quick %s" % os.path.basename(repo), "quick",
+                round_checkouts(kind, repo, sibling if sibling_used else main_mge, MWSE_REPO, docs))
+    if not args.repo or not os.path.isdir(repo):
+        return None
+    if is_mwse_tree(repo):
+        kind, sibling = "mwse", main_checkout()
+    else:
+        kind = repo_kind(repo)
+        sibling = sibling_of(kind, repo) if kind else None
+    if kind is None:
+        return None
+    what = "hand pass" if args.hand_pass is not None else "train" if args.train else "round"
+    label = "merge_step: %s %s %s" % (os.path.basename(repo), (args.commit or "")[:10], what)
+    return label, kind, round_checkouts(kind, repo, sibling if sibling and os.path.isdir(sibling) else None, MWSE_REPO, docs)
+
+
+@contextlib.contextmanager
+def round_held(plan):
+    """The run marker of `plan` (round_plan) from here to the end of the block. A marker that is not written gives a line,
+    and the round goes on: slot_hook.py's round check then does not see it."""
+    if plan is None:
+        yield
+        return
+    stack = contextlib.ExitStack()
+    try:
+        sys.path.insert(0, HARNESS)
+        import round_marker
+
+        stack.enter_context(round_marker.held(*plan, say=say))
+    except Exception as error:  # noqa: BLE001 - the round does not depend on its marker
+        say("round marker: not written (%r): the round check of slot_hook.py does not see this round" % error)
+        yield
+        return
+    with stack:
+        yield
+
+
+def self_test_round_checkouts(root):
+    """W861: the checkouts of each kind of round, and the marker of a run that ends by an exception."""
+    plugin, mge, mwse, docs = ("C:/r/" + name for name in (PLUGIN_NAME, MGE_NAME, "MWSE", "docs"))
+    assert round_checkouts("plugin", plugin, mge, mwse, docs) == [(plugin, "head"), (mge, "head"), (mwse, "files"), (docs, "files")]
+    assert round_checkouts("mge", mge, plugin, mwse, docs) == [(mge, "head"), (plugin, "head"), (docs, "files")]
+    assert round_checkouts("mwse", mwse, plugin, mwse, docs) == [(mwse, "head"), (plugin, "head"), (docs, "files")]
+    # A --quick round of a plugin tree with no sibling and no main render-link tree.
+    assert round_checkouts("plugin", plugin, None, mwse, None) == [(plugin, "head"), (mwse, "files")]
+    assert round_plan(types.SimpleNamespace(dry_run=True)) is None
+    if not os.path.isfile(os.path.join(HARNESS, "round_marker.py")):
+        say("self-test: no round_marker.py in %s: the marker's own test is skipped" % HARNESS)
+        return
+    sys.path.insert(0, HARNESS)
+    import round_marker
+
+    folder = os.path.join(root, "round-markers")
+    before = os.environ.get("MERGE_STEP_MARKERS")
+    os.environ["MERGE_STEP_MARKERS"] = folder
+    try:
+        try:
+            with round_held(("merge_step: x 0123456789 round", "plugin", [(plugin, "head")])):
+                live, _ = round_marker.live_markers(folder)
+                assert [marker["label"] for marker in live] == ["merge_step: x 0123456789 round"], live
+                raise KeyError("planted")
+        except KeyError:
+            pass
+        assert round_marker.read_all(folder) == []
+    finally:
+        if before is None:
+            os.environ.pop("MERGE_STEP_MARKERS", None)
+        else:
+            os.environ["MERGE_STEP_MARKERS"] = before
+
+
 def main_render_link(tree):
     """The render-link tree beside the main checkout of the plugin tree `tree`, or None. A --quick round of a plugin tree
     with no render-link tree beside it builds clippy's render-link place there, against the tree's own host crate, and its
@@ -2408,9 +2509,7 @@ def run_quick(args):
             say("QUICK FAIL %s %s: no branch %s to take the base from: give --base <commit>" % (repo_name, commit[:10], SHARED_BRANCHES[kind]))
             return 1
         base = git(tree, "merge-base", "HEAD", shared)
-    sibling = os.path.abspath(args.sibling) if args.sibling else sibling_of(kind, tree)
-    sibling_used = kind == "mge" or (os.path.isdir(sibling) and repo_kind(sibling) == "mge")
-    main_mge = main_render_link(tree) if kind == "plugin" and not sibling_used else None
+    sibling, sibling_used, main_mge = quick_trees(tree, kind, args.sibling)
     stages, why = quick_plan(kind, tree, sibling, base, main_mge)
     if why:
         say("QUICK FAIL %s %s: %s" % (repo_name, commit[:10], why))
@@ -4340,6 +4439,7 @@ def self_test():
     CLEAN_STEP = self_test_clean_recorder
     with tempfile.TemporaryDirectory() as root:
         self_test_build_clean(root)
+        self_test_round_checkouts(root)
         plugin = os.path.join(root, PLUGIN_NAME)
         mge = os.path.join(root, MGE_NAME)
         os.makedirs(os.path.join(plugin, "host", "src"))
@@ -6339,6 +6439,19 @@ def main():
     if problem:
         say("FAIL the checkout: %s" % problem)
         return 1
+    # W861: the run marker names the main checkouts that this run uses, from here to its last line, for the round check of
+    # slot_hook.py. A plan that cannot be read writes no marker.
+    try:
+        plan = round_plan(args)
+    except Exception as error:  # noqa: BLE001 - the round does not depend on its marker
+        say("round marker: no plan (%r): the round check of slot_hook.py does not see this round" % error)
+        plan = None
+    with round_held(plan):
+        return dispatch(args, parser)
+
+
+def dispatch(args, parser):
+    """The run of main() after its arguments and the checkout's check."""
     if args.train and (args.quick or args.hand_pass is not None):
         parser.error("--train is a merge round: not with --quick or %s" % HAND_PASS)
     if args.hand_pass is not None or args.sibling_head or args.round_log:
