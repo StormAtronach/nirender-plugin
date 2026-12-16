@@ -119,6 +119,11 @@ struct Frame {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var extension_texture: texture_2d<f32>;
 @group(0) @binding(2) var extension_sampler: sampler;
+// The extension's shadow map, a depth texture with one layer for each cascade, and its
+// comparison sampler (linear, clamp, `LessEqual`): see `FrameParameters::shadow_map`. A map at
+// depth 1 everywhere without one.
+@group(0) @binding(16) var extension_shadow_map: texture_depth_2d_array;
+@group(0) @binding(17) var extension_shadow_sampler: sampler_comparison;
 
 // The clusters of the lights of the frame: a grid of tiles of the screen by slices of
 // depth, each with the lights whose sphere touches it, as indexes into `lights`.
@@ -1487,9 +1492,10 @@ fn vs_cast(in: VertexIn) -> CastOut {
     record = in.record.x;
     let world_position = cast_world_position(in);
     let view_position = scene.view * vec4f(world_position.xyz, 1.0);
-    var clip = scene.projection * view_position;
-    // What is nearer to the sun than the near plane stays, at the near plane.
-    clip.z = max(0.0, clip.z);
+    // What is nearer to the sun than the near plane: with `TableCast::unclipped_depth` the
+    // depth of each of its pixels is clamped to 0; else the extension's range reaches far
+    // enough toward the sun.
+    let clip = scene.projection * view_position;
 
     var out: CastOut;
     out.clip = clip;
@@ -1511,15 +1517,10 @@ fn vs_cast(in: VertexIn) -> CastOut {
     return out;
 }
 
-// A cast with no alpha test: the value only.
+// A cast with the draw's alpha test, on the result of its first stage: a pixel that fails it
+// is discarded. A cast writes the depth only (a cast with no alpha test has no fragment stage).
 @fragment
-fn fs_cast(in: CastOut) -> @location(0) vec4f {
-    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
-}
-
-// A cast with the draw's alpha test, on the result of its first stage.
-@fragment
-fn fs_cast_alpha(in: CastOut) -> @location(0) vec4f {
+fn fs_cast_alpha(in: CastOut) {
     record = in.record;
     let uv = final_coordinate(0u, in.coordinate0);
     let texel = textureSample(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv);
@@ -1537,5 +1538,4 @@ fn fs_cast_alpha(in: CastOut) -> @location(0) vec4f {
         // A draw that blends with no alpha test: the rule of the extension's own casters.
         discard;
     }
-    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
 }

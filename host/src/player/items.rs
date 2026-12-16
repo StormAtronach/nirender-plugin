@@ -159,14 +159,14 @@ impl Player {
         self.renderer
             .reserve_indirect(self.frame_args.len() + draws + 64 + 8 * self.retained.most_args());
         // The resources of the extension for the frame.
-        let (values, texture) = self
-            .parameters
-            .as_ref()
-            .map_or(([[0.0f32; 4]; 32], None), |p| (p.values, p.texture.clone()));
+        let (values, texture, shadow_map) = self.parameters.as_ref().map_or(([[0.0f32; 4]; 32], None, None), |p| {
+            (p.values, p.texture.clone(), p.shadow_map.clone())
+        });
         self.renderer
             .queue
             .write_buffer(&self.renderer.frame_uniform, 0, bytemuck::cast_slice(&values));
         let texture = texture.unwrap_or_else(|| self.renderer.white.clone());
+        let shadow_map = shadow_map.unwrap_or_else(|| self.renderer.no_shadow_map.clone());
         let clock = ticks::Clock::now();
         // The lights of the world (`MGE_XE_LIGHTS=world`): the table's lights shaded for the
         // main view before the clusters, which bin them; `draw_retained_main` takes the shade.
@@ -239,6 +239,8 @@ impl Player {
             &renderer.frame_uniform,
             &renderer.frame_sampler,
             &texture,
+            &shadow_map,
+            &renderer.shadow_sampler,
             &renderer.clusters,
             &renderer.light_buffer,
             &renderer.bone_buffer,

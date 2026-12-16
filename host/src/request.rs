@@ -812,7 +812,8 @@ fn try_backend(
     let made = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("nirender"),
         // The draws of an extension from the GPU (the distant statics of MGE XE) need the
-        // first instance and the count of indirect draws, when the adapter has them.
+        // first instance and the count of indirect draws, when the adapter has them. The casters
+        // of an extension's shadow map take the unclipped depth when the adapter has it.
         required_features: required_features_of(tier)
             | (features
                 & (wgpu::Features::POLYGON_MODE_LINE
@@ -821,7 +822,8 @@ fn try_backend(
                     | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
                     | wgpu::Features::INDIRECT_FIRST_INSTANCE
                     | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
-                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES))
+                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+                    | wgpu::Features::DEPTH_CLIP_CONTROL))
             | if float_depth {
                 wgpu::Features::DEPTH32FLOAT_STENCIL8
             } else {

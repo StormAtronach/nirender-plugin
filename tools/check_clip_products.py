@@ -55,7 +55,6 @@ ALLOWED = {
 ALLOWED_POSITIONS = {
     ("renderer/post.rs", "vec4f(x, y, 0.0, 1.0)"): (3, "a screen triangle in clip space (the post steps)"),
     ("renderer/post.rs", "vec4f(f32(i32(index & 1u) * 4 - 1), f32(i32(index >> 1u) * 4 - 1), 0.0, 1.0)"): (1, "the full screen triangle in clip space"),
-    ("shaders/core/XE Shadowmap.wgsl", "vec4f(x, y, 0.0, 1.0)"): (1, "a screen triangle in clip space (the blur of the shadow atlas)"),
     ("renderer/shadow.rs", "vec4f(-1.0 + corner.x * 0.5, -1.0 + corner.y * 0.25, 0.0, 1.0)"): (1, "the corner of the atlas picture in clip space"),
     ("shaders/core/XE Mod Statics.wgsl", "vec4f(0.0, 0.0, -10000.0, 0.0)"): (1, "a vertex of a place before the band: a point outside the clip volume"),
 }
@@ -249,7 +248,7 @@ def self_test():
 
         # A position on ALLOWED_POSITIONS loses its entry when it goes, and one that comes twice is found.
         screen = dict(clean)
-        screen["shaders/core/XE Shadowmap.wgsl"] = clean["shaders/core/XE Shadowmap.wgsl"].replace("    out.position = vec4f(x, y, 0.0, 1.0);\n", "", 1)
+        screen["shaders/core/XE Mod Statics.wgsl"] = clean["shaders/core/XE Mod Statics.wgsl"].replace("    out.position = vec4f(0.0, 0.0, -10000.0, 0.0);\n", "", 1)
         missing = os.path.join(temp, "screen")
         tree(missing, screen)
         assert any("ALLOWED_POSITIONS list 1 time(s) and found 0 time(s)" in problem for problem in check_tree(missing)), check_tree(missing)

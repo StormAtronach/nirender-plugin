@@ -16,6 +16,8 @@ pub(crate) fn frame_group(
     uniform: &wgpu::Buffer,
     sampler: &wgpu::Sampler,
     texture: &wgpu::TextureView,
+    shadow_map: &wgpu::TextureView,
+    shadow_sampler: &wgpu::Sampler,
     clusters: &Clusters,
     lights: &wgpu::Buffer,
     bones: &wgpu::Buffer,
@@ -101,6 +103,14 @@ pub(crate) fn frame_group(
                 wgpu::BindGroupEntry {
                     binding: 15,
                     resource: land_grid.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::TextureView(shadow_map),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: wgpu::BindingResource::Sampler(shadow_sampler),
                 },
             ],
         },
@@ -283,14 +293,83 @@ pub(crate) fn frame_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
             },
             count: None,
         },
+        // The extension's shadow map and its comparison sampler: only a pixel reads them.
+        wgpu::BindGroupLayoutEntry {
+            binding: 16,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 17,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            count: None,
+        },
     ]
+}
+
+/// The shadow map of a frame whose extension gives none: 1 texel at depth 1 in each layer, so
+/// that every compare passes (no shadow).
+pub fn no_shadow_map(device: &wgpu::Device, queue: &wgpu::Queue) -> Rc<wgpu::TextureView> {
+    let size = wgpu::Extent3d {
+        width: 1,
+        height: 1,
+        depth_or_array_layers: SHADOW_MAP_LAYERS,
+    };
+    let texture = device.counted_texture(&wgpu::TextureDescriptor {
+        label: Some("no shadow map"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth16Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let far = [u16::MAX; SHADOW_MAP_LAYERS as usize];
+    queue.write_texture(
+        texture.as_image_copy(),
+        bytemuck::cast_slice(&far),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(2),
+            rows_per_image: Some(1),
+        },
+        size,
+    );
+    Rc::new(texture.counted_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    }))
+}
+
+/// The comparison sampler of the extension's shadow map: linear (a 2 x 2 compare of the
+/// texels, PCF), clamp, and `LessEqual`: a pixel is lit where its depth from the sun is at most
+/// the map's (the map holds the nearest caster; depth 0 at the sun, 1 at the far end).
+pub fn shadow_compare_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.counted_sampler(&wgpu::SamplerDescriptor {
+        label: Some("shadow compare"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        compare: Some(wgpu::CompareFunction::LessEqual),
+        ..Default::default()
+    })
 }
 
 /// The room of the cast arguments at first ([`Renderer::cast_args_room`]).
 const CAST_ARGS_AT_FIRST: usize = 4096;
 
 /// What a cast pipeline of the table depends on ([`Renderer::cast_pipeline`]): the vertex layout
-/// and the face cull of the draw's key, the alpha test, and the formats of the extension's pass.
+/// and the face cull of the draw's key, the alpha test, and the depth format, the depth bias
+/// and the unclipped depth of the extension's pass (a pass of the depth only).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct CastPipelineKey {
     pub(crate) fvf: u32,
@@ -298,8 +377,9 @@ pub(crate) struct CastPipelineKey {
     pub(crate) topology: u32,
     pub(crate) cull: u32,
     pub(crate) alpha: bool,
-    pub(crate) color: wgpu::TextureFormat,
     pub(crate) depth: wgpu::TextureFormat,
+    pub(crate) bias: wgpu::DepthBiasState,
+    pub(crate) unclipped: bool,
 }
 
 /// The buffer of the arguments of the indirect draws of a frame.
@@ -848,6 +928,8 @@ impl Renderer {
         let land_grid_buffer = land_grid::grid_buffer(&device);
         let influences = crate::influences::Influences::new(&device);
         let mut frame_kept = crate::gpu::KeptGroup::default();
+        let no_shadow_map = no_shadow_map(&device, &queue);
+        let shadow_sampler = shadow_compare_sampler(&device);
         let frame_group = Rc::new(frame_group(
             &mut frame_kept,
             &device,
@@ -855,6 +937,8 @@ impl Renderer {
             &frame_uniform,
             &frame_sampler,
             &white,
+            &no_shadow_map,
+            &shadow_sampler,
             &clusters,
             &first_lights,
             &first_bones,
@@ -902,6 +986,8 @@ impl Renderer {
             clusters,
             extension_lights,
             frame_sampler,
+            no_shadow_map,
+            shadow_sampler,
             frame_group,
             frame_kept,
             light_buffer: first_lights,
@@ -3165,7 +3251,7 @@ fn target_format_of(
 pub(crate) struct PipelineMaker {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
-    /// The layout of an opaque cast of the table (`fs_cast`): the frame group only, the same
+    /// The layout of an opaque cast of the table (no fragment stage): the frame group only, the same
     /// group layout object as the first of `layout`. The opaque cast reads no texture, so a cast
     /// pass that has no alpha cast sets no texture group (W866 4.B).
     cast_layout: wgpu::PipelineLayout,
@@ -3358,7 +3444,8 @@ impl PipelineMaker {
     }
 
     /// The pipeline of a cast of the table into the extension's shadow map (W437): `vs_cast`, and
-    /// `fs_cast_alpha` or `fs_cast` of `fragment`, the general module. The draw's vertex layout and
+    /// `fs_cast_alpha` of `fragment` (the general module) for an alpha cast, no fragment stage for
+    /// another; the depth only. The draw's vertex layout and
     /// face cull; the depth test and write as the extension's own casters have them (less or
     /// equal), with no stencil and no blend. An opaque cast takes `cast_layout`, an alpha cast
     /// `layout`. None for a vertex layout that has no pipeline.
@@ -3388,25 +3475,26 @@ impl PipelineMaker {
                 topology,
                 front_face: wgpu::FrontFace::Cw,
                 cull_mode,
+                unclipped_depth: key.unclipped,
                 ..Default::default()
             },
+            // The extension's depth bias: wgpu takes one only on a pipeline of triangles, and a
+            // cast has no other topology (above).
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: key.depth,
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
-                bias: Default::default(),
+                bias: key.bias,
             }),
             multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
+            // A pass of the depth only: no fragment stage for a cast with no alpha test, and the
+            // alpha test with no output for one with it.
+            fragment: key.alpha.then_some(wgpu::FragmentState {
                 module: fragment,
-                entry_point: Some(if key.alpha { "fs_cast_alpha" } else { "fs_cast" }),
+                entry_point: Some("fs_cast_alpha"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: key.color,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[],
             }),
             multiview_mask: None,
             cache: None,
