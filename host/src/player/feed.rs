@@ -365,7 +365,6 @@ impl Player {
                 } else {
                     // A blend of the main view: the table draws it at its place in the shown
                     // list, so the place is not used.
-                    self.renderer.counts.walk_places_unused += 1;
                 }
             }
             tag::INSTANCE_DELETE if data.len() >= 4 => {
@@ -587,7 +586,6 @@ impl Player {
         );
         let vertices = &data[20..];
         if vertex_format != 0x144 || stride != 28 || !self.stream.back_buffer || !(4..=6).contains(&kind) {
-            self.renderer.counts.screen_draws_lost += 1;
             return;
         }
         self.film_draws += 1;
@@ -1021,22 +1019,18 @@ impl Player {
         let (handle, unique, set_flags) = (word(data, 0), word(data, 4), word(data, 8));
         let state: [f32; 4] = core::array::from_fn(|i| float(data, 12 + i * 4));
         let Some(geometry) = self.renderer.geometries.get(&handle).filter(|g| g.unique == Some(unique)) else {
-            self.renderer.counts.uv_missing += 1;
             return;
         };
         let set = set_flags & 0xFFFF;
         let uv = if set_flags >> 16 & 1 != 0 {
-            self.renderer.counts.uv_bases += 1;
             crate::uv_animation::UvAnimation {
                 set,
                 base: state,
                 now: state,
             }
         } else if let Some(uv) = geometry.uv.filter(|uv| uv.set == set) {
-            self.renderer.counts.uv_steps += 1;
             crate::uv_animation::UvAnimation { now: state, ..uv }
         } else {
-            self.renderer.counts.uv_missing += 1;
             return;
         };
         self.geometry_uv(handle, Some(uv));
@@ -1371,8 +1365,6 @@ impl Player {
             self.renderer.counts.shape_missing += 1;
             return;
         };
-        self.renderer.counts.shape_flat += (m.flags & material::SMOOTH == 0) as u32;
-        self.renderer.counts.shape_specular += (m.flags & material::SPECULAR != 0) as u32;
         let derived = match self.renderer.derived.get(&(material, sets)) {
             Some(d) => d.clone(),
             None => {

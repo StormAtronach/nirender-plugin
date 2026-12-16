@@ -1,8 +1,7 @@
 //! The pass report: which parts of a frame ran, and which did not run and why (W341 step A).
 //!
 //! A part notes itself where it runs: [`note_other_pass`] when it opens a pass of its own,
-//! [`note_ran`] when it works inside the game's pass or makes a copy. A pass inside a part
-//! ([`note_inner_pass`]) is counted by name in the census only. Where it does not run,
+//! [`note_ran`] when it works inside the game's pass or makes a copy. Where it does not run,
 //! [`note_skipped`] gives a fixed reason ([`Skip`]). The key of a part is its name and the kind
 //! of the view it runs in (`in_view`). Where a GPU stamp exists for the part, its name is the
 //! stamp's name: one name for the count and for the time.
@@ -17,8 +16,7 @@
 //! is decided in a place that cannot name it, and that place is on the list of step B. A part
 //! that runs only when a record of the stream asks for it ([`on_request`]: a map tile, the
 //! depth of the first person) is not a skip in a frame without that record; in a frame where
-//! its call came and it noted neither a run nor a skip, it is "reason unknown" too. The
-//! totals print at the exit (`exit_lines`).
+//! its call came and it noted neither a run nor a skip, it is "reason unknown" too.
 //!
 //! Nothing reads the report to choose what to draw. The calls add to counts in memory; no draw,
 //! pipeline or GPU state depends on them.
@@ -76,25 +74,14 @@ struct Report {
     sets: BTreeMap<Vec<Entry>, SetSeen>,
     /// The changes from one set to another, by their numbers, that a frame has made.
     changes: BTreeSet<(u32, u32)>,
-    /// The frames of each entry.
-    totals: BTreeMap<Entry, u64>,
-    /// The passes of each name since the start.
-    passes: BTreeMap<&'static str, u64>,
     frames: u64,
-    /// The frames whose set differed from the frame before and was seen before, by a change
-    /// made before: not printed.
-    repeats: u64,
-    /// The frames that printed "back to set N".
-    returns: u64,
 }
 
-/// A distinct set: its number (the order in which the sets came), the frame that printed it,
-/// and its frames.
+/// A distinct set: its number (the order in which the sets came) and the frame that printed it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct SetSeen {
     number: u32,
     first_frame: u64,
-    frames: u64,
 }
 
 impl Report {
@@ -111,11 +98,7 @@ impl Report {
             last_number: 0,
             sets: BTreeMap::new(),
             changes: BTreeSet::new(),
-            totals: BTreeMap::new(),
-            passes: BTreeMap::new(),
             frames: 0,
-            repeats: 0,
-            returns: 0,
         }
     }
 
@@ -160,21 +143,14 @@ impl Report {
         self.views = 0;
         self.view = 0;
         self.frames += 1;
-        for entry in &self.frame {
-            *self.totals.entry(*entry).or_default() += 1;
-        }
         // Only a set not seen before is copied into the map.
-        let (seen_set, first_time) = match self.sets.get_mut(self.frame.as_slice()) {
-            Some(seen_set) => {
-                seen_set.frames += 1;
-                (*seen_set, false)
-            }
+        let (seen_set, first_time) = match self.sets.get(self.frame.as_slice()) {
+            Some(seen_set) => (*seen_set, false),
             None => {
                 let number = u32::try_from(self.sets.len() + 1).unwrap_or(u32::MAX);
                 let seen_set = SetSeen {
                     number,
                     first_frame: self.frames,
-                    frames: 1,
                 };
                 self.sets.insert(self.frame.clone(), seen_set);
                 (seen_set, true)
@@ -186,13 +162,11 @@ impl Report {
             let new_change = self.changes.insert((self.last_number, seen_set.number));
             self.last_number = seen_set.number;
             let block = if !first_time && new_change {
-                self.returns += 1;
                 Some(vec![format!(
                     "pass report, frame {}: back to set {} (first printed at frame {})",
                     self.frames, seen_set.number, seen_set.first_frame
                 )])
             } else if !first_time {
-                self.repeats += 1;
                 None
             } else if self.last.is_empty() {
                 Some(self.block_whole(&self.frame))
@@ -224,24 +198,6 @@ impl Report {
         lines.extend(new.map(|entry| format!("  + {}", entry_text(entry))));
         lines
     }
-
-    fn exit_lines(&self) -> Vec<String> {
-        let unknown = self.totals.keys().filter(|(_, outcome)| *outcome == Outcome::Unknown).count();
-        let mut lines = vec![format!(
-            "pass report: {} frames, {} distinct sets of parts, {} changes to a set seen before (not printed); {} parts not run with the reason unknown; {} changes printed as back to a set",
-            self.frames,
-            self.sets.len(),
-            self.repeats,
-            unknown,
-            self.returns
-        )];
-        lines.extend(
-            self.totals
-                .iter()
-                .map(|(entry, frames)| format!("  {frames:7} frames  {}", entry_text(entry))),
-        );
-        lines
-    }
 }
 
 /// Sorts `items` and drops the repeats, in the buffer.
@@ -271,18 +227,9 @@ fn report() -> std::sync::MutexGuard<'static, Report> {
     REPORT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The part `name` opened a pass of its own: it ran, and the census counts the pass by name.
+/// The part `name` opened a pass of its own: it ran.
 pub fn note_other_pass(name: &'static str) {
-    let mut report = report();
-    *report.passes.entry(name).or_default() += 1;
-    report.note(name, Outcome::Ran);
-}
-
-/// A pass `name` opened inside a part that notes itself (a blur of the shadow map, a shader of
-/// the post chain): the census counts it by name; the report has no part of that name, so a
-/// frame without the pass is not a skip.
-pub fn note_inner_pass(name: &'static str) {
-    *report().passes.entry(name).or_default() += 1;
+    report().note(name, Outcome::Ran);
 }
 
 /// The part `name` ran without a pass of its own: inside the game's pass, or a copy.
@@ -348,16 +295,6 @@ pub(crate) fn end_frame() {
     }
 }
 
-/// The passes of each name since the start, for the census of a mark.
-pub(crate) fn passes() -> BTreeMap<&'static str, u64> {
-    report().passes.clone()
-}
-
-/// The lines of the report at the exit: the frames of each part and outcome.
-pub(crate) fn exit_lines() -> Vec<String> {
-    report().exit_lines()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,7 +343,6 @@ mod tests {
             assert!(frame(&mut report, &[("sky", None), ("post", Some("no environment"))]).is_none());
             assert!(frame(&mut report, &[("sky", None), ("post", None)]).is_none());
         }
-        assert_eq!((report.repeats, report.returns), (20, 1));
         assert_eq!(report.sets.len(), 2);
     }
 
@@ -434,12 +370,6 @@ mod tests {
         assert_eq!(frame(&mut report, &[("sky", None), ("water", Some("out of view"))]), None);
         let back = frame(&mut report, &[("sky", None), ("water", Some("no water in the cell"))]).unwrap();
         assert_eq!(back, ["pass report, frame 7: back to set 1 (first printed at frame 1)"]);
-        assert_eq!((report.repeats, report.returns), (1, 2));
-        assert!(
-            report.exit_lines()[0].ends_with("; 2 changes printed as back to a set"),
-            "{:?}",
-            report.exit_lines()[0]
-        );
     }
 
     #[test]
@@ -492,7 +422,6 @@ mod tests {
         assert_eq!(block[0], "pass report, frame 1: 2 parts");
         frame(&mut report, &[("post", None), ("sky", None)]);
         assert_eq!(report.sets.len(), 1);
-        assert_eq!(report.sets.values().map(|seen| seen.frames).collect::<Vec<_>>(), [2]);
         assert!(report.frame.is_empty() && report.asked.is_empty());
     }
 

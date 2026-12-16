@@ -15,7 +15,7 @@ use super::*;
 use crate::debug_lines::{LineGroup, LineList};
 use crate::objects::{Create, CreateView};
 
-/// The pass's name in the census, the pass report and the GPU time.
+/// The pass's name in the pass report and the GPU time.
 pub(crate) const NAME: &str = "debug lines";
 
 /// A vertex of a line: its place relative to the camera, its colour and its group (0 tested,

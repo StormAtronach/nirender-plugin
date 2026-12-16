@@ -11,7 +11,7 @@
 use super::*;
 use crate::objects::Create;
 
-/// The pass's name in the census, the pass report and the GPU time.
+/// The pass's name in the pass report and the GPU time.
 pub(crate) const NAME: &str = "first person depth merged into the world's";
 
 pub(crate) struct DepthMerge {
