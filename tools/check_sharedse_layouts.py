@@ -139,6 +139,8 @@ def self_test():
     def missing(path):
         raise FileNotFoundError(path)
     assert patched_sizes(lambda path: b"no patch here") == {} and patched_sizes(missing) == {}
+    assert patched_sizes(lambda path: b"// 0x417EF6 is the size push") == {}
+    assert patched_sizes(lambda path: b"// " + patch) == {}, "a patch in a comment is no patch"
     engine = {"WeatherController": {"size": 0x1F0, "union": False, "members": [{"name": "isSunOccluded", "offset": 0x1EC, "size": 1, "type": "bool"}]}}
     weathers = "struct WeatherController {\n    bool isSunOccluded; // 0x1EC\n    Weather* arrayWeathers[255]; // 0x1F0\n};\n"
     header = "MWSE/TES3WeatherController.h"
@@ -198,7 +200,8 @@ def patched_sizes(read):
             text = read(path).decode("utf-8", "replace")
         except FileNotFoundError:
             continue
-        if address.lower() in text.lower():
+        code = "\n".join(line.split("//")[0] for line in text.splitlines())
+        if re.search(r"writeValueEnforced<\w+>\(\s*" + re.escape(address) + r"\b", code, re.IGNORECASE):
             sizes[name] = entry["size"]
     return sizes
 
