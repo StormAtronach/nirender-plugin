@@ -336,7 +336,7 @@ pub mod tag {
     /// had a map tile in this load of it, and the tile recorded every shape that casts in it. A
     /// mask of 0 is "none". Sent at the start of a map scene and of a world scene when the marks
     /// changed, and again at the start of a capture file.
-    pub const MAP_MARKS: u32 = 52;
+    pub const MAP_MARKS: u32 = 53;
     /// The words of a [`TEXTURE_COMPANIONS`].
     pub const TEXTURE_COMPANIONS_WORDS: usize = 4;
 }

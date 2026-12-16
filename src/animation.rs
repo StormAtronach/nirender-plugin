@@ -286,7 +286,7 @@ unsafe fn setter_of_miss(t: &MainThread, node: usize) -> Setter {
 /// # Safety
 ///
 /// `node` points at a live `NiObjectNET` whose name is 0 or a C string.
-unsafe fn node_name(node: usize) -> String {
+pub(crate) unsafe fn node_name(node: usize) -> String {
     let at: usize = rd(node, crate::gen::layouts::NiObjectNET::name);
     if at == 0 {
         return String::from("-");

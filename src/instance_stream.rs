@@ -1761,7 +1761,22 @@ pub unsafe fn consider(
     if casts && t.scene_kind == SCENE_WORLD {
         let x: f32 = rd(shape, crate::gen::layouts::NiAVObject::worldTransform_translation);
         let y: f32 = rd(shape, crate::gen::layouts::NiAVObject::worldTransform_translation + 4);
-        crate::map_casts::note_world_instance(mt, x, y);
+        if let Some((gaps, [cell_x, cell_y])) = crate::map_casts::note_world_instance(mt, x, y) {
+            // The first gaps of a run name their shape and its parents, to find the kind of
+            // shape that the tiles did not record.
+            if gaps <= 16 {
+                let mut names = vec![crate::animation::node_name(shape)];
+                let mut node: usize = rd(shape, PARENT);
+                while node != 0 && names.len() < 5 {
+                    names.push(crate::animation::node_name(node));
+                    node = rd(node, PARENT);
+                }
+                crate::log!(
+                    "map casts: gap {gaps} in cell {cell_x},{cell_y} at ({x:.0}, {y:.0}): instance {id} of class {class}, under {}",
+                    names.join(" < ")
+                );
+            }
+        }
     }
 }
 

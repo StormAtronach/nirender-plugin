@@ -122,7 +122,7 @@ pub const LAND_GRID_SQUARES: usize = 48 * 48;
 /// of the grid (2 i32) and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. A marked
 /// cell had a map tile in this load of it, and the tile recorded every shape that casts in it. A
 /// mask of 0 is "none".
-pub const MAP_MARKS: u32 = 52;
+pub const MAP_MARKS: u32 = 53;
 
 /// The tags of the records that can need new GPU objects (a texture, morph targets, a new
 /// size, a new gamma ramp, a texture or a material that went from the arrays that groups

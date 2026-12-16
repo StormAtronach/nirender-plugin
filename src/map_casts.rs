@@ -513,13 +513,16 @@ fn send_marks(t: &MainThread, grid: Option<&[[i32; 2]]>) {
 /// A world scene made a new instance that casts, at `x`, `y` (`instance_stream::consider`): a
 /// gap when its cell is marked, as the cell's tile did not record it. Other shapes of the same
 /// kind can be out of the view, so the cell loses its mark (verdict 1256 f9 C10): the next world
-/// scene sends the changed record, and the cell's distant statics cast again.
-pub fn note_world_instance(t: &MainThread, x: f32, y: f32) {
+/// scene sends the changed record, and the cell's distant statics cast again. Gives the count of
+/// the gaps and the cell for a gap, for the log line of the caller.
+pub fn note_world_instance(t: &MainThread, x: f32, y: f32) -> Option<(u64, [i32; 2])> {
     let cell = [(x / CELL_SIDE).floor() as i32, (y / CELL_SIDE).floor() as i32];
     let mut state = STATE.get(t);
-    if state.marks.unmark_by_gap(cell) {
-        state.counts[GAPS] += 1;
+    if !state.marks.unmark_by_gap(cell) {
+        return None;
     }
+    state.counts[GAPS] += 1;
+    Some((state.counts[GAPS], cell))
 }
 
 /// The cell of the last map scene's tile, or [`None`] (an interior, or no scene yet).
