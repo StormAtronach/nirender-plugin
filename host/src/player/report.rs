@@ -311,6 +311,12 @@ impl Player {
             self.renderer.lights_known.len(),
             c.light_missing
         );
+        println!(
+            "instance casts (W437 8.1): {} records off, {} records on; {} instances left out of the cast now",
+            c.cast_records[0],
+            c.cast_records[1],
+            self.retained.cast_off_count()
+        );
         let marks = self.retained.map_marks();
         println!(
             "map marks (W437 e'): {} records; now {}",

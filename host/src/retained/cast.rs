@@ -56,8 +56,10 @@ impl RetainedSet {
     }
 
     /// The slots that cast into the cascade of `cast`, as (bucket, alpha, slot), in the order of
-    /// their calls. `room` is the slots of the segment of the records ([`Slot::fits`]).
-    fn cast_order(&self, cast: &TableCast, room: usize) -> Vec<(u32, bool, u32)> {
+    /// their calls. `room` is the slots of the segment of the records ([`Slot::fits`]). A slot
+    /// that would cast but whose cast is off ([`Slot::no_cast`]: the engine does not draw its
+    /// shape) is counted in `count` and left out.
+    fn cast_order(&self, cast: &TableCast, room: usize, count: &mut CastCount) -> Vec<(u32, bool, u32)> {
         // All in the world of the game: the bounds are the engine's world bounds (also in a
         // relative set, whose rebase moves no bound), so the box's planes and the eye are too.
         let planes = planes_of_product(&cast.view_projection);
@@ -78,6 +80,11 @@ impl RetainedSet {
             if skinned && !(cast.skinned && within_reach(&s.bound, eye, cast.reach)) {
                 continue;
             }
+            if s.no_cast {
+                count.withheld += 1;
+                count.withheld_triangles += s.ranges.iter().map(|&(_, n)| triangles(key.topology, n)).sum::<u64>();
+                continue;
+            }
             order.push((s.bucket, cast_alpha(s, key), index as u32));
         }
         order.sort_unstable();
@@ -96,7 +103,7 @@ pub(crate) fn cast_table(
     if set.by_id.is_empty() {
         return count;
     }
-    let order = set.cast_order(cast, renderer.retained_records);
+    let order = set.cast_order(cast, renderer.retained_records, &mut count);
     if order.is_empty() {
         return count;
     }
@@ -282,7 +289,7 @@ mod tests {
     }
 
     fn cast_slots(set: &RetainedSet, cast: &TableCast) -> Vec<u32> {
-        let order = set.cast_order(cast, usize::MAX);
+        let order = set.cast_order(cast, usize::MAX, &mut CastCount::default());
         order.iter().map(|&(_, _, slot)| slot).collect()
     }
 
@@ -316,6 +323,32 @@ mod tests {
         let pass = put(&mut set, 3, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
         set.slots[pass].as_mut().unwrap().land = LandRole::Pass;
         assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [pass as u32]);
+    }
+
+    /// A slot whose cast is off (W437 8.1, D1438) does not cast and is counted with its
+    /// triangles; its instance's record sets the cast on again.
+    #[test]
+    fn a_slot_whose_cast_is_off_does_not_cast() {
+        let mut set = RetainedSet::new();
+        let hidden = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        let shown = put(&mut set, 2, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        set.slots[hidden].as_mut().unwrap().ranges = vec![(0, 30)];
+        set.set_cast(1, false);
+        let mut count = CastCount::default();
+        let order: Vec<u32> = set
+            .cast_order(&cast(OBJECT, true), usize::MAX, &mut count)
+            .iter()
+            .map(|o| o.2)
+            .collect();
+        assert_eq!(order, [shown as u32]);
+        assert_eq!((count.withheld, count.withheld_triangles), (1, 10));
+        assert_eq!(set.cast_off_count(), 1);
+        // An id with no slots changes nothing.
+        set.set_cast(9, false);
+        assert_eq!(set.cast_off_count(), 1);
+        set.set_cast(1, true);
+        assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [hidden as u32, shown as u32]);
+        assert_eq!(set.cast_off_count(), 0);
     }
 
     #[test]

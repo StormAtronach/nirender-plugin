@@ -242,6 +242,10 @@ struct Instance {
     /// What its first world draw found different so far: bits of `MAP_DIFF_*` (`consider`
     /// adds the handles and the class, `draw` the rest).
     map_diffs: u32,
+    /// The helper has the instance's cast into the sun's shadow map off
+    /// ([`capture::tag::INSTANCE_CAST`]). Its `INSTANCE` record sets the cast on
+    /// ([`send_instance`]).
+    cast_off: bool,
 }
 
 /// A texture effect of the table's instances (an environment or a fog map, whose words hold no
@@ -607,6 +611,7 @@ impl Instance {
             map_made: MapMade::No,
             map_alpha: 0,
             map_diffs: 0,
+            cast_off: false,
         }
     }
 
@@ -829,6 +834,27 @@ fn within_reach(bound: [f32; 4], eye: [f32; 3], reach: f32) -> bool {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - bound[3] <= reach
 }
 
+/// The helper draws the instance only at the place of the engine's draw: the sky, the weather's
+/// drops and the particles. The shadow map does not cast it.
+fn at_place(instance: &Instance) -> bool {
+    sky_table_class(instance.class) || instance.class == CLASS_WEATHER_PARTICLES || instance.points
+}
+
+/// The cast test of [`reach_send`] reads the instance's shape: a record that the helper holds,
+/// and no display of the shape in the main view's list of this frame (`main_send`, the number of
+/// the list's send in progress while it is open). The engine's walk of the main world scene
+/// reached a shape it listed, so the shape casts.
+fn cast_tested(instance: &Instance, main_send: Option<u32>) -> bool {
+    instance.filled && instance.sent && !at_place(instance) && main_send != Some(instance.listed_send)
+}
+
+/// The `INSTANCE_CAST` record that the answer `off` of the cast test needs: the new state when
+/// it differs from the helper's. An instance with no record in the helper needs none: its
+/// record sets the cast on.
+fn cast_change(instance: &Instance, off: bool) -> Option<bool> {
+    (instance.sent && off != instance.cast_off).then_some(off)
+}
+
 /// The work of [`reach_send`] for `instance` in `frame`, with the shape's world bound now.
 /// `transform` reads the shape's world transform now.
 fn reach_work(
@@ -839,8 +865,7 @@ fn reach_work(
     reach: f32,
     transform: impl FnOnce() -> [u32; TRANSFORM_WORDS],
 ) -> Reach {
-    let at_place = sky_table_class(instance.class) || instance.class == CLASS_WEATHER_PARTICLES || instance.points;
-    if instance.displayed_frame == frame || !instance.filled || !instance.sent || at_place {
+    if instance.displayed_frame == frame || !instance.filled || !instance.sent || at_place(instance) {
         return Reach::Out;
     }
     if !within_reach(bound, eye, reach) {
@@ -867,20 +892,61 @@ const REACH_FAILED: usize = 4;
 static REACH_TICKS: MainCell<i64> = MainCell::new(0);
 static REACH_NO_HOLD: MainCell<u64> = MainCell::new(0);
 
-/// The end of the main view's world scene in mode gpu: the instances that no scene of the frame
-/// displayed, and that come within the reach of the helper's shadow map from `camera`, send
-/// their moves and their bones. The helper's shadow map casts them from its table, and the
-/// engine does not display them (W437 8.1, P1). The walk runs under the worker's hold
-/// (`worker_events::hold`): no shape of the table is freed during it.
+/// The counts of the cast test of [`reach_send`] (W437 8.1, D1438).
+struct CastCounts {
+    /// The shapes tested in all walks.
+    tested: u64,
+    /// The last walk: the instances that the cast leaves out, and their triangles, by
+    /// [`crate::animation::CastWithheld::index`].
+    withheld: [u64; crate::animation::CAST_REASONS],
+    triangles: [u64; crate::animation::CAST_REASONS],
+    /// The `INSTANCE_CAST` records sent: off, then on.
+    records: [u64; 2],
+}
+
+static CAST_COUNTS: MainCell<CastCounts> = MainCell::new(CastCounts {
+    tested: 0,
+    withheld: [0; crate::animation::CAST_REASONS],
+    triangles: [0; crate::animation::CAST_REASONS],
+    records: [0; 2],
+});
+
+/// The triangles of a shape of a triangle list or of strips; 0 for another.
+///
+/// # Safety
+///
+/// `shape` points at a live `NiGeometry` of the draw kind `kind`.
+unsafe fn shape_triangles(shape: usize, kind: u32) -> u64 {
+    let data: usize = rd(shape, GEOMETRY_MODEL_DATA);
+    if data == 0 || (kind != crate::link::DRAW_SHAPE && kind != crate::link::DRAW_STRIPS) {
+        return 0;
+    }
+    u64::from(rd::<u16>(data, crate::gen::layouts::NiTriBasedGeomData::triangleCount))
+}
+
+/// The end of the main view's world scene in mode gpu, with the shadow map on:
+/// - the cast test (W437 8.1, D1438): the helper's shadow map casts the whole table, so an
+///   instance whose shape the engine's walk of the scene does not reach (`animation::CastTest`:
+///   app-culled, under an app-culled node, not selected by a switch or a level of detail, under
+///   no geometry, or outside the scene's graph) gets its cast off, and on again when the walk
+///   reaches it. Only a change goes (`INSTANCE_CAST`). The test runs here, after the map scenes:
+///   `map_casts` changes app culls during a map scene;
+/// - the instances that no scene of the frame displayed, that cast, and that come within the
+///   reach of the helper's shadow map from `camera`, send their moves and their bones (W437 8.1,
+///   P1).
+///
+/// The walk runs under the worker's hold (`worker_events::hold`): no shape of the table is freed
+/// during it.
 unsafe fn reach_send(mt: &MainThread, camera: usize) {
     let reach = capture::helper_shadow_reach();
     let renderer = crate::engine::renderer();
     if reach <= 0.0 || renderer == 0 {
         return;
     }
+    debug_assert!(!crate::map_casts::scene_open(), "the cast test runs in a map scene");
     let eye: [f32; 3] = rd(camera, WORLD_TRANSLATION);
     let start = capture::ticks();
-    let counts = crate::worker_events::hold(mt, || reach_walk(mt, renderer, eye, reach));
+    let counts = crate::worker_events::hold(mt, || reach_walk(mt, renderer, camera, eye, reach));
     let totals = &mut *REACH_COUNTS.get(mt);
     match counts {
         Some(counts) => {
@@ -895,13 +961,35 @@ unsafe fn reach_send(mt: &MainThread, camera: usize) {
 }
 
 /// The walk of [`reach_send`]: the counts from `REACH_CHECKED` on.
-unsafe fn reach_walk(mt: &MainThread, renderer: usize, eye: [f32; 3], reach: f32) -> [u64; 4] {
+unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32; 3], reach: f32) -> [u64; 4] {
+    let mut test = crate::animation::CastTest::new(mt, camera);
     let mut tables_open = tables(mt);
     let t = &mut *tables_open;
     let frame = t.frame;
+    let main_send = t.shown.open.then_some(t.shown.send);
     let mut checked = 0;
     let mut sends = Vec::new();
+    let mut cast_changes = Vec::new();
+    let mut tested = 0;
+    let mut withheld = [0; crate::animation::CAST_REASONS];
+    let mut triangles = [0; crate::animation::CAST_REASONS];
     for (&shape, instance) in &t.instances {
+        let reason = if cast_tested(instance, main_send) {
+            tested += 1;
+            test.withheld(shape)
+        } else {
+            None
+        };
+        if let Some(off) = cast_change(instance, reason.is_some()) {
+            cast_changes.push((shape, off));
+        }
+        if let Some(reason) = reason {
+            // The shadow map does not cast it: its moves and its bones can wait for its next
+            // display, or for the walk that finds it reached.
+            withheld[reason.index()] += 1;
+            triangles[reason.index()] += shape_triangles(shape, instance.kind);
+            continue;
+        }
         let bound: [f32; 4] = rd(shape, WORLD_BOUND);
         match reach_work(instance, frame, bound, eye, reach, || rd(shape, WORLD)) {
             Reach::Out => {}
@@ -910,6 +998,17 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, eye: [f32; 3], reach: f32
                 checked += 1;
                 sends.push((shape, instance.id, work));
             }
+        }
+    }
+    let cast_counts = &mut *CAST_COUNTS.get(mt);
+    cast_counts.tested += tested;
+    cast_counts.withheld = withheld;
+    cast_counts.triangles = triangles;
+    for (shape, off) in cast_changes {
+        if let Some(instance) = t.instances.get_mut(&shape) {
+            instance.cast_off = off;
+            capture::instance_cast(instance.id, off);
+            cast_counts.records[usize::from(!off)] += 1;
         }
     }
     let (mut bones, mut moves, mut failed) = (0, 0, 0);
@@ -1176,6 +1275,26 @@ unsafe fn reach_report(mt: &MainThread) -> String {
         c[REACH_MOVES],
         c[REACH_FAILED],
         crate::worker_events::held_calls()
+    ) + "\n"
+        + &cast_report(mt)
+}
+
+/// The line of the cast test of [`reach_send`] for the report.
+unsafe fn cast_report(mt: &MainThread) -> String {
+    let c = &*CAST_COUNTS.get(mt);
+    let reasons: Vec<String> = crate::animation::CAST_REASON_NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!("{name} {} ({} triangles)", c.withheld[i], c.triangles[i]))
+        .collect();
+    format!(
+        "cast test (W437 8.1): {} shapes tested; the last walk left out {} instances ({} triangles): {}; records sent: {} off, {} on",
+        c.tested,
+        c.withheld.iter().sum::<u64>(),
+        c.triangles.iter().sum::<u64>(),
+        reasons.join(", "),
+        c.records[0],
+        c.records[1]
     )
 }
 
@@ -2349,8 +2468,10 @@ unsafe fn send_move(instance: &Instance, exact: [f64; 3]) {
     capture::instance_move(&words);
 }
 
-/// Sends the words of the `INSTANCE` record of an instance of the mode gpu.
-unsafe fn send_instance(mt: &MainThread, shape: usize, instance: &Instance, exact: [f64; 3], relative: bool) {
+/// Sends the words of the `INSTANCE` record of an instance of the mode gpu. The record sets the
+/// instance's cast on in the helper.
+unsafe fn send_instance(mt: &MainThread, shape: usize, instance: &mut Instance, exact: [f64; 3], relative: bool) {
+    instance.cast_off = false;
     let property_state: usize = rd(shape, GEOMETRY_PROPERTY_STATE);
     let sorted = property_state != 0 && alpha_sorts(rd(property_state, PS::propAlpha));
     let flags = if relative { crate::shape_stream::RELATIVE } else { 0 }
@@ -4184,6 +4305,46 @@ mod tests {
             Reach::Out,
             "at its place"
         );
+    }
+
+    /// The cast test (W437 8.1, D1438) reads every instance with a record in the helper, except
+    /// one that the main view's list holds in this send and one drawn only at its place.
+    #[test]
+    fn the_cast_test_reads_the_instances_out_of_the_main_view() {
+        let mut instance = Instance::new(1, CLASS_OBJECT, 1, 2, 0, false, false, false);
+        assert!(!cast_tested(&instance, Some(3)), "no record");
+        instance.filled = true;
+        instance.sent = true;
+        assert!(cast_tested(&instance, Some(3)));
+        assert!(cast_tested(&instance, None), "a closed list holds nothing");
+        instance.listed_send = 3;
+        assert!(!cast_tested(&instance, Some(3)), "listed in the main view");
+        assert!(cast_tested(&instance, Some(4)), "listed in an earlier send");
+        // A display in another scene (a reflection, the first person) does not stop the test.
+        instance.listed_send = 0;
+        instance.displayed_frame = 9;
+        assert!(cast_tested(&instance, Some(3)));
+        let mut particles = Instance::new(2, CLASS_OBJECT, 1, 2, 0, false, false, true);
+        particles.filled = true;
+        particles.sent = true;
+        assert!(!cast_tested(&particles, Some(3)), "at its place");
+    }
+
+    /// A state goes only at a change, and only for an instance whose record the helper has; a
+    /// record of the instance sets the cast on.
+    #[test]
+    fn the_cast_state_goes_at_a_change() {
+        let mut instance = Instance::new(1, CLASS_OBJECT, 1, 2, 0, false, false, false);
+        assert_eq!(cast_change(&instance, true), None, "no record in the helper");
+        instance.sent = true;
+        assert_eq!(cast_change(&instance, false), None);
+        assert_eq!(cast_change(&instance, true), Some(true));
+        instance.cast_off = true;
+        assert_eq!(cast_change(&instance, true), None);
+        assert_eq!(cast_change(&instance, false), Some(false));
+        // A reset: the record goes again at the next display, and it sets the cast on.
+        instance.sent = false;
+        assert_eq!(cast_change(&instance, false), None);
     }
 
     /// A display in any scene marks the instance as displayed in the frame.

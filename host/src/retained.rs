@@ -337,6 +337,9 @@ struct Slot {
     /// draws the slot only in a view of its own whose kind draws held slots
     /// ([`ViewKind::draws_held`]).
     held: bool,
+    /// The cast into the sun's shadow map leaves the slot out ([`tag::INSTANCE_CAST`]): the
+    /// engine does not draw its shape.
+    no_cast: bool,
     /// The stages of `data` before the step of its geometry's UV controller, while it has one
     /// (`RetainedSet::set_uv`).
     uv_base: Option<Box<crate::uv_animation::StageBase>>,
@@ -1708,6 +1711,30 @@ impl RetainedSet {
     /// The marked cells ([`crate::replay::Replay::marked_cells`]).
     pub fn map_marks(&self) -> Option<([i32; 2], u32)> {
         self.map_marks
+    }
+
+    /// The cast of the instance's slots into the sun's shadow map goes on or off
+    /// ([`tag::INSTANCE_CAST`]). An id with no slots changes nothing: its `INSTANCE` record sets
+    /// the cast on.
+    pub fn set_cast(&mut self, id: u32, on: bool) {
+        let Some(slots) = self.by_id.get(&id) else { return };
+        for &slot in slots {
+            if let Some(s) = self.slots[slot as usize].as_mut() {
+                s.no_cast = !on;
+            }
+        }
+    }
+
+    /// The instances whose cast is off now.
+    pub fn cast_off_count(&self) -> usize {
+        self.by_id
+            .values()
+            .filter(|slots| {
+                slots
+                    .iter()
+                    .any(|&slot| self.slots[slot as usize].as_ref().is_some_and(|s| s.no_cast))
+            })
+            .count()
     }
 
     /// The lights of the world that are on: a slot for each key that has values.
@@ -3675,6 +3702,7 @@ impl Player {
                 no_lights: derived.no_lights,
                 claim,
                 held: false,
+                no_cast: false,
                 uv_base: None,
                 effect_entries,
                 engine_run: [0; 2],
@@ -4650,6 +4678,7 @@ mod list_tests {
             no_lights: false,
             claim: None,
             held: false,
+            no_cast: false,
             uv_base: None,
             effect_entries: Vec::new(),
             engine_run: [0; 2],

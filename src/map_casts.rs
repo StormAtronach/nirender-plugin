@@ -255,6 +255,12 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 /// Set at the start of the link: the module reads the engine's memory only in the game.
 static INSTALLED: crate::sync::InstallState = crate::sync::InstallState::new();
 
+/// A map scene is open: this module cleared the app cull of some nodes and culls them again at
+/// the scene's end.
+pub fn scene_open() -> bool {
+    OPEN.load(Ordering::Relaxed)
+}
+
 /// The number of counts of the state.
 const STATE_COUNTS: usize = 17;
 const SCENES: usize = 0;

@@ -111,6 +111,10 @@ pub struct CastCount {
     pub loose: u32,
     /// The cast did not draw: no scene slot was free (verdict 1256 N3).
     pub no_slot: bool,
+    /// The slots that would cast but whose cast is off (`tag::INSTANCE_CAST`: the engine does
+    /// not draw their shapes; W437 8.1, D1438), and their triangles.
+    pub withheld: u32,
+    pub withheld_triangles: u64,
 }
 
 /// One draw of the game, ready for the pass.
