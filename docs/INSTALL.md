@@ -27,8 +27,8 @@ The Morrowind folder, the one with `Morrowind.exe`, gets:
 - the five game-folder files: `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`;
 - the `mge3` folder;
 - the readme and license files, the `nirender docs` folder and the `MGE XE docs` folder (the docs of MGE XE and
-  the shader packs). The game does not need them. An install without a
-  mod manager puts them into the Morrowind folder with the rest. The Mod Organizer 2 steps leave them out.
+  the shader packs). The game does not need them. An install without a mod manager puts them into the Morrowind
+  folder with the rest. The Mod Organizer 2 steps leave them out.
 
 `Data Files` gets:
 
