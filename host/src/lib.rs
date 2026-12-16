@@ -1335,8 +1335,7 @@ struct Player {
     mark_draws: u32,
     mark_runs: u32,
     mark_gpu: data::GpuMark,
-    /// [`gpu::work()`] and [`gpu::errors()`] at the last mark.
-    mark_work: [u64; 4],
+    /// [`gpu::errors()`] at the last mark.
     mark_errors: u64,
     /// The groups that the pass of the game has now.
     bound: BoundGroups,

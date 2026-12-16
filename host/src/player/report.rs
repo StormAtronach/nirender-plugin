@@ -57,15 +57,6 @@ impl Player {
             };
             println!("  {}", gpu_line(&between, None));
         }
-        let work = gpu::work();
-        let delta: Vec<u64> = work.iter().zip(self.mark_work).map(|(now, before)| now - before).collect();
-        println!(
-            "  work: {:.2} submits, {:.3} ms in them; {:.2} bind groups made for the frame, {:.3} ms in them; for each frame",
-            delta[0] as f64 / frames.max(1) as f64,
-            delta[1] as f64 / 1e6 / frames.max(1) as f64,
-            delta[2] as f64 / frames.max(1) as f64,
-            delta[3] as f64 / 1e6 / frames.max(1) as f64
-        );
         println!("  {}", self.renderer.held_line());
         println!(
             "  {}",
@@ -79,7 +70,6 @@ impl Player {
         if errors != self.mark_errors {
             println!("  gpu errors: {}", errors - self.mark_errors);
         }
-        self.mark_work = work;
         self.mark_errors = errors;
         self.mark_gpu = gpu_mark(counts);
         self.mark_times = counts.times;

@@ -1,5 +1,4 @@
-//! The errors of the GPU, and the counts of two kinds of work, for the whole program (it has
-//! one device).
+//! The errors of the GPU, for the whole program (it has one device).
 //!
 //! - wgpu ends the program at an error that no error scope takes. Here the log names the
 //!   error (with the label of the object) and the program goes on: the draw or the pass that
@@ -8,8 +7,6 @@
 //!   loop tells the game process (`live.rs`), whose plugin saves the game and shows the box.
 //!   wgpu 31 ends the program at a poll of a lost device, so the program polls only through
 //!   [`poll`], which makes no poll after the loss (W78).
-//! - `submit` and `frame_group` count the submits to the queue and the bind groups that are
-//!   made for one frame, with their CPU time, for the marks of a scenario.
 //! - `memory_lines` reports the GPU memory that wgpu's allocator holds, by the kind of object
 //!   (its label), and the counts of wgpu's objects, for a long run (risk 43, the growth of the
 //!   helper's memory; `MGE_XE_MEMORY_MINUTES`). The renderer adds the lines of the grow-only
@@ -32,10 +29,6 @@ static LOST: AtomicBool = AtomicBool::new(false);
 static TEST_LOSS: AtomicBool = AtomicBool::new(false);
 /// The polls that [`poll`] made, for its tests.
 static POLLS: AtomicU64 = AtomicU64::new(0);
-static SUBMITS: AtomicU64 = AtomicU64::new(0);
-static SUBMIT_NANOS: AtomicU64 = AtomicU64::new(0);
-static GROUPS: AtomicU64 = AtomicU64::new(0);
-static GROUP_NANOS: AtomicU64 = AtomicU64::new(0);
 
 /// The errors that the log shows in full. After them, one line for each 1000.
 const ERRORS_SHOWN: u64 = 20;
@@ -143,17 +136,14 @@ pub fn guarded<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option
     (made, validation_error.or(internal_error).map(|error| error.to_string()))
 }
 
-/// `queue.submit`, counted. [`None`] when the submission failed (wgpu 31): wgpu gives that error
-/// to the handler of [`watch`] as well, so it counts in [`errors`] once, and the index of the last
-/// submit stays.
+/// `queue.submit`, with its index kept for [`last_submission`]. [`None`] when the submission
+/// failed (wgpu 31): wgpu gives that error to the handler of [`watch`] as well, so it counts in
+/// [`errors`] once, and the index of the last submit stays.
 pub fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(
     queue: &wgpu::Queue,
     buffers: I,
 ) -> Option<wgpu::SubmissionIndex> {
-    let start = Instant::now();
     let index = queue.submit(buffers);
-    SUBMITS.fetch_add(1, Ordering::Relaxed);
-    SUBMIT_NANOS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
     if let (Some(index), Ok(mut last)) = (index.as_ref(), LAST_SUBMISSION.lock()) {
         *last = Some(index.clone());
     }
@@ -166,15 +156,11 @@ pub fn last_submission() -> Option<wgpu::SubmissionIndex> {
     LAST_SUBMISSION.lock().ok().and_then(|last| last.clone())
 }
 
-/// `device.create_bind_group`, counted: for a bind group that is made for one frame. Its
-/// object counts at the line of the caller ([`crate::objects`]).
+/// `device.create_bind_group` for a bind group that is made for one frame. Its object counts at
+/// the line of the caller ([`crate::objects`]).
 #[track_caller]
 pub fn frame_group(device: &wgpu::Device, descriptor: &wgpu::BindGroupDescriptor) -> wgpu::BindGroup {
-    let start = Instant::now();
-    let group = device.counted_bind_group(descriptor);
-    GROUPS.fetch_add(1, Ordering::Relaxed);
-    GROUP_NANOS.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    group
+    device.counted_bind_group(descriptor)
 }
 
 /// What one entry of a [`KeptGroup`] binds: the resources by their identity (wgpu compares
@@ -314,17 +300,6 @@ pub fn note_other_pass(name: &'static str) {
 /// `name`, the pass report has no part for it ([`crate::pass_report::note_inner_pass`]).
 pub fn note_inner_pass(name: &'static str) {
     crate::pass_report::note_inner_pass(name);
-}
-
-/// The counts since the start: submits and their nanoseconds, bind groups made for a frame
-/// and their nanoseconds.
-pub fn work() -> [u64; 4] {
-    [
-        SUBMITS.load(Ordering::Relaxed),
-        SUBMIT_NANOS.load(Ordering::Relaxed),
-        GROUPS.load(Ordering::Relaxed),
-        GROUP_NANOS.load(Ordering::Relaxed),
-    ]
 }
 
 /// The game's window in the live mode, which gets WM_CLOSE after a refusal's box ([`refuse`]);

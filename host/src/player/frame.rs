@@ -150,7 +150,6 @@ impl Player {
             mark_draws: 0,
             mark_runs: 0,
             mark_gpu: Default::default(),
-            mark_work: [0; 4],
             mark_errors: 0,
             bound: BoundGroups::default(),
             pass_pipeline: None,
