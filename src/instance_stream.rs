@@ -891,6 +891,8 @@ const REACH_FAILED: usize = 4;
 /// The time of [`reach_send`] in the hold, and the scenes that got no hold.
 static REACH_TICKS: MainCell<i64> = MainCell::new(0);
 static REACH_NO_HOLD: MainCell<u64> = MainCell::new(0);
+/// The instances of the table that the walks of [`reach_send`] visited (W866 4.R.1).
+static REACH_WALKED: MainCell<u64> = MainCell::new(0);
 
 /// The counts of the cast test of [`reach_send`] (W437 8.1, D1438).
 struct CastCounts {
@@ -967,6 +969,7 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
     let t = &mut *tables_open;
     let frame = t.frame;
     let main_send = t.shown.open.then_some(t.shown.send);
+    *REACH_WALKED.get(mt) += t.instances.len() as u64;
     let mut checked = 0;
     let mut sends = Vec::new();
     let mut cast_changes = Vec::new();
@@ -1265,11 +1268,12 @@ unsafe fn reach_report(mt: &MainThread) -> String {
     let c = *REACH_COUNTS.get(mt);
     let ms = *REACH_TICKS.get(mt) as f64 * 1000.0 / capture::ticks_per_second() as f64;
     format!(
-        "reach sends (W437 P1): {} world scenes ({:.3} ms, {:.2} us each), {} with no hold; {} instances out of the frame's displays in the reach checked, {} bones sent, {} moves sent, {} failed; calls into the worker's queue during a hold {}",
+        "reach sends (W437 P1): {} world scenes ({:.3} ms, {:.2} us each), {} with no hold; {} instances walked; {} instances out of the frame's displays in the reach checked, {} bones sent, {} moves sent, {} failed; calls into the worker's queue during a hold {}",
         c[REACH_SCENES],
         ms,
         ms * 1000.0 / c[REACH_SCENES].max(1) as f64,
         *REACH_NO_HOLD.get(mt),
+        *REACH_WALKED.get(mt),
         c[REACH_CHECKED],
         c[REACH_BONES],
         c[REACH_MOVES],
