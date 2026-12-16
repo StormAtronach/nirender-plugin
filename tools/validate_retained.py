@@ -110,6 +110,13 @@ Stages (capture, baseline and only by default, in this order):
            A replay with no gpu line, or a game that runs (Morrowind.exe or numidium.exe), makes the cost NOT RUN. The numbers go into <now>/fade-numbers.txt. The merge step
            runs it after the base set when the change touches the lights (LIGHT_PATHS and LIGHT_NAMES of
            merge_step.py, or --light). It accepts nothing.
+           A FORMAT CHANGE (W857): when the base set refuses a capture with a format code of the helper (10
+           or 11), the round's set replays the same capture: its pictures, or for the cost 6 rounds of it
+           alone. It plays: the part is a FORMAT CHANGE, with a line in fade-numbers.txt that names the round's
+           set's pictures or its cost medians. It refuses too, or ends with another code: FAIL. A stage with
+           no FAIL and no other NOT RUN and at least one FORMAT CHANGE exits with code 6, and merge_step.py
+           passes it only with an evidence file: the round's set's fade pictures, looked at, and its cost
+           against the last judged numbers of the same views.
 
 --gate-list FILE (W567 part D) names the planned changes of the baseline stage: one picture for each line,
 relative to the baseline folder ("narsis.png", "narsis-last.png", "tour/3-03-_nif_052.png",
@@ -158,7 +165,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from common import (BUILD_PARTS, DISTANT_LAND_EXIT, EARLY_WORLD_DRAWS, EXIT_REPLAY_CHECKS, EXIT_REPLAY_STAGE_SHADERS, NOT_RUN_EXIT, OWN_VIEWS, build_missing,  # noqa: E402
-                    REPLAY_OUTPUT, capture_format_in, check_problems, helper_checks, keep_replay_output, plugin_lines, replay_fault_in)
+                    FORMAT_CHANGE_EXIT, REFUSED_FORMAT_EXITS, REPLAY_OUTPUT, capture_format_in, check_problems, format_change, helper_checks,
+                    keep_replay_output, plugin_lines, replay_fault_in)
 from validate_tour import NOT_RUN, NOT_RUN_CODE as TOUR_NOT_RUN, VERDICT as TOUR_VERDICT, refusal_of, verdict_in as tour_verdict_in  # noqa: E402
 import stream_rule  # noqa: E402
 PY = sys.executable
@@ -406,6 +414,51 @@ def baseline_failure_code(stage="baseline"):
         return 1
     print("NOT RUN %s: %s" % (stage, reasons[-1]), flush=True)
     return DISTANT_LAND_EXIT if LAND_STOPS else NOT_RUN_EXIT
+
+
+# W857: the parts of the stage fade (a capture at the tested value, or the cost at one value) whose base set refused the
+# capture with a format code of the helper while the round's set played it, as their lines for fade-numbers.txt; and the
+# number of parts of the stage.
+FADE_FORMAT_CHANGES = []
+FADE_PARTS = [0]
+
+
+def fade_failure_code():
+    """W857: the exit code of a stage fade that did not pass. With no FAIL line, no NOT RUN line, no CAPTURE FORMAT line
+    and no stop for the distant land, and at least one part in FADE_FORMAT_CHANGES, the stage is a FORMAT CHANGE: a
+    "NOT RUN fade: FORMAT CHANGE" line with the counts, and FORMAT_CHANGE_EXIT, which merge_step.py passes only with an
+    evidence file. The other parts passed, so a mix of passed parts and format changes is a FORMAT CHANGE too. Else
+    `baseline_failure_code`."""
+    if FADE_FORMAT_CHANGES and not (FAILS[0] or NOT_RUN_LINES or CAPTURE_FORMATS or LAND_STOPS):
+        changed = len(FADE_FORMAT_CHANGES)
+        print("NOT RUN fade: FORMAT CHANGE (%d of %d parts: the base refuses the capture with a format code of the helper, and the "
+              "round's set plays it; %d passed): exit code %d" % (changed, FADE_PARTS[0], FADE_PARTS[0] - changed, FORMAT_CHANGE_EXIT), flush=True)
+        return FORMAT_CHANGE_EXIT
+    return baseline_failure_code("fade")
+
+
+def fade_format_refused(part, base, tip, made):
+    """W857: the verdict of a part of the stage fade whose base set refused the capture with a format code of the helper:
+    the replay of the same capture with the round's set decides, as in instance_ab.py (`base_refused`). `base` and `tip`
+    are the (code, output) of the two replays, and `made` says what the round's set made for the evidence file (its
+    pictures, its cost), or is None when it made nothing. The tip plays the capture and made something: a FORMAT CHANGE,
+    kept in FADE_FORMAT_CHANGES, with no FAIL line. Any other end of the tip's replay is a FAIL. Returns False in both
+    cases, because the part was not judged."""
+    (base_code, base_output), (tip_code, tip_output) = base, tip
+    for line in base_output.strip().split("\n")[-6:]:
+        print("       " + line[:200], flush=True)
+    kind = format_change(base_code, tip_code)
+    if kind and made:
+        text = "%s: the base refuses the capture with code %d, the %s format; the round's set plays it: %s" % (part, base_code, kind, made)
+        FADE_FORMAT_CHANGES.append(text)
+        print("  FORMAT CHANGE " + text, flush=True)
+        return False
+    for line in tip_output.strip().split("\n")[-6:]:
+        print("       " + line[:200], flush=True)
+    if kind:
+        return check(False, "%s: the base refuses the capture with code %d, and the round's set plays it and makes nothing to judge" % (part, base_code))
+    third = " (the capture is of a third format: neither build reads it)" if tip_code in REFUSED_FORMAT_EXITS else ""
+    return check(False, "%s: the base refuses the capture with code %d, and the round's set's replay exited with code %d%s" % (part, base_code, tip_code, third))
 
 
 # validate_tour.py's count line when at least one of its pictures failed.
@@ -1202,11 +1255,13 @@ def self_test_fade_stage():
     gate_config =("[render]\nx = 1\n\n[distant_land]\nper_pixel_lighting = true\nper_pixel_light_fade = true  # the install's\n"
                    "per_pixel_light_fade_radius = 1.75\n\n[water]\ny = 2\n")
 
-    def plant(pictures=None, costs=None, first=None):
+    def plant(pictures=None, costs=None, first=None, codes=None):
         """A run_code whose replays draw frame 1 in `first(name, arm, value)` and frame 29 in `pictures(name, arm, value)`
         (None, or no function: grey), and whose
         cost replays print two marks, the loads (9 ms) and then `costs(arm, value)`: (GPU frame ms, busy ms), with a third
-        value the GPU ms for each frame of the parts before the frame (else none ran), or a text that replaces the output. `run.calls` holds (capture, arm, value, a cost replay, env) of each replay."""
+        value the GPU ms for each frame of the parts before the frame (else none ran), or a text that replaces the output. `run.calls` holds (capture, arm, value, a cost replay, env) of each replay.
+        W857: `codes(name, arm, value, cost)` gives the exit code of a replay that ends at once with no picture and no
+        numbers (0 or None: it plays)."""
         calls = []
 
         def run(command, env=None):
@@ -1217,6 +1272,11 @@ def self_test_fade_stage():
                 value = fade_of(file.read())
             cost = "--marks-every" in command
             calls.append((os.path.basename(command[2]), arm, value, cost, dict(env or {})))
+            code = codes(os.path.basename(command[2])[:-len(".nircap")], arm, value, cost) if codes else None
+            if code in REFUSED_FORMAT_EXITS:
+                return code, "replay of %s\nCAPTURE FORMAT: the capture is of another format than this build reads: capture it again\n" % command[2]
+            if code:
+                return code, "replay of %s\nthe helper ended with an error\n" % command[2]
             if cost:
                 result = costs(arm, value) if costs else (2.0, 1.0)
                 if isinstance(result, str):
@@ -1242,6 +1302,7 @@ def self_test_fade_stage():
         run_code = tool
         FAILS[0] = 0
         del NOT_RUN_LINES[:]
+        del CAPTURE_FORMATS[:]
         GATE_LIST.clear()
         GATE_LIST.update(names)
         GATE_FADE.clear()
@@ -1254,7 +1315,7 @@ def self_test_fade_stage():
             file.write(config)
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             passed = stage_fade(folder, "now-set", "base-set", os.path.join(folder, "now"), root)
-            code = 0 if passed else baseline_failure_code("fade")
+            code = 0 if passed else fade_failure_code()
         return passed, printed.getvalue(), code
 
     def written(folder):
@@ -1501,10 +1562,73 @@ def self_test_fade_stage():
             games[:] = [None, "numidium.exe"]
             passed, said, code = stage(folder, plant())
             assert not passed and code == NOT_RUN_EXIT and "numidium.exe started during the cost's replays" in said, said
+
+            # W857: a base that refuses a capture with a format code of the helper (11 the extension, 10 the stream)
+            # leaves the part to the round's set. It plays: a FORMAT CHANGE with no FAIL, a line in fade-numbers.txt with
+            # its pictures or its cost, and the stage exits 6 with the counts. The cost replays the base once at each
+            # value and then only the round's set, 6 rounds: no rise is judged across two formats.
+            def refuse(base, now=None, only=None, cost_too=True):
+                """A `codes` function: the base refuses with `base` and the round's set with `now`, for the captures
+                `only` (None: all), and for the cost too unless `cost_too` is False."""
+                return lambda name, arm, value, cost: ((base if arm == "base" else now) if (only is None or name in only) and (cost_too or not cost)
+                                                       else None)
+
+            numbers_file = os.path.join(folder, "now", "fade-numbers.txt")
+            for code_of, kind in ((11, "extension"), (10, "stream")):
+                tool = plant(codes=refuse(code_of))
+                passed, said, code = stage(folder, tool)
+                assert not passed and code == FORMAT_CHANGE_EXIT and "FAIL" not in said, said
+                assert ("NOT RUN fade: FORMAT CHANGE (4 of 4 parts: the base refuses the capture with a format code of the helper, and the "
+                        "round's set plays it; 0 passed): exit code 6") in said, said
+                costs = [(arm, value) for _name, arm, value, cost, _env in tool.calls if cost]
+                assert costs.count(("base", True)) == costs.count(("base", False)) == 1, costs
+                assert costs.count(("now", True)) == costs.count(("now", False)) == FADE_COST_ROUNDS, costs
+                with open(numbers_file, encoding="utf-8") as file:
+                    numbers = file.read()
+                shown = os.path.join(folder, "now", "a-fade-off-now")
+                assert ("FORMAT CHANGE a at the fade-off: the base refuses the capture with code %d, the %s format; the round's set plays it: "
+                        "its pictures %s.png, %s%s.png\n" % (code_of, kind, shown, shown, LAST)) in numbers, numbers
+                assert ("FORMAT CHANGE the cost of narsis at the fade-on: the base refuses the capture with code %d, the %s format; the round's "
+                        "set plays it: its cost: narsis at the fade-on, the round's set alone (the base refuses the capture): GPU frame 2.000, "
+                        "busy 1.000 ms (medians of 6; spread GPU 0.000, busy 0.000)\n" % (code_of, kind)) in numbers, numbers
+                assert numbers.count("FORMAT CHANGE ") == 4 and "pictures at the fade-off: 0 of 2 captures passed\n" in numbers, numbers
+            # The round's set refuses too (a third format), ends with another code, or plays and makes no picture: FAIL.
+            passed, said, code = stage(folder, plant(codes=refuse(11, 11)))
+            assert not passed and code == 1 and "NOT RUN fade: FORMAT CHANGE" not in said, said
+            assert ("FAIL a at the fade-off: the base refuses the capture with code 11, and the round's set's replay exited with code 11 "
+                    "(the capture is of a third format: neither build reads it)") in said, said
+            assert "FAIL the cost of narsis at the fade-on: the base refuses the capture with code 11, and the round's set's replay exited with code 11 (" in said, said
+            passed, said, code = stage(folder, plant(codes=refuse(11, 1)))
+            assert not passed and code == 1 and "third format" not in said, said
+            assert "FAIL a at the fade-off: the base refuses the capture with code 11, and the round's set's replay exited with code 1\n" in said, said
+            blank = lambda name, arm, value: NO_PLANT if arm == "now" else None  # noqa: E731
+            passed, said, code = stage(folder, plant(blank, first=blank, codes=refuse(11, cost_too=False)))
+            assert not passed and code == 1 and "FAIL a at the fade-off: the base refuses the capture with code 11, and the round's set plays it and makes nothing to judge" in said, said
+            # A mix: the parts that both sets play are judged and pass, and the stage still exits 6, with both counts.
+            passed, said, code = stage(folder, plant(codes=refuse(11, only={"narsis"})))
+            assert not passed and code == FORMAT_CHANGE_EXIT and "ok   a at the fade-off: base and now equal" in said, said
+            assert "NOT RUN fade: FORMAT CHANGE (3 of 4 parts: " in said and "; 1 passed): exit code 6" in said, said
+            passed, said, code = stage(folder, plant(codes=refuse(11, cost_too=False)))
+            assert not passed and code == FORMAT_CHANGE_EXIT and "ok   narsis at the fade-on: no rise above the limit" in said, said
+            assert "NOT RUN fade: FORMAT CHANGE (2 of 4 parts: " in said and "; 2 passed): exit code 6" in said, said
+            # A FAIL or another NOT RUN beside a format change decides the exit code.
+            passed, said, code = stage(folder, plant(change, codes=refuse(11, only={"narsis"})))
+            assert not passed and code == 1 and "FAIL a at the fade-off: base and now differ" in said and "NOT RUN fade: FORMAT CHANGE" not in said, said
+            games[:] = ["Morrowind.exe"]
+            passed, said, code = stage(folder, plant(codes=refuse(11, only={"a"})))
+            assert not passed and code == NOT_RUN_EXIT and "NOT RUN fade: the cost of narsis: Morrowind.exe runs" in said, said
+            assert "  FORMAT CHANGE a at the fade-off: " in said and "NOT RUN fade: FORMAT CHANGE" not in said, said
+            # A base that ends with another code is a FAIL of its replay, as before, and the round's set does not replay.
+            tool = plant(codes=refuse(1, only={"a"}))
+            passed, said, code = stage(folder, tool)
+            assert not passed and code == 1 and "FAIL replay.py of a with the base set at the fade-off ended with the code 1" in said, said
+            assert ("a.nircap", "now") not in [(name, arm) for name, arm, _value, cost, _env in tool.calls if not cost], tool.calls
     finally:
         run_code, build_missing, game_running = real
         FAILS[0] = 0
         del NOT_RUN_LINES[:]
+        del CAPTURE_FORMATS[:]
+        del FADE_FORMAT_CHANGES[:]
         GATE_FADE.clear()
         GATE_COST.clear()
 
@@ -3414,17 +3538,25 @@ def fade_pictures(capture, out, mge_build, base_build, root, value):
     own value is planned here too.
     These replays have the core mods off (GATE_ENV), as the plain pass, so a "hooks/" name does not count here.
     A picture that the list names for the replay gate may stay
-    equal at this value."""
+    equal at this value. W857: a base that refuses the capture with a format code of the helper leaves the verdict to the
+    round's set's replay (`fade_format_refused`)."""
     name = os.path.basename(capture)[:-len(".nircap")]
     word = FADE_WORDS[value]
     made = {}
+    refused = None
     for arm, build in (("base", base_build), ("now", mge_build)):
         prefix = os.path.join(out, "%s-%s-%s" % (name, word, arm))
         code, output, _last = replay_frames(capture, prefix, build, dict(GATE_ENV), ["--config-root", root])
         keep_replay_output(prefix + ".png", code, output)
-        if not ran((code, output), "replay.py of %s with the %s set at the %s" % (name, arm, word)):
-            return False
         made[arm] = (prefix, sorted(suffix for suffix in ("", LAST) if os.path.isfile(prefix + suffix + ".png")))
+        if arm == "base" and code in REFUSED_FORMAT_EXITS:
+            refused = (code, output)
+        elif refused:
+            pictures = made["now"][1]
+            shown = "its pictures %s" % ", ".join(prefix + suffix + ".png" for suffix in pictures) if "" in pictures else None
+            return fade_format_refused("%s at the %s" % (name, word), refused, (code, output), shown)
+        elif not ran((code, output), "replay.py of %s with the %s set at the %s" % (name, arm, word)):
+            return False
     (base_prefix, base_made), (now_prefix, now_made) = made["base"], made["now"]
     if base_made != now_made or "" not in base_made:
         return check(False, "%s at the %s: the pictured frames differ between base and now" % (name, word))
@@ -3502,10 +3634,50 @@ def judge_cost(name, word, times):
     return lines, rises, unclear
 
 
+def cost_replay(capture, out, build, root, word, arm, number):
+    """One replay of `capture` for the cost with the set `build` and the config folder `root`: (code, output). Its picture
+    is removed, because only the numbers count."""
+    picture = os.path.join(out, "cost-%s-%s-%d.png" % (word, arm, number))
+    code, output = run_code([PY, os.path.join(HERE, "replay.py"), capture, picture, "--marks-every", str(FADE_MARKS_EVERY),
+                             "--config-root", root] + build_option(build), dict(GATE_ENV, **FADE_COST_ENV))
+    keep_replay_output(picture, code, output)
+    if os.path.isfile(picture):
+        os.remove(picture)
+    return code, output
+
+
+def fade_cost_format_change(capture, out, mge_build, root, word, refused):
+    """W857: the cost of `capture` at the fade `word` when the base set refused the capture with a format code of the
+    helper (`refused`, its (code, output)): FADE_COST_ROUNDS replays of the round's set alone. No rise is judged across
+    two formats; the medians go into fade-numbers.txt for the evidence file. (the verdict of `fade_format_refused` or
+    of a replay that failed, the table's lines)."""
+    name = os.path.basename(capture)[:-len(".nircap")]
+    part = "the cost of %s at the %s" % (name, word)
+    times = []
+    for number in range(1, FADE_COST_ROUNDS + 1):
+        code, output = cost_replay(capture, out, mge_build, root, word, "now", number)
+        if number == 1 and code != 0:
+            return fade_format_refused(part, refused, (code, output), None), []
+        if not ran((code, output), "replay.py of %s for the cost, the now set at the %s, round %d" % (name, word, number)):
+            return False, []
+        gpu, busy = cost_of(output)
+        if gpu is None or busy is None:
+            return not_run("%s, the now set, round %d: the replay printed no gpu line or no mark after its first mark (--marks-every %d, "
+                           "MGE_XE_GPU_TIME=1)" % (part, number, FADE_MARKS_EVERY)), []
+        times.append((gpu, busy))
+    import statistics
+    gpus, busies = [gpu for gpu, _busy in times], [busy for _gpu, busy in times]
+    line = "%s at the %s, the round's set alone (the base refuses the capture): GPU frame %.3f, busy %.3f ms (medians of %d; spread GPU %.3f, busy %.3f)" % (
+        name, word, statistics.median(gpus), statistics.median(busies), len(times), max(gpus) - min(gpus), max(busies) - min(busies))
+    print("       " + line, flush=True)
+    return fade_format_refused(part, refused, (0, ""), "its cost: " + line), [line]
+
+
 def fade_cost(capture, out, mge_build, base_build, roots):
     """The cost of `capture` at both fade values (`roots`: {value: config folder}), base against now: (passed, the table's
     lines). A replay with no cost lines is NOT RUN, and so is the cost while a game runs (`game_running`), before and
-    after its replays."""
+    after its replays. W857: a base whose first replay at a value refuses the capture with a format code of the helper
+    leaves that value to the round's set alone (`fade_cost_format_change`)."""
     name = os.path.basename(capture)[:-len(".nircap")]
     passed, table = True, []
     running = game_running()
@@ -3514,18 +3686,22 @@ def fade_cost(capture, out, mge_build, base_build, roots):
                        "held (the merge step holds it)" % (name, running)), table
     for value in (True, False):
         word = FADE_WORDS[value]
+        first = cost_replay(capture, out, base_build, roots[value], word, "base", 1)
+        if first[0] in REFUSED_FORMAT_EXITS:
+            changed, lines = fade_cost_format_change(capture, out, mge_build, roots[value], word, first)
+            passed &= changed
+            table.extend(lines)
+            continue
         times = {"base": [], "now": []}
         # W644: rounds in batches of FADE_COST_ROUNDS. A median above the limit that the rounds do not show (`judge_cost`)
         # gets another batch of each set, up to FADE_COST_MOST rounds; then it is NOT RUN, for a person.
         while True:
             for number in range(len(times["base"]) + 1, len(times["base"]) + FADE_COST_ROUNDS + 1):
                 for arm, build in (("base", base_build), ("now", mge_build)):
-                    picture = os.path.join(out, "cost-%s-%s-%d.png" % (word, arm, number))
-                    code, output = run_code([PY, os.path.join(HERE, "replay.py"), capture, picture, "--marks-every", str(FADE_MARKS_EVERY),
-                                             "--config-root", roots[value]] + build_option(build), dict(GATE_ENV, **FADE_COST_ENV))
-                    keep_replay_output(picture, code, output)
-                    if os.path.isfile(picture):
-                        os.remove(picture)
+                    if (arm, number) == ("base", 1):
+                        code, output = first
+                    else:
+                        code, output = cost_replay(capture, out, build, roots[value], word, arm, number)
                     if not ran((code, output), "replay.py of %s for the cost, the %s set at the %s, round %d" % (name, arm, word, number)):
                         return False, table
                     gpu, busy = cost_of(output)
@@ -3580,7 +3756,8 @@ def stage_fade(baseline, mge_build, base_build, now, config_root):
     """W611: the base set (`base_build`) against the round's set (`mge_build`) at the fade value that the replay gate
     does not test (the gate's config is `config_root`'s mgeXE.toml), and the cost at both values. Its config is written
     into <now>/FADE_OTHER at each run, the gate's file with only per_pixel_light_fade changed; the pictures, the
-    replays' logs and fade-numbers.txt go into `now`."""
+    replays' logs and fade-numbers.txt go into `now`. W857: fade-numbers.txt has one line for each part in
+    FADE_FORMAT_CHANGES, with the round's set's pictures or cost, for the evidence file."""
     print("light fade (W611): base %s against now %s, at the fade value that the replay gate does not test" % (base_build, mge_build), flush=True)
     for build in (mge_build, base_build):
         missing = build_missing(build)
@@ -3621,12 +3798,16 @@ def stage_fade(baseline, mge_build, base_build, now, config_root):
         ok &= check(False, "the baseline folder has no %s.nircap, the capture of the cost" % FADE_COST_CAPTURE)
     if not ok:
         return False
+    # W857: the parts are each capture at the tested value and the cost at each value.
+    del FADE_FORMAT_CHANGES[:]
+    FADE_PARTS[0] = len(captures) + len(FADE_WORDS)
     pictures = [fade_pictures(capture, now, mge_build, base_build, folder, other) for capture in captures]
     cost, table = fade_cost(os.path.join(baseline, FADE_COST_CAPTURE + ".nircap"), now, mge_build, base_build, {gate_value: config_root, other: folder})
     with open(os.path.join(now, "fade-numbers.txt"), "w", encoding="utf-8", newline="\n") as file:
         file.write("light fade (W611): base %s, now %s, the gate's config %s (the %s)\n" % (base_build, mge_build, source, FADE_WORDS[gate_value]))
         file.write("pictures at the %s: %d of %d captures passed\n" % (FADE_WORDS[other], sum(pictures), len(pictures)))
         file.write("".join(line + "\n" for line in table))
+        file.write("".join("FORMAT CHANGE %s\n" % line for line in FADE_FORMAT_CHANGES))
     if not all(pictures) or not cost:
         return False
     return check(True, "light fade: %d captures at the %s, base and now as planned; the cost at both values within the limit or "
@@ -3817,7 +3998,7 @@ def main():
                 import replay
                 config_root = replay.defaults()["config_root"]
             if not stage_fade(args.baseline, mge_build, args.base_build, args.now, config_root):
-                return baseline_failure_code("fade")
+                return fade_failure_code()
         else:
             print("unknown stage " + stage)
             return 2
