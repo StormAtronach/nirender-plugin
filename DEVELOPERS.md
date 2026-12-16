@@ -428,8 +428,9 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
     timed too. Live play does not get that far ahead, because the present lets at most 3 frames
     wait for the GPU (`MGE_XE_FRAME_LATENCY` or the extension's value, 1 to 3). A replay with no marks does,
     and a replay reads the last buffers before its report. A frame that still finds no free
-    buffer is not timed, and the run's `gpu:` line ends with the count of those frames:
-    `N frames not timed: no free staging buffer`.
+    buffer is not timed. The run's `gpu:` line ends with both counts:
+    `N frames not timed: no free staging buffer; M waits for the GPU at a full ring`. The busy
+    time of a run with waits holds them.
   - The numbers come in three places. Each mark (`nirender.streamMark(text)` live, or
     `--marks-every` in a replay) prints a `gpu:` line for the timed frames since the mark before.
     The counts at the end of a session or a replay print the `gpu:` line of all timed frames, then

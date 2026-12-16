@@ -437,7 +437,15 @@ pub(crate) struct Timing {
 
 /// Only with `MGE_XE_GPU_TIME=1`: the stamps cost time at the end of each frame.
 pub(crate) fn make_timing(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Timing> {
-    if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) || !switches().gpu_time {
+    if !switches().gpu_time {
+        return None;
+    }
+    timing_of(device, queue)
+}
+
+/// The stamps of `device`, or [`None`] when the adapter cannot write them.
+fn timing_of(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Timing> {
+    if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
         return None;
     }
     let size = TIMING_QUERIES as u64 * 8;
@@ -542,15 +550,16 @@ impl Timing {
         encoder: &mut wgpu::CommandEncoder,
         counts: &mut Counts,
     ) -> Option<usize> {
-        crate::gpu::poll(device, wgpu::PollType::Poll);
-        self.read_ready(counts);
-        if !self.busy.contains(&false) {
+        if self.busy.contains(&false) {
+            crate::gpu::poll(device, wgpu::PollType::Poll);
+        } else {
             // The ring is full: the program is TIMING_STAGING frames ahead of the GPU (a replay
             // with no marks has nothing else that waits). Wait for the GPU, so that this frame
-            // is timed too (W847).
+            // is timed too, and count the wait: the busy time of the frame holds it (W847).
+            counts.gpu_ring_waits += 1;
             crate::gpu::poll(device, wgpu::PollType::wait_indefinitely());
-            self.read_ready(counts);
         }
+        self.read_ready(counts);
         if self.frame_stamps {
             // The end of the last part (with all pairs used, of the pair that stayed open).
             if self.parts > 0 {
@@ -573,10 +582,8 @@ impl Timing {
     /// Before the report of a replay: waits for the GPU and reads the staging buffers that
     /// are still mapped or being mapped, so that the last frames are counted too (W847).
     pub(crate) fn drain(&mut self, device: &wgpu::Device, counts: &mut Counts) {
-        if self.busy.contains(&true) {
-            crate::gpu::poll(device, wgpu::PollType::wait_indefinitely());
-            self.read_ready(counts);
-        }
+        crate::gpu::poll(device, wgpu::PollType::wait_indefinitely());
+        self.read_ready(counts);
     }
 
     /// Reads the stamps of each staging buffer whose map is done into `counts`, and frees it.
@@ -3953,6 +3960,62 @@ mod link_decode_tests {
 /// levels that the block formats hold without a loss: two colours in a block, then one. Needs a
 /// GPU: `cargo test -p nirender-host --release -- --ignored made_levels_gpu --test-threads=1
 /// --nocapture` (the GPU times of the budget print).
+#[cfg(test)]
+mod timing_gpu_tests {
+    use super::*;
+
+    /// A full ring of stamps (W847): the frame waits for the GPU and is timed, the wait is
+    /// counted, and the drain reads every buffer. The test holds the reads of frames 1 to 8 away
+    /// from the ring (it takes its receiver), so that all buffers stay busy. Needs a GPU with time
+    /// stamps: `cargo test -p nirender-host -- --ignored a_full_ring --test-threads=1`.
+    #[test]
+    #[ignore]
+    fn a_full_ring_waits_for_the_gpu_and_times_the_frame() {
+        let (renderer, _) = Renderer::new(
+            wgpu::Backends::all(),
+            None,
+            wgpu::TextureFormat::Rgba8Unorm,
+            crate::extension::extension_shaders(None),
+            0,
+            1,
+        )
+        .expect("a device");
+        let mut timing = timing_of(&renderer.device, &renderer.queue).expect("an adapter with time stamps");
+        let mut counts = Counts::default();
+        let frame = |timing: &mut Timing, counts: &mut Counts| {
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            timing.begin(&mut encoder);
+            let slot = timing.end(&renderer.device, &mut encoder, counts);
+            renderer.queue.submit([encoder.finish()]);
+            if let Some(slot) = slot {
+                timing.map(slot);
+            }
+            slot
+        };
+
+        // Frames 1 to 8 with the reads held: each takes a buffer, and the ring is full.
+        let (_, held) = std::sync::mpsc::channel();
+        let ready = std::mem::replace(&mut timing.ready, held);
+        for _ in 0..TIMING_STAGING {
+            assert!(frame(&mut timing, &mut counts).is_some());
+        }
+        assert!(!timing.busy.contains(&false));
+        assert_eq!(counts.gpu_ring_waits, 0);
+
+        // Frame 9 with the reads given back: it waits, reads the 8 frames and is timed.
+        timing.ready = ready;
+        assert!(frame(&mut timing, &mut counts).is_some());
+        assert_eq!(counts.gpu_ring_waits, 1);
+        assert_eq!(counts.gpu_untimed, 0);
+        assert_eq!(counts.gpu_frames, TIMING_STAGING as u32);
+
+        // The drain reads frame 9, and every buffer is free.
+        timing.drain(&renderer.device, &mut counts);
+        assert_eq!(counts.gpu_frames, TIMING_STAGING as u32 + 1);
+        assert!(!timing.busy.contains(&true));
+    }
+}
+
 #[cfg(test)]
 mod made_levels_gpu_tests {
     use super::*;

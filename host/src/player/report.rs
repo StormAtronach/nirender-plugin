@@ -350,11 +350,13 @@ impl Player {
         );
         // With `MGE_XE_GPU_TIME=1`: the GPU time of all timed frames (a replay has no marks).
         if c.gpu_frames != 0 {
-            // The frames that found no free staging buffer are not timed (W847).
+            // The frames that found no free staging buffer are not timed, and the frames that
+            // waited for the GPU at a full ring have the wait in their busy time (W847).
             println!(
-                "{}; {} frames not timed: no free staging buffer",
+                "{}; {} frames not timed: no free staging buffer; {} waits for the GPU at a full ring",
                 gpu_line(&gpu_mark(c), c.gpu_first),
-                c.gpu_untimed
+                c.gpu_untimed,
+                c.gpu_ring_waits
             );
             // The named spans (`stamps::Stamps`) by kind, the most time first. The parts do not
             // overlap one another; a part's time holds the copies and the details inside it.
