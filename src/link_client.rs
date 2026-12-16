@@ -2039,6 +2039,7 @@ pub unsafe fn connect() -> Result<String, String> {
     crate::view_options::install();
     crate::world_lights::install();
     crate::land_grid::install();
+    crate::map_casts::install();
     crate::pacing::install();
     crate::instance_stream::install_census();
     // The members up to `read_counters` are in each version of the table.

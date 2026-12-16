@@ -323,7 +323,10 @@ impl Player {
             }
             tag::SHAPE if data.len() >= 144 => self.shape(data),
             tag::INSTANCE if data.len() >= 176 => self.instance(data, move_check),
-            tag::INSTANCE_MOVE => self.instance_move(data),
+            tag::INSTANCE_MOVE => {
+                self.renderer.counts.late_moves += u32::from(self.table_cast_ran);
+                self.instance_move(data);
+            }
             tag::INSTANCE_LIGHTS => {
                 if let Some((id, keys, ambient)) = instance_lights(data) {
                     self.retained
@@ -335,6 +338,7 @@ impl Player {
                 .retained
                 .set_shown((0..word(data, 0) as usize).map(|i| word(data, 4 + i * 4))),
             tag::INSTANCE_BONES if data.len() >= 24 => {
+                self.renderer.counts.late_bones += u32::from(self.table_cast_ran);
                 let bound = core::array::from_fn(|i| float(data, 8 + i * 4));
                 self.retained.set_bones(word(data, 0), word(data, 4), bound, &data[24..]);
             }
@@ -403,6 +407,11 @@ impl Player {
                         .map_or(LandBlendMode::Off, |extension| extension.land_blend());
                     self.land_grid.take_slots(&mut self.renderer, land_blend);
                 }
+            }
+            tag::MAP_MARKS if data.len() >= 12 => {
+                let origin = [word(data, 0) as i32, word(data, 4) as i32];
+                self.retained.set_map_marks(origin, word(data, 8));
+                self.renderer.counts.map_marks_records += 1;
             }
             tag::WORLD_LIGHTS if data.len() >= 4 => {
                 let count = (word(data, 0) as usize).min((data.len() - 4) / 4);

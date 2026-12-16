@@ -1,0 +1,377 @@
+//! The casts of the table into the cascades of the extension's sun shadow map (W437 step 8.1,
+//! [`crate::Replay::cast_table`]).
+//!
+//! Each cascade takes its casters from the whole table, not from the main view's list: a caster
+//! out of view can shade a place in view. A slot casts when its class is one of the cast's, its
+//! draw writes depth and does not add, and its bound is inside the cascade's box. A skinned slot
+//! casts only within the reach of the shadow map from the camera: the plugin sends the pose of a
+//! skinned shape there in each frame, also when the engine does not display it.
+//!
+//! The casts draw with `vs_cast` and `fs_cast` (or `fs_cast_alpha`) of the world shader, into the
+//! extension's pass. Their arguments go to the GPU at once ([`Renderer::cast_args_room`]): the
+//! extension can submit the pass before the frame's own arguments go up.
+
+use super::*;
+
+/// The draw can cast: it writes depth, and it does not add ([`slot_kind`] form 3).
+fn draw_casts(key: &PipelineKey) -> bool {
+    let depth_write = key.depth[0] != 0 && key.depth[1] != 0;
+    depth_write && slot_kind(key.blend, depth_write) / 2 != 3
+}
+
+/// The cast of the slot tests its alpha (`fs_cast_alpha`): its material has an alpha test, or its
+/// draw blends. A blend with no alpha test takes the rule of the extension's own casters there.
+fn cast_alpha(slot: &Slot, key: &PipelineKey) -> bool {
+    slot.alpha_test || key.blend[0] != 0
+}
+
+/// A bound within `reach` of `eye`, as the plugin's animation policy tests a node (`reached`).
+fn within_reach(bound: &[f32; 4], eye: [f64; 3], reach: f32) -> bool {
+    let d: [f64; 3] = core::array::from_fn(|i| bound[i] as f64 - eye[i]);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - bound[3] as f64 <= reach as f64
+}
+
+/// The triangles of a draw range of `indexes` indexes (D3DPT_*: 4 a list, 5 a strip).
+fn triangles(topology: u32, indexes: u32) -> u64 {
+    match topology {
+        4 => (indexes / 3) as u64,
+        5 => indexes.saturating_sub(2) as u64,
+        _ => 0,
+    }
+}
+
+impl RetainedSet {
+    /// A matrix from the world of the game in the space of the set: the bounds and the
+    /// instances of a relative set are relative to its origin.
+    fn set_space(&self, world: &[f64; 16]) -> [f64; 16] {
+        let Some(origin) = self.light_origin() else {
+            return *world;
+        };
+        let mut from_set = [0.0f64; 16];
+        for i in 0..4 {
+            from_set[i * 5] = 1.0;
+        }
+        from_set[12..15].copy_from_slice(&origin);
+        crate::replay::multiply64(&from_set, world)
+    }
+
+    /// A point of the world of the game in the space of the set.
+    fn set_point(&self, world: [f64; 3]) -> [f64; 3] {
+        let origin = self.light_origin().unwrap_or([0.0; 3]);
+        core::array::from_fn(|i| world[i] - origin[i])
+    }
+
+    /// The slots that cast into a cascade whose box has `planes`, as (bucket, alpha, slot), in the
+    /// order of their calls. `eye` is in the space of the set; `room` is the slots of the segment
+    /// of the records ([`Slot::fits`]).
+    fn cast_order(&self, cast: &TableCast, planes: &[[f32; 4]; 6], eye: [f64; 3], room: usize) -> Vec<(u32, bool, u32)> {
+        let mut order = Vec::new();
+        for (index, (slot, cull)) in self.slots.iter().zip(&self.cull).enumerate() {
+            let Some(s) = slot else { continue };
+            // The shapes' own passes: a land variant is a view's, not a cast's.
+            let taken = cast.classes & (1 << s.class.min(31)) != 0 && s.in_view(false) && s.fits(index as u32, room);
+            if !taken || slot_verdict(cull, true, planes) != Verdict::Drawn {
+                continue;
+            }
+            let key = &self.bucket_table.keys[s.bucket as usize].key;
+            if !draw_casts(key) {
+                continue;
+            }
+            let skinned = s.flags & INSTANCE_SKINNED != 0;
+            if skinned && !(cast.skinned && within_reach(&s.bound, eye, cast.reach)) {
+                continue;
+            }
+            order.push((s.bucket, cast_alpha(s, key), index as u32));
+        }
+        order.sort_unstable();
+        order
+    }
+}
+
+/// Casts the table into the extension's pass of one cascade ([`crate::Replay::cast_table`]).
+pub(crate) fn cast_table(
+    pass: &mut wgpu::RenderPass<'static>,
+    renderer: &mut Renderer,
+    set: &mut RetainedSet,
+    cast: &TableCast,
+) -> CastCount {
+    let mut count = CastCount::default();
+    if set.by_id.is_empty() {
+        return count;
+    }
+    let box_in_set = set.set_space(&cast.view_projection);
+    let planes = planes_of_product(&box_in_set);
+    let order = set.cast_order(cast, &planes, set.set_point(cast.eye), renderer.retained_records);
+    if order.is_empty() {
+        return count;
+    }
+    let Some(scene_slot) = crate::engine::views::take_slot(&mut renderer.scene_slots_used, SCENE_SLOTS) else {
+        count.no_slot = true;
+        return count;
+    };
+    renderer.scene_slots_most = renderer.scene_slots_most.max(renderer.scene_slots_used);
+    // The cascade's box is the view; `vs_cast` reads the scale of the value in `pixel.z`.
+    let mut scene: SceneData = bytemuck::Zeroable::zeroed();
+    scene.view = box_in_set.map(|v| v as f32);
+    scene.projection = IDENTITY;
+    scene.pixel = [0.0, 0.0, cast.scale, 0.0];
+    renderer.write_scene(scene_slot, &scene);
+
+    // The arguments of every call first: they go to the GPU in one write.
+    let mut args = Vec::new();
+    let mut calls: Vec<(u32, bool, std::ops::Range<usize>)> = Vec::new();
+    let mut at = 0;
+    while at < order.len() {
+        let (bucket, alpha, _) = order[at];
+        let topology = set.bucket_table.keys[bucket as usize].key.topology;
+        let start = args.len();
+        while at < order.len() && order[at].0 == bucket && order[at].1 == alpha {
+            let slot = order[at].2;
+            at += 1;
+            let Some(s) = set.slots[slot as usize].as_ref() else {
+                continue;
+            };
+            let skinned = s.flags & INSTANCE_SKINNED != 0;
+            let slot_triangles: u64 = s.ranges.iter().map(|&(_, n)| triangles(topology, n)).sum();
+            count.casters += 1;
+            count.triangles += slot_triangles;
+            match s.class {
+                scene::CLASS_UNKNOWN => count.characters += 1,
+                scene::CLASS_OBJECT => count.objects += 1,
+                _ => {}
+            }
+            if skinned {
+                count.skinned += 1;
+                count.skinned_triangles += slot_triangles;
+            } else if s.class == scene::CLASS_UNKNOWN {
+                count.loose += 1;
+            }
+            // The slot's own instance: the cast is not a run of places.
+            for &(first, n) in &s.ranges {
+                args.push(IndirectArgs {
+                    index_count: n,
+                    instance_count: 1,
+                    first_index: first,
+                    base_vertex: s.base_vertex,
+                    first_instance: slot,
+                });
+            }
+        }
+        if args.len() > start {
+            calls.push((bucket, alpha, start..args.len()));
+        }
+    }
+    let (buffer, first) = renderer.cast_args_room(&args);
+    count.buckets = calls.len() as u32;
+
+    for (b, alpha, range) in calls {
+        let bucket = &set.buckets[b as usize];
+        let key = CastPipelineKey {
+            fvf: bucket.key.fvf,
+            stride: bucket.key.stride,
+            topology: bucket.key.topology,
+            cull: bucket.key.cull,
+            alpha,
+            color: cast.color_format,
+            depth: cast.depth_format,
+        };
+        let Some(pipeline) = renderer.cast_pipeline(key) else {
+            continue;
+        };
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &*renderer.frame_group, &[scene_slot * SCENE_SIZE as u32]);
+        let stages = if renderer.tier == crate::request::TextureTier::C {
+            renderer.stage_group(bucket.textures, bucket.samplers, None)
+        } else {
+            renderer.array_group_for(None)
+        };
+        pass.set_bind_group(1, &*stages, &[]);
+        crate::gpu::note_array_bind(crate::gpu::BindOrigin::Replay);
+        pass.set_vertex_buffer(0, bucket.vertices.slice(..));
+        pass.set_vertex_buffer(1, renderer.defaults.slice(..));
+        pass.set_vertex_buffer(2, renderer.instance_buffer.slice(..));
+        pass.set_index_buffer(bucket.indexes.slice(..), wgpu::IndexFormat::Uint16);
+        if renderer.indirect {
+            let offset = ((first + range.start) * ARGS_SIZE) as u64;
+            pass.multi_draw_indexed_indirect(&buffer, offset, range.len() as u32);
+        } else {
+            for a in &args[range] {
+                pass.draw_indexed(
+                    a.first_index..a.first_index + a.index_count,
+                    a.base_vertex,
+                    a.first_instance..a.first_instance + 1,
+                );
+            }
+        }
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::list_tests::slot;
+    use super::*;
+
+    /// A box of the world: x and y from -100 to 100, z from 0 to 1000, with the layout of Direct3D.
+    const CASCADE: [f64; 16] = [
+        0.01, 0.0, 0.0, 0.0, //
+        0.0, 0.01, 0.0, 0.0, //
+        0.0, 0.0, 0.001, 0.0, //
+        0.0, 0.0, 0.0, 1.0,
+    ];
+
+    fn cast(classes: u32, skinned: bool) -> TableCast {
+        TableCast {
+            view_projection: CASCADE,
+            scale: 32768.0,
+            color_format: wgpu::TextureFormat::R16Float,
+            depth_format: wgpu::TextureFormat::Depth32Float,
+            classes,
+            skinned,
+            eye: [0.0; 3],
+            reach: 4000.0,
+        }
+    }
+
+    /// A pipeline key that writes depth with `blend`.
+    fn key(blend: [u32; 3], depth: [u32; 3]) -> PipelineKey {
+        PipelineKey {
+            fvf: 0,
+            stride: 0,
+            topology: 4,
+            blend,
+            depth,
+            cull: 0,
+            fill: 0,
+            stencil: [0; 7],
+            color_write: 15,
+            samples: 1,
+            target: TARGET_SCENE,
+            stages: 0,
+            debug: 0,
+        }
+    }
+
+    const OPAQUE: ([u32; 3], [u32; 3]) = ([0; 3], [1, 1, 4]);
+
+    /// A slot of instance `id` and `class` at `centre`, with the draw of `(blend, depth)`.
+    fn put(set: &mut RetainedSet, id: u32, class: u32, centre: [f32; 3], (blend, depth): ([u32; 3], [u32; 3])) -> usize {
+        let index = set.slots.len();
+        let mut made = slot(id);
+        made.class = class;
+        made.bound = [centre[0], centre[1], centre[2], 1.0];
+        made.bucket = set
+            .bucket_table
+            .take(BucketKey {
+                class,
+                key: key(blend, depth),
+                stencil: 0,
+                vertices: 1,
+                indexes: 2,
+                textures: [0; STAGES],
+                samplers: [[0; 5]; STAGES],
+            })
+            .0;
+        set.slots.push(Some(made));
+        set.cull.push(CullEntry::of(set.slots.last().and_then(Option::as_ref)));
+        set.by_id.entry(id).or_default().push(index as u32);
+        index
+    }
+
+    fn skin(set: &mut RetainedSet, index: usize) {
+        let s = set.slots[index].as_mut().unwrap();
+        s.flags |= INSTANCE_SKINNED;
+        s.bones_first = 0;
+        set.cull[index] = CullEntry::of(set.slots[index].as_ref());
+    }
+
+    fn cast_slots(set: &RetainedSet, cast: &TableCast) -> Vec<u32> {
+        let planes = planes_of_product(&set.set_space(&cast.view_projection));
+        let order = set.cast_order(cast, &planes, set.set_point(cast.eye), usize::MAX);
+        order.iter().map(|&(_, _, slot)| slot).collect()
+    }
+
+    const OBJECT: u32 = 1 << scene::CLASS_OBJECT;
+    const ACTOR: u32 = 1 << scene::CLASS_UNKNOWN;
+
+    #[test]
+    fn a_slot_casts_by_its_class_its_draw_and_its_place() {
+        let mut set = RetainedSet::new();
+        let inside = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        put(&mut set, 2, scene::CLASS_OBJECT, [300.0, 0.0, 500.0], OPAQUE);
+        put(&mut set, 3, scene::CLASS_LANDSCAPE, [0.0, 0.0, 500.0], OPAQUE);
+        // An additive blend (D3DBLEND_ONE as the destination), and a draw with no depth write.
+        put(&mut set, 4, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], ([1, 5, 2], [1, 1, 4]));
+        put(&mut set, 5, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], ([0; 3], [1, 0, 4]));
+        let blended = put(&mut set, 6, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], ([1, 5, 6], [1, 1, 4]));
+        assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [inside as u32, blended as u32]);
+        // The class of the land is not in the cast; with it, the land casts.
+        assert_eq!(cast_slots(&set, &cast(OBJECT | (1 << scene::CLASS_LANDSCAPE), true)).len(), 3);
+        assert!(cast_slots(&set, &cast(0, true)).is_empty());
+    }
+
+    #[test]
+    fn a_held_slot_and_a_land_variant_do_not_cast() {
+        let mut set = RetainedSet::new();
+        let held = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        set.slots[held].as_mut().unwrap().held = true;
+        set.cull[held] = CullEntry::of(set.slots[held].as_ref());
+        let variant = put(&mut set, 2, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        set.slots[variant].as_mut().unwrap().land = LandRole::Variant;
+        let pass = put(&mut set, 3, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        set.slots[pass].as_mut().unwrap().land = LandRole::Pass;
+        assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [pass as u32]);
+    }
+
+    #[test]
+    fn a_skinned_slot_casts_only_where_its_pose_is_current() {
+        let mut set = RetainedSet::new();
+        let near = put(&mut set, 1, scene::CLASS_UNKNOWN, [0.0, 0.0, 500.0], OPAQUE);
+        skin(&mut set, near);
+        let mut far_cast = cast(ACTOR, true);
+        // The camera 4600 units away: the bound's edge at 4599 is past the reach of 4000.
+        far_cast.eye = [0.0, 0.0, 5100.0];
+        assert_eq!(cast_slots(&set, &cast(ACTOR, true)), [near as u32]);
+        assert!(cast_slots(&set, &far_cast).is_empty());
+        // A cascade past the reach casts no skinned slot.
+        assert!(cast_slots(&set, &cast(ACTOR, false)).is_empty());
+        // A skinned slot whose bones did not come casts nothing.
+        set.slots[near].as_mut().unwrap().bones_first = NO_BONES;
+        set.cull[near] = CullEntry::of(set.slots[near].as_ref());
+        assert!(cast_slots(&set, &cast(ACTOR, true)).is_empty());
+    }
+
+    #[test]
+    fn the_box_is_in_the_space_of_a_relative_set() {
+        let mut set = RetainedSet::new();
+        set.relative = true;
+        set.origin = [10000.0, -20000.0, 0.0];
+        // A static at the world's (0, 0, 500), stored relative to the origin.
+        let stored = [-10000.0, 20000.0, 500.0];
+        let index = put(&mut set, 1, scene::CLASS_OBJECT, stored, OPAQUE);
+        assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [index as u32]);
+        // The null: the box of the world read in the set's space misses the static.
+        let planes = planes_of_product(&CASCADE);
+        let order = set.cast_order(&cast(OBJECT, true), &planes, [0.0; 3], usize::MAX);
+        assert!(order.is_empty(), "the box with no move must miss the stored static");
+        // The eye for the reach is in the set's space too.
+        assert_eq!(set.set_point([10000.0, -20000.0, 0.0]), [0.0; 3]);
+    }
+
+    #[test]
+    fn the_cast_of_a_slot_tests_alpha_with_an_alpha_test_or_a_blend() {
+        let mut plain = slot(1);
+        assert!(!cast_alpha(&plain, &key([0; 3], [1, 1, 4])));
+        assert!(cast_alpha(&plain, &key([1, 5, 6], [1, 1, 4])));
+        plain.alpha_test = true;
+        assert!(cast_alpha(&plain, &key([0; 3], [1, 1, 4])));
+    }
+
+    #[test]
+    fn the_triangles_of_a_list_and_a_strip() {
+        assert_eq!(triangles(4, 36), 12);
+        assert_eq!(triangles(5, 6), 4);
+        assert_eq!(triangles(5, 1), 0);
+        assert_eq!(triangles(1, 6), 0);
+    }
+}

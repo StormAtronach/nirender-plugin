@@ -286,6 +286,22 @@ pub(crate) fn frame_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     ]
 }
 
+/// The room of the cast arguments at first ([`Renderer::cast_args_room`]).
+const CAST_ARGS_AT_FIRST: usize = 4096;
+
+/// What a cast pipeline of the table depends on ([`Renderer::cast_pipeline`]): the vertex layout
+/// and the face cull of the draw's key, the alpha test, and the formats of the extension's pass.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct CastPipelineKey {
+    pub(crate) fvf: u32,
+    pub(crate) stride: u32,
+    pub(crate) topology: u32,
+    pub(crate) cull: u32,
+    pub(crate) alpha: bool,
+    pub(crate) color: wgpu::TextureFormat,
+    pub(crate) depth: wgpu::TextureFormat,
+}
+
 /// The buffer of the arguments of the indirect draws of a frame.
 pub(crate) fn indirect_buffer(device: &wgpu::Device, draws: usize) -> wgpu::Buffer {
     device.counted_buffer(&wgpu::BufferDescriptor {
@@ -849,6 +865,8 @@ impl Renderer {
             land_grid_buffer,
             effect_entry_capacity: EFFECT_ENTRIES_AT_FIRST,
             retained_bone_capacity: RETAINED_BONES_AT_FIRST,
+            // Before the move of the device into the renderer.
+            cast_args: Rc::new(indirect_buffer(&device, CAST_ARGS_AT_FIRST)),
             device: Rc::new(device),
             scene_format,
             output_format,
@@ -870,6 +888,10 @@ impl Renderer {
             indirect_buffer: Rc::new(first_indirect),
             indirect_capacity: RECORDS_AT_FIRST,
             indirect_written: 0,
+            cast_args_capacity: CAST_ARGS_AT_FIRST,
+            cast_args_used: 0,
+            cast_pipelines: FxHashMap::default(),
+            scene_slots_most: 1,
             record_buffer: Rc::new(first_records),
             record_capacity: RETAINED_AT_FIRST + RECORDS_AT_FIRST,
             record_limit,
@@ -1335,6 +1357,36 @@ impl Renderer {
             );
             self.indirect_written = args.len();
         }
+    }
+
+    /// Puts the arguments of one cast of the table on the GPU now, after the casts of the frame
+    /// before it, and gives the buffer and the first argument's place. A new buffer when the room
+    /// is short: the calls already made keep the buffer of their time.
+    pub(crate) fn cast_args_room(&mut self, args: &[IndirectArgs]) -> (Rc<wgpu::Buffer>, usize) {
+        if self.cast_args_used + args.len() > self.cast_args_capacity {
+            self.cast_args_capacity = (self.cast_args_used + args.len()).next_power_of_two();
+            self.cast_args = Rc::new(indirect_buffer(&self.device, self.cast_args_capacity));
+            self.cast_args_used = 0;
+        }
+        let first = self.cast_args_used;
+        self.queue
+            .write_buffer(&self.cast_args, (first * ARGS_SIZE) as u64, bytemuck::cast_slice(args));
+        self.cast_args_used += args.len();
+        (self.cast_args.clone(), first)
+    }
+
+    /// The pipeline of a cast of the table ([`CastPipelineKey`]), made at its first use.
+    pub(crate) fn cast_pipeline(&mut self, key: CastPipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
+        if let Some(made) = self.cast_pipelines.get(&key) {
+            return made.clone();
+        }
+        let (built, error) = crate::gpu::guarded(&self.device, || self.maker.build_cast(key, &self.shader));
+        if let Some(error) = &error {
+            println!("table cast: the pipeline of {key:?} failed: {error}");
+        }
+        let made = built.filter(|_| error.is_none()).map(Rc::new);
+        self.cast_pipelines.insert(key, made.clone());
+        made
     }
 
     /// Puts the instances of the frame into the instance buffer, with room after them for
@@ -3154,7 +3206,6 @@ impl PipelineMaker {
         fragment: &wgpu::ShaderModule,
         constants: &[(&str, f64)],
     ) -> Option<wgpu::RenderPipeline> {
-        let present = attributes(key.fvf, key.stride)?;
         let topology = match key.topology {
             1 => wgpu::PrimitiveTopology::PointList,
             2 => wgpu::PrimitiveTopology::LineList,
@@ -3163,58 +3214,8 @@ impl PipelineMaker {
             5 => wgpu::PrimitiveTopology::TriangleStrip,
             _ => return None,
         };
-        let from_vertex: Vec<wgpu::VertexAttribute> = present
-            .iter()
-            .map(|a| wgpu::VertexAttribute {
-                format: a.format,
-                offset: a.offset,
-                shader_location: a.location,
-            })
-            .collect();
-        // An input that the vertex does not have comes from a buffer of zeros. A zero tangent
-        // is no tangent: the PBR draw takes the frame of the gradients (W767).
-        let tangent = (crate::tangents::TANGENT_LOCATION, wgpu::VertexFormat::Snorm8x4);
-        let from_defaults: Vec<wgpu::VertexAttribute> = (0..INPUT_FORMATS.len() as u32)
-            .map(|location| (location, INPUT_FORMATS[location as usize]))
-            .chain([tangent])
-            .filter(|(location, _)| !present.iter().any(|a| a.location == *location))
-            .map(|(location, format)| wgpu::VertexAttribute {
-                format,
-                offset: 0,
-                shader_location: location,
-            })
-            .collect();
-        // The world matrix of an instance: four columns at the locations 9 to 12; the
-        // record of the draw at 13.
-        let mut from_instances: Vec<wgpu::VertexAttribute> = (0..4)
-            .map(|column| wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: column as u64 * 16,
-                shader_location: 9 + column,
-            })
-            .collect();
-        from_instances.push(wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Uint32x2,
-            offset: 64,
-            shader_location: 13,
-        });
-        let buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: key.stride as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &from_vertex,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &from_defaults,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: INSTANCE_SIZE as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &from_instances,
-            }),
-        ];
+        let layout = vertex_attributes(key.fvf, key.stride)?;
+        let buffers = vertex_buffers(key.stride, &layout);
         let blend = (key.blend[0] != 0).then(|| {
             let component = wgpu::BlendComponent {
                 src_factor: blend_factor(key.blend[1]),
@@ -3308,6 +3309,125 @@ impl PipelineMaker {
         });
         Some(pipeline)
     }
+
+    /// The pipeline of a cast of the table into the extension's shadow map (W437): `vs_cast`, and
+    /// `fs_cast_alpha` or `fs_cast` of `fragment`, the general module. The draw's vertex layout and
+    /// face cull; the depth test and write as the extension's own casters have them (less or
+    /// equal), with no stencil and no blend. None for a vertex layout that has no pipeline.
+    pub(crate) fn build_cast(&self, key: CastPipelineKey, fragment: &wgpu::ShaderModule) -> Option<wgpu::RenderPipeline> {
+        let topology = match key.topology {
+            4 => wgpu::PrimitiveTopology::TriangleList,
+            5 => wgpu::PrimitiveTopology::TriangleStrip,
+            _ => return None,
+        };
+        let layout = vertex_attributes(key.fvf, key.stride)?;
+        let buffers = vertex_buffers(key.stride, &layout);
+        let cull_mode = match key.cull {
+            2 => Some(wgpu::Face::Front),
+            3 => Some(wgpu::Face::Back),
+            _ => None,
+        };
+        let pipeline = self.device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("table cast"),
+            layout: Some(&self.layout),
+            vertex: wgpu::VertexState {
+                module: &self.vertex,
+                entry_point: Some("vs_cast"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology,
+                front_face: wgpu::FrontFace::Cw,
+                cull_mode,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: key.depth,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: fragment,
+                entry_point: Some(if key.alpha { "fs_cast_alpha" } else { "fs_cast" }),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: key.color,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Some(pipeline)
+    }
+}
+
+/// The vertex attributes of a world pipeline, by buffer: the mesh (by the draw's FVF), the
+/// buffer of defaults, and the instances. None for an FVF that has no layout.
+fn vertex_attributes(fvf: u32, stride: u32) -> Option<[Vec<wgpu::VertexAttribute>; 3]> {
+    let present = attributes(fvf, stride)?;
+    let from_vertex: Vec<wgpu::VertexAttribute> = present
+        .iter()
+        .map(|a| wgpu::VertexAttribute {
+            format: a.format,
+            offset: a.offset,
+            shader_location: a.location,
+        })
+        .collect();
+    // An input that the vertex does not have comes from a buffer of zeros. A zero tangent
+    // is no tangent: the PBR draw takes the frame of the gradients (W767).
+    let tangent = (crate::tangents::TANGENT_LOCATION, wgpu::VertexFormat::Snorm8x4);
+    let from_defaults: Vec<wgpu::VertexAttribute> = (0..INPUT_FORMATS.len() as u32)
+        .map(|location| (location, INPUT_FORMATS[location as usize]))
+        .chain([tangent])
+        .filter(|(location, _)| !present.iter().any(|a| a.location == *location))
+        .map(|(location, format)| wgpu::VertexAttribute {
+            format,
+            offset: 0,
+            shader_location: location,
+        })
+        .collect();
+    // The world matrix of an instance: four columns at the locations 9 to 12; the
+    // record of the draw at 13.
+    let mut from_instances: Vec<wgpu::VertexAttribute> = (0..4)
+        .map(|column| wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: column as u64 * 16,
+            shader_location: 9 + column,
+        })
+        .collect();
+    from_instances.push(wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Uint32x2,
+        offset: 64,
+        shader_location: 13,
+    });
+    Some([from_vertex, from_defaults, from_instances])
+}
+
+/// The three vertex buffers of a world pipeline with the attributes of [`vertex_attributes`].
+fn vertex_buffers(stride: u32, attributes: &[Vec<wgpu::VertexAttribute>; 3]) -> [Option<wgpu::VertexBufferLayout<'_>>; 3] {
+    [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: stride as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attributes[0],
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: 64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attributes[1],
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: INSTANCE_SIZE as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attributes[2],
+        }),
+    ]
 }
 
 /// The bytes of a 2D texture or texture array as its format packs them: each level of each

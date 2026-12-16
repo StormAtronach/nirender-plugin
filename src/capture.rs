@@ -331,6 +331,12 @@ pub mod tag {
     /// before the grid. Sent at the start of a world scene when the grid changed, and again at
     /// the start of a capture file.
     pub const LAND_GRID: u32 = 51;
+    /// The marked cells of the map tiles (`map_casts`, W437 (e')): 3 words, the origin cell of the
+    /// grid (2 i32) and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. Each marked cell
+    /// had a map tile in this load of it, and the tile recorded every shape that casts in it. A
+    /// mask of 0 is "none". Sent at the start of a map scene and of a world scene when the marks
+    /// changed, and again at the start of a capture file.
+    pub const MAP_MARKS: u32 = 52;
     /// The words of a [`TEXTURE_COMPANIONS`].
     pub const TEXTURE_COMPANIONS_WORDS: usize = 4;
 }
@@ -1551,6 +1557,7 @@ unsafe fn tee(t: &MainThread, lock: &DeviceLock, path: &str, frames: u32) -> Res
     crate::effect_chain::reset(t);
     crate::light_stream::reset(t);
     crate::land_grid::reset(t);
+    crate::map_casts::reset(t);
     crate::view_options::reset();
     crate::instance_stream::reset(t, "a capture file starts");
     if let Some(mut s) = state(&lock) {
@@ -1612,6 +1619,7 @@ pub unsafe fn tee_frames(t: &MainThread, frames: u32) -> bool {
     crate::light_stream::reset(t);
     // The land grid goes again, so that the file has it before the next cell change.
     crate::land_grid::reset(t);
+    crate::map_casts::reset(t);
     crate::instance_stream::reset(t, "a capture file that holds takes its frames");
     true
 }
@@ -2698,6 +2706,17 @@ pub unsafe fn land_grid(grid: Option<([i32; 2], &[u32])>) {
     };
     let _lock = crate::sync::device_lock();
     write(tag::LAND_GRID, &[words(&[first]), words(&rest)]);
+}
+
+/// The marked cells, or "none" for `None`. See [`tag::MAP_MARKS`].
+///
+/// # Safety
+///
+/// No condition of its own: the function reads no engine memory.
+pub unsafe fn map_marks(marks: Option<([i32; 2], u32)>) {
+    let ([x, y], mask) = marks.unwrap_or(([0, 0], 0));
+    let _lock = crate::sync::device_lock();
+    write(tag::MAP_MARKS, &[words(&[x as u32, y as u32, mask])]);
 }
 
 /// A material record. See [`tag::MATERIAL`].

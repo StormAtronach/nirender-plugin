@@ -364,6 +364,10 @@ impl Player {
             "skinned shapes {}, particle systems {} ({} of them from INSTANCE_PARTICLES records)",
             c.shape_skinned, c.shape_particles, c.instance_particles
         );
+        println!(
+            "table shadow casts (W437): {} bone records and {} move records came after the cast of their picture; the most scene slots of a frame {}",
+            c.late_bones, c.late_moves, self.renderer.scene_slots_most
+        );
         match self.renderer.particle_quads_made() {
             Some((systems, particles)) => {
                 println!("particle quads made on the GPU: {systems} systems, {particles} particles")
@@ -385,6 +389,17 @@ impl Player {
             c.lights_gone,
             self.renderer.lights_known.len(),
             c.light_missing
+        );
+        let marks = self.retained.map_marks();
+        println!(
+            "map marks (W437 e'): {} records; now {}",
+            c.map_marks_records,
+            marks.map_or("none".to_string(), |(origin, mask)| format!(
+                "{} cells from ({}, {})",
+                mask.count_ones(),
+                origin[0],
+                origin[1]
+            ))
         );
         println!(
             "clusters: {:.1} lights and {:.0} entries for each frame, {} frames with more lights than a mask holds; {:.3} ms of the helper for each frame (with the world mode's shade of the table's lights)",

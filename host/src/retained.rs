@@ -26,6 +26,9 @@ use super::*;
 use crate::engine::views::SavedPlace;
 use crate::objects::Create;
 
+mod cast;
+pub(crate) use cast::cast_table;
+
 /// The size of a `Scene` uniform, the step of the dynamic offset (a multiple of the
 /// alignment of a uniform offset, 256).
 pub const SCENE_SIZE: usize = 512;
@@ -883,6 +886,9 @@ pub struct RetainedSet {
     /// `main_drawn` ([`RetainedSet::bound_lines`]). Off, the cull keeps nothing.
     keep_main_drawn: bool,
     main_drawn: Vec<u32>,
+    /// The marked cells of the plugin's last `MAP_MARKS` record (W437 (e')): the origin cell of
+    /// the grid and the mask of its 3 x 3 cells, or [`None`] for none.
+    map_marks: Option<([i32; 2], u32)>,
 }
 
 impl RetainedSet {
@@ -890,6 +896,7 @@ impl RetainedSet {
         RetainedSet {
             keep_main_drawn: false,
             main_drawn: Vec::new(),
+            map_marks: None,
             claimed: std::collections::HashSet::new(),
             effect_chains: HashMap::new(),
             chains_before: HashMap::new(),
@@ -1693,6 +1700,16 @@ impl RetainedSet {
         }
     }
 
+    /// The marked cells of a `MAP_MARKS` record: its origin cell and its mask, 0 for none.
+    pub fn set_map_marks(&mut self, origin: [i32; 2], mask: u32) {
+        self.map_marks = (mask != 0).then_some((origin, mask));
+    }
+
+    /// The marked cells ([`crate::replay::Replay::marked_cells`]).
+    pub fn map_marks(&self) -> Option<([i32; 2], u32)> {
+        self.map_marks
+    }
+
     /// The lights of the world that are on: a slot for each key that has values.
     pub fn set_world_lights(&mut self, keys: &[u32], known: &HashMap<u32, [u8; 104]>) {
         let before = std::mem::take(&mut self.world_keys);
@@ -2127,7 +2144,11 @@ impl RetainedSet {
 /// 7168 between 7038 and 7299 at Narsis). What stays is the rounding of the 32-bit
 /// projection's own near / far term: a few units, the same everywhere (7170.75 for 7168).
 pub fn view_planes(view: &[f32; 16], projection: &[f32; 16]) -> [[f32; 4]; 6] {
-    let m = crate::replay::multiply64(&view.map(f64::from), &projection.map(f64::from));
+    planes_of_product(&crate::replay::multiply64(&view.map(f64::from), &projection.map(f64::from)))
+}
+
+/// The planes of [`view_planes`] from the product `view * projection` itself.
+fn planes_of_product(m: &[f64; 16]) -> [[f32; 4]; 6] {
     let col = |c: usize| [m[c], m[4 + c], m[8 + c], m[12 + c]];
     let (c0, c1, c2, c3) = (col(0), col(1), col(2), col(3));
     let add = |a: [f64; 4], b: [f64; 4], sign: f64| {
@@ -4629,7 +4650,7 @@ mod bucket_tests {
 mod list_tests {
     use super::*;
 
-    fn slot(id: u32) -> Slot {
+    pub(super) fn slot(id: u32) -> Slot {
         Slot {
             id,
             geometry: 0,

@@ -48,7 +48,9 @@ LAYOUT_RE = re.compile(
     # The morph controller's targets and weights for MORPH_TARGETS and MORPH_WEIGHTS (2026-10-25).
     r"NiMorpherController$|NiMorphData$|NiMorphData::MorphTarget$|"
     # The land render slots for the land grid (W811 step 3, 2026-12-15).
-    r"DataHandler::ExteriorData$|DataHandler::LandscapeData$|Land$|Cell::ExteriorData$)")
+    r"DataHandler::ExteriorData$|DataHandler::LandscapeData$|Land$|Cell::ExteriorData$|"
+    # The references of a cell, for the map scene's doors and lights (W437 (e'), 2026-12-16).
+    r"Record$|Entity$|EntityList$|Reference$|MapController$)")
 
 
 KEYWORDS = {"type", "super", "self", "ref", "match", "loop", "move", "fn", "mod", "use", "in", "final", "box", "priv", "enum",

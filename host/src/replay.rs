@@ -51,6 +51,66 @@ pub trait Replay {
     fn replay(&mut self, pass: &mut wgpu::RenderPass<'static>, view: &ReplayView);
     /// The number of kept draws.
     fn count(&self) -> usize;
+
+    /// Casts the table's instances into a cascade of the extension's sun shadow map (W437): see
+    /// [`TableCast`]. The pass is the extension's cast pass of the cascade. The default casts
+    /// nothing.
+    fn cast_table(&mut self, _pass: &mut wgpu::RenderPass<'static>, _cast: &TableCast) -> CastCount {
+        CastCount::default()
+    }
+
+    /// The cells whose map tile recorded every shape that casts in them (W437 (e')): the origin
+    /// cell of the grid and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. The
+    /// extension's casters of the loaded statics may skip a place in one of them, as the table
+    /// casts it. The default is [`None`]: no cell.
+    fn marked_cells(&self) -> Option<([i32; 2], u32)> {
+        None
+    }
+}
+
+/// One cast of the table into a cascade of the extension's sun shadow map ([`Replay::cast_table`]).
+///
+/// An instance casts when its class is in `classes`, its draw writes depth and does not add, and its
+/// bound is inside the cascade's box. A skinned instance casts only with `skinned`, and only
+/// within `reach` of `eye`: there the plugin sends its pose each frame.
+#[derive(Clone, Copy, Debug)]
+pub struct TableCast {
+    /// The cascade's matrix from the world of the game to its clip space, with the layout of
+    /// Direct3D: an orthographic box, depth 0 to 1 from the sun.
+    pub view_projection: [f64; 16],
+    /// The value of a cast is its depth times this, as the extension's own casters write it.
+    pub scale: f32,
+    /// The formats of the pass's colour and depth targets.
+    pub color_format: wgpu::TextureFormat,
+    pub depth_format: wgpu::TextureFormat,
+    /// The classes that cast, one bit for each (MGE_LINK_CLASS_*).
+    pub classes: u32,
+    pub skinned: bool,
+    /// The camera in the world of the game, and the reach of the shadow map from it
+    /// ([`FrameParameters::shadow_reach`]).
+    pub eye: [f64; 3],
+    pub reach: f32,
+}
+
+/// What one cast drew ([`Replay::cast_table`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CastCount {
+    /// The slots that cast, the buckets of their calls, and their triangles.
+    pub casters: u32,
+    pub buckets: u32,
+    pub triangles: u64,
+    /// The skinned slots among them, and their triangles.
+    pub skinned: u32,
+    pub skinned_triangles: u64,
+    /// The slots of class 0 (the characters and the loose objects) and of class 12 (the objects),
+    /// for the log line of the first cast after a change of the switches.
+    pub characters: u32,
+    pub objects: u32,
+    /// The slots of class 0 that are not skinned: the loose objects that `cast_characters`
+    /// switches with the characters (verdict 1256 N2).
+    pub loose: u32,
+    /// The cast did not draw: no scene slot was free (verdict 1256 N3).
+    pub no_slot: bool,
 }
 
 /// One draw of the game, ready for the pass.
@@ -130,6 +190,9 @@ pub(crate) struct Replayer<'a> {
     pub(crate) kept: &'a [Rc<Draw>],
     /// The instances of the frame: the world matrices of the kept draws' instances.
     pub(crate) instances: &'a [Instance],
+    /// The table, for [`Replay::cast_table`]: only at the extension's call before the world,
+    /// where the shadow map is drawn. [`None`] at the other calls.
+    pub(crate) table: Option<&'a mut crate::retained::RetainedSet>,
 }
 
 /// A plane in the space of the world of the game, in the space of a draw whose world is
@@ -148,6 +211,17 @@ pub(crate) fn multiply64(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 impl Replay for Replayer<'_> {
     fn count(&self) -> usize {
         self.kept.len()
+    }
+
+    fn cast_table(&mut self, pass: &mut wgpu::RenderPass<'static>, cast: &TableCast) -> CastCount {
+        match self.table.as_deref_mut() {
+            Some(set) => crate::retained::cast_table(pass, self.renderer, set, cast),
+            None => CastCount::default(),
+        }
+    }
+
+    fn marked_cells(&self) -> Option<([i32; 2], u32)> {
+        self.table.as_deref().and_then(|set| set.map_marks())
     }
 
     fn replay(&mut self, pass: &mut wgpu::RenderPass<'static>, view: &ReplayView) {
