@@ -115,6 +115,10 @@ pub struct CastCount {
     /// not draw their shapes; W437 8.1, D1438), and their triangles.
     pub withheld: u32,
     pub withheld_triangles: u64,
+    /// The flushes of the group of the texture arrays in the cast (tier A; W866 4.B, verdict 1275
+    /// C2): our own count of its sets. Each set comes with the one change from the opaque layout
+    /// to the alpha layout, so one count is one flush: 1 for a cast with an alpha cast, else 0.
+    pub array_binds: u32,
 }
 
 /// One draw of the game, ready for the pass.

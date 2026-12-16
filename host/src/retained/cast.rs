@@ -56,9 +56,11 @@ impl RetainedSet {
     }
 
     /// The slots that cast into the cascade of `cast`, as (bucket, alpha, slot), in the order of
-    /// their calls. `room` is the slots of the segment of the records ([`Slot::fits`]). A slot
-    /// that would cast but whose cast is off ([`Slot::no_cast`]: the engine does not draw its
-    /// shape) is counted in `count` and left out.
+    /// their calls: the opaque casts first, then the alpha casts, each by bucket and slot. Only
+    /// the alpha casts need the texture group: one change of layout in the pass, and one set of
+    /// the group ([`cast_table`]). `room` is the slots of the segment of the records
+    /// ([`Slot::fits`]). A slot that would cast but whose cast is off ([`Slot::no_cast`]: the
+    /// engine does not draw its shape) is counted in `count` and left out.
     fn cast_order(&self, cast: &TableCast, room: usize, count: &mut CastCount) -> Vec<(u32, bool, u32)> {
         // All in the world of the game: the bounds are the engine's world bounds (also in a
         // relative set, whose rebase moves no bound), so the box's planes and the eye are too.
@@ -87,7 +89,7 @@ impl RetainedSet {
             }
             order.push((s.bucket, cast_alpha(s, key), index as u32));
         }
-        order.sort_unstable();
+        order.sort_unstable_by_key(|&(bucket, alpha, slot)| (alpha, bucket, slot));
         order
     }
 }
@@ -168,6 +170,20 @@ pub(crate) fn cast_table(
     let (buffer, first) = renderer.cast_args_room(&args);
     count.buckets = calls.len() as u32;
 
+    // What every call shares goes on once in the pass: the cascade's scene, the defaults and the
+    // instances. A pipeline and the pools go on only when they change. At each set of a group,
+    // wgpu marks each of its textures for its init, and the texture arrays of tier A hold
+    // thousands: they go on once, at the first alpha cast. The two cast layouts share the
+    // frame's group layout, so the change from the opaque layout to the alpha layout keeps
+    // group 0 (`PipelineMaker::cast_layout`).
+    pass.set_bind_group(0, &*renderer.frame_group, &[scene_slot * SCENE_SIZE as u32]);
+    pass.set_vertex_buffer(1, renderer.defaults.slice(..));
+    pass.set_vertex_buffer(2, renderer.instance_buffer.slice(..));
+    let tier_c = renderer.tier == crate::request::TextureTier::C;
+
+    let mut bound_pipeline: Option<Rc<wgpu::RenderPipeline>> = None;
+    let mut bound_pools: Option<(Rc<wgpu::Buffer>, Rc<wgpu::Buffer>)> = None;
+    let mut arrays_bound = false;
     for (b, alpha, range) in calls {
         let bucket = &set.buckets[b as usize];
         let key = CastPipelineKey {
@@ -182,18 +198,27 @@ pub(crate) fn cast_table(
         let Some(pipeline) = renderer.cast_pipeline(key) else {
             continue;
         };
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &*renderer.frame_group, &[scene_slot * SCENE_SIZE as u32]);
-        let stages = if renderer.tier == crate::request::TextureTier::C {
-            renderer.stage_group(bucket.textures, bucket.samplers, None)
-        } else {
-            renderer.array_group_for(None)
-        };
-        pass.set_bind_group(1, &*stages, &[]);
-        pass.set_vertex_buffer(0, bucket.vertices.slice(..));
-        pass.set_vertex_buffer(1, renderer.defaults.slice(..));
-        pass.set_vertex_buffer(2, renderer.instance_buffer.slice(..));
-        pass.set_index_buffer(bucket.indexes.slice(..), wgpu::IndexFormat::Uint16);
+        if !bound_pipeline.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &pipeline)) {
+            pass.set_pipeline(&pipeline);
+            bound_pipeline = Some(pipeline);
+        }
+        if alpha && tier_c {
+            // Tier C: each bucket's own textures of the stages.
+            let stages = renderer.stage_group(bucket.textures, bucket.samplers, None);
+            pass.set_bind_group(1, &*stages, &[]);
+        } else if alpha && !arrays_bound {
+            pass.set_bind_group(1, &*renderer.array_group_for(None), &[]);
+            arrays_bound = true;
+            count.array_binds += 1;
+        }
+        let same_pools = bound_pools.as_ref().is_some_and(|(vertices, indexes)| {
+            Rc::ptr_eq(vertices, &bucket.vertices) && Rc::ptr_eq(indexes, &bucket.indexes)
+        });
+        if !same_pools {
+            pass.set_vertex_buffer(0, bucket.vertices.slice(..));
+            pass.set_index_buffer(bucket.indexes.slice(..), wgpu::IndexFormat::Uint16);
+            bound_pools = Some((bucket.vertices.clone(), bucket.indexes.clone()));
+        }
         if renderer.indirect {
             let offset = ((first + range.start) * ARGS_SIZE) as u64;
             pass.multi_draw_indexed_indirect(&buffer, offset, range.len() as u32);
@@ -386,6 +411,26 @@ mod tests {
         );
     }
 
+    /// The opaque casts come before the alpha casts, whatever their buckets: one change of
+    /// layout in the pass (W866 4.B). The null: the alpha cast has the lower bucket, so an order
+    /// by bucket first puts it first.
+    #[test]
+    fn the_opaque_casts_come_before_the_alpha_casts() {
+        let mut set = RetainedSet::new();
+        let blended = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], ([1, 5, 6], [1, 1, 4]));
+        let opaque = put(&mut set, 2, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        let buckets = |index: usize| set.slots[index].as_ref().unwrap().bucket;
+        assert!(buckets(blended) < buckets(opaque));
+        let order = set.cast_order(&cast(OBJECT, true), usize::MAX, &mut CastCount::default());
+        assert_eq!(
+            order,
+            [
+                (buckets(opaque), false, opaque as u32),
+                (buckets(blended), true, blended as u32)
+            ]
+        );
+    }
+
     #[test]
     fn the_cast_of_a_slot_tests_alpha_with_an_alpha_test_or_a_blend() {
         let mut plain = slot(1);
@@ -401,5 +446,61 @@ mod tests {
         assert_eq!(triangles(5, 6), 4);
         assert_eq!(triangles(5, 1), 0);
         assert_eq!(triangles(1, 6), 0);
+    }
+
+    /// The cast pipelines, opaque and alpha, build with no error of the device for the vertex
+    /// formats of the table: a pipeline that fails only skips its calls, with a line (verdict 1275
+    /// C1). The null: a format of transformed vertices has no pipeline. Needs a GPU:
+    /// `cargo test -p nirender-host -- --ignored cast_pipelines --test-threads=1`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn cast_pipelines_build_for_the_vertex_formats_of_the_table() {
+        use crate::influences::FVF_INFLUENCES;
+        use crate::tangents::FVF_TANGENTS;
+        let (mut renderer, _) = Renderer::new(
+            wgpu::Backends::all(),
+            None,
+            wgpu::TextureFormat::Rgba8Unorm,
+            crate::extension::extension_shaders(None),
+            0,
+            1,
+        )
+        .expect("a device");
+        // (D3DFVF, stride): a position; a normal; coordinate sets; a colour; tangents; a skinned
+        // vertex with its list of influences.
+        let formats = [
+            (0x002, 12),
+            (0x012, 24),
+            (0x112, 32),
+            (0x142, 24),
+            (0x152, 36),
+            (0x212, 40),
+            (0x112 | FVF_TANGENTS, 36),
+            (FVF_INFLUENCES | 0x100C | 0x10 | 0x100, 48),
+        ];
+        let key = |fvf, stride, topology, alpha, depth| CastPipelineKey {
+            fvf,
+            stride,
+            topology,
+            cull: 1,
+            alpha,
+            color: wgpu::TextureFormat::R16Float,
+            depth,
+        };
+        for (fvf, stride) in formats {
+            for topology in [4, 5] {
+                for alpha in [false, true] {
+                    for depth in [wgpu::TextureFormat::Depth32Float, wgpu::TextureFormat::Depth24Plus] {
+                        let made = renderer.cast_pipeline(key(fvf, stride, topology, alpha, depth));
+                        assert!(
+                            made.is_some(),
+                            "fvf {fvf:#x}, stride {stride}, topology {topology}, alpha {alpha}, {depth:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let transformed = key(0x004 | 0x100, 24, 4, false, wgpu::TextureFormat::Depth32Float);
+        assert!(renderer.cast_pipeline(transformed).is_none());
     }
 }

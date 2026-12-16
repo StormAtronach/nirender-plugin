@@ -825,9 +825,15 @@ impl Renderer {
         let stamps = timing
             .as_ref()
             .map_or_else(|| Rc::new(crate::stamps::Stamps::off()), |timing| timing.stamps.clone());
+        let cast_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("table cast, opaque"),
+            bind_group_layouts: &[Some(&frame_layout)],
+            immediate_size: 0,
+        });
         let maker = PipelineMaker {
             device: device.clone(),
             layout: pipeline_layout.clone(),
+            cast_layout,
             vertex: shader.clone(),
             scene_format,
             texture_format,
@@ -3112,6 +3118,10 @@ fn target_format_of(
 pub(crate) struct PipelineMaker {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
+    /// The layout of an opaque cast of the table (`fs_cast`): the frame group only, the same
+    /// group layout object as the first of `layout`. The opaque cast reads no texture, so a cast
+    /// pass that has no alpha cast sets no texture group (W866 4.B).
+    cast_layout: wgpu::PipelineLayout,
     vertex: wgpu::ShaderModule,
     /// The colour formats of [`TARGET_SCENE`] and [`TARGET_TEXTURE`] ([`Renderer::pass_format`]).
     scene_format: wgpu::TextureFormat,
@@ -3313,7 +3323,8 @@ impl PipelineMaker {
     /// The pipeline of a cast of the table into the extension's shadow map (W437): `vs_cast`, and
     /// `fs_cast_alpha` or `fs_cast` of `fragment`, the general module. The draw's vertex layout and
     /// face cull; the depth test and write as the extension's own casters have them (less or
-    /// equal), with no stencil and no blend. None for a vertex layout that has no pipeline.
+    /// equal), with no stencil and no blend. An opaque cast takes `cast_layout`, an alpha cast
+    /// `layout`. None for a vertex layout that has no pipeline.
     pub(crate) fn build_cast(&self, key: CastPipelineKey, fragment: &wgpu::ShaderModule) -> Option<wgpu::RenderPipeline> {
         let topology = match key.topology {
             4 => wgpu::PrimitiveTopology::TriangleList,
@@ -3329,7 +3340,7 @@ impl PipelineMaker {
         };
         let pipeline = self.device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("table cast"),
-            layout: Some(&self.layout),
+            layout: Some(if key.alpha { &self.layout } else { &self.cast_layout }),
             vertex: wgpu::VertexState {
                 module: &self.vertex,
                 entry_point: Some("vs_cast"),
