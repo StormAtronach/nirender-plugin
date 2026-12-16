@@ -7,7 +7,15 @@ The install is in [the main page](../README.md#install-and-first-start) and in [
 
 - The renderer draws in its own program, `numidium.exe`. That program can crash, hang, stop answering, or lose its
   graphics device, for example after a driver reset. Then the game saves first, as "MGE XE autosave" with the date
-  and the time. A message box says what happened, and the game closes. Load that autosave to go on.
+  and the time, and a new `numidium.exe` starts. A message on the screen says what happened, and you play on. The
+  picture comes back when the new renderer has loaded the scene again.
+- The game starts a new renderer at most 3 times in a row. Each 5 minutes of play without a failure takes one
+  restart off that count. At the next failure a message box says what happened, and the game closes. Load the
+  autosave to go on. The game saves only at the first failure of a row, so the box names that autosave.
+- When another program ended `numidium.exe`, or when the files of the install come from two versions, no new
+  renderer starts: the message box comes at once.
+- Each new renderer writes its own log: `nirender-host-restart1.log`, then `nirender-host-restart2.log`, beside
+  `nirender-host.log`. A crash of one gives its own minidump, for example `numidium-restart1.dmp`.
 - If no save is possible, for example when no game is loaded, the message box says so.
 - A fault of the graphics card that is not a lost device does not stop the game. A part of the picture can be
   missing, and `nirender-host.log` has lines with `gpu error`.

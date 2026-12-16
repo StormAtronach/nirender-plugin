@@ -209,7 +209,18 @@ pub(crate) fn dump_path(log: Option<&str>) -> PathBuf {
     let program = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.file_stem().map(OsStr::to_os_string));
-    let mut name = program.unwrap_or_else(|| "nirender-host".into());
+    dump_path_of(&program.unwrap_or_else(|| "nirender-host".into()), log)
+}
+
+/// The path of the minidump of the program `program` (its file stem) with the log `log`. The
+/// helper that the plugin starts after a failure has `-restart<n>` at the end of its log's stem
+/// (W849, the plugin's `own_device::restart_log_name`): its minidump takes it too, so that each
+/// helper of a session has its own minidump, the name that the plugin's box gives.
+fn dump_path_of(program: &OsStr, log: Option<&str>) -> PathBuf {
+    let mut name = program.to_os_string();
+    if let Some(suffix) = log.and_then(restart_suffix) {
+        name.push(suffix);
+    }
     name.push(".dmp");
 
     let folder = match log.and_then(|log| Path::new(log).parent()) {
@@ -217,6 +228,14 @@ pub(crate) fn dump_path(log: Option<&str>) -> PathBuf {
         None => PathBuf::from("."),
     };
     folder.join(name)
+}
+
+/// The `-restart<n>` at the end of the stem of the log at `log`, when it has one.
+fn restart_suffix(log: &str) -> Option<&str> {
+    let stem = Path::new(log).file_stem()?.to_str()?;
+    let at = stem.rfind("-restart")?;
+    let number = &stem[at + "-restart".len()..];
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(&stem[at..])
 }
 
 /// Puts the panic hook and the exception filter of the process on. A crash writes the
@@ -866,6 +885,28 @@ pub(crate) mod tests {
         assert_eq!(dump.parent(), Some(Path::new("C:/game")));
         assert_eq!(dump.extension().and_then(|e| e.to_str()), Some("dmp"));
         assert_eq!(dump_path(None).parent(), Some(Path::new(".")));
+    }
+
+    /// The helper of a restart (W849) has its own minidump: the suffix of its log, after the
+    /// name of the program; the box of the plugin names that file.
+    #[test]
+    fn the_dump_of_a_restart_has_the_suffix_of_its_log() {
+        let program = OsStr::new("numidium");
+        assert_eq!(
+            dump_path_of(program, Some("C:/game/nirender-host.log")),
+            Path::new("C:/game/numidium.dmp")
+        );
+        assert_eq!(
+            dump_path_of(program, Some("C:/game/nirender-host-restart2.log")),
+            Path::new("C:/game/numidium-restart2.dmp")
+        );
+        assert_eq!(dump_path_of(program, None), Path::new("./numidium.dmp"));
+        // No number after the word: no suffix.
+        assert_eq!(
+            dump_path_of(program, Some("C:/game/host-restart.log")),
+            Path::new("C:/game/numidium.dmp")
+        );
+        assert_eq!(restart_suffix("C:/game/a-restart12"), Some("-restart12"));
     }
 
     /// The longest time that a test of a dump may take in its child process.
