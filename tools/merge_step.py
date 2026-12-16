@@ -134,7 +134,11 @@ A FORMAT CHANGE (W527): the instance A/B exits with code 6 when the base set ref
 the helper and the build under test plays it, so the two builds read two formats and cannot be compared on one capture.
 The exit code decides, never a line's text. The stage passes only with --evidence "instance A/B grass=FILE", a file that
 exists; the verdict and the round's close line name the file's md5. Without the file the round fails. Any other NOT RUN
-of the stage fails the round, with or without a file. The base is never the commit (base_problem).
+of the stage fails the round, with or without a file. The base is never the commit (base_problem). The light fade
+(W857) has the same rule: validate_retained.py fade exits with code 6 when the base set refuses a capture with a format
+code and the round's set plays it, and the stage passes only with --evidence "light fade=FILE". The file holds the
+round's set's fade pictures, looked at, and its cost against the last judged numbers of the same views; the stage's
+fade-numbers.txt names both.
 
 A JUDGED difference (W574): the instance A/B exits with code 7 (DIFFERS_EXIT) when the build under test differs from the
 base (its pictures or its hash lines) while the base equals itself. A planned change, such as a new layout of the grass
@@ -336,7 +340,7 @@ import types
 # The modules of this folder, also under `python -I`.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_mwse_sites import MISSING, MISSING_FEATURE_EXIT  # noqa: E402
-from deploy_rest import MWSE_DEPLOYS, REFUSED_EXIT  # noqa: E402
+from deploy_rest import MWSE_DEPLOYS, MWSE_REPO, REFUSED_EXIT  # noqa: E402
 from instance_ab import NOT_RUN as NOT_RUN_CODE  # noqa: E402
 import build_set  # noqa: E402  (the maker's trees and the round's set, W521)
 import gate_game  # noqa: E402  (the round's gate game folder, W609 step 5 part 0)
@@ -425,12 +429,12 @@ DEPLOY_REFUSED_CODE = REFUSED_EXIT
 # The "WITHHELD deploy rest" lines of the last run_stages: the deploys that did not happen.
 NOT_DEPLOYED = []
 # The evidence files of the round, by the stage's name, as (path, md5): the one way a stage with a FORMAT CHANGE (W527)
-# or a planned difference that the Coordinator judged (DIFFERS_EXIT, W574) passes. Only the instance A/B can have one;
-# main fills it from --evidence before the round.
+# or a planned difference that the Coordinator judged (DIFFERS_EXIT, W574) passes. Only a stage of EVIDENCE_STAGES can
+# have one; main fills it from --evidence before the round. W857: the light fade's file holds the round's set's fade
+# pictures, looked at, and its cost against the last judged numbers of the same views (its fade-numbers.txt names both).
 EVIDENCE = {}
 # The FORMAT CHANGE and JUDGED verdicts of the last run_stages that passed with an evidence file, for the close line.
 FORMAT_CHANGES = []
-EVIDENCE_STAGES = (INSTANCE_STAGE,)
 # The four words of a stage's verdict (W524). PASS and WITHHELD count as passed: a WITHHELD stage found the code right and
 # kept a deploy back (D193, W406), so it does not fail the round.
 PASS_WORD, FAIL_WORD, NOT_RUN_WORD, WITHHELD_WORD = "PASS", "FAIL", "NOT RUN", "WITHHELD"
@@ -474,6 +478,10 @@ ORDER_STAGE = "table order"
 # or the function line of its diff hunk, names a word of LIGHT_NAMES; or with LIGHT_FLAG. The self-test finds each
 # name in a tracked file (`light_drift`), so a rename cannot leave the list stale without notice.
 LIGHT_STAGE = "light fade"
+# The stages that take an evidence file (EVIDENCE): the light fade since W857.
+EVIDENCE_STAGES = (INSTANCE_STAGE, LIGHT_STAGE)
+# W857: the stages whose DIFFERS_EXIT an evidence file passes as JUDGED (W574). The light fade never exits with it.
+JUDGED_STAGES = (INSTANCE_STAGE,)
 LIGHT_FLAG = "--light"
 LIGHT_PATHS = {"plugin": ("host/src/lights.rs", "host/src/light_keys.rs", "host/src/spot.rs"),
                "mge": ("mgeHost64/src/renderer/lamp_grid.rs", "mgeHost64/src/renderer/lamp_values.rs", "mgeHost64/src/renderer/distant_lights.rs")}
@@ -1154,7 +1162,7 @@ def noted(name, word, reason=""):
 
 def evidence_of(values, exists=os.path.isfile, md5_of=None):
     """The evidence files of --evidence "STAGE=FILE" arguments, as {stage: (path, md5)}, or a problem as a text. Only a
-    stage of EVIDENCE_STAGES takes one, once, and the file must exist."""
+    stage of EVIDENCE_STAGES takes one, once for each stage, and the file must exist."""
     md5_of = md5_of or file_md5
     found = {}
     for value in values or []:
@@ -1192,7 +1200,7 @@ def run_stage(name, folder, command, log):
         return noted(name, NOT_RUN_WORD, reason)
     if code == FORMAT_CHANGE_EXIT and name in EVIDENCE_STAGES:
         return format_change_verdict(name, time.time() - began, log)
-    if code == DIFFERS_EXIT and name in EVIDENCE_STAGES and name in EVIDENCE:
+    if code == DIFFERS_EXIT and name in JUDGED_STAGES and name in EVIDENCE:
         return judged_verdict(name, time.time() - began, log)
     if code != 0:
         output = output_since(log, start)
@@ -2324,6 +2332,107 @@ def remove_gate_game(stages):
                 say("the gate game folder is removed: %s" % folder)
 
 
+def quick_trees(tree, kind, sibling_option):
+    """(the sibling tree, whether the round uses it, the main render-link tree or None) of a --quick round of `tree`."""
+    sibling = os.path.abspath(sibling_option) if sibling_option else sibling_of(kind, tree)
+    sibling_used = kind == "mge" or (os.path.isdir(sibling) and repo_kind(sibling) == "mge")
+    main_mge = main_render_link(tree) if kind == "plugin" and not sibling_used else None
+    return sibling, sibling_used, main_mge
+
+
+def round_checkouts(kind, repo, sibling, mwse, docs):
+    """The checkouts that a round of a tree of `kind` ("plugin", "mge" or "mwse") uses, as (path, use) for its run marker
+    (W861; round_marker.py). "head": the round reads the HEAD or a branch, builds in it, or moves its refs: `repo`, and
+    `sibling` (the other tree of the pair; for an MWSE round the plugin's main checkout, where its stages run). "files":
+    the round reads files only: the docs checkout (slot.py, check_cites.py, build_luajit.bat), and for a plugin tree MWSE,
+    whose SharedSE/LuaJIT.targets the check "build sets" of checks.py reads (build_set.py --self-test)."""
+    head = [repo] + ([sibling] if sibling else [])
+    files = ([mwse] if kind == "plugin" and mwse else []) + ([docs] if docs else [])
+    return [(path, "head") for path in head] + [(path, "files") for path in files]
+
+
+def round_plan(args):
+    """(label, kind, checkouts) of the run marker of this run, or None: a dry run, or no tree that a round knows."""
+    if args.dry_run:
+        return None
+    docs = checkout_of(HARNESS) if os.path.isdir(HARNESS) else None
+    repo = os.path.abspath(args.repo or os.getcwd())
+    if args.quick:
+        kind = repo_kind(repo)
+        if kind is None:
+            return None
+        sibling, sibling_used, main_mge = quick_trees(repo, kind, args.sibling)
+        return ("merge_step.py: quick %s" % os.path.basename(repo), "quick",
+                round_checkouts(kind, repo, sibling if sibling_used else main_mge, MWSE_REPO, docs))
+    if not args.repo or not os.path.isdir(repo):
+        return None
+    if is_mwse_tree(repo):
+        kind, sibling = "mwse", main_checkout()
+    else:
+        kind = repo_kind(repo)
+        sibling = sibling_of(kind, repo) if kind else None
+    if kind is None:
+        return None
+    what = "hand pass" if args.hand_pass is not None else "train" if args.train else "round"
+    label = "merge_step: %s %s %s" % (os.path.basename(repo), (args.commit or "")[:10], what)
+    return label, kind, round_checkouts(kind, repo, sibling if sibling and os.path.isdir(sibling) else None, MWSE_REPO, docs)
+
+
+@contextlib.contextmanager
+def round_held(plan):
+    """The run marker of `plan` (round_plan) from here to the end of the block. A marker that is not written gives a line,
+    and the round goes on: slot_hook.py's round check then does not see it."""
+    if plan is None:
+        yield
+        return
+    stack = contextlib.ExitStack()
+    try:
+        sys.path.insert(0, HARNESS)
+        import round_marker
+
+        stack.enter_context(round_marker.held(*plan, say=say))
+    except Exception as error:  # noqa: BLE001 - the round does not depend on its marker
+        say("round marker: not written (%r): the round check of slot_hook.py does not see this round" % error)
+        yield
+        return
+    with stack:
+        yield
+
+
+def self_test_round_checkouts(root):
+    """W861: the checkouts of each kind of round, and the marker of a run that ends by an exception."""
+    plugin, mge, mwse, docs = ("C:/r/" + name for name in (PLUGIN_NAME, MGE_NAME, "MWSE", "docs"))
+    assert round_checkouts("plugin", plugin, mge, mwse, docs) == [(plugin, "head"), (mge, "head"), (mwse, "files"), (docs, "files")]
+    assert round_checkouts("mge", mge, plugin, mwse, docs) == [(mge, "head"), (plugin, "head"), (docs, "files")]
+    assert round_checkouts("mwse", mwse, plugin, mwse, docs) == [(mwse, "head"), (plugin, "head"), (docs, "files")]
+    # A --quick round of a plugin tree with no sibling and no main render-link tree.
+    assert round_checkouts("plugin", plugin, None, mwse, None) == [(plugin, "head"), (mwse, "files")]
+    assert round_plan(types.SimpleNamespace(dry_run=True)) is None
+    if not os.path.isfile(os.path.join(HARNESS, "round_marker.py")):
+        say("self-test: no round_marker.py in %s: the marker's own test is skipped" % HARNESS)
+        return
+    sys.path.insert(0, HARNESS)
+    import round_marker
+
+    folder = os.path.join(root, "round-markers")
+    before = os.environ.get("MERGE_STEP_MARKERS")
+    os.environ["MERGE_STEP_MARKERS"] = folder
+    try:
+        try:
+            with round_held(("merge_step: x 0123456789 round", "plugin", [(plugin, "head")])):
+                live, _ = round_marker.live_markers(folder)
+                assert [marker["label"] for marker in live] == ["merge_step: x 0123456789 round"], live
+                raise KeyError("planted")
+        except KeyError:
+            pass
+        assert round_marker.read_all(folder) == []
+    finally:
+        if before is None:
+            os.environ.pop("MERGE_STEP_MARKERS", None)
+        else:
+            os.environ["MERGE_STEP_MARKERS"] = before
+
+
 def main_render_link(tree):
     """The render-link tree beside the main checkout of the plugin tree `tree`, or None. A --quick round of a plugin tree
     with no render-link tree beside it builds clippy's render-link place there, against the tree's own host crate, and its
@@ -2400,9 +2509,7 @@ def run_quick(args):
             say("QUICK FAIL %s %s: no branch %s to take the base from: give --base <commit>" % (repo_name, commit[:10], SHARED_BRANCHES[kind]))
             return 1
         base = git(tree, "merge-base", "HEAD", shared)
-    sibling = os.path.abspath(args.sibling) if args.sibling else sibling_of(kind, tree)
-    sibling_used = kind == "mge" or (os.path.isdir(sibling) and repo_kind(sibling) == "mge")
-    main_mge = main_render_link(tree) if kind == "plugin" and not sibling_used else None
+    sibling, sibling_used, main_mge = quick_trees(tree, kind, args.sibling)
     stages, why = quick_plan(kind, tree, sibling, base, main_mge)
     if why:
         say("QUICK FAIL %s %s: %s" % (repo_name, commit[:10], why))
@@ -4332,6 +4439,7 @@ def self_test():
     CLEAN_STEP = self_test_clean_recorder
     with tempfile.TemporaryDirectory() as root:
         self_test_build_clean(root)
+        self_test_round_checkouts(root)
         plugin = os.path.join(root, PLUGIN_NAME)
         mge = os.path.join(root, MGE_NAME)
         os.makedirs(os.path.join(plugin, "host", "src"))
@@ -5194,12 +5302,15 @@ def self_test():
             file.write("(a) OLD capture: equal. (b) NEW capture: two replays equal. (c) hash line: x\n")
         evidence_md5 = file_md5(evidence_file)
 
-        def ab_round(code, printed=change, evidence=None, stage_name=INSTANCE_STAGE):
+        def ab_round(code, printed=change, evidence=None, stage_name=INSTANCE_STAGE, evidence_for=INSTANCE_STAGE):
             EVIDENCE.clear()
             if evidence:
-                EVIDENCE.update(evidence_of(["%s=%s" % (INSTANCE_STAGE, evidence)]))
+                EVIDENCE.update(evidence_of(["%s=%s" % (evidence_for, evidence)]))
             stage = [sys.executable, "-c", "print(%r); raise SystemExit(%d)" % (printed, code)]
             stages = [("a", root, good), (stage_name, root, stage)]
+            if stage_name == LIGHT_STAGE:
+                # The light fade runs only after a base set that passed, and it clears its --now folder first.
+                stages = [(BASE_STAGE, root, good), (stage_name, root, stage + ["--now", os.path.join(root, "light-format-now")])]
             with open(os.path.join(root, "log-ab-format.txt"), "w", encoding="utf-8") as log, contextlib.redirect_stdout(io.StringIO()):
                 results = run_stages(stages, log)
             with open(os.path.join(root, "log-ab-format.txt"), encoding="utf-8") as log:
@@ -5240,11 +5351,28 @@ def self_test():
             assert ab_round(DIFFERS_EXIT, differs, evidence=evidence_file, stage_name="a check")[0] == [True, False]
             closed = ab_round(FORMAT_CHANGE_EXIT, evidence=evidence_file)[2]
             assert "FORMAT CHANGE (" in closed and "JUDGED" not in closed, closed
+            # W857: the light fade has the same FORMAT CHANGE rule with a file of its own. Without it the round fails;
+            # with it the stage passes, and the close line has the md5. The grass's file does not pass the light fade, nor
+            # the reverse. Its codes 1, 5 and 7 fail with its file: it has no JUDGED path (JUDGED_STAGES).
+            fade_change = ("NOT RUN fade: FORMAT CHANGE (4 of 4 parts: the base refuses the capture with a format code of the helper, and the "
+                           "round's set plays it; 0 passed): exit code 6")
+            results, text, closed = ab_round(FORMAT_CHANGE_EXIT, fade_change, stage_name=LIGHT_STAGE)
+            assert results == [True, False] and closed is None and 'the round fails without an evidence file: --evidence "light fade=FILE"' in text, text
+            results, text, closed = ab_round(FORMAT_CHANGE_EXIT, fade_change, evidence=evidence_file, stage_name=LIGHT_STAGE, evidence_for=LIGHT_STAGE)
+            assert results == [True, True] and "== PASS light fade (" in text and "md5 %s" % evidence_md5 in text, text
+            assert closed.startswith("PASS 2 of 2: %s, light fade; light fade: FORMAT CHANGE (" % BASE_STAGE) and closed.endswith("md5 %s" % evidence_md5), closed
+            assert ab_round(FORMAT_CHANGE_EXIT, fade_change, evidence=evidence_file, stage_name=LIGHT_STAGE)[0] == [True, False]
+            assert ab_round(FORMAT_CHANGE_EXIT, evidence=evidence_file, evidence_for=LIGHT_STAGE)[0] == [True, False]
+            for code_here in (1, NOT_RUN_CODE, DIFFERS_EXIT):
+                results, text, closed = ab_round(code_here, "FAIL light fade: x", evidence=evidence_file, stage_name=LIGHT_STAGE, evidence_for=LIGHT_STAGE)
+                assert results == [True, False] and closed is None and "== PASS light fade" not in text and "JUDGED" not in text, (code_here, text)
         finally:
             EVIDENCE.clear()
         # The evidence argument: only the instance A/B takes a file, once, and the file must exist.
         assert evidence_of(None) == {} and evidence_of(["%s=%s" % (INSTANCE_STAGE, evidence_file)]) == {INSTANCE_STAGE: (os.path.abspath(evidence_file), evidence_md5)}
-        assert "only the stage" in evidence_of(["replay gate=%s" % evidence_file])
+        assert "only the stage instance A/B grass or light fade takes" in evidence_of(["replay gate=%s" % evidence_file])
+        both_files = evidence_of(["%s=%s" % (INSTANCE_STAGE, evidence_file), "%s=%s" % (LIGHT_STAGE, evidence_file)])
+        assert sorted(both_files) == sorted([INSTANCE_STAGE, LIGHT_STAGE]), both_files
         assert "no such file" in evidence_of(["%s=%s" % (INSTANCE_STAGE, os.path.join(root, "none.txt"))])
         assert "give STAGE=FILE" in evidence_of([INSTANCE_STAGE]) and "a second file" in evidence_of(["%s=%s" % (INSTANCE_STAGE, evidence_file)] * 2)
         # The base is never the tip.
@@ -6311,6 +6439,19 @@ def main():
     if problem:
         say("FAIL the checkout: %s" % problem)
         return 1
+    # W861: the run marker names the main checkouts that this run uses, from here to its last line, for the round check of
+    # slot_hook.py. A plan that cannot be read writes no marker.
+    try:
+        plan = round_plan(args)
+    except Exception as error:  # noqa: BLE001 - the round does not depend on its marker
+        say("round marker: no plan (%r): the round check of slot_hook.py does not see this round" % error)
+        plan = None
+    with round_held(plan):
+        return dispatch(args, parser)
+
+
+def dispatch(args, parser):
+    """The run of main() after its arguments and the checkout's check."""
     if args.train and (args.quick or args.hand_pass is not None):
         parser.error("--train is a merge round: not with --quick or %s" % HAND_PASS)
     if args.hand_pass is not None or args.sibling_head or args.round_log:
