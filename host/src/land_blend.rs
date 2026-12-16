@@ -20,10 +20,9 @@
 ///   square, the horizontal neighbour, the vertical neighbour, the diagonal neighbour) and their
 ///   weights, which add up to 1.
 /// - `land_blend_mix(samples, weights, linear)` adds the 4 samples by their weights. With
-///   `linear` false it adds the values as the scene has them (gamma values, the default of the
-///   owner's answer to W811 question 2). With `linear` true it adds them in linear light (power
-///   2.2 before the sum and 1 / 2.2 after it), as the prototype does; that arm is for the
-///   owner's pick by eye only. The alpha is always added as it is.
+///   `linear` true it adds them in linear light (power 2.2 before the sum and 1 / 2.2 after it),
+///   as the prototype does: the owner's pick (D1387). With `linear` false it adds the values as
+///   the scene has them (gamma values), the test arm. The alpha is always added as it is.
 pub const LAND_BLEND_WGSL: &str = r"
 struct LandBlend {
     squares: array<vec2<i32>, 4>,
@@ -70,15 +69,15 @@ pub enum LandBlendMode {
 
 impl LandBlendMode {
     /// The setting (MGE XE's `distant_land.land_blend`) with the test switches over it:
-    /// `MGE_XE_LAND_BLEND=0` or `1` turns the blend off or on, and `MGE_XE_LAND_BLEND_LINEAR=1`
-    /// blends in linear light, for the owner's pick by eye.
+    /// `MGE_XE_LAND_BLEND=0` or `1` turns the blend off or on. The blend is in linear light (the
+    /// owner's D1387); `MGE_XE_LAND_BLEND_LINEAR=0` blends the scene's values, the test arm.
     pub fn of(setting: bool) -> LandBlendMode {
         if !crate::switches::on("MGE_XE_LAND_BLEND").unwrap_or(setting) {
             LandBlendMode::Off
-        } else if crate::switches::on("MGE_XE_LAND_BLEND_LINEAR") == Some(true) {
-            LandBlendMode::Linear
-        } else {
+        } else if crate::switches::on("MGE_XE_LAND_BLEND_LINEAR") == Some(false) {
             LandBlendMode::Gamma
+        } else {
+            LandBlendMode::Linear
         }
     }
 

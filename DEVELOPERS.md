@@ -341,8 +341,9 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   the A/B.
 - `MGE_XE_LAND_BLEND=0` or `1`: the 4-texture ground blend of W811 off or on, over the setting
   of the extension (`distant_land.land_blend` in MGE XE). `0` is the null arm of its tests.
-  `MGE_XE_LAND_BLEND_LINEAR=1`: the blend adds the 4 textures in linear light, not in the values
-  of the scene, for the owner's pick by eye. Both are read in `host/src/land_blend.rs`
+  The blend adds the 4 textures in linear light (the owner's D1387).
+  `MGE_XE_LAND_BLEND_LINEAR=0`: the blend adds the values of the scene, the gamma arm of the
+  tests. Both are read in `host/src/land_blend.rs`
   (`LandBlendMode::of`). With the blend off, the helper takes no frame texture slots for the
   land grid.
 - `NIRENDER_BLIND_LIGHT_KEY=0`: a draw lit for each pixel whose colour cannot take light (the
