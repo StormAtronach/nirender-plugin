@@ -430,12 +430,17 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
     The counts at the end of a session or a replay print the `gpu:` line of all timed frames, then
     `gpu by part` (the parts of `host/src/player/items.rs`: the game's draws before, in and after
     the world, the interface, the views and the extension's parts), `gpu copies and resolves`, and
-    `gpu details` (for example each post shader of MGE XE).
+    `gpu details` (inside a part, for example each post shader of MGE XE), the line `gpu of the
+    parts before the frame`, and the line `gpu named spans` (the most named spans of a frame,
+    their room, and the spans that found no free pair and are not timed).
   - The `gpu:` line: the time in the passes; the time of the frame, which is the sum of its parts
     (the GPU's commands without its waits between the parts); the count of timed frames; and the
     span from the first stamp of the frame to its last, with the waits.
-  - MGE XE has one more timer with this switch, for its work before the frame (the shadow map
-    and the reflection). It waits for the GPU, so it runs in a replay only (RENDERER.md).
+  - Work in an encoder of its own that waits for the frame's next submit (the stamps' kind
+    `Before`: MGE XE's shadow map, reflection, statics cull) goes to the GPU ahead of a part of
+    the frame, so it is in no part and not in the frame's sum. Its line is `gpu of the parts
+    before the frame: <name> X ms (N times), ...; T timed frames`: X is the mean of each time
+    the span ran, N the times in timed frames, and T the timed frames. A reader divides by T.
 - `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
   (`host/src/stage_shaders.rs`); the world shader's own `fs` (the uber-shader) draws every
   draw. On by default; the A/B and the look test of W293 compare the two.
