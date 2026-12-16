@@ -18,8 +18,8 @@ body:
     id: archive
     attributes:
       label: The archive you installed
-      description: The name of the 7z file, for example `MGE-XE-G7-v0.21.0-nirender-v0.6.0.7z`.
-      placeholder: MGE-XE-G7-v0.21.0-nirender-v0.6.0.7z
+      description: The name of the 7z file, for example `MGE-XE-G7-v0.21.0-nirender-v0.7.0.7z`.
+      placeholder: MGE-XE-G7-v0.21.0-nirender-v0.7.0.7z
     validations:
       required: true
   - type: input
@@ -27,7 +27,7 @@ body:
     attributes:
       label: The versions from the logs
       description: 'The line of `mgeXE.log` that starts with `akulakhan.dll: nirender v`, and the line of `nirender-host.log` that starts with `nirender-host v` (the Morrowind folder).'
-      placeholder: "nirender v0.6.0; nirender-host v0.1.0, numidium v0.21.0"
+      placeholder: "nirender v0.7.0; nirender-host v0.1.0, numidium v0.21.0"
     validations:
       required: true
   - type: input
