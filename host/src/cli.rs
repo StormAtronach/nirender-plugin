@@ -277,6 +277,11 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
             }
         }
     }
+    // The stamps of the last frames are still on their way: read them before the report.
+    let renderer = &mut player.renderer;
+    if let Some(timing) = renderer.timing.as_mut() {
+        timing.drain(&renderer.device, &mut renderer.counts);
+    }
     player.print_counts();
     for line in &order_digests {
         println!("{line}");
