@@ -81,6 +81,29 @@ fn file_name_of(path: &str) -> String {
         .file_name()
         .map_or_else(|| path.to_string(), |name| name.to_string_lossy().into_owned())
 }
+
+/// The log of the helper that `start_stream` started last, and the time just before its start
+/// (W869): the minidump of that helper is beside the log.
+static HELPER_LOG: std::sync::Mutex<Option<(String, std::time::SystemTime)>> = std::sync::Mutex::new(None);
+
+/// The file name of the minidump of the helper that `start_stream` started last, when that
+/// helper wrote one; else `None`. The stop box names the file (`failure.rs`). A helper that a
+/// kill or a lost device ended wrote none.
+pub fn helper_dump() -> Option<String> {
+    let (log, started) = HELPER_LOG.lock().unwrap().clone()?;
+    dump_of_helper(&host_program(), &log, started)
+}
+
+/// The file name of the minidump of the program `program` with the log `log`
+/// ([`crate::dump_name::dump_path_of`]), when the file is there and was written at or after
+/// `started`. A minidump of an earlier session can have the same name: it is older.
+fn dump_of_helper(program: &str, log: &str, started: std::time::SystemTime) -> Option<String> {
+    let stem = std::path::Path::new(program).file_stem()?;
+    let path = crate::dump_name::dump_path_of(stem, Some(log));
+    let written = std::fs::metadata(&path).and_then(|metadata| metadata.modified()).ok()?;
+    (written >= started).then(|| file_name_of(&path.to_string_lossy()))
+}
+
 /// The window of the game that the device draws into, from the start of the stream, or 0:
 /// a stop box closes it when the box closes (`failure.rs`).
 static GAME_WINDOW: AtomicUsize = AtomicUsize::new(0);
@@ -112,6 +135,9 @@ pub unsafe fn check_host(allowance: u32) -> bool {
         "own device: {} ended with the exit code {code:#x}; the window gets no new picture",
         host_program()
     );
+    // MGE XE stops a wait for an answer of the helper, which no ended helper gives (W869): the
+    // hold of a game load in the engine's loading bar.
+    crate::link_client::stream_message(crate::stream_format::MESSAGE_STREAM_ENDED, &[]);
     // The host program ended on a refusal of its own (a stream of another build, no device):
     // it named the reason in its log and in its own message box.
     if crate::stream_format::helper_said_why(code) {
@@ -774,6 +800,7 @@ unsafe fn start_stream(s: &State, restart: u32) -> bool {
     let mut startup = [0u8; 68];
     startup[0] = 68;
     let mut information = [0usize; 4];
+    let start_time = std::time::SystemTime::now();
     let started = CreateProcessA(
         core::ptr::null(),
         line.as_mut_ptr(),
@@ -801,6 +828,7 @@ unsafe fn start_stream(s: &State, restart: u32) -> bool {
     // The process stays open: `check_host` asks it whether it has ended.
     HOST_PROCESS.store(information[0] as isize, Ordering::Relaxed);
     CloseHandle(information[1] as isize);
+    *HELPER_LOG.lock().unwrap() = Some((log, start_time));
     crate::log!(
         "own device: {} started at {}: {command}",
         host_program(),
@@ -1322,5 +1350,46 @@ mod tests {
         assert_eq!(file_name_of(r"D:\Games\Morrowind\numidium.exe"), "numidium.exe");
         assert_eq!(file_name_of("C:/results/run/nirender-host.exe"), "nirender-host.exe");
         assert_eq!(file_name_of("nirender-host.exe"), "nirender-host.exe");
+    }
+
+    /// The box names the minidump of the helper that failed only when that helper wrote it
+    /// (W869): no file, or a file older than the helper's start (an earlier session's), is none.
+    #[test]
+    fn the_dump_of_a_helper_is_one_written_after_its_start() {
+        let folder = std::env::temp_dir().join(format!("nirender-w869-dump-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("nirender-host.log").to_string_lossy().into_owned();
+        let second_log = folder.join("nirender-host-restart2.log").to_string_lossy().into_owned();
+        let now = std::time::SystemTime::now();
+
+        assert_eq!(dump_of_helper("numidium.exe", &log, now), None, "no file");
+
+        let dump = folder.join("numidium.dmp");
+        std::fs::write(&dump, b"MDMP").unwrap();
+        let written = std::fs::metadata(&dump).unwrap().modified().unwrap();
+        let later = written + std::time::Duration::from_secs(1);
+        assert_eq!(
+            dump_of_helper("numidium.exe", &log, later),
+            None,
+            "a file of before the start"
+        );
+        assert_eq!(dump_of_helper("numidium.exe", &log, written).as_deref(), Some("numidium.dmp"));
+        assert_eq!(
+            dump_of_helper("numidium.exe", &second_log, written),
+            None,
+            "the dump of another helper"
+        );
+
+        let second = folder.join("numidium-restart2.dmp");
+        std::fs::write(&second, b"MDMP").unwrap();
+        let second_written = std::fs::metadata(&second).unwrap().modified().unwrap();
+        assert_eq!(
+            dump_of_helper("numidium.exe", &second_log, second_written).as_deref(),
+            Some("numidium-restart2.dmp")
+        );
+
+        std::fs::remove_file(&dump).unwrap();
+        std::fs::remove_file(&second).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
     }
 }

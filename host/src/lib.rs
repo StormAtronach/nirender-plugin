@@ -71,6 +71,10 @@ pub mod stream_format;
 // crate (see the file). Public: the extension of mgeHost64 reads the record.
 #[path = "../../src/debug_shapes_format.rs"]
 pub mod debug_shapes_format;
+// The one home of the path of the helper's minidump, shared with the plugin crate, whose stop
+// box names the file (see the file).
+#[path = "../../src/dump_name.rs"]
+mod dump_name;
 pub use extension::*;
 mod view_kind;
 pub use view_kind::{Additions, ViewKey, ViewKind};

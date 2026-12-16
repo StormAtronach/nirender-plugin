@@ -247,6 +247,11 @@ pub const MESSAGES_HEAD: usize = 32;
 /// mged3d8device.cpp). The plugin's own messages start at 0x100; the messages of the helper's
 /// extension have the numbers below it (1: the distant land).
 pub const MESSAGE_STREAM_RESTARTED: u32 = 0x100;
+/// The plugin's own message to MGE XE (no bytes): the helper has ended (W869). MGE XE then
+/// stops a wait for the helper's answer, the hold of a game load in the engine's loading bar,
+/// until [`MESSAGE_STREAM_RESTARTED`] names a new helper (`StreamEndedId` in
+/// mged3d8device.cpp).
+pub const MESSAGE_STREAM_ENDED: u32 = 0x101;
 
 /// The exit codes of the helper when the parts do not match. The helper's own table: 0 ok,
 /// 1 to 9 its IPC host mode (`error.rs` of mgeHost64), 10 to 29 a refusal with a message box
