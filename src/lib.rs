@@ -72,6 +72,7 @@ pub mod link;
 pub mod link_client;
 pub mod log;
 pub mod main_thread;
+pub mod map_casts;
 pub mod map_fog;
 pub mod map_tiles;
 pub mod material_stream;

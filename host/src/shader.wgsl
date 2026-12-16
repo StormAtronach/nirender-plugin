@@ -1413,3 +1413,123 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     }
     return vec4f(fogged(current.rgb, clear), current.a);
 }
+
+// The cast of a table draw into a cascade of the extension's sun shadow map (W437,
+// `retained::cast`). The value is that of the extension's own casters: the depth from the sun,
+// at least 0, times the scale in `scene.pixel.z`. The scene slot of the cast has the cascade's
+// matrix as its view and the identity as its projection.
+
+// The least alpha of a cast pixel of a draw that blends with no alpha test: the extension's own
+// casters keep a texel from 180 / 255 (`XE Shadowmap.wgsl` of MGE XE).
+const CAST_ALPHA_LEAST: f32 = 180.0 / 255.0;
+
+// The fragments write the depth of `clip` (`@builtin(position)`), the value of the depth test: the
+// cast has no depth bias. With an interpolated copy, two coplanar casters could pass the test
+// with values that differ in their last bits, and the texel would depend on the order of the
+// draws (W866 4.0).
+struct CastOut {
+    @builtin(position) clip: vec4f,
+    @location(1) coordinate0: vec4f,
+    // The alpha of the diffuse colour, as `vs` gives it to the stages.
+    @location(2) diffuse_alpha: f32,
+    @location(3) @interpolate(flat) record: u32,
+}
+
+// The place of a vertex in the space of the table, as `vs` makes it for a table draw: the
+// instance's world, the table's palette for a skinned draw, the list of influences, or the
+// vertex blend. Keep it in step with `vs`.
+fn cast_world_position(in: VertexIn) -> vec4f {
+    let local = vec4f(in.position, 1.0);
+    let weights = draws[record].flags.w;
+    if weights == 0u {
+        var world0 = draws[record].world[0];
+        if (draws[record].light_range.w & 2u) != 0u {
+            world0 = mat4x4f(in.instance0, in.instance1, in.instance2, in.instance3);
+        }
+        return world0 * local;
+    }
+    if weights == 4u {
+        let first = in.record.y;
+        var last = 1.0;
+        var position = vec4f(0.0);
+        for (var i = 0u; i < 3u; i++) {
+            last -= in.weights[i];
+            position += in.weights[i] * (retained_palette[first + in.bones[i]] * local);
+        }
+        return position + last * (retained_palette[first + in.bones[3]] * local);
+    }
+    if weights == 5u {
+        let first = in.record.y;
+        let at = u32(in.weights.x);
+        var position = vec4f(0.0);
+        for (var i = at; i < at + u32(in.weights.y); i++) {
+            position += influences[i].weight * (retained_palette[first + influences[i].bone] * local);
+        }
+        return position;
+    }
+    var last = 1.0;
+    var position = vec4f(0.0);
+    for (var i = 0u; i < weights; i++) {
+        last -= in.weights[i];
+        position += in.weights[i] * (draws[record].world[i] * local);
+    }
+    return position + last * (draws[record].world[weights] * local);
+}
+
+@vertex
+fn vs_cast(in: VertexIn) -> CastOut {
+    record = in.record.x;
+    let world_position = cast_world_position(in);
+    let view_position = scene.view * vec4f(world_position.xyz, 1.0);
+    var clip = scene.projection * view_position;
+    // What is nearer to the sun than the near plane stays, at the near plane.
+    clip.z = max(0.0, clip.z);
+
+    var out: CastOut;
+    out.clip = clip;
+    out.record = record;
+    // Stage 0 only: an alpha-tested draw takes its alpha from its first stage. The stage's
+    // coordinate needs no normal for the coordinates of the model.
+    let uvs = array<vec2f, 4>(in.uv0, in.uv1, in.uv2, in.uv3);
+    out.coordinate0 = stage_coordinate(0u, uvs, view_position.xyz, vec3f(0.0, 0.0, 1.0), world_position.xyz, vec3f(0.0, 0.0, 1.0));
+    // The alpha of the colour that `vs` gives the stages: the vertex colour's without light,
+    // else the diffuse source's.
+    var vertex_alpha = 1.0;
+    if draws[record].flags.z != 0u {
+        vertex_alpha = in.color.a;
+    }
+    out.diffuse_alpha = vertex_alpha;
+    if draw_lit() != 0u && (draw_counts_w() & 128u) == 0u && draws[record].more.x != 1u {
+        out.diffuse_alpha = draws[record].material_diffuse.a;
+    }
+    return out;
+}
+
+// A cast with no alpha test: the value only.
+@fragment
+fn fs_cast(in: CastOut) -> @location(0) vec4f {
+    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
+}
+
+// A cast with the draw's alpha test, on the result of its first stage.
+@fragment
+fn fs_cast_alpha(in: CastOut) -> @location(0) vec4f {
+    record = in.record;
+    let uv = final_coordinate(0u, in.coordinate0);
+    let texel = textureSample(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv);
+    let diffuse = vec4f(1.0, 1.0, 1.0, in.diffuse_alpha);
+    var alpha = in.diffuse_alpha;
+    if stage_count() > 0u {
+        alpha = stage_step(stage_color(0u), stage_alpha(0u), texel, diffuse, diffuse).a;
+    }
+    let test = draw_alpha_test();
+    if test != 0u {
+        if !compare(test, floor(alpha * 255.0 + 0.5), f32(draws[record].more.w)) {
+            discard;
+        }
+    } else if alpha < CAST_ALPHA_LEAST {
+        // A draw that blends with no alpha test: the rule of the extension's own casters.
+        discard;
+    }
+    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
+}

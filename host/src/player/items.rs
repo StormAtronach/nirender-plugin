@@ -677,6 +677,7 @@ impl Player {
                     target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
+                    table: Some(&mut self.retained),
                 };
                 let clock = ticks::Clock::now();
                 pass.push_debug_group("extension: before the world");
@@ -684,6 +685,7 @@ impl Player {
                 pass.pop_debug_group();
                 self.renderer.counts.times[TIME_EXT_BEFORE] += clock.elapsed();
                 self.world_draws = world;
+                self.table_cast_ran = true;
                 clear_depth
             }
             None => false,
@@ -741,6 +743,7 @@ impl Player {
                     target: facts.target,
                     kept: &world,
                     instances: &self.frame_instances,
+                    table: None,
                 };
                 let clock = ticks::Clock::now();
                 pass.push_debug_group("extension: before the world of a view of its own");
@@ -789,6 +792,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                table: None,
             };
             let clock = ticks::Clock::now();
             pass.push_debug_group("extension: after the world of a view of its own");
@@ -1006,6 +1010,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                table: None,
             };
             let clock = ticks::Clock::now();
             pass.push_debug_group("extension: after the world");
@@ -1148,6 +1153,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                table: None,
             };
             let clock = ticks::Clock::now();
             pass.push_debug_group("extension: held draws");
@@ -1191,6 +1197,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                table: None,
             };
             let clock = ticks::Clock::now();
             pass.push_debug_group("extension: a held draw in its place");
@@ -1647,6 +1654,7 @@ impl Player {
                 target: facts.target,
                 kept: &world,
                 instances: &self.frame_instances,
+                table: None,
             };
             let clock = ticks::Clock::now();
             pass.push_debug_group("extension: a class of draws");
@@ -1681,6 +1689,7 @@ impl Player {
             target: pass_target(self.pass_target.is_some()),
             kept: &world[range],
             instances: &self.frame_instances,
+            table: None,
         };
         replayer.replay(
             pass,

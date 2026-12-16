@@ -791,6 +791,11 @@ pub(crate) struct Counts {
     pub(crate) instance_draws: u32,
     /// The `INSTANCE_PARTICLES` records: the particles of a particle instance's draw.
     pub(crate) instance_particles: u32,
+    /// The `INSTANCE_BONES` and `INSTANCE_MOVE` records that came after the extension's call at
+    /// the start of the world in their picture (`Player::table_cast_ran`): the table's shadow
+    /// casts of that picture had the values from before them.
+    pub(crate) late_bones: u32,
+    pub(crate) late_moves: u32,
     pub(crate) instance_missing: u32,
     /// The `INSTANCE_CENSUS` records, and the instances they showed the plugin does not list.
     pub(crate) instance_censuses: u32,
@@ -867,6 +872,11 @@ pub(crate) struct Counts {
     pub(crate) light_records: u32,
     pub(crate) lights_gone: u32,
     pub(crate) light_missing: u32,
+    /// The `MAP_MARKS` records (W437 (e')).
+    pub(crate) map_marks_records: u32,
+    /// The `INSTANCE_CAST` records (W437 8.1, D1438): those that set the cast off, and those
+    /// that set it on again.
+    pub(crate) cast_records: [u32; 2],
     /// The lights and the entries of the clusters of the frames.
     pub(crate) cluster_lights: u64,
     pub(crate) cluster_entries: u64,

@@ -286,7 +286,7 @@ unsafe fn setter_of_miss(t: &MainThread, node: usize) -> Setter {
 /// # Safety
 ///
 /// `node` points at a live `NiObjectNET` whose name is 0 or a C string.
-unsafe fn node_name(node: usize) -> String {
+pub(crate) unsafe fn node_name(node: usize) -> String {
     let at: usize = rd(node, crate::gen::layouts::NiObjectNET::name);
     if at == 0 {
         return String::from("-");
@@ -401,8 +401,8 @@ unsafe fn reached(t: &MainThread, node: usize, policy: Policy) -> Option<&'stati
 }
 
 /// What keeps the engine's walk from a node.
-#[derive(Debug, PartialEq, Eq)]
-enum Withheld {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Withheld {
     /// The node is app-culled.
     Itself,
     /// A node above it is app-culled.
@@ -418,8 +418,8 @@ const APP_CULLED: u16 = 0x01;
 /// The flag of a node with geometry under it (`NiNode::IsVisualObject` 0x445A60).
 const CONTAINS_GEOMETRY: u16 = 0x08;
 /// The run-time types of `NiSwitchNode` and `NiLODNode`, which comes from it.
-const RTTI_SWITCH_NODE: usize = 0x7DE1AC;
-const RTTI_LOD_NODE: usize = 0x7DE270;
+pub(crate) const RTTI_SWITCH_NODE: usize = 0x7DE1AC;
+pub(crate) const RTTI_LOD_NODE: usize = 0x7DE270;
 
 /// What keeps the engine's walk from the node, by the rules of `NiAVObject::CullShow` 0x6EB480,
 /// `NiNode::Display` 0x6C9190 and `NiSwitchNode::Display` 0x6D8320 (`effect_chain` has the same
@@ -480,6 +480,133 @@ fn barred_by(flags: u16, selected: Option<usize>, child: usize) -> Option<Withhe
         return (selected != child).then_some(Withheld::NotSelected);
     }
     (flags & CONTAINS_GEOMETRY == 0).then_some(Withheld::NoGeometry)
+}
+
+/// Why the table's cast into the sun's shadow map leaves a shape out (W437 8.1, D1438): the
+/// engine's walk of the main world scene does not reach it, so the engine does not draw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CastWithheld {
+    /// A rule of the walk ([`withheld_by`]).
+    Walk(Withheld),
+    /// The root of its chain is not the root of the main world scene: a shape left in the table
+    /// out of every scene graph of the world (an interior's shape after the player left it).
+    Outside,
+}
+
+/// The reasons of [`CastWithheld`], for the counts.
+pub(crate) const CAST_REASONS: usize = 5;
+/// The names of the reasons, by [`CastWithheld::index`].
+pub(crate) const CAST_REASON_NAMES: [&str; CAST_REASONS] = [
+    "app-culled",
+    "under an app-culled node",
+    "not selected by a switch or a level of detail",
+    "under no geometry",
+    "outside the world scene",
+];
+
+impl CastWithheld {
+    pub(crate) fn index(self) -> usize {
+        match self {
+            CastWithheld::Walk(Withheld::Itself) => 0,
+            CastWithheld::Walk(Withheld::Above) => 1,
+            CastWithheld::Walk(Withheld::NotSelected) => 2,
+            CastWithheld::Walk(Withheld::NoGeometry) => 3,
+            CastWithheld::Outside => 4,
+        }
+    }
+}
+
+/// The test of the table's shapes for the cast, at the end of the main world scene
+/// (`instance_stream::reach_send`). It keeps the answer of each node above a shape for the walk:
+/// the shapes of one reference share their chain.
+pub(crate) struct CastTest {
+    root: usize,
+    camera: Camera,
+    above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>>,
+}
+
+impl CastTest {
+    /// The test for the scene of the world camera `camera`, whose camera values `note_camera`
+    /// kept at the scene's start.
+    ///
+    /// # Safety
+    ///
+    /// `camera` points at a live `NiCamera`.
+    pub(crate) unsafe fn new(t: &MainThread, camera: usize) -> CastTest {
+        let noted = CAMERA.get(t);
+        CastTest {
+            root: rd(camera, C::spScene),
+            camera: Camera {
+                planes: Vec::new(),
+                position: noted.position,
+                lod_adjust: noted.lod_adjust,
+            },
+            above: Default::default(),
+        }
+    }
+
+    /// Why the cast leaves `shape` out, or [`None`] when it casts. A chain too long to read
+    /// casts, as before this test.
+    ///
+    /// # Safety
+    ///
+    /// `shape` and the nodes above it are live `NiAVObject`s.
+    pub(crate) unsafe fn withheld(&mut self, shape: usize) -> Option<CastWithheld> {
+        let camera = &self.camera;
+        cast_withheld_by(
+            &mut self.above,
+            self.root,
+            shape,
+            |parent| crate::ports::ni::is_kind_of(parent, RTTI_SWITCH_NODE),
+            |switch| selected_child(camera, switch),
+        )
+    }
+}
+
+/// [`CastTest::withheld`] with the test of a switch and its selected child as parameters, as
+/// [`withheld_by`]. `above` holds the answer of the chain above each node read so far, with the
+/// node as the child.
+///
+/// # Safety
+///
+/// `shape` and the nodes above it are live `NiAVObject`s; `is_switch` and `selected` can read
+/// each parent.
+unsafe fn cast_withheld_by(
+    above: &mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>,
+    root: usize,
+    shape: usize,
+    is_switch: impl Fn(usize) -> bool,
+    selected: impl Fn(usize) -> usize,
+) -> Option<CastWithheld> {
+    if rd::<u16>(shape, AV::flags) & APP_CULLED != 0 {
+        return Some(CastWithheld::Walk(Withheld::Itself));
+    }
+    let mut path = Vec::new();
+    let mut child = shape;
+    let answer = loop {
+        if let Some(&known) = above.get(&child) {
+            break known;
+        }
+        if path.len() >= crate::parent_chain::GUARD {
+            crate::parent_chain::note_too_long("the table's cast");
+            return None;
+        }
+        path.push(child);
+        let parent: usize = rd(child, AV::parentNode);
+        if parent == 0 {
+            break (child != root).then_some(CastWithheld::Outside);
+        }
+        let selected = is_switch(parent).then(|| selected(parent));
+        if let Some(reason) = barred_by(rd(parent, AV::flags), selected, child) {
+            break Some(CastWithheld::Walk(reason));
+        }
+        child = parent;
+    };
+    // Each node of the path reaches the root through the last one read.
+    for node in path {
+        above.insert(node, answer);
+    }
+    answer
 }
 
 /// The child that a switch displays, or 0. A level of detail selects it at its display
@@ -579,8 +706,8 @@ pub fn report() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        barred_by, child_at, indexed_child, lod_index, setter_among, withheld_by, within, Setter, Withheld, APP_CULLED,
-        CONTAINS_GEOMETRY,
+        barred_by, cast_withheld_by, child_at, indexed_child, lod_index, setter_among, withheld_by, within, CastWithheld,
+        Setter, Withheld, APP_CULLED, CONTAINS_GEOMETRY,
     };
     use crate::gen::layouts::{NiAVObject as AV, NiNode as NODE, NiSwitchNode as SWITCH};
     use crate::mem::rd;
@@ -739,6 +866,89 @@ mod tests {
         unsafe {
             assert_eq!(withheld_by(node, |p| p == switch, |_| 0x7777), Some(Withheld::NotSelected));
             assert_eq!(withheld_by(node, |p| p == switch, |_| node), None);
+        }
+    }
+
+    /// The cast's test (W437 8.1, D1438): the rules of the walk, and a chain whose root is not the
+    /// world scene's root. Node 0 is the shape, the last node the root.
+    #[test]
+    fn the_cast_withholds_a_shape_that_the_world_scene_does_not_draw() {
+        let none = |_: usize| false;
+        let unread = |_: usize| -> usize { unreachable!("no switch") };
+        let g = CONTAINS_GEOMETRY;
+        let check = |parts: &[(u16, Option<usize>)], root_is_world: bool| {
+            let nodes = nodes(parts);
+            let top = nodes.last().unwrap().as_ptr() as usize;
+            let root = if root_is_world { top } else { 0x5000 };
+            let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
+            // SAFETY: each node is a block of the size of a NiAVObject whose parent is in the list.
+            unsafe { cast_withheld_by(&mut above, root, nodes[0].as_ptr() as usize, none, unread) }
+        };
+        let chain = [(g, Some(1)), (g, Some(2)), (g, None)];
+        assert_eq!(check(&chain, true), None);
+        assert_eq!(check(&chain, false), Some(CastWithheld::Outside));
+        assert_eq!(
+            check(&[(g | APP_CULLED, Some(1)), (g, None)], true),
+            Some(CastWithheld::Walk(Withheld::Itself))
+        );
+        assert_eq!(
+            check(&[(g, Some(1)), (g | APP_CULLED, Some(2)), (g, None)], true),
+            Some(CastWithheld::Walk(Withheld::Above))
+        );
+        assert_eq!(
+            check(&[(g, Some(1)), (0, Some(2)), (g, None)], true),
+            Some(CastWithheld::Walk(Withheld::NoGeometry))
+        );
+        // A shape that is a root itself, in no scene: outside.
+        assert_eq!(check(&[(g, None)], false), Some(CastWithheld::Outside));
+    }
+
+    /// A level of detail that the camera does not select withholds the shapes of its other
+    /// levels, and the selected level casts.
+    #[test]
+    fn the_cast_withholds_a_level_that_is_not_selected() {
+        let g = CONTAINS_GEOMETRY;
+        // 0 and 1: a shape of each level; 2: the level of detail; 3: the root.
+        let nodes = nodes(&[(g, Some(2)), (g, Some(2)), (g, Some(3)), (g, None)]);
+        let [near, far, lod, root] = [0, 1, 2, 3].map(|i| nodes[i].as_ptr() as usize);
+        let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
+        // SAFETY: as above; the level of detail is told by its address and selects `near`.
+        unsafe {
+            let test = |above: &mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>, shape: usize| {
+                cast_withheld_by(above, root, shape, |p| p == lod, |_| near)
+            };
+            assert_eq!(test(&mut above, near), None);
+            assert_eq!(test(&mut above, far), Some(CastWithheld::Walk(Withheld::NotSelected)));
+        }
+    }
+
+    /// The answers kept for the walk: a second shape under a node already read takes the kept
+    /// answer, and the kept answer of each node of a path is the answer of its chain.
+    #[test]
+    fn the_cast_keeps_the_answer_of_each_node_read() {
+        let g = CONTAINS_GEOMETRY;
+        // 0 and 1: two shapes under node 2, under the app-culled node 3, under the root 4.
+        let nodes = nodes(&[(g, Some(2)), (g, Some(2)), (g, Some(3)), (g | APP_CULLED, Some(4)), (g, None)]);
+        let [first, second, parent, culled, root] = [0, 1, 2, 3, 4].map(|i| nodes[i].as_ptr() as usize);
+        let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
+        let reads = core::cell::Cell::new(0);
+        let is_switch = |_: usize| {
+            reads.set(reads.get() + 1);
+            false
+        };
+        let above_culled = Some(CastWithheld::Walk(Withheld::Above));
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(cast_withheld_by(&mut above, root, first, is_switch, |_| 0), above_culled);
+            assert_eq!(reads.get(), 2, "the parents 2 and 3 were read");
+            assert_eq!(above.get(&parent), Some(&above_culled));
+            assert!(!above.contains_key(&culled), "the walk stopped below the app-culled node");
+            assert_eq!(cast_withheld_by(&mut above, root, second, is_switch, |_| 0), above_culled);
+            assert_eq!(
+                reads.get(),
+                3,
+                "the second shape read only its own parent, then took the kept answer of node 2"
+            );
         }
     }
 

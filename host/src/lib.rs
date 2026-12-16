@@ -876,6 +876,18 @@ struct Renderer {
     indirect_buffer: Rc<wgpu::Buffer>,
     indirect_capacity: usize,
     indirect_written: usize,
+    /// The arguments of the table's casts into the extension's shadow map (W437,
+    /// `retained::cast`). They have a buffer of their own, written by a queue write in each
+    /// cast: the extension can submit its casts before the frame's arguments reach the GPU.
+    /// Its room, and the arguments written in the frame.
+    cast_args: Rc<wgpu::Buffer>,
+    cast_args_capacity: usize,
+    cast_args_used: usize,
+    /// The cast pipelines by their key ([`Renderer::cast_pipeline`]); [`None`] for a key that
+    /// failed.
+    cast_pipelines: FxHashMap<renderer::CastPipelineKey, Option<Rc<wgpu::RenderPipeline>>>,
+    /// The most scene slots that one frame took (W437, verdict 1256 N3), for the report.
+    scene_slots_most: u32,
     /// The lights of all draws of the frame, and the number of them that the buffer holds.
     light_buffer: wgpu::Buffer,
     light_capacity: usize,
@@ -1242,6 +1254,10 @@ struct Player {
     /// The facts of the world at its end in this frame: the camera of the world for the call
     /// of a class that no draw brought (`replace_missing_classes`).
     world_end_facts: Option<WorldFacts>,
+    /// The extension's call at the start of the world ran in this picture, with the table for
+    /// its shadow casts: bones and moves that come after it reach the casts of the next picture
+    /// only (`Counts::late_bones`, `Counts::late_moves`).
+    table_cast_ran: bool,
     /// The classes of the game that the helper draws itself, one bit for each, for the
     /// plugin: the water plane while the extension draws the water.
     /// The live loop writes it into the head of the ring after each record.

@@ -105,6 +105,7 @@ impl Player {
             frame_sorted: Vec::new(),
             replaced: 0,
             world_end_facts: None,
+            table_cast_ran: false,
             takes: 0,
             shadow_reach: 0.0,
             plane_ahead: None,
@@ -378,6 +379,9 @@ impl Player {
         self.land_grid.take_slots(&mut self.renderer, land_blend);
         self.retained_settle_late();
         self.renderer.scene_slots_used = 1;
+        // The table's casts write their arguments from the start of their buffer again: the
+        // last frame's calls were submitted before this frame's writes.
+        self.renderer.cast_args_used = 0;
         // The scene record of the last frame stays until the next one comes: the world's
         // facts are taken at the world's start, before the walk's record of the frame. Do not
         // clear it here. A stream without the record keeps None.
@@ -507,6 +511,7 @@ impl Player {
         self.frame_sorted.clear();
         self.replaced = 0;
         self.world_end_facts = None;
+        self.table_cast_ran = false;
         self.plane_ahead = None;
         self.split = None;
         self.split_slots = None;
@@ -901,6 +906,7 @@ mod tests {
             ("frame_sorted", player.frame_sorted.len().to_string()),
             ("replaced", player.replaced.to_string()),
             ("world_end_facts", player.world_end_facts.is_some().to_string()),
+            ("table_cast_ran", player.table_cast_ran.to_string()),
             ("plane_ahead", format!("{:?}", player.plane_ahead)),
             ("split", format!("{:?}", player.split)),
             ("split_slots", format!("{:?}", player.split_slots)),
@@ -920,7 +926,7 @@ mod tests {
 
     /// The fields of [`picture_state`] that [`dirty`] fills: all but `taken` and
     /// `held_sorted_wait`, which hold shapes of an extension.
-    const FILLED: usize = 20;
+    const FILLED: usize = 21;
 
     /// Gives each field of the picture's state that a test can fill a value that a new picture
     /// does not have.
@@ -969,6 +975,7 @@ mod tests {
         player.frame_sorted.push((crate::Waiting::Table(7), 0));
         player.replaced = 5;
         player.world_end_facts = Some(player.world_facts(false));
+        player.table_cast_ran = true;
         player.plane_ahead = Some([1.0, 2.0, 3.0, 4.0]);
         player.split = Some([5.0, 6.0, 7.0, 8.0]);
         player.split_slots = Some([2, 3]);

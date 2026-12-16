@@ -70,6 +70,34 @@ struct Open {
     height: u32,
     /// The count of `poll` calls when the tile opened.
     opened: u32,
+    /// The cell of the tile (`map_casts::last_tile_cell`), for the test dump.
+    cell: Option<[i32; 2]>,
+}
+
+/// `NIRENDER_MAP_TILE_DUMP=<folder>`, a test switch (W437 (e'), check 4 of verdict 1256 f7): each
+/// tile's pixels as they come, into `<folder>/tile_<x>_<y>_<n>.bgra` (`width * height * 4` bytes,
+/// the bytes of the copy before the swap; `n` counts the dumps of the run). An interior tile is
+/// `tile_in_in_<n>`. Read once.
+fn dump_folder() -> Option<&'static str> {
+    static FOLDER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| crate::switches::text("NIRENDER_MAP_TILE_DUMP"))
+        .as_deref()
+}
+
+/// Writes a tile's pixels for the test dump ([`dump_folder`]).
+fn dump(cell: Option<[i32; 2]>, width: u32, height: u32, pixels: &[u8]) {
+    static DUMPS: AtomicU32 = AtomicU32::new(0);
+    let Some(folder) = dump_folder() else {
+        return;
+    };
+    let size = (width as usize * height as usize * 4).min(pixels.len());
+    let n = DUMPS.fetch_add(1, Ordering::Relaxed);
+    let place = cell.map_or("in_in".to_string(), |[x, y]| format!("{x}_{y}"));
+    let path = std::path::Path::new(folder).join(format!("tile_{place}_{n}.bgra"));
+    if let Err(error) = std::fs::write(&path, &pixels[..size]) {
+        crate::log!("map tiles: the dump of {} failed: {error}", path.display());
+    }
 }
 
 /// The calls of `poll`: one after each Present.
@@ -255,6 +283,7 @@ unsafe fn copy(t: &MainThread, this: usize) -> bool {
         READ_AT_ONCE.fetch_add(1, Ordering::Relaxed);
         match crate::capture::read_pixels(target as u32) {
             Some((w, h, pixels)) if (w, h) == (width, height) => {
+                dump(crate::map_casts::last_tile_cell(t), width, height, pixels);
                 fill(pixel_data, width, height, pixels);
             }
             _ => {
@@ -271,6 +300,7 @@ unsafe fn copy(t: &MainThread, this: usize) -> bool {
         width,
         height,
         opened: POLLS.load(Ordering::Relaxed),
+        cell: crate::map_casts::last_tile_cell(t),
     });
     MOST_OPEN.fetch_max(OPEN.get(t).len(), Ordering::Relaxed);
     COPIED.fetch_add(1, Ordering::Relaxed);
@@ -327,6 +357,7 @@ unsafe fn fill(pixel_data: usize, width: u32, height: u32, pixels: &[u8]) -> boo
 unsafe fn complete(open: Open, pixels: Option<(u32, u32, &[u8])>) {
     let filled = match pixels {
         Some((width, height, pixels)) if (width, height) == (open.width, open.height) => {
+            dump(open.cell, width, height, pixels);
             fill(open.pixel_data, width, height, pixels)
         }
         _ => false,

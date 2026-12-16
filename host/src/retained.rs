@@ -26,6 +26,9 @@ use super::*;
 use crate::engine::views::SavedPlace;
 use crate::objects::Create;
 
+mod cast;
+pub(crate) use cast::cast_table;
+
 /// The size of a `Scene` uniform, the step of the dynamic offset (a multiple of the
 /// alignment of a uniform offset, 256).
 pub const SCENE_SIZE: usize = 512;
@@ -185,6 +188,42 @@ struct Bucket {
     samplers: [[u32; 5]; STAGES],
 }
 
+/// What the casts of the slots of a cast group share (W866 4.1): one cast pipeline and one pair
+/// of pools, so that a cascade pass draws a group with one call ([`cast::cast_table`]). The
+/// textures are not in the key: tier A's alpha casts read the texture arrays, the same for all.
+/// The blend is not in it either: a cast writes depth and does not blend.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CastGroupKey {
+    fvf: u32,
+    stride: u32,
+    topology: u32,
+    cull: u32,
+    /// The cast tests alpha ([`cast::cast_alpha`]).
+    alpha: bool,
+    vertices: usize,
+    indexes: usize,
+}
+
+impl CastGroupKey {
+    fn of(key: &PipelineKey, alpha: bool, vertices: usize, indexes: usize) -> CastGroupKey {
+        CastGroupKey {
+            fvf: key.fvf,
+            stride: key.stride,
+            topology: key.topology,
+            cull: key.cull,
+            alpha,
+            vertices,
+            indexes,
+        }
+    }
+}
+
+struct CastGroup {
+    key: CastGroupKey,
+    vertices: Rc<wgpu::Buffer>,
+    indexes: Rc<wgpu::Buffer>,
+}
+
 /// The index of each bucket by its key, and the number of slots that name it: a slot takes a
 /// use when it is made (`retained_insert`) and gives it back when it goes
 /// ([`RetainedSet::remove`]). An index whose last use went keeps its key until the next frame
@@ -296,6 +335,9 @@ struct Slot {
     world: [f32; 16],
     bound: [f32; 4],
     bucket: u32,
+    /// The slot's index in `cast_group_table` (W866 4.1): every slot has one, also a slot that
+    /// does not cast.
+    cast_group: u32,
     data: DrawData,
     /// A slot with more stages than a record holds ([`DrawData::overflows`]): the slot whose
     /// record is its overflow record. That slot stays `None` in the set, so no draw and no
@@ -334,6 +376,9 @@ struct Slot {
     /// draws the slot only in a view of its own whose kind draws held slots
     /// ([`ViewKind::draws_held`]).
     held: bool,
+    /// The cast into the sun's shadow map leaves the slot out ([`tag::INSTANCE_CAST`]): the
+    /// engine does not draw its shape.
+    no_cast: bool,
     /// The stages of `data` before the step of its geometry's UV controller, while it has one
     /// (`RetainedSet::set_uv`).
     uv_base: Option<Box<crate::uv_animation::StageBase>>,
@@ -766,6 +811,9 @@ pub struct RetainedSet {
     /// new key takes it.
     buckets: Vec<Bucket>,
     bucket_table: BucketTable<BucketKey>,
+    /// The cast groups by their index in `cast_group_table`, as the buckets.
+    cast_groups: Vec<CastGroup>,
+    cast_group_table: BucketTable<CastGroupKey>,
     /// The lights the instances use: the slot of each key in the retained light buffer,
     /// their values, and the slots whose values changed.
     light_slot_of: HashMap<u32, u32>,
@@ -883,6 +931,9 @@ pub struct RetainedSet {
     /// `main_drawn` ([`RetainedSet::bound_lines`]). Off, the cull keeps nothing.
     keep_main_drawn: bool,
     main_drawn: Vec<u32>,
+    /// The marked cells of the plugin's last `MAP_MARKS` record (W437 (e')): the origin cell of
+    /// the grid and the mask of its 3 x 3 cells, or [`None`] for none.
+    map_marks: Option<([i32; 2], u32)>,
 }
 
 impl RetainedSet {
@@ -890,6 +941,7 @@ impl RetainedSet {
         RetainedSet {
             keep_main_drawn: false,
             main_drawn: Vec::new(),
+            map_marks: None,
             claimed: std::collections::HashSet::new(),
             effect_chains: HashMap::new(),
             chains_before: HashMap::new(),
@@ -909,6 +961,8 @@ impl RetainedSet {
             by_id: HashMap::new(),
             buckets: Vec::new(),
             bucket_table: BucketTable::new(),
+            cast_groups: Vec::new(),
+            cast_group_table: BucketTable::new(),
             order: Vec::new(),
             order_buffers: Default::default(),
             table_order: Default::default(),
@@ -994,6 +1048,7 @@ impl RetainedSet {
         for slot in slots {
             if let Some(taken) = self.slots[slot as usize].take() {
                 self.bucket_table.give(taken.bucket);
+                self.cast_group_table.give(taken.cast_group);
                 self.ranges_total -= taken.ranges.len();
                 self.refresh_cull(slot);
                 if let Some([first, count]) = taken.world_run {
@@ -1656,10 +1711,11 @@ impl RetainedSet {
         self.counts.shown_ids += self.shown.len() as u64;
     }
 
-    /// At the start of a frame: the buckets that no slot names since the last frame free their
-    /// indexes ([`BucketTable::frame_start`]).
+    /// At the start of a frame: the buckets and the cast groups that no slot names since the last
+    /// frame free their indexes ([`BucketTable::frame_start`]).
     pub fn free_unused_buckets(&mut self) {
         self.bucket_table.frame_start();
+        self.cast_group_table.frame_start();
     }
 
     /// The frame starts with no list: a frame without a record draws nothing from an old one.
@@ -1691,6 +1747,40 @@ impl RetainedSet {
                 self.keep_world_light(key, crate::lights::PlacedLight::of_record(key, slot, values));
             }
         }
+    }
+
+    /// The marked cells of a `MAP_MARKS` record: its origin cell and its mask, 0 for none.
+    pub fn set_map_marks(&mut self, origin: [i32; 2], mask: u32) {
+        self.map_marks = (mask != 0).then_some((origin, mask));
+    }
+
+    /// The marked cells ([`crate::replay::Replay::marked_cells`]).
+    pub fn map_marks(&self) -> Option<([i32; 2], u32)> {
+        self.map_marks
+    }
+
+    /// The cast of the instance's slots into the sun's shadow map goes on or off
+    /// ([`tag::INSTANCE_CAST`]). An id with no slots changes nothing: its `INSTANCE` record sets
+    /// the cast on.
+    pub fn set_cast(&mut self, id: u32, on: bool) {
+        let Some(slots) = self.by_id.get(&id) else { return };
+        for &slot in slots {
+            if let Some(s) = self.slots[slot as usize].as_mut() {
+                s.no_cast = !on;
+            }
+        }
+    }
+
+    /// The instances whose cast is off now.
+    pub fn cast_off_count(&self) -> usize {
+        self.by_id
+            .values()
+            .filter(|slots| {
+                slots
+                    .iter()
+                    .any(|&slot| self.slots[slot as usize].as_ref().is_some_and(|s| s.no_cast))
+            })
+            .count()
     }
 
     /// The lights of the world that are on: a slot for each key that has values.
@@ -2127,7 +2217,11 @@ impl RetainedSet {
 /// 7168 between 7038 and 7299 at Narsis). What stays is the rounding of the 32-bit
 /// projection's own near / far term: a few units, the same everywhere (7170.75 for 7168).
 pub fn view_planes(view: &[f32; 16], projection: &[f32; 16]) -> [[f32; 4]; 6] {
-    let m = crate::replay::multiply64(&view.map(f64::from), &projection.map(f64::from));
+    planes_of_product(&crate::replay::multiply64(&view.map(f64::from), &projection.map(f64::from)))
+}
+
+/// The planes of [`view_planes`] from the product `view * projection` itself.
+fn planes_of_product(m: &[f64; 16]) -> [[f32; 4]; 6] {
     let col = |c: usize| [m[c], m[4 + c], m[8 + c], m[12 + c]];
     let (c0, c1, c2, c3) = (col(0), col(1), col(2), col(3));
     let add = |a: [f64; 4], b: [f64; 4], sign: f64| {
@@ -3614,6 +3708,26 @@ impl Player {
                 }
                 debug_assert_eq!(set.buckets.len(), set.bucket_table.places());
             }
+            let alpha_test = m.flags & crate::material::ALPHA_TEST != 0;
+            let group_key = CastGroupKey::of(
+                &key,
+                cast::cast_alpha(alpha_test, &key),
+                Rc::as_ptr(&vertex) as usize,
+                Rc::as_ptr(&index) as usize,
+            );
+            let (cast_group, is_new) = set.cast_group_table.take(group_key.clone());
+            if is_new {
+                let made = CastGroup {
+                    key: group_key,
+                    vertices: vertex.clone(),
+                    indexes: index.clone(),
+                };
+                match set.cast_groups.get_mut(cast_group as usize) {
+                    Some(free) => *free = made,
+                    None => set.cast_groups.push(made),
+                }
+                debug_assert_eq!(set.cast_groups.len(), set.cast_group_table.places());
+            }
             let (slot, overflow) = set.take_slots(&data);
             // A late entry of an earlier instance in this slot has no meaning now.
             set.late.retain(|&(s, _)| s != slot);
@@ -3641,12 +3755,13 @@ impl Player {
                 world,
                 bound: r.bound,
                 bucket,
+                cast_group,
                 data,
                 overflow,
                 ranges: ranges.clone(),
                 base_vertex,
                 sorted,
-                alpha_test: m.flags & crate::material::ALPHA_TEST != 0,
+                alpha_test,
                 fog_map: m.fog_map.present,
                 pinned,
                 bones_first,
@@ -3654,6 +3769,7 @@ impl Player {
                 no_lights: derived.no_lights,
                 claim,
                 held: false,
+                no_cast: false,
                 uv_base: None,
                 effect_entries,
                 engine_run: [0; 2],
@@ -4604,7 +4720,7 @@ mod bucket_tests {
 mod list_tests {
     use super::*;
 
-    fn slot(id: u32) -> Slot {
+    pub(super) fn slot(id: u32) -> Slot {
         Slot {
             id,
             geometry: 0,
@@ -4616,6 +4732,7 @@ mod list_tests {
             world: [0.0; 16],
             bound: [0.0, 0.0, 0.0, 1.0],
             bucket: 0,
+            cast_group: 0,
             data: bytemuck::Zeroable::zeroed(),
             overflow: None,
             ranges: Vec::new(),
@@ -4629,6 +4746,7 @@ mod list_tests {
             no_lights: false,
             claim: None,
             held: false,
+            no_cast: false,
             uv_base: None,
             effect_entries: Vec::new(),
             engine_run: [0; 2],
@@ -4669,11 +4787,24 @@ mod list_tests {
         set.bucket_table.take(bucket_key).0
     }
 
+    /// A use of the cast group of the pools `vertices`, as `retained_insert` takes it for a slot.
+    /// The list of cast groups has no group at the index, as with [`bucket_use`].
+    pub(super) fn group_use(set: &mut RetainedSet, key: &PipelineKey, alpha: bool, vertices: usize) -> u32 {
+        set.cast_group_table.take(CastGroupKey::of(key, alpha, vertices, 2)).0
+    }
+
+    /// A use of the bucket of `texture` and of its cast group, for `slot`.
+    fn uses(set: &mut RetainedSet, slot: &mut Slot, texture: u32) {
+        slot.bucket = bucket_use(set, texture);
+        let key = set.bucket_table.keys[slot.bucket as usize].key;
+        slot.cast_group = group_use(set, &key, false, 1);
+    }
+
     /// A slot of the instance `id` in the table, as `retained_insert` puts it.
     fn put(set: &mut RetainedSet, id: u32) {
         let index = set.slots.len() as u32;
         let mut made = slot(id);
-        made.bucket = bucket_use(set, 0);
+        uses(set, &mut made, 0);
         set.slots.push(Some(made));
         set.cull.push(CullEntry::of(set.slots.last().and_then(Option::as_ref)));
         set.by_id.entry(id).or_default().push(index);
@@ -4698,19 +4829,63 @@ mod list_tests {
             for id in 0..100u32 {
                 let index = set.take_slot();
                 let mut made = slot(id);
-                made.bucket = bucket_use(&mut set, 1 + cycle * 1000 + id);
+                uses(&mut set, &mut made, 1 + cycle * 1000 + id);
                 set.slots[index as usize] = Some(made);
                 set.by_id.entry(id).or_default().push(index);
             }
             assert_eq!(set.bucket_table.in_use, 100, "cycle {cycle}");
+            // One cast group: the textures are not in its key.
+            assert_eq!(set.cast_group_table.in_use, 1, "cycle {cycle}");
             for id in 0..100u32 {
                 let _ = set.remove(id);
             }
             set.free_unused_buckets();
             assert_eq!(set.bucket_table.places(), 100, "cycle {cycle}");
+            assert_eq!(set.cast_group_table.places(), 1, "cycle {cycle}");
         }
         assert_eq!(set.bucket_table.in_use, 0);
         assert!(set.bucket_table.index_of.is_empty());
+        assert_eq!(set.cast_group_table.in_use, 0);
+        assert!(set.cast_group_table.index_of.is_empty());
+    }
+
+    /// A cast group whose last slot went keeps its index and its key until the next frame starts:
+    /// a cast of this frame can still name it. A slot of the same key in the frame takes the same
+    /// index again; after the frame's start, a new key takes the freed index (W866 4.1).
+    #[test]
+    fn a_cast_group_index_is_free_only_at_the_next_frame() {
+        let mut set = RetainedSet::new();
+        let key = set_key();
+        let first = group_use(&mut set, &key, false, 1);
+        set.cast_group_table.give(first);
+        assert_eq!(set.cast_group_table.in_use, 0);
+        // The same key in the frame: the same index.
+        assert_eq!(group_use(&mut set, &key, false, 1), first);
+        set.cast_group_table.give(first);
+        // Another key in the frame: a new index, the old one still holds its key.
+        let other = group_use(&mut set, &key, true, 1);
+        assert_ne!(other, first);
+        set.free_unused_buckets();
+        // After the frame's start, a third key takes the freed index.
+        assert_eq!(group_use(&mut set, &key, false, 7), first);
+    }
+
+    fn set_key() -> PipelineKey {
+        PipelineKey {
+            fvf: 0x112,
+            stride: 32,
+            topology: 4,
+            blend: [0; 3],
+            depth: [1, 1, 4],
+            cull: 1,
+            fill: 0,
+            stencil: [0; 7],
+            color_write: 15,
+            samples: 1,
+            target: TARGET_SCENE,
+            stages: 0,
+            debug: 0,
+        }
     }
 
     /// A draw of 8 stages takes a second slot for its overflow record, as `retained_insert` does
@@ -4727,7 +4902,7 @@ mod list_tests {
             let mut taken = slot(id);
             taken.data = data;
             taken.overflow = overflow;
-            taken.bucket = bucket_use(set, 0);
+            uses(set, &mut taken, 0);
             set.slots[index as usize] = Some(taken);
             set.by_id.entry(id).or_default().push(index);
             (index, overflow)

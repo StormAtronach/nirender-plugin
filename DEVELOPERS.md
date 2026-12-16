@@ -300,6 +300,14 @@ The instruments and the tests:
   (`src/state_summary.rs`).
 - `NIRENDER_FOG_CHECK=1`: each lock of a fog texture also reads the GPU and compares it with
   the CPU copy; `NIRENDER_FOG_DUMP=<folder>` writes the first 8 pairs that differ.
+- `NIRENDER_MAP_DOORS=off|keep` (a test switch, W437 (e')): the null test of the map tiles'
+  pixels. A map scene shows the doors and the lights of the loaded cells, records them for the
+  table's casts, and drops their render calls, so the tiles stay as the engine draws them.
+  `off` shows none and marks no cell; `keep` shows them and draws them, the arm that must change
+  the tiles.
+- `NIRENDER_MAP_TILE_DUMP=<folder>` (a test switch, W437 (e')): each map tile's pixels as they come,
+  into `<folder>/tile_<x>_<y>_<n>.bgra` (width x height x 4 bytes), for the null test of the tiles
+  with `NIRENDER_MAP_DOORS`.
 - `NIRENDER_MAP_TILES_HOLD=<N>`: a map tile completes only N Presents after it opened, so that
   a save or a purge soon after a cell cross finds open tiles.
 - `NIRENDER_MCPATCH=<folders>` and `NIRENDER_VANILLA_EXE=<path>`: the inputs of the unit
