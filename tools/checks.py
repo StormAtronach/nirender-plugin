@@ -16,8 +16,8 @@ The checks of each list:
   list): also each export of the plugin that d3d8.dll looks up by name against the plugin's
   export of that name.
 - `check_stream_tags.py`: the tag numbers of the plugin's writer (`src/capture.rs`) against the
-  helper's reader (`host/src/tag.rs`), and the fixed length of each record against the reader's
-  `least_length`.
+  helper's reader (`host/src/tag.rs`), the fixed length of each record against the reader's
+  `least_length`, and the number of each new tag against the other local branches (W862).
 - `capture_ab.py --self-test`: the compare of two captures by their fixed-length tags and the
   check of a replay's report (the tool itself needs two captures and replays).
 - `replay.py --self-test`: the run folder of a replay (D530): its name, the copy of mgeXE.toml, the
