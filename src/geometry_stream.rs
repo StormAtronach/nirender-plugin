@@ -119,6 +119,12 @@ pub unsafe fn stream_handle(t: &MainThread, address: u32, unique: u32) -> u32 {
     serial
 }
 
+/// The serial of a geometry data that the stream has named, by its address and its unique id;
+/// [`None`] for one that it has not named. Makes no serial (the guard of a kept shape, W863).
+pub fn serial_of(t: &MainThread, address: u32, unique: u32) -> Option<u32> {
+    serials(t).get(&(address, unique)).copied()
+}
+
 #[track_caller]
 fn versions<'a>(t: &'a MainThread) -> Open<'a, HashMap<u32, Sent>> {
     VERSIONS.get(t).map(|versions| versions.get_or_insert_with(HashMap::new))

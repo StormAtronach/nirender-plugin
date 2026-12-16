@@ -1515,7 +1515,9 @@ pub unsafe fn start(t: &MainThread, path: &str, warmup: u32, frames: u32) -> Res
 
 /// Starts a capture file from a direct stream: the file gets the header, the render states
 /// and all resources of the own host as they are now, and then a copy of each record of
-/// the stream for `frames` frames. The file plays alone, as a capture of the other kind.
+/// the stream for `frames` frames. The file plays alone, as a capture of the other kind. The
+/// end of its first main view's world scene sends the instances of the table that the scene
+/// did not draw (`instance_stream::prologue`, W863): the file holds the live helper's table.
 ///
 /// With 0 frames the file holds: it takes only the records that make or change resources,
 /// until `tee_frames` asks for frames, and it ends with `tee_end`. A tour of a test level
@@ -2960,6 +2962,13 @@ static FILE_OPEN: AtomicBool = AtomicBool::new(false);
 #[inline]
 pub fn file_open() -> bool {
     FILE_OPEN.load(Ordering::Relaxed)
+}
+
+/// True when a file from the stream takes the records of the frames now: it does not hold, or
+/// `tee_frames` asked for frames that are not done yet.
+pub fn file_takes_frames() -> bool {
+    let lock = crate::sync::device_lock();
+    state(&lock).is_some_and(|s| s.tee.as_ref().is_some_and(|tee| !s.tee_hold || tee.left > 0))
 }
 
 /// The back buffer and the depth buffer, as the stream names them: a file does not hold them.

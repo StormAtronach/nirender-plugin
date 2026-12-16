@@ -542,11 +542,65 @@ pub unsafe fn report(t: &MainThread) -> String {
     )
 }
 
+/// While it is not [`None`], [`note`] takes the device textures only from loaded static
+/// textures, and it makes no record when a texture needs the texture manager: the value
+/// becomes `Some(true)` then ([`note_loaded_only`]).
+static LOADED_ONLY: MainCell<Option<bool>> = MainCell::new(None);
+
+/// [`note`] with no call of the texture manager, for the prologue of a capture file (W863),
+/// which runs under the worker's hold: `PrepareTextureForRendering` takes the engine's lock of
+/// its source texture data. [`None`] when a texture of the material needs the manager: then no
+/// record went, and the next display of the shape notes its material.
+///
+/// # Safety
+///
+/// As [`note`].
+pub unsafe fn note_loaded_only(t: &MainThread, renderer: usize, property_state: usize, effect_state: usize) -> Option<u32> {
+    *LOADED_ONLY.get(t) = Some(false);
+    let handle = note(t, renderer, property_state, effect_state);
+    let refused = LOADED_ONLY.get(t).take() == Some(true);
+    (!refused).then_some(handle)
+}
+
+/// The address of the device texture of a loaded static texture, from its renderer data
+/// (`NiDX8SourceTextureData::d3dTexture`). [`None`] for any other texture.
+///
+/// # Safety
+///
+/// `texture` is a live texture of the scene graph.
+unsafe fn loaded_static_address(texture: usize) -> Option<u32> {
+    let address = loaded_texture_address(texture)?;
+    (rd::<u8>(texture, SOURCE_TEXTURE_IS_STATIC) != 0).then_some(address)
+}
+
+/// The address of the device texture of `texture` while [`LOADED_ONLY`] is set: that of a
+/// loaded static texture, 0 without a texture. Any other texture needs the texture manager:
+/// the function marks the note as refused and gives 0.
+///
+/// # Safety
+///
+/// `texture` is 0 or a live texture of the scene graph.
+unsafe fn loaded_only_address(t: &MainThread, texture: usize) -> u32 {
+    if texture == 0 {
+        return 0;
+    }
+    loaded_static_address(texture).unwrap_or_else(|| {
+        *LOADED_ONLY.get(t) = Some(true);
+        0
+    })
+}
+
 /// The device texture of a texture of the scene graph, from the texture manager of the
 /// renderer (slot 2 of its table: `PrepareTextureForRendering`), as the stream names it (its
-/// serial, `own_host::serial_of`). 0 without a texture.
-unsafe fn device_texture(renderer: usize, texture: usize) -> u32 {
-    let address = device_texture_address(renderer, texture);
+/// serial, `own_host::serial_of`). 0 without a texture. While [`LOADED_ONLY`] is set, the
+/// manager is not called ([`loaded_only_address`]).
+unsafe fn device_texture(t: &MainThread, renderer: usize, texture: usize) -> u32 {
+    let loaded_only = LOADED_ONLY.get(t).is_some();
+    let address = if loaded_only {
+        loaded_only_address(t, texture)
+    } else {
+        device_texture_address(renderer, texture)
+    };
     if crate::capture::file_open() && texture != 0 {
         crate::capture::name_texture(texture, address);
     }
@@ -580,12 +634,8 @@ unsafe fn device_texture_address(renderer: usize, texture: usize) -> u32 {
     // is not static goes to the manager at each draw, as the engine's draw does: its update
     // copies a new revision of the pixel data (a mod that changes the pixels), and returns at
     // once when there is none.
-    let data: usize = rd(texture, NI_TEXTURE_RENDERER_DATA);
-    if data != 0 && rd::<u32>(data, 0) == VTBL_SOURCE_TEXTURE_DATA {
-        let loaded: u32 = rd(data, SOURCE_DATA_D3D_TEXTURE);
-        if loaded != 0 && rd::<u8>(texture, SOURCE_TEXTURE_IS_STATIC) != 0 {
-            return loaded;
-        }
+    if let Some(loaded) = loaded_static_address(texture) {
+        return loaded;
     }
     let manager: usize = rd(renderer, R::textureManager);
     let (mut created, mut mipmapped) = (0u32, 0u32);
@@ -667,7 +717,7 @@ pub unsafe fn note(t: &MainThread, renderer: usize, property_state: usize, effec
         let map_words = |map: usize| -> [u32; 5] {
             let texture: usize = rd(map, MAP::texture);
             [
-                device_texture(renderer, texture),
+                device_texture(t, renderer, texture),
                 rd(map, MAP::clampMode),
                 rd(map, MAP::filterMode),
                 rd(map, MAP::texCoordSet),
@@ -812,7 +862,7 @@ pub unsafe fn note(t: &MainThread, renderer: usize, property_state: usize, effec
                 return false;
             }
             let texture: usize = rd(effect, EFFECT_TEXTURE);
-            w[at] = device_texture(renderer, texture);
+            w[at] = device_texture(t, renderer, texture);
             w[at + 1] = rd(effect, EFFECT_CLAMP_MODE);
             w[at + 2] = rd(effect, EFFECT_FILTER_MODE);
             w[at + 3] = rd(effect, EFFECT_COORDINATE_MODE);
@@ -847,6 +897,9 @@ pub unsafe fn note(t: &MainThread, renderer: usize, property_state: usize, effec
         if w[90] != 0 {
             flags |= PROJECTED_SHADOWS;
         }
+    }
+    if *LOADED_ONLY.get(t) == Some(true) {
+        return 0;
     }
     w[1] = flags;
     *LAST_FLAGS.get(t) = flags;
@@ -1111,5 +1164,39 @@ mod tests {
         // SAFETY: `report` reads no engine memory, and `t` is the test's main thread.
         let line = unsafe { report(&t) };
         assert!(line.contains("0 after 8 stages, 0 without a device texture"), "{line}");
+    }
+
+    /// Under [`note_loaded_only`] (W863, C1 of verdict 1269 f2), a texture that is not loaded or
+    /// not static refuses the note, and a loaded static texture gives its own device texture.
+    /// Neither calls the texture manager.
+    #[test]
+    fn a_texture_that_needs_the_manager_refuses_the_loaded_only_note() {
+        let t = crate::main_thread::MainThread::for_test();
+        let texture = |data: usize, is_static: u8| {
+            let mut bytes = vec![0u8; layouts::NiSourceTexture::SIZE];
+            bytes[NI_TEXTURE_RENDERER_DATA..NI_TEXTURE_RENDERER_DATA + 4].copy_from_slice(&(data as u32).to_le_bytes());
+            bytes[SOURCE_TEXTURE_IS_STATIC] = is_static;
+            bytes
+        };
+        let mut data = vec![0u32; layouts::NiDX8SourceTextureData::SIZE / 4];
+        data[0] = VTBL_SOURCE_TEXTURE_DATA;
+        data[SOURCE_DATA_D3D_TEXTURE / 4] = 0x1234_5670;
+        let loaded = texture(data.as_ptr() as usize, 1);
+        let not_static = texture(data.as_ptr() as usize, 0);
+        let not_loaded = texture(0, 1);
+        // SAFETY: each texture is a block of the size of an `NiSourceTexture`, and its renderer
+        // data is 0 or a block of the size of an `NiDX8SourceTextureData`.
+        unsafe {
+            *LOADED_ONLY.get(&t) = Some(false);
+            assert_eq!(loaded_only_address(&t, 0), 0);
+            assert_eq!(loaded_only_address(&t, loaded.as_ptr() as usize), 0x1234_5670);
+            assert_eq!(*LOADED_ONLY.get(&t), Some(false), "a loaded static texture refused the note");
+            for (name, texture) in [("not static", &not_static), ("not loaded", &not_loaded)] {
+                *LOADED_ONLY.get(&t) = Some(false);
+                assert_eq!(loaded_only_address(&t, texture.as_ptr() as usize), 0, "{name}");
+                assert_eq!(*LOADED_ONLY.get(&t), Some(true), "{name}");
+            }
+            *LOADED_ONLY.get(&t) = None;
+        }
     }
 }
