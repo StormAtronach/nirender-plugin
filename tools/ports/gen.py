@@ -29,7 +29,7 @@ LAYOUT_RE = re.compile(
     r"NiTimeController$|NiTriShape$|NiAutoNormalParticles$|NiScreenPolygon$|"
     r"BSAnimationNode$|NiLODNode$|NiLODData$|NiTriStrips$|NiTriBasedGeometry$|"
     # The hand-written offsets moved here (tools/hand_offsets.py), from 2026-10-24.
-    r"NiSkinData$|NiBoneData$|WorldController$|PlayerAnimController$|NiTextureEffect$|vec3$|"
+    r"NiSkinData$|NiBoneData$|NiExtraData$|WorldController$|PlayerAnimController$|NiTextureEffect$|vec3$|"
     r"InterfaceNiDX8TextureData$|DataHandler$|ShadowManager$|WaterController$|WeatherController$|Moon$|"
     r"InterfaceNiLight$|TES3Game$|TES3WaterNVLake$|NVSkyRenderToTexture$|TListItem$|InterfaceNiObject$|"
     r"InterfaceNiAccumulator$|InterfaceNiRenderer$|InterfaceNiAVObject$|TArray$|NiStream$|NiPalette$|"

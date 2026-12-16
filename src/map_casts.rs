@@ -32,7 +32,14 @@
 //! - drops the render call of a shape under a node that it showed, so the tile is the engine's
 //!   picture (the Reviewer's C8: the state push and the record first, then no render call and no
 //!   accumulator);
-//! - marks the tile's cell when the scene made a record of each shape that casts (C5).
+//! - marks the tile's cell when the scene made a record of each shape that casts (C5), and no
+//!   reference of the cell has an `NiLODNode` under its scene node (verdict 1256 f9 C11): the map
+//!   camera, 1e6 above the cell, shows another level than the world view, so the tile did not
+//!   record the level that the world draws.
+//!
+//! A world scene that makes a new instance that casts in a marked cell is a gap: the cell loses its
+//! mark (C10). A gap of a reference that the game made at run time, with no source file, keeps the
+//! mark (f11): it has no distant static, and the table casts it when it is seen.
 //!
 //! The marks go to the helper (`capture::tag::MAP_MARKS`) at a change: the 3 x 3 cells of the
 //! grid and one bit for each marked one. A mark lives while its cell is in the grid. A cell that
@@ -50,7 +57,8 @@ use crate::engine::{vcall0, vcall1, WORLD_CONTROLLER};
 use crate::gen::layouts::{
     Cell as CELL, Cell_ExteriorData as CX, DataHandler as DH, DataHandler_ExteriorData as ED, Entity as EN,
     EntityList as EL, InterfaceNiAVObject as IAV, InterfaceNiTimeController as ITC, MapController as MC, NiAVObject as AV,
-    NiGeometry as G, NiTimeController as TC, Record as REC, Reference as REF, WorldController as WC,
+    NiExtraData as EXTRA, NiGeometry as G, NiNode as NODE, NiObjectNET as NET, NiTimeController as TC, Record as REC,
+    Reference as REF, WorldController as WC,
 };
 use crate::instance_stream::{MapMade, MapRefusal, MAP_REFUSALS};
 use crate::link::{CLASS_OBJECT, CLASS_UNKNOWN, DRAW_SHAPE, DRAW_STRIPS};
@@ -68,6 +76,16 @@ const FLAG_DISABLED: u32 = 0x800;
 const SHOWN_TYPES: [[u8; 4]; 2] = [*b"DOOR", *b"LIGH"];
 /// The most references that one list of a cell is walked for: a guard against a broken chain.
 const LIST_GUARD: usize = 1 << 16;
+/// The most nodes of one reference that the walk for an `NiLODNode` reads: past it, the reference
+/// counts as one with an `NiLODNode`.
+const NODE_GUARD: usize = 1 << 14;
+/// The run-time type of the engine's extra data that names a node's reference (MWSE's
+/// `RTTIStaticPtr::TES3ObjectExtraData`). Its reference follows the `NiExtraData` part (MWSE's
+/// `NI::Tes3ExtraData::reference` at 0x14).
+const RTTI_REFERENCE_DATA: usize = 0x7CE280;
+const EXTRA_REFERENCE: usize = EXTRA::SIZE;
+/// The most parents and extra data records read for a shape's reference.
+const EXTRA_GUARD: usize = 256;
 
 /// How the map scenes treat the doors and the lights (`NIRENDER_MAP_DOORS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +111,8 @@ fn doors() -> Doors {
 struct Tile {
     /// The tile's exterior cell, or `None` in an interior.
     cell: Option<[i32; 2]>,
+    /// The engine's cell of the tile, or 0 when the grid has none at `cell`.
+    cell_record: usize,
     /// The map's objects node and pick node.
     objects: usize,
     pick: usize,
@@ -210,9 +230,10 @@ struct State {
     /// Map scenes, tiles marked, tiles not marked for a refused record, doors and lights
     /// shown, shown nodes culled again, shown nodes that were no longer shown at the end,
     /// drops of render calls, records made, displays with a record already, mark records sent,
-    /// the gaps (instances that cast and that a world scene made first in a marked cell), and of
-    /// the records made, those under a billboard node.
-    counts: [u64; 12],
+    /// the gaps (instances that cast and that a world scene made first in a marked cell), of
+    /// the records made those under a billboard node, the tiles not marked for an `NiLODNode`,
+    /// and the new instances of references made at run time in marked cells (no gap).
+    counts: [u64; 14],
     refusals: [u64; MAP_REFUSALS + 1],
 }
 
@@ -224,7 +245,7 @@ static STATE: MainCell<State> = MainCell::new(State {
         spoiled: Vec::new(),
         sent: None,
     },
-    counts: [0; 12],
+    counts: [0; 14],
     refusals: [0; MAP_REFUSALS + 1],
 });
 /// A map scene is open: the display ports test this before they claim the main thread.
@@ -244,6 +265,8 @@ const KNOWN: usize = 8;
 const SENT: usize = 9;
 const GAPS: usize = 10;
 const BILLBOARDS: usize = 11;
+const LOD_TILES: usize = 12;
+const RUN_TIME: usize = 13;
 /// The refusal count of a skinned shape, after those of [`MapRefusal`].
 const REFUSAL_SKINNED: usize = MAP_REFUSALS;
 
@@ -302,6 +325,95 @@ unsafe fn shown_node(reference: usize) -> Option<usize> {
     (node != 0).then_some(node)
 }
 
+/// True when a reference of `cell` has an `NiLODNode` under its scene node (C11). The walk reads
+/// the references of the cell's three lists, deleted and disabled ones too.
+///
+/// # Safety
+///
+/// On the main thread; `cell` is a live cell of the grid, with live references and nodes.
+unsafe fn cell_has_lod(cell: usize) -> bool {
+    // NiLODNode comes from NiSwitchNode, which comes from NiNode: the run-time types are filled
+    // at the game's start, so the base is read here.
+    let node_type: usize = rd(crate::animation::RTTI_SWITCH_NODE, crate::ports::ni::RTTI_BASE);
+    for list in [
+        CELL::refrlistPersistentRefs,
+        CELL::refrlistActors,
+        CELL::refrlistTemporaryRefs,
+    ] {
+        let mut reference: usize = rd(cell + list, EL::first);
+        for _ in 0..LIST_GUARD {
+            if reference == 0 {
+                break;
+            }
+            let node: usize = rd(reference, EN::sceneNode);
+            if node != 0 && has_lod(node, node_type) {
+                return true;
+            }
+            reference = rd(reference, EN::nextInCollection);
+        }
+    }
+    false
+}
+
+/// True when `root` or a node under it is an `NiLODNode`, or when the tree has more than
+/// [`NODE_GUARD`] nodes. `node_type` is the run-time type of `NiNode`.
+///
+/// # Safety
+///
+/// `root` is a live `NiAVObject` with live children.
+unsafe fn has_lod(root: usize, node_type: usize) -> bool {
+    let mut open = vec![root];
+    let mut read = 0;
+    while let Some(node) = open.pop() {
+        read += 1;
+        if read > NODE_GUARD || crate::ports::ni::is_kind_of(node, crate::animation::RTTI_LOD_NODE) {
+            return true;
+        }
+        if !crate::ports::ni::is_kind_of(node, node_type) {
+            continue;
+        }
+        let count = rd::<u32>(node, NODE::kChildren_endIndex) as usize;
+        let children: usize = rd(node, NODE::kChildren_storage);
+        for index in 0..count {
+            let child: usize = rd(children, index * 4);
+            if child != 0 {
+                open.push(child);
+            }
+        }
+    }
+    false
+}
+
+/// False when the reference of `shape` was made at run time: it has no source file (f11). True
+/// for a reference of a game file, and for a shape with no reference that the walk finds. The
+/// walk goes up the parents to the first node with the engine's reference extra data, as MWSE's
+/// `getTes3Reference(true)`.
+///
+/// # Safety
+///
+/// On the main thread; `shape` is a live `NiAVObject` with live parents and extra data.
+pub unsafe fn from_game_file(shape: usize) -> bool {
+    let mut node = shape;
+    for _ in 0..EXTRA_GUARD {
+        if node == 0 {
+            return true;
+        }
+        let mut extra: usize = rd(node, NET::extraData);
+        for _ in 0..EXTRA_GUARD {
+            if extra == 0 {
+                break;
+            }
+            if crate::ports::ni::is_kind_of(extra, RTTI_REFERENCE_DATA) {
+                let reference: usize = rd(extra, EXTRA_REFERENCE);
+                return reference == 0 || rd::<usize>(reference, EN::sourceMod) != 0;
+            }
+            extra = rd(extra, EXTRA::next);
+        }
+        node = rd(node, AV::parentNode);
+    }
+    true
+}
+
 /// A map scene starts (`instance_stream::scene_begin`), before its cull: the marks that left the
 /// grid go, and the doors and the lights of the grid's cells are shown.
 ///
@@ -329,6 +441,11 @@ pub unsafe fn scene_begin(t: &MainThread, camera: usize) {
         let y: f32 = rd(camera, AV::worldTransform_translation + 4);
         [(x / CELL_SIDE).floor() as i32, (y / CELL_SIDE).floor() as i32]
     });
+    // `grid_cells` gives the cells and their grids in one order.
+    let cell_record = match (cell, grid.as_deref()) {
+        (Some(cell), Some(grids)) => grids.iter().position(|g| *g == cell).map_or(0, |at| cells[at]),
+        _ => 0,
+    };
     let mut shown = Vec::new();
     if doors() != Doors::Off {
         for cell in cells {
@@ -358,6 +475,7 @@ pub unsafe fn scene_begin(t: &MainThread, camera: usize) {
     state.counts[SHOWN] += shown.len() as u64;
     state.tile = Some(Tile {
         cell,
+        cell_record,
         objects: rd(map, MC::nodeObjects),
         pick: rd(map, MC::nodePick),
         shown,
@@ -457,11 +575,14 @@ pub unsafe fn scene_end(t: &MainThread) {
         }
         vcall1(node, IAV::SetAppCulled, 1);
     }
-    let mark = tile.refused == 0 && not_shown == 0 && doors() != Doors::Off;
+    let complete = tile.refused == 0 && not_shown == 0 && doors() != Doors::Off;
+    let lod = complete && (tile.cell_record == 0 || cell_has_lod(tile.cell_record));
+    let mark = complete && !lod;
     {
         let mut state = STATE.get(t);
         state.counts[CULLED_AGAIN] += tile.shown.len() as u64;
         state.counts[NOT_SHOWN_AT_END] += not_shown;
+        state.counts[LOD_TILES] += u64::from(lod);
         state.last_tile = tile.cell;
         if let Some(cell) = tile.cell {
             if mark && !state.marks.spoiled.contains(&cell) {
@@ -513,11 +634,18 @@ fn send_marks(t: &MainThread, grid: Option<&[[i32; 2]]>) {
 /// A world scene made a new instance that casts, at `x`, `y` (`instance_stream::consider`): a
 /// gap when its cell is marked, as the cell's tile did not record it. Other shapes of the same
 /// kind can be out of the view, so the cell loses its mark (verdict 1256 f9 C10): the next world
-/// scene sends the changed record, and the cell's distant statics cast again. Gives the count of
-/// the gaps and the cell for a gap, for the log line of the caller.
-pub fn note_world_instance(t: &MainThread, x: f32, y: f32) -> Option<(u64, [i32; 2])> {
+/// scene sends the changed record, and the cell's distant statics cast again. An instance of a
+/// reference made at run time (`from_file` false, [`from_game_file`]) is no gap (f11). Gives the
+/// count of the gaps and the cell for a gap, for the log line of the caller.
+pub fn note_world_instance(t: &MainThread, x: f32, y: f32, from_file: bool) -> Option<(u64, [i32; 2])> {
     let cell = [(x / CELL_SIDE).floor() as i32, (y / CELL_SIDE).floor() as i32];
     let mut state = STATE.get(t);
+    if !from_file {
+        if state.marks.cells.contains(&cell) {
+            state.counts[RUN_TIME] += 1;
+        }
+        return None;
+    }
     if !state.marks.unmark_by_gap(cell) {
         return None;
     }
@@ -541,7 +669,7 @@ pub fn report(t: &MainThread) -> String {
     let c = state.counts;
     let r = state.refusals;
     format!(
-        "map scenes (W437 e'): {} scenes; {} tiles marked, {} not marked for a missing record; {} doors and lights shown, {} culled again ({} were culled already at the end); {} render calls dropped; {} records made, {} known; refused: table off {}, rejected {}, not taken {}, no exact translation {}, skinned {}; {} billboard records; {} mark records, {} cells marked now; {} gaps (new instances in marked cells; each unmarked its cell), {} cells unmarked now (doors {:?})",
+        "map scenes (W437 e'): {} scenes; {} tiles marked, {} not marked for a missing record; {} doors and lights shown, {} culled again ({} were culled already at the end); {} render calls dropped; {} records made, {} known; refused: table off {}, rejected {}, not taken {}, no exact translation {}, skinned {}; {} billboard records; {} tiles not marked for an NiLODNode; {} mark records, {} cells marked now; {} gaps (new instances in marked cells; each unmarked its cell), {} cells unmarked now; {} new instances of run-time references in marked cells (no gap) (doors {:?})",
         c[SCENES],
         c[MARKED],
         c[REFUSED_TILES],
@@ -557,10 +685,12 @@ pub fn report(t: &MainThread) -> String {
         r[MapRefusal::Translation as usize],
         r[REFUSAL_SKINNED],
         c[BILLBOARDS],
+        c[LOD_TILES],
         c[SENT],
         state.marks.cells.len(),
         c[GAPS],
         state.marks.spoiled.len(),
+        c[RUN_TIME],
         doors()
     )
 }

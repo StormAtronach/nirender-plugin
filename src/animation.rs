@@ -418,8 +418,8 @@ const APP_CULLED: u16 = 0x01;
 /// The flag of a node with geometry under it (`NiNode::IsVisualObject` 0x445A60).
 const CONTAINS_GEOMETRY: u16 = 0x08;
 /// The run-time types of `NiSwitchNode` and `NiLODNode`, which comes from it.
-const RTTI_SWITCH_NODE: usize = 0x7DE1AC;
-const RTTI_LOD_NODE: usize = 0x7DE270;
+pub(crate) const RTTI_SWITCH_NODE: usize = 0x7DE1AC;
+pub(crate) const RTTI_LOD_NODE: usize = 0x7DE270;
 
 /// What keeps the engine's walk from the node, by the rules of `NiAVObject::CullShow` 0x6EB480,
 /// `NiNode::Display` 0x6C9190 and `NiSwitchNode::Display` 0x6D8320 (`effect_chain` has the same

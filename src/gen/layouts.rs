@@ -6631,6 +6631,22 @@ pub mod NiDynamicEffectState_InternalList {
     pub const effect: usize = 0x4;
 }
 
+pub mod NiExtraData {
+    pub const SIZE: usize = 0x14;
+    /// `NiObject`, 0x8 bytes
+    pub const super_: usize = 0x0;
+    /// `InterfaceNiObjectUnion`, 0x4 bytes
+    pub const vtbl: usize = 0x0;
+    /// `int`, 0x4 bytes
+    pub const refCount: usize = 0x4;
+    /// `unsigned int`, 0x4 bytes
+    pub const genericDataLength: usize = 0x8;
+    /// `char *`, 0x4 bytes
+    pub const genericData: usize = 0xc;
+    /// `NiExtraData *`, 0x4 bytes
+    pub const next: usize = 0x10;
+}
+
 pub mod NiFltAnimationNode {
     pub const SIZE: usize = 0xdc;
     /// `NiSwitchNode`, 0xd8 bytes

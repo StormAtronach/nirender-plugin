@@ -1761,7 +1761,8 @@ pub unsafe fn consider(
     if casts && t.scene_kind == SCENE_WORLD {
         let x: f32 = rd(shape, crate::gen::layouts::NiAVObject::worldTransform_translation);
         let y: f32 = rd(shape, crate::gen::layouts::NiAVObject::worldTransform_translation + 4);
-        if let Some((gaps, [cell_x, cell_y])) = crate::map_casts::note_world_instance(mt, x, y) {
+        let from_file = crate::map_casts::from_game_file(shape);
+        if let Some((gaps, [cell_x, cell_y])) = crate::map_casts::note_world_instance(mt, x, y, from_file) {
             // The first gaps of a run name their shape and its parents, to find the kind of
             // shape that the tiles did not record.
             if gaps <= 16 {
