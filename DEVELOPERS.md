@@ -209,6 +209,10 @@ The run:
 - `MGE_XE_BOX_SECONDS=<n>`: a message box of the plugin, of the helper or of MGE XE's
   d3d8.dll closes itself after n seconds, and its text is in that part's log as `box:` lines
   (always); unset or 0, the box waits for the click. The runner sets 5.
+- `NIRENDER_RESTART_FORGIVE_SECONDS=<n>`: after a failure of the helper the plugin starts a new
+  one at most 3 times in a row, and forgives one restart for each n seconds of play since the
+  last failure (W849); 1 to 86400, default 300. For a test of the fourth failure in one session.
+  The plugin's log names a value that is set.
 - `NIRENDER_FOREGROUND=1`: the tools run the game in the foreground; a run is a background
   run without it. For a background run the runner stages a copy of the instance's MWSE.json
   with MWSE's setting `RunInBackground = true` into the run mod; the mod patches nothing.
@@ -430,20 +434,32 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
     `TIMESTAMP_QUERY_INSIDE_PASSES`: without them, those stamps are not written.
   - The stamps cost GPU time at the end of each frame. Do not compare a frame time with the
     switch against a frame time without it.
-  - At the end of each frame the helper resolves the stamps into one of three staging buffers.
-    It reads a buffer when its map is done, a few frames later, and it never waits for the GPU.
-    A frame that finds all three buffers busy is not timed.
+  - At the end of each frame the helper resolves the stamps into one of eight staging buffers.
+    It reads a buffer when its map is done, a few frames later. When all eight buffers are busy,
+    the helper is eight frames ahead of the GPU: it waits for the GPU there, so that the frame is
+    timed too. Live play should not get that far ahead, because the helper asks the present to let
+    at most 3 frames wait for the GPU (`MGE_XE_FRAME_LATENCY` or the extension's value, 1 to 3).
+    That is a request to the backend, and a live wait is counted in the same way. A replay with no marks does,
+    and a replay reads the last buffers before its report. A frame that still finds no free
+    buffer is not timed. The run's `gpu:` line ends with both counts:
+    `N frames not timed: no free staging buffer; M waits for the GPU at a full ring`. The busy
+    time of a run with waits holds them.
   - The numbers come in three places. Each mark (`nirender.streamMark(text)` live, or
     `--marks-every` in a replay) prints a `gpu:` line for the timed frames since the mark before.
     The counts at the end of a session or a replay print the `gpu:` line of all timed frames, then
     `gpu by part` (the parts of `host/src/player/items.rs`: the game's draws before, in and after
     the world, the interface, the views and the extension's parts), `gpu copies and resolves`, and
-    `gpu details` (for example each post shader of MGE XE).
+    `gpu details` (inside a part, for example each post shader of MGE XE), the line `gpu of the
+    parts before the frame`, and the line `gpu named spans` (the most named spans of a frame,
+    their room, and the spans that found no free pair and are not timed).
   - The `gpu:` line: the time in the passes; the time of the frame, which is the sum of its parts
     (the GPU's commands without its waits between the parts); the count of timed frames; and the
     span from the first stamp of the frame to its last, with the waits.
-  - MGE XE has one more timer with this switch, for its work before the frame (the shadow map
-    and the reflection). It waits for the GPU, so it runs in a replay only (RENDERER.md).
+  - Work in an encoder of its own that waits for the frame's next submit (the stamps' kind
+    `Before`: MGE XE's shadow map, reflection, statics cull) goes to the GPU ahead of a part of
+    the frame, so it is in no part and not in the frame's sum. Its line is `gpu of the parts
+    before the frame: <name> X ms (N times), ...; T timed frames`: X is the mean of each time
+    the span ran, N the times in timed frames, and T the timed frames. A reader divides by T.
 - `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
   (`host/src/stage_shaders.rs`); the world shader's own `fs` (the uber-shader) draws every
   draw. On by default; the A/B and the look test of W293 compare the two.

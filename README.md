@@ -74,8 +74,8 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
   Bloom S_A, SSAO S_A and Depth of Field S_A. 25 shader packs port other mods' shaders.
 - No shimmer far from the world's centre, for example in province mods.
 - **The F10 overlay** shows the frame rate, the worst frames and the memory of the renderer, the GPU and the game.
-- An autosave when the renderer fails, for example after a driver reset. The Load menu shows it as "MGE XE
-  autosave" with the date and the time. See
+- An autosave and a new renderer when the renderer fails, for example after a driver reset. You play on. The Load
+  menu shows the autosave as "MGE XE autosave" with the date and the time. See
   [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
 - F11 writes a capture of 3 frames for bug reports. Developers can play it again without the game.
 
@@ -187,8 +187,9 @@ The release notes have the full list.
 ## Help
 
 - To change the settings, see [Settings you can change](docs/INSTALL.md#settings-you-can-change).
-- When the renderer fails, the game saves an autosave first. Then a message box says what happened, and the game
-  closes. See [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
+- When the renderer fails, the game saves an autosave first and starts a new renderer. After the fourth failure in a
+  row, a message box says what happened, and the game closes. See
+  [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
 - To play without MGE XE, see [Turn MGE XE off and on again](docs/TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).
 - To report a problem, see [Report a problem](docs/TROUBLESHOOTING.md#report-a-problem).
 

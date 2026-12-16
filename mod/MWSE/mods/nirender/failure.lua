@@ -1,13 +1,15 @@
--- The failure path of the renderer (the failure-path design, section 6). When the helper
--- numidium.exe has stopped or lost its graphics device, the game has no picture any more:
--- the game is saved as "numidium-autosave", then the plugin shows its message box, which
--- names the save. The plugin says so through `nirender.hostState()`, which is nil while the
--- helper is well (no table, no garbage). The save is tried again at each frame for 10 s when
--- the engine refuses it (a load, a menu); with no game loaded there is nothing to save. No
--- save is tried between the `load` event and its `loaded`: a save there could write a game
--- that is only half loaded. The tries wait for the end of the load, in the same 10 s. The
--- plugin shows the box by itself when this file does not ask in 3 s, or asks and does not
--- answer in 15 s.
+-- The failure path of the renderer (the failure-path design, section 6; the restart design of
+-- W849). When the helper numidium.exe has stopped or lost its graphics device, the game has no
+-- picture: the game is saved as "numidium-autosave", then a new helper takes over, or the
+-- plugin shows its message box, which names the save. The plugin says so through
+-- `nirender.hostState()`, which is nil while the helper is well (no table, no garbage), and
+-- which says whether to save (the first failure of a series only) and whether a new helper
+-- takes over. The save is tried again at each frame for 10 s when the engine refuses it (a
+-- load, a menu); with no game loaded there is nothing to save. No save is tried between the
+-- `load` event and its `loaded`: a save there could write a game that is only half loaded. The
+-- tries wait for the end of the load, in the same 10 s. After a restart the handler stays for
+-- the next failure. The plugin shows the box by itself when this file does not ask in 3 s, or
+-- asks and does not answer in 15 s.
 
 local nirender = include("nirender")
 if not nirender then return end
@@ -20,16 +22,27 @@ local loading = false
 local onFrame
 
 local function answer(saveName, why)
-    event.unregister("enterFrame", onFrame)
-    nirender.failureHandled(saveName, why)
+    failure = nil
+    local text = nirender.failureHandled(saveName, why)
+    if text then
+        mwse.log("[nirender] %s", text)
+        tes3.messageBox(text)
+    else
+        event.unregister("enterFrame", onFrame)
+    end
 end
 
 onFrame = function()
     if not failure then
         local state = nirender.hostState()
         if not state then return end
+        if not state.save then
+            mwse.log("[nirender] the renderer %s: no save, the series has its save", state.word)
+            answer(nil, nil)
+            return
+        end
         failure = { since = os.clock(), tries = 0 }
-        mwse.log("[nirender] the renderer %s: the game is saved before the message", state.word)
+        mwse.log("[nirender] the renderer %s: the game is saved first", state.word)
     end
     if loading then
         if os.clock() - failure.since > RETRY_SECONDS then
