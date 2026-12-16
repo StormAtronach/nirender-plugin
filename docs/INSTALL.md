@@ -210,6 +210,12 @@ Open the mod configuration menu, select "MGE XE", then "Open settings window".
   statics, shadow and grass. These are not saved either.
 - "Save" writes the menu's settings into `mgeXE.toml`.
 
+Point Glow (in the pack "zesterer's shader ports - wgpu shaders") draws its halo at the light's position in the mesh.
+In some lamp meshes, that position is about 26 to 30 units above the flame, so the halo is not on the flame. Improved
+Lights for All Shaders (ILFAS, Nexus Mods 51463, version 1.3, meshes only) moves the light positions to the flames. In
+our test with ILFAS, each flame was at most 1.7 units from its light position. If you use other mods that replace
+light meshes, let ILFAS overwrite them.
+
 ## Where your files are
 
 The game and `MGEXEgui.exe` write these files into the Morrowind folder, next to `Morrowind.exe`. With Root
@@ -258,8 +264,7 @@ Organizer 2.
 
 See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or in
 [the MGE XE G7 readme on GitHub](https://github.com/StormAtronach/MGE-XE-G7/blob/feature/wgpu-renderer/README.md).
-This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases. If it is in the Morrowind folder,
-delete it.
+This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 
 ## Uninstall
 
