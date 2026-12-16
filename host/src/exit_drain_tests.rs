@@ -1,7 +1,8 @@
 //! The drain of the log pipe at each end of the live helper (W217): the last line before the
 //! end reaches the log. The ends are the end of the live mode (`cli::end_of_live`, then
-//! `ExitProcess`), `gpu::exit_now`, the panic hook, the exception filter and the watchdog's
-//! stall (`watchdog::stalled` with `crash::stall_dump_and_end`), with the exit codes 30 and 33.
+//! `ExitProcess`), `gpu::exit_now`, the panic hook, the exception filter, the watchdog's stall
+//! (`watchdog::stalled` with `crash::stall_dump_and_end`), with the exit codes 30 and 33, and the
+//! end after a lost device (`gpu::end_lost` and the panic hook after the loss, the code 34; W849).
 //!
 //! Each end runs in a child process of the test program. The child's log pipe writes into a
 //! named pipe of the parent test (the sink), which holds the writes: the parent reads nothing
@@ -73,10 +74,12 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// What the parent saw of one end: the child's exit code and the text of the sink.
+/// What the parent saw of one end: the child's exit code, the text of the sink, and whether the
+/// child left a minidump ([`dump_of`]).
 struct Ended {
     code: Option<u32>,
     sink: String,
+    dumped: bool,
 }
 
 /// Runs the ignored test `name` of this module in a child process with a sink that holds its
@@ -145,11 +148,13 @@ fn end_in_child(name: &str, hold: Duration) -> Ended {
     let sink = String::from_utf8_lossy(&reader.join().unwrap()).into_owned();
     let child_output = std::fs::read_to_string(&output).unwrap_or_default();
     std::fs::remove_file(&output).ok();
+    let dumped = dump_of(child_id).exists();
     std::fs::remove_file(dump_of(child_id)).ok();
     assert!(status.is_some(), "{name} did not end in {CHILD_SECONDS} s: {child_output}");
     Ended {
         code: status.and_then(|status| status.code()).map(|code| code as u32),
         sink,
+        dumped,
     }
 }
 
@@ -243,10 +248,83 @@ fn exit_now_drains_the_log_in_this_process() {
     crate::gpu::exit_now(crate::stream_format::EXIT_GPU);
 }
 
+/// A panic with no loss of the device: the hook writes its dump and returns. In the release
+/// profile the abort after it gives `EXIT_PANIC`; the tests unwind, so the child ends itself. The
+/// null of [`a_panic_after_a_lost_device_ends_with_the_code_of_the_loss`]: no line of a loss.
 #[test]
 fn the_panic_hook_drains_the_log() {
     let ended = end_in_child("the_panic_hook_drains_the_log_in_this_process", HOLD);
-    assert_ended(&ended, HOOK_RETURNED, &["panic: ", "W217 panic"]);
+    assert_ended(&ended, HOOK_RETURNED, &["panic: ", "W217 panic", "minidump: "]);
+    assert!(ended.dumped, "no minidump");
+    assert!(!ended.sink.contains("gpu: "), "a line of a loss");
+}
+
+/// W849 step 1: a panic after the loss of the device ends the helper with the code of the loss.
+/// The line of the loss comes first: the race of W78 2a for wgpu's panic at a poll, another line
+/// for any other panic. Then the panic, the end line, the drain (the last line reaches the log),
+/// and no minidump. The loss is for the whole process, so each case runs in a child.
+#[test]
+fn a_panic_after_a_lost_device_ends_with_the_code_of_the_loss() {
+    const RACE: &str = "gpu: the device was lost and wgpu panicked in a poll (the race of W78 2a)";
+    const OTHER: &str = "gpu: a panic after the device was lost";
+    let cases = [
+        ("a_panic_in_a_poll_after_a_lost_device_in_this_process", RACE, OTHER),
+        ("a_panic_elsewhere_after_a_lost_device_in_this_process", OTHER, RACE),
+    ];
+    for (name, line, not) in cases {
+        let ended = end_in_child(name, HOLD);
+        assert_ended(&ended, crate::stream_format::EXIT_DEVICE_LOST, &[line, "panic: ", END_LOST]);
+        let named = ended.sink.find(line).unwrap();
+        let panic = ended.sink.find("panic: ").unwrap();
+        assert!(named < panic, "{name}: the line of the loss comes first");
+        assert!(!ended.sink.contains(not), "{name}: '{not}' in the log");
+        assert!(!ended.sink.contains("minidump: "), "{name}: a line of a minidump");
+        assert!(!ended.dumped, "{name}: a minidump");
+    }
+}
+
+/// The end line of `gpu::end_lost`.
+const END_LOST: &str = "gpu: the device is lost: the end with the exit code 34, no minidump";
+
+/// A panic of wgpu's form at a poll, after the loss.
+#[test]
+#[ignore = "ends its process: run alone by a_panic_after_a_lost_device_ends_with_the_code_of_the_loss"]
+fn a_panic_in_a_poll_after_a_lost_device_in_this_process() {
+    panic_after_a_loss("Error in Device::poll: Validation Error\n\nCaused by:\n  Parent device is lost");
+}
+
+/// Another panic after the loss.
+#[test]
+#[ignore = "ends its process: run alone by a_panic_after_a_lost_device_ends_with_the_code_of_the_loss"]
+fn a_panic_elsewhere_after_a_lost_device_in_this_process() {
+    panic_after_a_loss("W78 a panic of the test");
+}
+
+/// Puts the hook on, marks the device lost and panics with `message`. The hook ends the process;
+/// a hook that returns gives [`HOOK_RETURNED`].
+fn panic_after_a_loss(message: &'static str) -> ! {
+    crate::crash::install(dump_of(std::process::id()));
+    start_in_child();
+    crate::gpu::mark_lost_for_test();
+    let _ = std::panic::catch_unwind(|| panic!("{message}"));
+    end_child_with(HOOK_RETURNED);
+}
+
+/// The end of the frame loop after a loss (`gpu::end_lost`): the code of the loss, the end line
+/// and the drain, with no minidump.
+#[test]
+fn the_end_after_a_lost_device_drains_the_log() {
+    let ended = end_in_child("the_end_after_a_lost_device_drains_the_log_in_this_process", HOLD);
+    assert_ended(&ended, crate::stream_format::EXIT_DEVICE_LOST, &[END_LOST]);
+    assert!(!ended.dumped, "a minidump");
+}
+
+#[test]
+#[ignore = "ends its process: run alone by the_end_after_a_lost_device_drains_the_log"]
+fn the_end_after_a_lost_device_drains_the_log_in_this_process() {
+    crate::crash::install(dump_of(std::process::id()));
+    start_in_child();
+    crate::gpu::end_lost(crate::log_pipe::ExitLines::new());
 }
 
 #[test]

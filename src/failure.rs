@@ -24,7 +24,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::capture::{ticks, ticks_per_second};
-use crate::stream_format::{EXIT_HELPER_TOO_OLD, EXIT_NOT_ANSWERING, EXIT_STALLED, EXIT_STALLED_DISK, STALL_SECONDS};
+use crate::stream_format::{
+    EXIT_DEVICE_LOST, EXIT_HELPER_TOO_OLD, EXIT_NOT_ANSWERING, EXIT_STALLED, EXIT_STALLED_DISK, STALL_SECONDS,
+};
 
 #[link(name = "user32")]
 extern "system" {
@@ -67,7 +69,7 @@ pub enum Cause {
     /// The plugin ended it (`EXIT_HELPER_TOO_OLD`): an older build than the plugin, too old to
     /// refuse a stream of another format (`stream_format::helper_too_old`).
     TooOld,
-    /// The helper lost its graphics device and said so (`MESSAGE_LOST_DEVICE`); it lives on.
+    /// The helper lost its graphics device and ended with `EXIT_DEVICE_LOST` (W849).
     LostDevice,
     /// The plugin could not start the helper (`own_device::start_stream`): the game would run
     /// with no picture and no box (W412, D386).
@@ -158,12 +160,12 @@ impl Cause {
             EXIT_STALLED_DISK => Cause::StalledOnDisk(step_seconds),
             EXIT_NOT_ANSWERING => Cause::NotAnswering(NOT_ANSWERING_AFTER.load(Ordering::Relaxed)),
             EXIT_HELPER_TOO_OLD => Cause::TooOld,
+            EXIT_DEVICE_LOST => Cause::LostDevice,
             other => Cause::Crashed(other),
         }
     }
 
-    /// The exit code for the Lua side: 0 for a lost device, whose helper lives on, and for a
-    /// helper that never ran.
+    /// The exit code for the Lua side: 0 for a helper that never ran.
     pub fn code(self) -> u32 {
         match self {
             Cause::Crashed(code) => code,
@@ -171,7 +173,8 @@ impl Cause {
             Cause::StalledOnDisk(_) => EXIT_STALLED_DISK,
             Cause::NotAnswering(_) => EXIT_NOT_ANSWERING,
             Cause::TooOld => EXIT_HELPER_TOO_OLD,
-            Cause::LostDevice | Cause::NotStarted(_) => 0,
+            Cause::LostDevice => EXIT_DEVICE_LOST,
+            Cause::NotStarted(_) => 0,
         }
     }
 
@@ -186,7 +189,7 @@ impl Cause {
             Cause::StalledOnDisk(seconds) => format!("stalled for {seconds} s while the disk held its writes; another program can keep the disk busy (exit code {EXIT_STALLED_DISK})"),
             Cause::NotAnswering(seconds) => format!("did not answer for {seconds} s (exit code {EXIT_NOT_ANSWERING})"),
             Cause::TooOld => format!("is an older build than akulakhan.dll: install akulakhan.dll, numidium.exe and d3d8.dll from one archive (exit code {EXIT_HELPER_TOO_OLD})"),
-            Cause::LostDevice => "lost its graphics device".to_string(),
+            Cause::LostDevice => format!("lost its graphics device (exit code {EXIT_DEVICE_LOST})"),
             Cause::NotStarted(kind) => format!("did not start: {}", kind.why(windows_error_text)),
         }
     }
@@ -471,8 +474,9 @@ mod tests {
         assert_eq!(Cause::of_exit_code(31, 5).word(), "did not answer for 10 s (exit code 31)");
         assert_eq!(Cause::NotAnswering(35).word(), "did not answer for 35 s (exit code 31)");
         assert_eq!(Cause::of_exit_code(0, 5).word(), "ended without a reason (exit code 0)");
-        assert_eq!(Cause::LostDevice.word(), "lost its graphics device");
-        assert_eq!(Cause::LostDevice.code(), 0);
+        assert_eq!(Cause::of_exit_code(34, 5), Cause::LostDevice);
+        assert_eq!(Cause::LostDevice.word(), "lost its graphics device (exit code 34)");
+        assert_eq!(Cause::LostDevice.code(), 34);
         assert_eq!(Cause::of_exit_code(32, 0), Cause::TooOld);
         assert_eq!(Cause::TooOld.code(), 32);
         assert!(Cause::TooOld.word().contains("from one archive"), "{}", Cause::TooOld.word());

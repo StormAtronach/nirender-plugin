@@ -88,7 +88,8 @@ pub fn errors() -> u64 {
 /// is lost, before the poll or after it; the caller then takes its path with no data.
 ///
 /// A loss that this poll is the first call to meet still ends the program in wgpu, as the device
-/// is lost only inside the poll. The panic hook names that case (`crash.rs`); W603 takes it.
+/// is lost only inside the poll. The panic hook names that case and ends the program with the
+/// code of the loss (`crash.rs`, W849).
 pub fn poll(device: &wgpu::Device, kind: wgpu::PollType) -> bool {
     if lost() {
         return false;
@@ -729,6 +730,19 @@ fn close_window(window: isize, lines: &mut ExitLines) {
 
 #[cfg(not(windows))]
 fn close_window(_window: isize, _lines: &mut ExitLines) {}
+
+/// The end of this program after the loss of its device (W849): the line of the end after
+/// `lines`, then [`exit_now`] with [`EXIT_DEVICE_LOST`](crate::stream_format::EXIT_DEVICE_LOST),
+/// which drains the log pipe first. No minidump: the cause is the driver, and no DLL detach then
+/// runs in a lost driver. The caller announced the code before its lines (`live::announce_exit`).
+pub(crate) fn end_lost(mut lines: ExitLines) -> ! {
+    let code = crate::stream_format::EXIT_DEVICE_LOST;
+    lines.line(&format!(
+        "gpu: the device is lost: the end with the exit code {code}, no minidump"
+    ));
+    lines.write_dropped_count();
+    exit_now(code)
+}
 
 /// Ends this program at once with `code`, for a refusal: TerminateProcess, not the orderly
 /// exit, so that no thread of the program (the loader, the device) can hold the end. The
