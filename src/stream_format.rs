@@ -84,7 +84,9 @@
 /// `RETAINED_SCENE` comes at the start of each scene with a world, with MGE XE's fog colour when
 /// MGE XE gives one; an instance record has the flag 0x1000 of the engine's sorter; and
 /// `EVENT_SET_TARGET` comes only when the renderer took the target. A helper of format 9 would
-/// take the position of a camera that is not relative for an origin.
+/// take the position of a camera that is not relative for an origin. The tags `MAP_MARKS` (53)
+/// and `INSTANCE_CAST` (55) came at format 10 with no bump (W437, 2026-12-16): the extension
+/// format 7 of MGE XE is their guard.
 pub const STREAM_FORMAT: u32 = 10;
 
 /// The bytes of a HEADER record: the width and the height of the picture, the window of the
