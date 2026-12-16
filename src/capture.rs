@@ -1366,6 +1366,18 @@ impl FileTextures {
         first_times
     }
 
+    /// [`Self::wants`] with no change: a texture of the file with an unknown revision is not
+    /// wanted, and its revision stays unknown.
+    fn would_want(&self, handle: u32, revision: u32) -> bool {
+        if self.lacking.contains(&handle) {
+            return false;
+        }
+        match self.have.get(&handle) {
+            None => true,
+            Some(&seen) => seen != REVISION_UNKNOWN && seen != revision,
+        }
+    }
+
     /// True when a naming with this revision must read the texture for the file.
     fn wants(&mut self, handle: u32, revision: u32) -> bool {
         if self.lacking.contains(&handle) {
@@ -1521,7 +1533,9 @@ pub unsafe fn start(t: &MainThread, path: &str, warmup: u32, frames: u32) -> Res
 
 /// Starts a capture file from a direct stream: the file gets the header, the render states
 /// and all resources of the own host as they are now, and then a copy of each record of
-/// the stream for `frames` frames. The file plays alone, as a capture of the other kind.
+/// the stream for `frames` frames. The file plays alone, as a capture of the other kind. The
+/// end of its first main view's world scene sends the instances of the table that the scene
+/// did not draw (`instance_stream::prologue`, W863): the file holds the live helper's table.
 ///
 /// With 0 frames the file holds: it takes only the records that make or change resources,
 /// until `tee_frames` asks for frames, and it ends with `tee_end`. A tour of a test level
@@ -3011,6 +3025,13 @@ pub fn file_open() -> bool {
     FILE_OPEN.load(Ordering::Relaxed)
 }
 
+/// True when a file from the stream takes the records of the frames now: it does not hold, or
+/// `tee_frames` asked for frames that are not done yet.
+pub fn file_takes_frames() -> bool {
+    let lock = crate::sync::device_lock();
+    state(&lock).is_some_and(|s| s.tee.as_ref().is_some_and(|tee| !s.tee_hold || tee.left > 0))
+}
+
 /// The back buffer and the depth buffer, as the stream names them: a file does not hold them.
 #[cfg(not(test))]
 unsafe fn exempt_surfaces() -> [u32; 2] {
@@ -3172,9 +3193,39 @@ unsafe fn name_companions(texture: usize, address: u32) {
     );
 }
 
+/// Whether [`name_texture`] would read `texture` (device texture `address`) into the capture
+/// file. It reads no file, changes nothing and calls no engine code: the prologue of a file
+/// (W863) asks it under the worker's hold.
+///
+/// # Safety
+///
+/// As [`name_texture`].
+#[cfg(not(test))]
+pub unsafe fn texture_wanted(texture: usize, address: u32) -> bool {
+    let Some((_, revision)) = crate::ports::textures::source_data_of(texture) else {
+        return false;
+    };
+    let handle = stream_handle(address);
+    let lock = crate::sync::device_lock();
+    let Some(s) = state(&lock) else { return false };
+    s.tee
+        .as_ref()
+        .is_some_and(|tee| handle != 0 && tee.textures.would_want(handle, revision))
+}
+
 /// The unit tests run without the game: no file is read.
 #[cfg(test)]
 pub unsafe fn name_texture(_texture: usize, _address: u32) {}
+
+/// The texture that the file of a unit test wants ([`texture_wanted`]), 0 for none.
+#[cfg(test)]
+pub static WANTED_IN_TEST: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// The unit tests run without the game: the file wants only the texture of [`WANTED_IN_TEST`].
+#[cfg(test)]
+pub unsafe fn texture_wanted(texture: usize, _address: u32) -> bool {
+    texture != 0 && texture == WANTED_IN_TEST.load(core::sync::atomic::Ordering::Relaxed)
+}
 
 /// Whether a texture goes level by level: [`None`] when its one record (the tables and all
 /// the pixels, with the record's head) fits the ring; else, for each level, whether that
@@ -3612,7 +3663,7 @@ mod capture_file_tests {
 mod tests {
     use super::{
         frame_end_records, picture_head, tag, FileTextures, CALL_COPY_PIXELS, CALL_CREATE_TEXTURE, CALL_RENDER_TARGET,
-        CALL_TEXTURE_LEVEL,
+        CALL_TEXTURE_LEVEL, REVISION_UNKNOWN,
     };
 
     fn bytes(words: &[u32]) -> Vec<u8> {
@@ -3701,6 +3752,23 @@ mod tests {
         let mut files = FileTextures::default();
         files.lacking.insert(3);
         assert!(!files.wants(3, 1));
+    }
+
+    /// The prologue's question (W863) answers as a naming would and changes nothing: a new
+    /// texture and a new revision are wanted, a failed one and one of unknown revision are not.
+    #[test]
+    fn the_question_of_a_wanted_texture_changes_nothing() {
+        let mut files = FileTextures::default();
+        files.lacking.insert(3);
+        files.have.insert(4, 7);
+        files.have.insert(5, REVISION_UNKNOWN);
+        let asked: Vec<bool> = [(2, 1), (3, 1), (4, 7), (4, 8), (5, 9)]
+            .iter()
+            .map(|&(handle, revision)| files.would_want(handle, revision))
+            .collect();
+        assert_eq!(asked, [true, false, false, true, false]);
+        assert_eq!(files.have.get(&5), Some(&REVISION_UNKNOWN));
+        assert!(!files.have.contains_key(&2));
     }
 
     #[test]

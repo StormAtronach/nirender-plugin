@@ -93,6 +93,7 @@ pub mod resolution;
 pub mod resource;
 pub mod scene_kinds;
 pub mod shadow;
+pub mod shape_classes;
 pub mod shape_stream;
 pub mod site;
 pub mod state_summary;

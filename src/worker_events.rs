@@ -170,6 +170,9 @@ impl Drop for HeldFlag {
 /// not call engine code that waits for the cell worker. [`None`] when the lock is poisoned or
 /// a hold is already in progress.
 ///
+/// Under a hold the main thread can take the device lock. Thus no thread may wait for the queue
+/// of the worker events while it holds the device lock.
+///
 /// # Safety
 ///
 /// As [`drain`]. `t` is the proof of the main thread. The caller holds no table that the

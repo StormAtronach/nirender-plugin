@@ -105,7 +105,31 @@ impl RetainedSet {
 }
 
 /// Casts the table into the extension's pass of one cascade ([`crate::Replay::cast_table`]).
+/// With `MGE_XE_CAST_FRAMES=1` each cast writes a line: the frame (the counter of the census
+/// line, so that a script aligns the live helper and a replay on a census), the cascade, the
+/// casters and their triangles (W863, rule 2 of its check).
 pub(crate) fn cast_table(
+    pass: &mut wgpu::RenderPass<'static>,
+    renderer: &mut Renderer,
+    set: &mut RetainedSet,
+    cast: &TableCast,
+) -> CastCount {
+    let count = cast_counted(pass, renderer, set, cast);
+    if crate::switches().cast_frames {
+        println!(
+            "table cast: frame {}, cascade {}: {} casters, {} triangles{}",
+            renderer.counts.frames,
+            cast.cascade,
+            count.casters,
+            count.triangles,
+            if count.no_slot { ", no scene slot" } else { "" }
+        );
+    }
+    count
+}
+
+/// The work of [`cast_table`].
+fn cast_counted(
     pass: &mut wgpu::RenderPass<'static>,
     renderer: &mut Renderer,
     set: &mut RetainedSet,
@@ -281,6 +305,7 @@ mod tests {
             skinned,
             eye: [0.0; 3],
             reach: 4000.0,
+            cascade: 0,
         }
     }
 

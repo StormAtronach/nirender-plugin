@@ -240,6 +240,12 @@ The A/B:
 - `NIRENDER_MORPH_WEIGHTS=check` sends a new revision of a geometry under a morph controller
   as `MORPH_WEIGHTS` and whole, and the plugin compares the weighted targets with the engine's
   positions (the geometry line of the log).
+- `NIRENDER_CAPTURE_PROLOGUE=0` (a test switch, W863): a capture file from the stream starts
+  with no prologue, so it holds only the instances that its frames draw. The plugin reads it at
+  each start of the file's frames (`instance_stream::reset`). The planted null of the check of
+  the prologue. With the prologue on, the line `capture: prologue: ...` gives the instances
+  sent and each group that was not sent, and a line `capture: outside the scene graphs: ...`
+  names each instance whose shape is in no scene graph that the engine draws, once a session.
 - `NIRENDER_GEOMETRY_CENSUS=1` counts the geometries sent again, by the controllers of their
   shape, and logs the census at each stream mark (`geometry_stream::census_take`).
 - `NIRENDER_EFFECT_TURN_CHECK=1` (a test switch): at the end of each world scene the plugin
@@ -427,6 +433,10 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
   code 20); `MGE_XE_OLD_GPU=downlevel` is the other way.
 - `MGE_XE_RECORD_LIMIT=<n>`: at most n draw records (at least 1024), for the test of the
   guard of the device's limit.
+- `MGE_XE_CAST_FRAMES=1` (a test switch, W863): a line `table cast: frame F, cascade C: N
+  casters, T triangles` for each cast of the table into a cascade of the sun's shadow map,
+  live and in a replay (`host/src/retained/cast.rs`). The frame is the counter of the census
+  line (`instance census: ...`), so a script aligns the live helper and a replay on a census.
 - `MGE_XE_GPU_TIME=1`: GPU time stamps of the parts of the frame, live and in a replay
   (`host/src/stamps.rs`; `make_timing` in `host/src/renderer.rs`). Off by default.
   - The device needs `TIMESTAMP_QUERY`: without it, the switch has no effect. A stamp outside a

@@ -90,6 +90,8 @@ pub struct TableCast {
     /// ([`FrameParameters::shadow_reach`]).
     pub eye: [f64; 3],
     pub reach: f32,
+    /// The index of the cascade, for the line of each cast (`MGE_XE_CAST_FRAMES`).
+    pub cascade: u32,
 }
 
 /// What one cast drew ([`Replay::cast_table`]).
