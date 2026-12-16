@@ -26,9 +26,10 @@ The Morrowind folder, the one with `Morrowind.exe`, gets:
 
 - the five game-folder files: `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`;
 - the `mge3` folder;
-- the readme and license files, the `nirender docs` folder and the `MGE XE docs` folder (the docs of MGE XE and
-  the shader packs). The game does not need them. An install without a mod manager puts them into the Morrowind
-  folder with the rest. The Mod Organizer 2 steps leave them out.
+- the readme and license files, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt`, `MANIFEST.txt` (the list of the archive's
+  files), the `nirender docs` folder and the `MGE XE docs` folder (the docs of MGE XE and the shader packs). The
+  game does not need them. An install without a mod manager puts them into the Morrowind folder with the rest. The
+  Mod Organizer 2 steps leave them out.
 
 `Data Files` gets:
 
@@ -101,14 +102,15 @@ it, the game runs without the new renderer, and a message box says so. `MWSE.log
 
 ## Shader packs
 
-The second archive, whose name ends in `-wgpu-shader-packs.7z`, is optional. It has 25 shader packs. A pack holds
-the `.wgsl` files that port the shaders of one mod. Most packs port post shaders. Seven packs give a water, sky or
-grass shader: two water shader packs, two Watch the Skies packs, one grass pack and two True Water packs. Four of
-these seven give no post shader.
+The folder `MGE XE docs\ports` of the archive has 26 shader packs. They are optional. A pack holds
+the `.wgsl` files that port the shaders of one mod. Most packs port post shaders. Eight packs give a water, sky,
+grass or caustics shader: two water shader packs, two Watch the Skies packs, one grass pack, two True Water packs
+and zesterer's shader ports (the light under the water and the water line). Four of these eight give no post
+shader.
 
 - Install each pack as its own mod, below the mod that it is for, and below MGE XE.
 - Use only one water pack and only one Watch the Skies pack.
-- The packs archive's `README.md` names the mod for each pack.
+- `MGE XE docs\ports\README.md` names the mod for each pack.
 - Without its pack, that mod's post shader stays off on the new renderer. For example, Eternal Shine gives no glow
   without "Eternal Shine - wgpu shaders". A mod's shader with the name of an MGE XE shader is different: without a
   pack, MGE XE's own shader of that name runs. These names are Sunshafts, SSAO HQ, Eye Adaptation (HDR) and
@@ -273,8 +275,8 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 
 1. Remove the mod in Mod Organizer 2. Without Root Builder, also delete these from the Morrowind folder:
    - the five game-folder files and `mge3\MGE XE Default Statics Classifiers.toml`;
-   - the readme and license files, the `nirender docs` folder and the `MGE XE docs` folder, if you copied them
-     there.
+   - the readme and license files, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt`, `MANIFEST.txt`, the `nirender docs`
+     folder and the `MGE XE docs` folder, if you copied them there.
 2. If your MWSE is a mod, its `MWSE.dll` is used again. If your `MWSE.dll` was in the Morrowind folder, put your
    copy back.
 3. If your old MGE XE is a mod, tick it again. If it was in the Morrowind folder, put back the old files that you
@@ -287,8 +289,8 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 1. From the Morrowind folder, delete:
    - `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `mgeXE.toml`;
    - `mge3\MGE XE Default Statics Classifiers.toml`;
-   - the readme and license files of the archive, also `MGE XE Renderer Reference.md` (in older builds,
-     `MGE XE Renderer Readme.md`);
+   - the readme and license files of the archive, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt` and `MANIFEST.txt`, also
+     `MGE XE Renderer Reference.md` (in older builds, `MGE XE Renderer Readme.md`);
    - the `nirender docs` folder and the `MGE XE docs` folder;
    - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1` file, the log of the run before;
    - `nirender.log` (from an older build), `mgeXE-shaders.txt`, `mgeXE-last-start.toml` and the
@@ -307,5 +309,5 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 
 ## Check the download
 
-This is optional. The release has a file whose name ends in `-verify.zip`, with a checksum and a signature for each
-archive. The release notes say how to use them.
+This is optional. The release has the checksum of the archive in a file whose name ends in `.sha256`. A signed
+release also has the signatures, in the files whose names end in `.sig`. The release notes say how to use them.

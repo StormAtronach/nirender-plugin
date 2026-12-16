@@ -120,7 +120,7 @@ The new renderer runs only post shaders in `.wgsl` files, in `Data Files\shaders
 the shader chain that has no `.wgsl` file, and `mgeXE.log` names it. Old shaders in `.fx` files do not run.
 
 - The nine stock shaders of MGE XE come as `.wgsl` files in the archive.
-- 25 shader packs port the shaders of other mods. See [Shader packs](INSTALL.md#shader-packs).
+- 26 shader packs port the shaders of other mods. See [Shader packs](INSTALL.md#shader-packs).
 - `mgeXE-shaders.txt` says whether each post shader compiled. See
   [Where your files are](INSTALL.md#where-your-files-are).
 
