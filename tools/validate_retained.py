@@ -100,8 +100,9 @@ Stages (capture, baseline and only by default, in this order):
            replays of narsis.nircap with each set at each value, in turn, with MGE_XE_GPU_TIME=1 and a mark
            every 14 frames; the marks after the first give the GPU frame time and the helper's busy time.
            The GPU frame time counts the extension's parts before the frame too (the shadow map,
-           the reflection: its line "gpu of the parts before the frame", the mean of the whole
-           replay, over the frames of the line "check gpu errors"; W651). The median of the round's set may be at most the base's + max(0.1 ms, 5 %);
+           the reflection, the statics cull: its line "gpu of the parts before the frame", the mean
+           of the whole replay, over its "T timed frames", or over the frames of the line "check gpu
+           errors" for a set before W847; W651). The median of the round's set may be at most the base's + max(0.1 ms, 5 %);
            a median above it is a rise only when the rounds show it too: the rank test of the 6 rounds of
            each set (rank_rise) gives a one-sided p of at most 0.05 (W644). A median above the limit that the
            rounds do not show gets 6 more rounds of each set, up to 18; then it is NOT RUN, for a person.
@@ -1350,6 +1351,16 @@ def self_test_fade_stage():
         assert cost_of(marks + frames) == (None, 1.75)
         assert cost_of(marks + "gpu of the parts before the frame: shadow map 1.500 ms (50 times), sky 0.5 ms\n" + frames) == (None, 1.75)
         assert cost_of(marks + "gpu of the parts before the frame: none\n") == (None, 1.75)
+        # W847: the crate's line ends with its timed frames, and the sum is over them, not over the judged frames:
+        # (1.5 * 40 + 0.5 * 8) / 40 with 50 judged.
+        gpu, busy = cost_of(marks + "gpu of the parts before the frame: shadow map 1.500 ms (40 times), reflection 0.500 ms (8 times); 40 timed frames\n" + frames)
+        assert round(gpu, 9) == 5.1 and busy == 1.75, (gpu, busy)
+        assert cost_of(marks + "gpu of the parts before the frame: none; 40 timed frames\n" + frames) == (3.5, 1.75)
+        # It needs no judged count, and with 0 timed frames the cost is not known.
+        assert cost_of(marks + "gpu of the parts before the frame: none; 40 timed frames\n")[0] == 3.5
+        assert cost_of(marks + "gpu of the parts before the frame: shadow map 1.500 ms (40 times); 0 timed frames\n" + frames) == (None, 1.75)
+        # A name of the crate's line with no time of its own is not read.
+        assert cost_of(marks + "gpu of the parts before the frame: shadow map 1.500 ms (40 times), sky; 40 timed frames\n" + frames) == (None, 1.75)
         assert cost_of("mark a: 10 frames, x busy 9.000 ms for each frame:\n") == (None, None)
         assert cost_of("mark a: 1 frames, busy 9.000 ms for each frame:\nmark b: 2 frames, busy 1.000 ms for each frame:\n") == (None, 1.0)
         with tempfile.TemporaryDirectory() as folder:
@@ -3407,7 +3418,7 @@ GPU_LINE = re.compile(r"^\s+gpu: [0-9.]+ ms in the passes, ([0-9.]+) ms the fram
 # W651: the extension's GPU time of its parts before the frame (the shadow map, the reflection: command buffers of their
 # own, out of the frame's stamps), one line at the end of the replay with the mean of each part over the times it ran,
 # and the frames of the replay (the judged count of the check "gpu errors" is the frame count).
-BEFORE_LINE = re.compile(r"^gpu of the parts before the frame: (.+)$")
+BEFORE_LINE = re.compile(r"^gpu of the parts before the frame: (.+?)(?:; (\d+) timed frames)?$")
 BEFORE_PART = re.compile(r"([0-9.]+) ms \((\d+) times\)")
 FRAMES_LINE = re.compile(r"^check gpu errors: (\d+) judged")
 
@@ -3448,13 +3459,17 @@ def flip_fade(config):
 
 def before_frame(output):
     """W651: the GPU ms for each frame of the extension's parts before the frame in one replay: the sum of each part's
-    mean times the times it ran, over the frames of the replay. 0 when no part ran ("none"). None with no such line, with
-    a part that this does not read, or with no frame count: the cost is then not known."""
-    parts = frames = None
+    mean times the times it ran, over the frames. 0 when no part ran ("none"). None with no such line, with a part that
+    this does not read, or with no frame count: the cost is then not known.
+    W847: the line of the crate's stamps ends with "; T timed frames": its parts ran in timed frames only, so the sum is
+    over T. The line of mgeHost64's own timer before W847 has no such end: its parts ran in every frame of the replay, so
+    the sum is over the judged frames (the line "check gpu errors"), as a round's set before W847 prints it."""
+    parts = timed = frames = None
     for line in output.splitlines():
         found = BEFORE_LINE.match(line)
         if found:
             text = found.group(1).strip()
+            timed = int(found.group(2)) if found.group(2) else None
             times = BEFORE_PART.findall(text)
             if text == "none":
                 parts = 0.0
@@ -3465,9 +3480,10 @@ def before_frame(output):
         found = FRAMES_LINE.match(line)
         if found:
             frames = int(found.group(1))
-    if parts is None or not frames:
+    over = timed if timed is not None else frames
+    if parts is None or not over:
         return None
-    return parts / frames
+    return parts / over
 
 
 def cost_of(output):
