@@ -21,8 +21,8 @@
 //!
 //! A new helper can take over in place of the box (W849, the restart design, sections 4 and 5):
 //! after a crash, a stall, an end for no answer or a lost device ([`Cause::restarts`]), at most
-//! [`MOST_RESTARTS`] times in a row, with one restart forgiven for each
-//! [`FORGIVE_SECONDS`] of play since the last failure ([`Restarts`]). The game is saved at the
+//! `MOST_RESTARTS` times in a row, with one restart forgiven for each
+//! `FORGIVE_SECONDS` of play since the last failure (`Restarts`). The game is saved at the
 //! first failure of a series only. `handled` then starts the new helper on a new stream
 //! (`own_device::restart`) and gives the Lua side a text for the player in place of the box.
 //! A failure of the new helper before it read its first record counts in the same series
