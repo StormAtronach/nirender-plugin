@@ -49,6 +49,9 @@ pub(crate) struct Switches {
     pub(crate) round_draws: bool,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
     pub(crate) gpu_time: bool,
+    /// `MGE_XE_CAST_FRAMES=1`: a line for each cast of the table into a cascade of the sun's
+    /// shadow map, with the frame, the casters and their triangles (W863, rule 2 of its check).
+    pub(crate) cast_frames: bool,
     /// `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
     /// (`crate::stage_shaders`); the world shader's own `fs` draws every draw. On by default.
     pub(crate) stage_shaders: bool,
@@ -130,6 +133,7 @@ impl Switches {
             }),
             round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
             gpu_time: read.on("MGE_XE_GPU_TIME") == Some(true),
+            cast_frames: read.on("MGE_XE_CAST_FRAMES") == Some(true),
             stage_shaders: read.on("MGE_XE_STAGE_SHADERS") != Some(false),
             indirect: read.on("MGE_XE_INDIRECT") != Some(false),
             array_cap: read.number::<u32>("MGE_XE_ARRAY_CAP"),
