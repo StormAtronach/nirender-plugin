@@ -55,22 +55,19 @@ impl RetainedSet {
         crate::replay::multiply64(&from_set, world)
     }
 
-    /// A point of the world of the game in the space of the set.
-    fn set_point(&self, world: [f64; 3]) -> [f64; 3] {
-        let origin = self.light_origin().unwrap_or([0.0; 3]);
-        core::array::from_fn(|i| world[i] - origin[i])
-    }
-
-    /// The slots that cast into a cascade whose box has `planes`, as (bucket, alpha, slot), in the
-    /// order of their calls. `eye` is in the space of the set; `room` is the slots of the segment
-    /// of the records ([`Slot::fits`]).
-    fn cast_order(&self, cast: &TableCast, planes: &[[f32; 4]; 6], eye: [f64; 3], room: usize) -> Vec<(u32, bool, u32)> {
+    /// The slots that cast into the cascade of `cast`, as (bucket, alpha, slot), in the order of
+    /// their calls. `room` is the slots of the segment of the records ([`Slot::fits`]).
+    fn cast_order(&self, cast: &TableCast, room: usize) -> Vec<(u32, bool, u32)> {
+        // All in the world of the game: the bounds are the engine's world bounds (also in a
+        // relative set, whose rebase moves no bound), so the box's planes and the eye are too.
+        let planes = planes_of_product(&cast.view_projection);
+        let eye = cast.eye;
         let mut order = Vec::new();
         for (index, (slot, cull)) in self.slots.iter().zip(&self.cull).enumerate() {
             let Some(s) = slot else { continue };
             // The shapes' own passes: a land variant is a view's, not a cast's.
             let taken = cast.classes & (1 << s.class.min(31)) != 0 && s.in_view(false) && s.fits(index as u32, room);
-            if !taken || slot_verdict(cull, true, planes) != Verdict::Drawn {
+            if !taken || slot_verdict(cull, true, &planes) != Verdict::Drawn {
                 continue;
             }
             let key = &self.bucket_table.keys[s.bucket as usize].key;
@@ -99,9 +96,7 @@ pub(crate) fn cast_table(
     if set.by_id.is_empty() {
         return count;
     }
-    let box_in_set = set.set_space(&cast.view_projection);
-    let planes = planes_of_product(&box_in_set);
-    let order = set.cast_order(cast, &planes, set.set_point(cast.eye), renderer.retained_records);
+    let order = set.cast_order(cast, renderer.retained_records);
     if order.is_empty() {
         return count;
     }
@@ -110,7 +105,9 @@ pub(crate) fn cast_table(
         return count;
     };
     renderer.scene_slots_most = renderer.scene_slots_most.max(renderer.scene_slots_used);
-    // The cascade's box is the view; `vs_cast` reads the scale of the value in `pixel.z`.
+    // The cascade's box is the view, in the space of the set as the slots' matrices are;
+    // `vs_cast` reads the scale of the value in `pixel.z`.
+    let box_in_set = set.set_space(&cast.view_projection);
     let mut scene: SceneData = bytemuck::Zeroable::zeroed();
     scene.view = box_in_set.map(|v| v as f32);
     scene.projection = IDENTITY;
@@ -285,8 +282,7 @@ mod tests {
     }
 
     fn cast_slots(set: &RetainedSet, cast: &TableCast) -> Vec<u32> {
-        let planes = planes_of_product(&set.set_space(&cast.view_projection));
-        let order = set.cast_order(cast, &planes, set.set_point(cast.eye), usize::MAX);
+        let order = set.cast_order(cast, usize::MAX);
         order.iter().map(|&(_, _, slot)| slot).collect()
     }
 
@@ -341,20 +337,20 @@ mod tests {
     }
 
     #[test]
-    fn the_box_is_in_the_space_of_a_relative_set() {
+    fn a_relative_set_casts_by_the_world_bounds() {
         let mut set = RetainedSet::new();
         set.relative = true;
         set.origin = [10000.0, -20000.0, 0.0];
-        // A static at the world's (0, 0, 500), stored relative to the origin.
-        let stored = [-10000.0, 20000.0, 500.0];
-        let index = put(&mut set, 1, scene::CLASS_OBJECT, stored, OPAQUE);
+        // A static at the world's (0, 0, 500). Its bound is the engine's world bound in a
+        // relative set too: the plugin sends the shape's world bound, and a rebase moves no bound.
+        let index = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
         assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [index as u32]);
-        // The null: the box of the world read in the set's space misses the static.
-        let planes = planes_of_product(&CASCADE);
-        let order = set.cast_order(&cast(OBJECT, true), &planes, [0.0; 3], usize::MAX);
-        assert!(order.is_empty(), "the box with no move must miss the stored static");
-        // The eye for the reach is in the set's space too.
-        assert_eq!(set.set_point([10000.0, -20000.0, 0.0]), [0.0; 3]);
+        // The null: the cascade's box moved into the set's space misses the world bound.
+        let in_set = planes_of_product(&set.set_space(&CASCADE));
+        assert!(
+            !super::super::in_view(&set.cull[index].bound, &in_set),
+            "the box in the set's space must miss the world bound"
+        );
     }
 
     #[test]
