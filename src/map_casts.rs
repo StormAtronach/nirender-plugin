@@ -120,6 +120,8 @@ struct Tile {
     shown: Vec<usize>,
     /// Displays of shapes that cast and got no record: the cell gets no mark.
     refused: u32,
+    /// Displays of shapes that cast: with none, the scene is empty and gives no verdict.
+    displays: u32,
 }
 
 /// What a display under the map's nodes is ([`classify`]).
@@ -254,7 +256,7 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static INSTALLED: crate::sync::InstallState = crate::sync::InstallState::new();
 
 /// The number of counts of the state.
-const STATE_COUNTS: usize = 16;
+const STATE_COUNTS: usize = 17;
 const SCENES: usize = 0;
 const MARKED: usize = 1;
 const SHOWN: usize = 3;
@@ -272,8 +274,10 @@ const MISSING_RECORD_ONLY: usize = 2;
 const LOD_ONLY: usize = 12;
 const BOTH: usize = 14;
 const OTHER: usize = 15;
+/// The exterior map scenes that displayed no shape that casts ([`Verdict::Empty`]).
+const EMPTY: usize = 16;
 
-/// Why an exterior map tile did not mark its cell ([`unmarked`]).
+/// Why an exterior map tile did not mark its cell ([`verdict`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unmarked {
     /// A shape that casts got no record, and no reference has an `NiLODNode`.
@@ -299,12 +303,28 @@ impl Unmarked {
     }
 }
 
-/// The verdict of a map tile: `None` for an interior scene (no cell, no mark) and `Some(None)` for
-/// a tile that marks its cell. `missing` is a shape that casts with no record, `lod` a reference
-/// of the cell with an `NiLODNode`, and `other` any other reason of [`Unmarked::Other`].
-pub fn unmarked(exterior: bool, missing: bool, lod: bool, other: bool) -> Option<Option<Unmarked>> {
+/// The verdict of an exterior map scene ([`verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The tile marks its cell.
+    Marks,
+    /// The scene displayed no shape that casts: a later scene of a cell drawn before, which
+    /// tells nothing of the cell. No mark and no reason.
+    Empty,
+    /// The tile marks no cell, for this reason.
+    Unmarked(Unmarked),
+}
+
+/// The verdict of a map scene: `None` for an interior scene (no cell, no mark). `empty` is a
+/// scene with no display of a shape that casts, `missing` a shape that casts with no record, `lod`
+/// a reference of the cell with an `NiLODNode`, and `other` any other reason of
+/// [`Unmarked::Other`].
+pub fn verdict(exterior: bool, empty: bool, missing: bool, lod: bool, other: bool) -> Option<Verdict> {
     if !exterior {
         return None;
+    }
+    if empty {
+        return Some(Verdict::Empty);
     }
     let reason = match (missing, lod) {
         (true, true) => Some(Unmarked::Both),
@@ -312,7 +332,7 @@ pub fn unmarked(exterior: bool, missing: bool, lod: bool, other: bool) -> Option
         (false, true) => Some(Unmarked::LodOnly),
         (false, false) => other.then_some(Unmarked::Other),
     };
-    Some(reason)
+    Some(reason.map_or(Verdict::Marks, Verdict::Unmarked))
 }
 
 /// The refusal count of a skinned shape, after those of [`MapRefusal`].
@@ -528,6 +548,7 @@ pub unsafe fn scene_begin(t: &MainThread, camera: usize) {
         pick: rd(map, MC::nodePick),
         shown,
         refused: 0,
+        displays: 0,
     });
     OPEN.store(true, Ordering::Relaxed);
 }
@@ -567,6 +588,9 @@ pub unsafe fn display(shape: usize, renderer: usize, kind: u32) -> bool {
     };
     let cast_kind = kind == DRAW_SHAPE || kind == DRAW_STRIPS;
     if cast_kind {
+        if let Some(tile) = STATE.get(t).tile.as_mut() {
+            tile.displays += 1;
+        }
         let made = if place.shown { MapMade::Dropped } else { MapMade::Drawn };
         let outcome = if rd::<usize>(shape, G::skinInstance) != 0 {
             Err(REFUSAL_SKINNED)
@@ -633,14 +657,16 @@ pub unsafe fn scene_end(t: &MainThread) {
         state.last_tile = tile.cell;
         let spoiled = tile.cell.is_some_and(|cell| state.marks.spoiled.contains(&cell));
         let other = spoiled || not_shown != 0 || doors() == Doors::Off || tile.cell_record == 0;
-        match (tile.cell, unmarked(tile.cell.is_some(), tile.refused != 0, lod, other)) {
-            (Some(cell), Some(None)) => {
+        let empty = tile.displays == 0;
+        match (tile.cell, verdict(tile.cell.is_some(), empty, tile.refused != 0, lod, other)) {
+            (Some(cell), Some(Verdict::Marks)) => {
                 state.counts[MARKED] += 1;
                 if !state.marks.cells.contains(&cell) {
                     state.marks.cells.push(cell);
                 }
             }
-            (_, Some(Some(reason))) => state.counts[reason.count()] += 1,
+            (_, Some(Verdict::Unmarked(reason))) => state.counts[reason.count()] += 1,
+            (_, Some(Verdict::Empty)) => state.counts[EMPTY] += 1,
             _ => {}
         }
     }
@@ -718,13 +744,14 @@ pub fn report(t: &MainThread) -> String {
     let c = state.counts;
     let r = state.refusals;
     format!(
-        "map scenes (W437 e'): {} scenes; {} exterior tiles marked; not marked: missing record only {}, NiLODNode only {}, both {}, other (a gap before, doors off, culled at the end, no grid cell) {}; {} doors and lights shown, {} culled again ({} were culled already at the end); {} render calls dropped; {} records made, {} known; refused: table off {}, rejected {}, not taken {}, no exact translation {}, skinned {}; {} billboard records; {} mark records, {} cells marked now; {} gaps (new instances in marked cells; each unmarked its cell), {} cells unmarked now; {} new instances of run-time references in marked cells (no gap) (doors {:?})",
+        "map scenes (W437 e'): {} scenes; {} exterior tiles marked; not marked: missing record only {}, NiLODNode only {}, both {}, other (a gap before, doors off, culled at the end, no grid cell) {}; {} empty exterior scenes (no shape that casts: no verdict); {} doors and lights shown, {} culled again ({} were culled already at the end); {} render calls dropped; {} records made, {} known; refused: table off {}, rejected {}, not taken {}, no exact translation {}, skinned {}; {} billboard records; {} mark records, {} cells marked now; {} gaps (new instances in marked cells; each unmarked its cell), {} cells unmarked now; {} new instances of run-time references in marked cells (no gap) (doors {:?})",
         c[SCENES],
         c[MARKED],
         c[MISSING_RECORD_ONLY],
         c[LOD_ONLY],
         c[BOTH],
         c[OTHER],
+        c[EMPTY],
         c[SHOWN],
         c[CULLED_AGAIN],
         c[NOT_SHOWN_AT_END],
@@ -869,14 +896,28 @@ mod tests {
     /// C5 and C11 count apart and together, and an interior scene has no verdict.
     #[test]
     fn an_unmarked_tile_has_one_reason_and_an_interior_none() {
-        assert_eq!(unmarked(true, true, false, false), Some(Some(Unmarked::MissingRecordOnly)));
-        assert_eq!(unmarked(true, false, true, false), Some(Some(Unmarked::LodOnly)));
-        assert_eq!(unmarked(true, true, true, false), Some(Some(Unmarked::Both)));
-        assert_eq!(unmarked(true, false, false, true), Some(Some(Unmarked::Other)));
-        assert_eq!(unmarked(true, true, true, true), Some(Some(Unmarked::Both)));
-        assert_eq!(unmarked(true, false, false, false), Some(None), "marked");
-        assert_eq!(unmarked(false, true, true, true), None, "interior");
-        assert_eq!(unmarked(false, false, false, false), None, "interior");
+        let unmarked = |reason| Some(Verdict::Unmarked(reason));
+        assert_eq!(
+            verdict(true, false, true, false, false),
+            unmarked(Unmarked::MissingRecordOnly)
+        );
+        assert_eq!(verdict(true, false, false, true, false), unmarked(Unmarked::LodOnly));
+        assert_eq!(verdict(true, false, true, true, false), unmarked(Unmarked::Both));
+        assert_eq!(verdict(true, false, false, false, true), unmarked(Unmarked::Other));
+        assert_eq!(verdict(true, false, true, true, true), unmarked(Unmarked::Both));
+        assert_eq!(verdict(true, false, false, false, false), Some(Verdict::Marks));
+        assert_eq!(verdict(false, false, true, true, true), None, "interior");
+        assert_eq!(verdict(false, false, false, false, false), None, "interior");
+    }
+
+    /// Verdict 1256 f18: a later scene of a cell that displays no shape that casts gives no
+    /// verdict: it neither marks the cell nor counts a reason, also with an NiLODNode.
+    #[test]
+    fn an_empty_scene_marks_nothing() {
+        assert_eq!(verdict(true, true, false, false, false), Some(Verdict::Empty));
+        assert_eq!(verdict(true, true, false, true, false), Some(Verdict::Empty));
+        assert_eq!(verdict(true, true, false, false, true), Some(Verdict::Empty));
+        assert_eq!(verdict(false, true, false, false, false), None, "interior");
     }
 
     /// The four reasons count apart from each other and from the other counts.
@@ -890,6 +931,7 @@ mod tests {
         ];
         let mut counts: Vec<usize> = reasons.iter().map(|r| r.count()).collect();
         counts.extend([
+            EMPTY,
             SCENES,
             MARKED,
             SHOWN,
