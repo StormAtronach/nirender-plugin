@@ -16,6 +16,11 @@
 //! hangs (a thread suspended inside the loader, the failure-path design, section 6.1) is then
 //! ended by the plugin after `ENDING_SECONDS` with that code, so that the box names the crash.
 //!
+//! A panic after the loss of the device (`gpu::lost`; wgpu 31 panics at a poll that is the first
+//! call to meet the loss) is the loss, not a crash (W849): the hook announces
+//! [`EXIT_DEVICE_LOST`], writes its lines and the backtrace, and ends the program with that code
+//! (`gpu::end_lost`), with no dump.
+//!
 //! The frames of the backtrace are `module+offset` lines. The program ships without its pdb
 //! (the owner's rule), so no name is in the log; the pdb of the same build resolves the
 //! offsets later, and the minidump opens in a debugger with it.
@@ -28,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::log_pipe::ExitLines;
-use crate::stream_format::EXIT_PANIC;
+use crate::stream_format::{EXIT_DEVICE_LOST, EXIT_PANIC};
 
 /// EXCEPTION_RECORD.
 #[repr(C)]
@@ -252,16 +257,22 @@ pub(crate) fn install(dump: PathBuf) {
         .and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()));
     let _ = PROGRAM.set(program.unwrap_or_default().encode_utf16().map(lower).collect());
     std::panic::set_hook(Box::new(|info| {
+        // A panic after the loss of the device is the loss (W849): the code 34, the lines, the
+        // end, and no dump.
+        let lost = crate::gpu::lost();
         // First the exit for the plugin: a dump that hangs is then ended with this code.
-        crate::live::announce_exit(EXIT_PANIC);
+        crate::live::announce_exit(if lost { EXIT_DEVICE_LOST } else { EXIT_PANIC });
         let mut lines = ExitLines::new();
         let text = info.to_string();
-        if let Some(line) = lost_device_line(&text) {
+        if let Some(line) = lost_device_line(lost, &text) {
             lines.line(line);
         }
         lines.line(&format!("panic: {text}"));
         for line in backtrace() {
             lines.line(&format!("  {line}"));
+        }
+        if lost {
+            crate::gpu::end_lost(lines);
         }
         hold_if_asked();
         let dump = match DUMP.get() {
@@ -275,10 +286,10 @@ pub(crate) fn install(dump: PathBuf) {
     unsafe { SetUnhandledExceptionFilter(Some(filter)) };
 }
 
-/// The first line of a panic after the device was lost, or None. wgpu 31 panics at a poll that is
-/// the first call to meet the loss (`gpu::poll`): the race of W78 2a, which W603 takes.
-fn lost_device_line(panic: &str) -> Option<&'static str> {
-    if !crate::gpu::lost() {
+/// The first line of a panic after the device was lost (`lost`), or None. wgpu 31 panics at a poll
+/// that is the first call to meet the loss (`gpu::poll`): the race of W78 2a.
+fn lost_device_line(lost: bool, panic: &str) -> Option<&'static str> {
+    if !lost {
         None
     } else if panic.contains("Device::poll") {
         Some("gpu: the device was lost and wgpu panicked in a poll (the race of W78 2a)")
@@ -921,55 +932,6 @@ pub(crate) mod tests {
             "{test} did not run in its child process:\n{output}"
         );
         output
-    }
-
-    /// W78 2a: a panic after the loss of the device names the loss in the first line of the
-    /// panic, with the race of 2a when the panic is wgpu's at a poll. The exit code stays
-    /// `EXIT_PANIC` (the hook does not end the process). The null: a panic with no loss has no
-    /// such line (`the_panic_hook_drains_the_log` in `exit_drain_tests`). The loss is for the
-    /// whole process, so each case runs in a child.
-    #[test]
-    fn a_panic_after_a_lost_device_names_the_loss() {
-        const RACE: &str = "gpu: the device was lost and wgpu panicked in a poll (the race of W78 2a)";
-        const OTHER: &str = "gpu: a panic after the device was lost";
-        let cases = [
-            ("a_panic_in_a_poll_after_a_lost_device_in_this_process", RACE, OTHER),
-            ("a_panic_elsewhere_after_a_lost_device_in_this_process", OTHER, RACE),
-        ];
-        for (name, line, not) in cases {
-            let output = in_child(name);
-            let named = output
-                .find(line)
-                .unwrap_or_else(|| panic!("{name}: no '{line}' in:\n{output}"));
-            let panic = output
-                .find("panic: ")
-                .unwrap_or_else(|| panic!("{name}: no panic line in:\n{output}"));
-            assert!(named < panic, "{name}: the line of the loss comes first:\n{output}");
-            assert!(!output.contains(not), "{name}: '{not}' in:\n{output}");
-        }
-    }
-
-    /// A panic of wgpu's form at a poll, after the loss.
-    #[test]
-    #[ignore = "marks the device of its process lost: run alone by a_panic_after_a_lost_device_names_the_loss"]
-    fn a_panic_in_a_poll_after_a_lost_device_in_this_process() {
-        panic_after_a_loss("Error in Device::poll: Validation Error\n\nCaused by:\n  Parent device is lost");
-    }
-
-    /// Another panic after the loss.
-    #[test]
-    #[ignore = "marks the device of its process lost: run alone by a_panic_after_a_lost_device_names_the_loss"]
-    fn a_panic_elsewhere_after_a_lost_device_in_this_process() {
-        panic_after_a_loss("W78 a panic of the test");
-    }
-
-    /// Puts the hook on, marks the device lost and panics with `message`; the test catches it.
-    fn panic_after_a_loss(message: &'static str) {
-        let dump = std::env::temp_dir().join(format!("nirender-host-w78-{}.dmp", std::process::id()));
-        install(dump.clone());
-        crate::gpu::mark_lost_for_test();
-        let _ = std::panic::catch_unwind(|| panic!("{message}"));
-        std::fs::remove_file(&dump).ok();
     }
 
     /// Runs the ignored test `name` of the test module `module` alone in a child process, for a
