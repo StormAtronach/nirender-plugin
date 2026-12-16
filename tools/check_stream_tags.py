@@ -46,7 +46,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import REPO  # noqa: E402
+from common import REPO, git_env  # noqa: E402
 
 WRITER = os.path.join(REPO, "src", "capture.rs")
 LINK = os.path.join(REPO, "src", "link.rs")
@@ -403,12 +403,10 @@ def tags_of(reader_text, writer_text):
 
 
 def git_in(repo, *args, data=None):
-    """The output of git in `repo`. Without the GIT_* variables: a commit hook sets GIT_DIR and
-    GIT_INDEX_FILE, and with them git works on the repo of the hook, not on `repo` (2026-12-16:
-    the self-test's `git init` of a scratch repo wrote core.bare = true into the shared config of
-    nirender's main checkout)."""
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    return subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True, check=True, env=env).stdout
+    """The output of git in `repo`, with `common.git_env`: a commit hook's GIT_DIR must not
+    point git at the hook's repo (2026-12-16: a first version of the self-test, without it, wrote
+    core.bare = true into the shared config of nirender's main checkout)."""
+    return subprocess.run(["git", "-C", repo, *args], input=data, capture_output=True, check=True, env=git_env()).stdout
 
 
 def branch_tags(repo):
