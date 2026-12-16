@@ -296,12 +296,6 @@ pub fn note_other_pass(name: &'static str) {
     crate::pass_report::note_other_pass(name);
 }
 
-/// A pass of another part opened inside a part that notes itself: the census counts it by
-/// `name`, the pass report has no part for it ([`crate::pass_report::note_inner_pass`]).
-pub fn note_inner_pass(name: &'static str) {
-    crate::pass_report::note_inner_pass(name);
-}
-
 /// The game's window in the live mode, which gets WM_CLOSE after a refusal's box ([`refuse`]);
 /// 0 for a replay and for the program on its own. It owns no box: the boxes follow the rule
 /// of the start without the probe (section 6.2), a thread of their own and no owner window.

@@ -550,9 +550,6 @@ impl Player {
         for (format, count) in &c.texture_formats {
             println!("texture format {format:#x} not made: {count}");
         }
-        for line in pass_report::exit_lines() {
-            println!("{line}");
-        }
         // The checks, always and last: a tool reads these lines, not the sentences above.
         for check in self.checks() {
             println!("{}", check.line());

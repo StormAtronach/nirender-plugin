@@ -195,8 +195,6 @@ impl Multisample {
                 }],
             },
         );
-        // A resolve runs inside a copy of the depth, which notes itself.
-        crate::gpu::note_inner_pass("depth resolve");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("depth resolve"),
             color_attachments: &[],
