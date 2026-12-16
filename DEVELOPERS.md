@@ -429,21 +429,12 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
     The counts at the end of a session or a replay print the `gpu:` line of all timed frames, then
     `gpu by part` (the parts of `host/src/player/items.rs`: the game's draws before, in and after
     the world, the interface, the views and the extension's parts), `gpu copies and resolves`, and
-    `gpu details` (for example each post shader of MGE XE). With `MGE_XE_LOAD_WATCH=1`, each
-    `load watch:` line has the GPU frame times that the frame read back: they are of earlier
-    frames.
+    `gpu details` (for example each post shader of MGE XE).
   - The `gpu:` line: the time in the passes; the time of the frame, which is the sum of its parts
     (the GPU's commands without its waits between the parts); the count of timed frames; and the
     span from the first stamp of the frame to its last, with the waits.
   - MGE XE has one more timer with this switch, for its work before the frame (the shadow map
     and the reflection). It waits for the GPU, so it runs in a replay only (RENDERER.md).
-- `MGE_XE_LOAD_WATCH=1`: one `load watch: frame N` line for each frame of the helper from a frame
-  with no world (a loading screen) to 20 s after the last such frame: the QueryPerformanceCounter
-  at the frame's end in ms (the clock of a batch's frame recorder), the frame's interval, its busy
-  time, the GPU times read back (with `MGE_XE_GPU_TIME=1`), the uber-shader's draws by cause,
-  the stage pipelines given back with their thread time, and the list's pipelines left
-  (`host/src/load_watch.rs`; W640). MGE XE adds its own `load watch:` lines (RENDERER.md). Off by
-  default.
 - `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
   (`host/src/stage_shaders.rs`); the world shader's own `fs` (the uber-shader) draws every
   draw. On by default; the A/B and the look test of W293 compare the two.

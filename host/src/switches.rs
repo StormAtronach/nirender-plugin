@@ -49,9 +49,6 @@ pub(crate) struct Switches {
     pub(crate) round_draws: bool,
     /// `MGE_XE_GPU_TIME=1`: time stamps of the parts of the frame (they cost time).
     pub(crate) gpu_time: bool,
-    /// `MGE_XE_LOAD_WATCH=1`: a log line for each frame around a load ([`crate::load_watch`]),
-    /// for the measurement of the first seconds after a load (W640). Off by default.
-    pub(crate) load_watch: bool,
     /// `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
     /// (`crate::stage_shaders`); the world shader's own `fs` draws every draw. On by default.
     pub(crate) stage_shaders: bool,
@@ -133,7 +130,6 @@ impl Switches {
             }),
             round_draws: read.on("MGE_XE_ROUND_DRAWS") == Some(true),
             gpu_time: read.on("MGE_XE_GPU_TIME") == Some(true),
-            load_watch: read.on("MGE_XE_LOAD_WATCH") == Some(true),
             stage_shaders: read.on("MGE_XE_STAGE_SHADERS") != Some(false),
             indirect: read.on("MGE_XE_INDIRECT") != Some(false),
             array_cap: read.number::<u32>("MGE_XE_ARRAY_CAP"),
