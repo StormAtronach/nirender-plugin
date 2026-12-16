@@ -19,10 +19,10 @@ fn draw_casts(key: &PipelineKey) -> bool {
     depth_write && slot_kind(key.blend, depth_write) / 2 != 3
 }
 
-/// The cast of the slot tests its alpha (`fs_cast_alpha`): its material has an alpha test, or its
+/// The cast of a slot tests its alpha (`fs_cast_alpha`): its material has an alpha test, or its
 /// draw blends. A blend with no alpha test takes the rule of the extension's own casters there.
-fn cast_alpha(slot: &Slot, key: &PipelineKey) -> bool {
-    slot.alpha_test || key.blend[0] != 0
+pub(super) fn cast_alpha(alpha_test: bool, key: &PipelineKey) -> bool {
+    alpha_test || key.blend[0] != 0
 }
 
 /// A bound within `reach` of `eye`, as the plugin's animation policy tests a node (`reached`).
@@ -55,13 +55,21 @@ impl RetainedSet {
         crate::replay::multiply64(&from_set, world)
     }
 
-    /// The slots that cast into the cascade of `cast`, as (bucket, alpha, slot), in the order of
-    /// their calls: the opaque casts first, then the alpha casts, each by bucket and slot. Only
-    /// the alpha casts need the texture group: one change of layout in the pass, and one set of
-    /// the group ([`cast_table`]). `room` is the slots of the segment of the records
-    /// ([`Slot::fits`]). A slot that would cast but whose cast is off ([`Slot::no_cast`]: the
-    /// engine does not draw its shape) is counted in `count` and left out.
-    fn cast_order(&self, cast: &TableCast, room: usize, count: &mut CastCount) -> Vec<(u32, bool, u32)> {
+    /// The slots that cast into the cascade of `cast`, as (unit, alpha, slot), in the order of
+    /// their calls: the opaque casts first, then the alpha casts, each by unit and slot. A unit is
+    /// the slot's cast group, which is one call ([`Slot::cast_group`], W866 4.1); with
+    /// `alpha_by_bucket` (tier C), an alpha cast's unit is its bucket, whose own textures the
+    /// call binds. Only the alpha casts need the texture group: one change of layout in the pass,
+    /// and one set of the group ([`cast_table`]). `room` is the slots of the segment of the
+    /// records ([`Slot::fits`]). A slot that would cast but whose cast is off ([`Slot::no_cast`]:
+    /// the engine does not draw its shape) is counted in `count` and left out.
+    fn cast_order(
+        &self,
+        cast: &TableCast,
+        room: usize,
+        alpha_by_bucket: bool,
+        count: &mut CastCount,
+    ) -> Vec<(u32, bool, u32)> {
         // All in the world of the game: the bounds are the engine's world bounds (also in a
         // relative set, whose rebase moves no bound), so the box's planes and the eye are too.
         let planes = planes_of_product(&cast.view_projection);
@@ -87,9 +95,11 @@ impl RetainedSet {
                 count.withheld_triangles += s.ranges.iter().map(|&(_, n)| triangles(key.topology, n)).sum::<u64>();
                 continue;
             }
-            order.push((s.bucket, cast_alpha(s, key), index as u32));
+            let alpha = self.cast_group_table.keys[s.cast_group as usize].alpha;
+            let unit = if alpha && alpha_by_bucket { s.bucket } else { s.cast_group };
+            order.push((unit, alpha, index as u32));
         }
-        order.sort_unstable_by_key(|&(bucket, alpha, slot)| (alpha, bucket, slot));
+        order.sort_unstable_by_key(|&(unit, alpha, slot)| (alpha, unit, slot));
         order
     }
 }
@@ -105,7 +115,8 @@ pub(crate) fn cast_table(
     if set.by_id.is_empty() {
         return count;
     }
-    let order = set.cast_order(cast, renderer.retained_records, &mut count);
+    let tier_c = renderer.tier == crate::request::TextureTier::C;
+    let order = set.cast_order(cast, renderer.retained_records, tier_c, &mut count);
     if order.is_empty() {
         return count;
     }
@@ -123,21 +134,25 @@ pub(crate) fn cast_table(
     scene.pixel = [0.0, 0.0, cast.scale, 0.0];
     renderer.write_scene(scene_slot, &scene);
 
-    // The arguments of every call first: they go to the GPU in one write.
+    // The arguments of every call first: they go to the GPU in one write. A call is one unit of
+    // `cast_order`: its cast group (all the slots of a bucket with one alpha value are in one
+    // group), the bucket whose textures it binds (tier C's alpha casts), and its arguments.
     let mut args = Vec::new();
-    let mut calls: Vec<(u32, bool, std::ops::Range<usize>)> = Vec::new();
+    let mut calls: Vec<(u32, Option<u32>, std::ops::Range<usize>)> = Vec::new();
     let mut at = 0;
     while at < order.len() {
-        let (bucket, alpha, _) = order[at];
-        let topology = set.bucket_table.keys[bucket as usize].key.topology;
+        let (unit, alpha, _) = order[at];
         let start = args.len();
-        while at < order.len() && order[at].0 == bucket && order[at].1 == alpha {
+        let mut group = None;
+        while at < order.len() && order[at].0 == unit && order[at].1 == alpha {
             let slot = order[at].2;
             at += 1;
             let Some(s) = set.slots[slot as usize].as_ref() else {
                 continue;
             };
+            group = Some(s.cast_group);
             let skinned = s.flags & INSTANCE_SKINNED != 0;
+            let topology = set.cast_group_table.keys[s.cast_group as usize].topology;
             let slot_triangles: u64 = s.ranges.iter().map(|&(_, n)| triangles(topology, n)).sum();
             count.casters += 1;
             count.triangles += slot_triangles;
@@ -163,12 +178,13 @@ pub(crate) fn cast_table(
                 });
             }
         }
-        if args.len() > start {
-            calls.push((bucket, alpha, start..args.len()));
+        if let Some(group) = group.filter(|_| args.len() > start) {
+            let stage_bucket = (alpha && tier_c).then_some(unit);
+            calls.push((group, stage_bucket, start..args.len()));
         }
     }
     let (buffer, first) = renderer.cast_args_room(&args);
-    count.buckets = calls.len() as u32;
+    count.calls = calls.len() as u32;
 
     // What every call shares goes on once in the pass: the cascade's scene, the defaults and the
     // instances. A pipeline and the pools go on only when they change. At each set of a group,
@@ -179,19 +195,19 @@ pub(crate) fn cast_table(
     pass.set_bind_group(0, &*renderer.frame_group, &[scene_slot * SCENE_SIZE as u32]);
     pass.set_vertex_buffer(1, renderer.defaults.slice(..));
     pass.set_vertex_buffer(2, renderer.instance_buffer.slice(..));
-    let tier_c = renderer.tier == crate::request::TextureTier::C;
 
     let mut bound_pipeline: Option<Rc<wgpu::RenderPipeline>> = None;
     let mut bound_pools: Option<(Rc<wgpu::Buffer>, Rc<wgpu::Buffer>)> = None;
     let mut arrays_bound = false;
     let mut alpha_layout = false;
-    for (b, alpha, range) in calls {
-        let bucket = &set.buckets[b as usize];
+    for (group, stage_bucket, range) in calls {
+        let group = &set.cast_groups[group as usize];
+        let alpha = group.key.alpha;
         let key = CastPipelineKey {
-            fvf: bucket.key.fvf,
-            stride: bucket.key.stride,
-            topology: bucket.key.topology,
-            cull: bucket.key.cull,
+            fvf: group.key.fvf,
+            stride: group.key.stride,
+            topology: group.key.topology,
+            cull: group.key.cull,
             alpha,
             color: cast.color_format,
             depth: cast.depth_format,
@@ -209,21 +225,22 @@ pub(crate) fn cast_table(
             }
             alpha_layout = alpha;
         }
-        if alpha && tier_c {
+        if let Some(bucket) = stage_bucket {
             // Tier C: each bucket's own textures of the stages.
+            let bucket = &set.buckets[bucket as usize];
             let stages = renderer.stage_group(bucket.textures, bucket.samplers, None);
             pass.set_bind_group(1, &*stages, &[]);
         } else if alpha && !arrays_bound {
             pass.set_bind_group(1, &*renderer.array_group_for(None), &[]);
             arrays_bound = true;
         }
-        let same_pools = bound_pools.as_ref().is_some_and(|(vertices, indexes)| {
-            Rc::ptr_eq(vertices, &bucket.vertices) && Rc::ptr_eq(indexes, &bucket.indexes)
-        });
+        let same_pools = bound_pools
+            .as_ref()
+            .is_some_and(|(vertices, indexes)| Rc::ptr_eq(vertices, &group.vertices) && Rc::ptr_eq(indexes, &group.indexes));
         if !same_pools {
-            pass.set_vertex_buffer(0, bucket.vertices.slice(..));
-            pass.set_index_buffer(bucket.indexes.slice(..), wgpu::IndexFormat::Uint16);
-            bound_pools = Some((bucket.vertices.clone(), bucket.indexes.clone()));
+            pass.set_vertex_buffer(0, group.vertices.slice(..));
+            pass.set_index_buffer(group.indexes.slice(..), wgpu::IndexFormat::Uint16);
+            bound_pools = Some((group.vertices.clone(), group.indexes.clone()));
         }
         if renderer.indirect {
             let offset = ((first + range.start) * ARGS_SIZE) as u64;
@@ -243,7 +260,7 @@ pub(crate) fn cast_table(
 
 #[cfg(test)]
 mod tests {
-    use super::super::list_tests::slot;
+    use super::super::list_tests::{group_use, slot};
     use super::*;
 
     /// A box of the world: x and y from -100 to 100, z from 0 to 1000, with the layout of Direct3D.
@@ -289,23 +306,40 @@ mod tests {
     const OPAQUE: ([u32; 3], [u32; 3]) = ([0; 3], [1, 1, 4]);
 
     /// A slot of instance `id` and `class` at `centre`, with the draw of `(blend, depth)`.
-    fn put(set: &mut RetainedSet, id: u32, class: u32, centre: [f32; 3], (blend, depth): ([u32; 3], [u32; 3])) -> usize {
+    fn put(set: &mut RetainedSet, id: u32, class: u32, centre: [f32; 3], draw: ([u32; 3], [u32; 3])) -> usize {
+        put_with(set, id, class, centre, draw, (0, 1, false))
+    }
+
+    /// [`put`] with the texture of stage 0, the vertex pool and the alpha test of the slot.
+    fn put_with(
+        set: &mut RetainedSet,
+        id: u32,
+        class: u32,
+        centre: [f32; 3],
+        (blend, depth): ([u32; 3], [u32; 3]),
+        (texture, vertices, alpha_test): (u32, usize, bool),
+    ) -> usize {
         let index = set.slots.len();
         let mut made = slot(id);
         made.class = class;
         made.bound = [centre[0], centre[1], centre[2], 1.0];
+        made.alpha_test = alpha_test;
+        let mut textures = [0; STAGES];
+        textures[0] = texture;
+        let draw = key(blend, depth);
         made.bucket = set
             .bucket_table
             .take(BucketKey {
                 class,
-                key: key(blend, depth),
+                key: draw,
                 stencil: 0,
-                vertices: 1,
+                vertices,
                 indexes: 2,
-                textures: [0; STAGES],
+                textures,
                 samplers: [[0; 5]; STAGES],
             })
             .0;
+        made.cast_group = group_use(set, &draw, cast_alpha(alpha_test, &draw), vertices);
         set.slots.push(Some(made));
         set.cull.push(CullEntry::of(set.slots.last().and_then(Option::as_ref)));
         set.by_id.entry(id).or_default().push(index as u32);
@@ -320,7 +354,7 @@ mod tests {
     }
 
     fn cast_slots(set: &RetainedSet, cast: &TableCast) -> Vec<u32> {
-        let order = set.cast_order(cast, usize::MAX, &mut CastCount::default());
+        let order = set.cast_order(cast, usize::MAX, false, &mut CastCount::default());
         order.iter().map(|&(_, _, slot)| slot).collect()
     }
 
@@ -367,7 +401,7 @@ mod tests {
         set.set_cast(1, false);
         let mut count = CastCount::default();
         let order: Vec<u32> = set
-            .cast_order(&cast(OBJECT, true), usize::MAX, &mut count)
+            .cast_order(&cast(OBJECT, true), usize::MAX, false, &mut count)
             .iter()
             .map(|o| o.2)
             .collect();
@@ -417,33 +451,110 @@ mod tests {
         );
     }
 
-    /// The opaque casts come before the alpha casts, whatever their buckets: one change of
-    /// layout in the pass (W866 4.B). The null: the alpha cast has the lower bucket, so an order
-    /// by bucket first puts it first.
+    /// The opaque casts come before the alpha casts, whatever their cast groups: one change of
+    /// layout in the pass (W866 4.B). The null: the alpha cast has the lower group, so an order
+    /// by group first puts it first.
     #[test]
     fn the_opaque_casts_come_before_the_alpha_casts() {
         let mut set = RetainedSet::new();
-        let blended = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], ([1, 5, 6], [1, 1, 4]));
+        let blended = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], BLENDED);
         let opaque = put(&mut set, 2, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
-        let buckets = |index: usize| set.slots[index].as_ref().unwrap().bucket;
-        assert!(buckets(blended) < buckets(opaque));
-        let order = set.cast_order(&cast(OBJECT, true), usize::MAX, &mut CastCount::default());
+        let groups = |index: usize| set.slots[index].as_ref().unwrap().cast_group;
+        assert!(groups(blended) < groups(opaque));
+        let order = set.cast_order(&cast(OBJECT, true), usize::MAX, false, &mut CastCount::default());
         assert_eq!(
             order,
             [
-                (buckets(opaque), false, opaque as u32),
-                (buckets(blended), true, blended as u32)
+                (groups(opaque), false, opaque as u32),
+                (groups(blended), true, blended as u32)
             ]
         );
     }
 
+    const BLENDED: ([u32; 3], [u32; 3]) = ([1, 5, 6], [1, 1, 4]);
+
+    /// The cast group of a slot (W866 4.1): the slots of one cast pipeline and one pair of pools
+    /// share a group whatever their textures and their blends, so one call draws them; another
+    /// pool, another alpha value (an alpha test in a bucket of opaque draws) or another face cull
+    /// gives another group. There are no more groups than buckets with each alpha value.
+    #[test]
+    fn the_slots_of_one_pipeline_and_one_pool_share_a_cast_group() {
+        let mut set = RetainedSet::new();
+        let at = [0.0, 0.0, 500.0];
+        let object = scene::CLASS_OBJECT;
+        let a = put_with(&mut set, 1, object, at, OPAQUE, (10, 1, false));
+        let b = put_with(&mut set, 2, object, at, OPAQUE, (11, 1, false));
+        let other_pool = put_with(&mut set, 3, object, at, OPAQUE, (10, 5, false));
+        let tested = put_with(&mut set, 4, object, at, OPAQUE, (10, 1, true));
+        let blended = put_with(&mut set, 5, object, at, BLENDED, (10, 1, false));
+        let culled = set.slots.len();
+        {
+            let mut draw = key(OPAQUE.0, OPAQUE.1);
+            draw.cull = 2;
+            let mut made = slot(6);
+            made.bound = [0.0, 0.0, 500.0, 1.0];
+            made.class = object;
+            made.cast_group = group_use(&mut set, &draw, false, 1);
+            set.slots.push(Some(made));
+            set.cull.push(CullEntry::of(set.slots.last().and_then(Option::as_ref)));
+        }
+        let slot_of = |index: usize| set.slots[index].as_ref().unwrap();
+        let group = |index: usize| slot_of(index).cast_group;
+        assert_ne!(slot_of(a).bucket, slot_of(b).bucket);
+        assert_eq!(group(a), group(b));
+        // The alpha-tested slot has the bucket of `a` but its own group. The blended slot casts
+        // with the same alpha pipeline as the alpha-tested one: the cast has no blend.
+        assert_eq!(slot_of(tested).bucket, slot_of(a).bucket);
+        assert_ne!(slot_of(blended).bucket, slot_of(tested).bucket);
+        assert_eq!(group(blended), group(tested));
+        assert!(set.cast_group_table.keys[group(tested) as usize].alpha);
+        let others = [other_pool, tested, culled].map(group);
+        for (i, g) in others.iter().enumerate() {
+            assert_ne!(*g, group(a), "slot {i}");
+            assert!(others[i + 1..].iter().all(|h| h != g), "slot {i}");
+        }
+        // 6 casts in tier A: one call for `a` and `b`, one for `tested` and `blended`, one for
+        // each other group.
+        let order = set.cast_order(&cast(OBJECT, true), usize::MAX, false, &mut CastCount::default());
+        assert_eq!(order.len(), 6);
+        let mut units: Vec<(u32, bool)> = order.iter().map(|&(unit, alpha, _)| (unit, alpha)).collect();
+        units.dedup();
+        assert_eq!(units.len(), 4);
+        let buckets_with_alpha = order
+            .iter()
+            .map(|&(_, alpha, slot)| (slot_of(slot as usize).bucket, alpha))
+            .collect::<std::collections::HashSet<_>>();
+        assert!(units.len() <= buckets_with_alpha.len());
+    }
+
+    /// Tier C: an alpha cast's unit is its bucket, whose textures the call binds; an opaque cast
+    /// keeps its group. The null: in tier A the two alpha slots of one group are one unit.
+    #[test]
+    fn an_alpha_cast_of_tier_c_takes_its_bucket() {
+        let mut set = RetainedSet::new();
+        let at = [0.0, 0.0, 500.0];
+        let first = put_with(&mut set, 1, scene::CLASS_OBJECT, at, BLENDED, (10, 1, false));
+        let second = put_with(&mut set, 2, scene::CLASS_OBJECT, at, BLENDED, (11, 1, false));
+        let opaque = put_with(&mut set, 3, scene::CLASS_OBJECT, at, OPAQUE, (12, 1, false));
+        let slot_of = |index: usize| set.slots[index].as_ref().unwrap();
+        let units = |by_bucket| set.cast_order(&cast(OBJECT, true), usize::MAX, by_bucket, &mut CastCount::default());
+        assert_eq!(
+            units(true),
+            [
+                (slot_of(opaque).cast_group, false, opaque as u32),
+                (slot_of(first).bucket, true, first as u32),
+                (slot_of(second).bucket, true, second as u32),
+            ]
+        );
+        let tier_a = units(false);
+        assert_eq!(tier_a[1].0, tier_a[2].0);
+    }
+
     #[test]
     fn the_cast_of_a_slot_tests_alpha_with_an_alpha_test_or_a_blend() {
-        let mut plain = slot(1);
-        assert!(!cast_alpha(&plain, &key([0; 3], [1, 1, 4])));
-        assert!(cast_alpha(&plain, &key([1, 5, 6], [1, 1, 4])));
-        plain.alpha_test = true;
-        assert!(cast_alpha(&plain, &key([0; 3], [1, 1, 4])));
+        assert!(!cast_alpha(false, &key([0; 3], [1, 1, 4])));
+        assert!(cast_alpha(false, &key([1, 5, 6], [1, 1, 4])));
+        assert!(cast_alpha(true, &key([0; 3], [1, 1, 4])));
     }
 
     #[test]

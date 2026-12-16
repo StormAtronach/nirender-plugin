@@ -95,9 +95,10 @@ pub struct TableCast {
 /// What one cast drew ([`Replay::cast_table`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CastCount {
-    /// The slots that cast, the buckets of their calls, and their triangles.
+    /// The slots that cast, their calls, and their triangles. A call draws a cast group (W866
+    /// 4.1), or for an alpha cast of tier C, a bucket.
     pub casters: u32,
-    pub buckets: u32,
+    pub calls: u32,
     pub triangles: u64,
     /// The skinned slots among them, and their triangles.
     pub skinned: u32,
