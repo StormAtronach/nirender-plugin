@@ -843,17 +843,19 @@ fn restart_log_name(log: &str, restart: u32) -> String {
 ///
 /// # Safety
 ///
-/// On the main thread, outside the device lock, after `check_host` found the end of the helper
-/// before (the restart design, 4.2): `failure::handled` only.
-pub unsafe fn restart(number: u32) {
-    let lock = crate::sync::device_lock();
+/// On the main thread (`t`), outside the device lock, after `check_host` found the end of the
+/// helper before (the restart design, 4.2): `failure::handled` only.
+pub unsafe fn restart(number: u32, t: &crate::main_thread::MainThread) {
     crate::log!("own device: restart {number} of the session: a new {} starts", host_program());
     let started = {
+        let lock = crate::sync::device_lock();
         let s = state(&lock);
         start_stream(&s, number)
     };
+    // The device lock is free again: `capture::restarted` changes tables of the main thread, and
+    // its snapshot takes the lock itself.
     if started {
-        crate::capture::restarted();
+        crate::capture::restarted(t);
     }
 }
 

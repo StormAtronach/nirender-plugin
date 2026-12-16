@@ -1725,24 +1725,22 @@ pub unsafe fn start_direct(name: &str, megabytes: u32, width: u32, height: u32, 
 ///
 /// # Safety
 ///
-/// On the main thread, outside the device lock, after `start_direct`.
-pub unsafe fn restarted() {
-    let Some(t) = MainThread::here() else {
-        crate::log!("stream: the restart is not on the main thread: the new helper gets no state of the stream before");
-        return;
-    };
+/// On the main thread (`t`), outside the device lock, after `start_direct`. The resets change
+/// tables of the main thread and the set of `world_lights` under its own lock;
+/// `own_host::snapshot` takes the device lock itself.
+pub unsafe fn restarted(t: &MainThread) {
     #[cfg(not(test))]
     {
         crate::link_client::stream_message(crate::stream_format::MESSAGE_STREAM_RESTARTED, &[]);
         crate::own_host::snapshot();
     }
-    crate::geometry_stream::reset(&t);
-    crate::material_stream::reset(&t);
-    crate::effect_chain::reset(&t);
-    crate::light_stream::reset(&t);
-    crate::land_grid::reset(&t);
+    crate::geometry_stream::reset(t);
+    crate::material_stream::reset(t);
+    crate::effect_chain::reset(t);
+    crate::light_stream::reset(t);
+    crate::land_grid::reset(t);
     crate::view_options::reset();
-    crate::instance_stream::reset(&t, "a new helper took over");
+    crate::instance_stream::reset(t, "a new helper took over");
     // At the next Present, outside the device lock and with the cell worker stalled
     // (`run_pending_purge`).
     PURGE_TEXTURES.store(true, Ordering::Relaxed);

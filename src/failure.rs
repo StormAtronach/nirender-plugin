@@ -460,8 +460,10 @@ pub fn host_state() -> Option<HostState> {
 /// not (`why`, for example "in this state"), or did not try (`host_state` said no save). With a
 /// restart the new helper starts, and the text for the player comes back. Else the box goes up
 /// and names the save of the first failure of the series, from Lua's frame on the main thread,
-/// outside the device lock.
+/// outside the device lock. A call that is not on the main thread gives the box too: the restart
+/// gives the new helper the state of the stream with the main thread's proof only.
 pub fn handled(save: Option<String>, why: Option<String>) -> Option<String> {
+    let main_thread = crate::main_thread::MainThread::here();
     let restart = {
         let mut failure = FAILURE.lock().unwrap();
         let failure = failure.as_mut().filter(|failure| !failure.answered)?;
@@ -469,14 +471,18 @@ pub fn handled(save: Option<String>, why: Option<String>) -> Option<String> {
             SERIES.lock().unwrap().first_save = Some(save.clone());
         }
         match failure.decision {
-            Decision::Restart { .. } => {
+            Decision::Restart { .. } if main_thread.is_some() => {
                 failure.answered = true;
                 Some((failure.cause, failure.found_at))
+            }
+            Decision::Restart { .. } => {
+                crate::log!("failure: the call of the Lua side is not on the main thread: no restart, the message box");
+                None
             }
             Decision::Stop { .. } => None,
         }
     };
-    let Some((cause, old_end)) = restart else {
+    let Some(((cause, old_end), t)) = restart.zip(main_thread) else {
         let first_save = SERIES.lock().unwrap().first_save.clone();
         if let Some(text) = take_box(&now_line(save.as_deref().or(first_save.as_deref()), why.as_deref())) {
             show(&text);
@@ -490,9 +496,9 @@ pub fn handled(save: Option<String>, why: Option<String>) -> Option<String> {
         read: false,
     });
     WATCHED.store(true, Ordering::Release);
-    // SAFETY: from Lua on the main thread, outside the device lock. `check_host` found the end
-    // of the helper before, so no process of the old stream runs (the restart design, 4.2).
-    unsafe { crate::own_device::restart(helper) };
+    // SAFETY: from Lua on the main thread (`t`), outside the device lock. `check_host` found the
+    // end of the helper before, so no process of the old stream runs (the restart design, 4.2).
+    unsafe { crate::own_device::restart(helper, &t) };
     Some(restart_text(cause))
 }
 
