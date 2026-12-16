@@ -452,9 +452,9 @@ pub const PBR_NORMAL: u32 = 4;
 /// has the bit clear, which is the same pipeline as before.
 pub const LAND_BIT: u32 = 1 << 14;
 
-/// A line of WGSL that an extension puts into its text only for W317's test of a core mod that
-/// fails in the driver: each world pipeline of a text with it names a fragment entry point that
-/// the module lacks, so the pipeline fails with an error of the device, after naga.
+/// A line of WGSL that the host's tests put into a shader text, for W317's test of a core mod
+/// that fails in the driver: each world pipeline of a text with it names a fragment entry point
+/// that the module lacks, so the pipeline fails with an error of the device, after naga.
 pub const CORE_MOD_FAULT_PLANT: &str = "// core mod fault plant: each world pipeline of this text fails (W317)";
 
 /// The lines `early world draws: ...` of a run: one for each scene whose world draws reached the
