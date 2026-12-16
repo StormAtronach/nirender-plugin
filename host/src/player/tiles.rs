@@ -259,24 +259,6 @@ impl Player {
         }
     }
 
-    /// The device is lost, and the record `tag` is dropped: a request that the game waits for
-    /// gets the answer "no pixels" at once.
-    pub(crate) fn answer_lost(&mut self, tag: u32, data: &[u8]) {
-        match tag {
-            tag::READ_PIXELS if data.len() >= 12 => {
-                if let Some(reply) = self.reply.as_mut() {
-                    reply(word(data, 0), super::feed::reply_generation(data), 0, 0, &[]);
-                }
-            }
-            tag::COPY_TILE if data.len() >= 12 && word(data, 0) != 0 => {
-                if let Some(out) = self.tile_out.as_mut() {
-                    out(word(data, 0), 0, 0, &[]);
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// A tile read is in progress: the game may wait for its pixels, which
     /// [`Player::deliver_tiles`] gives between the records.
     pub(crate) fn tile_reads_open(&self) -> bool {
@@ -289,11 +271,10 @@ impl Player {
         if self.tile_reads.is_empty() {
             return;
         }
-        if crate::gpu::lost() {
+        if !crate::gpu::poll(&self.renderer.device, wgpu::PollType::Poll) {
             self.fail_tile_reads();
             return;
         }
-        let _ = self.renderer.device.poll(wgpu::PollType::Poll);
         while let Some(read) = self.tile_reads.first() {
             let state = read.state.load(Ordering::Acquire);
             if state == 0 {

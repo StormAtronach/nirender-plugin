@@ -90,8 +90,6 @@ pub struct Material {
     pub environment_coordinates: u32,
     pub fog_map: Map,
     pub fog_map_coordinates: u32,
-    pub projected_lights: u32,
-    pub projected_shadows: u32,
     /// The values of the effects that do not change with the camera, when the record has
     /// them: the table makes the stage of a retained draw from them.
     pub environment_effect: Option<Effect>,
@@ -197,8 +195,8 @@ impl Material {
                 present: w(1) & FOG_MAP != 0,
             },
             fog_map_coordinates: w(88),
-            projected_lights: w(89),
-            projected_shadows: w(90),
+            // Words 89 and 90 hold the projected lights and shadows: nothing reads them, and
+            // the flag bits PROJECTED_LIGHTS and PROJECTED_SHADOWS of word 1 mark them.
             environment_effect: effect(91, w(1) & ENVIRONMENT_MAP != 0),
             fog_map_effect: effect(104, w(1) & FOG_MAP != 0),
         })
@@ -316,8 +314,6 @@ pub struct Derived {
     /// Diffuse, emissive and ambient material sources; [`None`] when the engine leaves the
     /// state of the draw before.
     pub sources: [Option<u32>; 3],
-    /// The `D3DMATERIAL8`: diffuse, ambient, specular, emissive with the alpha, then power.
-    pub material: [f32; 17],
     pub fog: bool,
     /// The fog is by the distance from the eye (RANGE_SQ), not by the depth: the engine
     /// sets `D3DRS_RANGEFOGENABLE` for it.
@@ -329,9 +325,6 @@ pub struct Derived {
     /// The shape's own fog, when its fog property is not the cell's: the colour, the start
     /// and the end. The table keeps them in the slot; the scene's fog is for the others.
     pub own_fog: Option<(u32, f32, f32)>,
-    /// The record has no effects that this model does not make (projected lights or
-    /// shadows); a shape with them is drawn without them.
-    pub modelled: bool,
 }
 
 impl Derived {
@@ -488,10 +481,7 @@ fn ops(slot: u32, first: bool, apply: bool, has_texture: bool) -> ([u32; 3], [u3
 /// `envmap_lit`: the game's environment map stages of the reflection vector take the lit
 /// colour (the stream header's `HEADER_ENVMAP_LIT`).
 pub fn derive(m: &Material, sets: u32, envmap_lit: bool) -> Derived {
-    let mut d = Derived {
-        modelled: m.flags & (PROJECTED_LIGHTS | PROJECTED_SHADOWS) == 0,
-        ..Default::default()
-    };
+    let mut d = Derived::default();
     let apply = m.apply_mode != 0;
 
     // The render states (`NiDX8RenderState::updateD3DState` 0x6B82A0): the depth write is
@@ -571,8 +561,7 @@ pub fn derive(m: &Material, sets: u32, envmap_lit: bool) -> Derived {
         };
     }
 
-    // The stages. The engine allows 8 stages in a pass, and the helper binds 8 (`STAGES`). A
-    // draw with more would lose the rest, counted in `more_stages`.
+    // The stages. The engine allows 8 stages in a pass, and the helper binds 8 (`STAGES`).
     let stage = |map: usize, slot: u32, first: bool| -> Stage {
         let mp = m.maps[map];
         let (color, alpha) = ops(slot, first, apply, mp.texture != 0);

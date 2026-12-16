@@ -499,7 +499,6 @@ struct App {
     messages: Option<Messages>,
     extension: Option<Box<dyn super::Extension>>,
     backends: wgpu::Backends,
-    frames_wanted: u32,
     /// The size of the back buffer of the game, and its window when the host goes into it.
     size: (u32, u32),
     /// The head of the stream: the player takes it first, for the abilities of the stream.
@@ -513,10 +512,8 @@ struct App {
     /// Each picture file also as the window shows it (`--window-shots`), for a test of the
     /// text on the window without a picture of the screen.
     window_shots: bool,
-    /// A picture of a frame with a draw of the film player, or [`None`], and which such
-    /// draw (the first is 1).
+    /// A picture of a frame with a draw of the film player, or [`None`].
     shot_film: Option<String>,
-    shot_film_frame: u32,
     window: Option<Arc<Window>>,
     surface: Option<wgpu::Surface<'static>>,
     configuration: Option<wgpu::SurfaceConfiguration>,
@@ -534,8 +531,6 @@ struct App {
     back_buffer: Option<wgpu::Texture>,
     /// A frame of the game is in progress.
     in_frame: bool,
-    /// The game process was told that the device is lost.
-    lost_told: bool,
     /// The frames that the window did not take: its surface gave no picture.
     not_shown: u32,
     /// The status of the surface when the window last gave no picture, or an empty text.
@@ -566,8 +561,6 @@ struct App {
     /// mean in microseconds: for the pacing of the game ([`Ring::shown`]).
     busy_before: u64,
     busy_mean_us: f64,
-    /// The load watch, with `MGE_XE_LOAD_WATCH=1` only ([`crate::load_watch`]).
-    load_watch: Option<crate::load_watch::LoadWatch>,
     /// The waits for a record that slept, by the phase of the game ([`GamePhase`]).
     blocks: [u64; 5],
     /// The waits and sleeps over the frames, for the lines of each mark.
@@ -1070,6 +1063,14 @@ impl App {
         }
         event_loop.exit();
     }
+
+    /// The end after the loss of the device (W849): the code for the plugin first, then the lines
+    /// of [`App::finish`], then the end with the code (`gpu::end_lost`).
+    fn end_lost(&mut self, event_loop: &ActiveEventLoop) -> ! {
+        announce_exit(super::stream_format::EXIT_DEVICE_LOST);
+        self.finish(event_loop, "the device is lost");
+        super::gpu::end_lost(crate::log_pipe::ExitLines::new())
+    }
 }
 
 impl App {
@@ -1145,7 +1146,6 @@ impl App {
             }
         }
         player.film_shot = self.shot_film.take();
-        player.film_shot_at = self.shot_film_frame;
         player.reply = self.reply.take().map(|mut reply| {
             Box::new(move |request, generation, width, height, pixels: &[u8]| {
                 reply.answer(request, generation, width, height, pixels)
@@ -1304,35 +1304,11 @@ impl ApplicationHandler for App {
         let today_yields = switches().wait_yields.unwrap_or(256);
         let wake_batch = switches().wake_batch.is_some();
         loop {
-            // The device is lost: nothing draws any more. The records are read and dropped,
-            // so that the game does not wait for this program. A request that the game waits
-            // for gets the answer "no pixels" at once.
+            // The device is lost: nothing draws any more, and this program ends with the code of
+            // the loss (W849). The game process runs the failure path on the code (the plugin's
+            // `failure.rs`): the autosave, then its box. This program shows none.
             if super::gpu::lost() {
-                // The game process runs the failure path on the message (the plugin's
-                // `failure.rs`): the autosave, then its box. This program shows none. A
-                // replay has no message memory: the loss is the log line of `gpu.rs` only.
-                if let (Some(messages), false) = (self.messages.as_mut(), self.lost_told) {
-                    messages.put(super::stream_format::MESSAGE_LOST_DEVICE, &1u32.to_le_bytes());
-                    self.lost_told = true;
-                    println!("gpu: the game process is told that the device is lost");
-                }
-                if let Some(player) = self.player.as_mut() {
-                    player.fail_tile_reads();
-                }
-                match self.ring.pop(&mut self.data) {
-                    Some(tag) => {
-                        if let Some(player) = self.player.as_mut() {
-                            player.answer_lost(tag, &self.data);
-                        }
-                        continue;
-                    }
-                    None if self.ring.closed() => return self.finish(event_loop, "the game closed the stream"),
-                    None if waiting.elapsed() > Duration::from_millis(20) => return,
-                    None => {
-                        std::thread::yield_now();
-                        continue;
-                    }
-                }
+                self.end_lost(event_loop);
             }
             // No frame before the size of the game is known: the records before that
             // make the resources only.
@@ -1649,26 +1625,6 @@ impl ApplicationHandler for App {
             } else {
                 self.busy_mean_us + (frame_us - self.busy_mean_us) * 0.1
             };
-            if let Some(watch) = self.load_watch.as_mut() {
-                let world = player.parameters.is_some();
-                let renderer = &mut player.renderer;
-                let facts = crate::load_watch::FrameFacts {
-                    frame: renderer.counts.frames as u64,
-                    qpc_ms: super::overlay::ticks() as f64 * 1000.0 / super::overlay::ticks_per_second() as f64,
-                    world,
-                    busy_ms: frame_us / 1000.0,
-                    gpu: renderer
-                        .timing
-                        .is_some()
-                        .then_some((renderer.counts.gpu_frame, renderer.counts.gpu_frames)),
-                    received: renderer.stage_shaders.take_received(),
-                    draws: renderer.stage_shaders.uber_draws(),
-                    list_left: renderer.stage_shaders.list_left(),
-                };
-                for line in watch.frame_end(Instant::now(), &facts) {
-                    println!("{line}");
-                }
-            }
             self.ring.shown(super::overlay::ticks(), self.busy_mean_us as u32);
             if let Some(overlay) = self.overlay.as_mut() {
                 if let (Some((start, end, read)), true) = (stamps, in_window) {
@@ -1698,9 +1654,6 @@ impl ApplicationHandler for App {
                 }
                 println!("{}", player.renderer.grow_only_line());
                 println!("{}", player.renderer.texture_sizes_line());
-            }
-            if self.frames_wanted != 0 && self.frames >= self.frames_wanted {
-                return self.finish(event_loop, "all the frames that were asked for");
             }
             return;
         }
@@ -1798,7 +1751,6 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         extension,
         back_buffer: None,
         backends,
-        frames_wanted: option(args, "--frames").and_then(|text| text.parse().ok()).unwrap_or(0),
         size,
         header: data.clone(),
         parent: embed.then_some(game_window),
@@ -1810,9 +1762,6 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         shots_prefix: option(args, "--shots-prefix").unwrap_or_else(|| "frame".into()),
         window_shots: args.iter().any(|argument| argument == "--window-shots"),
         shot_film: option(args, "--shot-film"),
-        shot_film_frame: option(args, "--shot-film-frame")
-            .and_then(|text| text.parse().ok())
-            .unwrap_or(120),
         window: None,
         surface: None,
         configuration: None,
@@ -1822,7 +1771,6 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         to_window: Default::default(),
         depth: None,
         in_frame: false,
-        lost_told: false,
         not_shown: 0,
         surface_status: "",
         data: Vec::new(),
@@ -1842,9 +1790,6 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         finished: false,
         busy_before: 0,
         busy_mean_us: 0.0,
-        load_watch: crate::switches::switches()
-            .load_watch
-            .then(crate::load_watch::LoadWatch::default),
         blocks: [0; 5],
         spread: WaitSpread::new(),
     };

@@ -6,6 +6,8 @@
 //!   has the error does nothing.
 //! - A lost device (a reset of the driver) ends all drawing. The log says so, and the live
 //!   loop tells the game process (`live.rs`), whose plugin saves the game and shows the box.
+//!   wgpu 31 ends the program at a poll of a lost device, so the program polls only through
+//!   [`poll`], which makes no poll after the loss (W78).
 //! - `submit` and `frame_group` count the submits to the queue and the bind groups that are
 //!   made for one frame, with their CPU time, for the marks of a scenario.
 //! - `memory_lines` reports the GPU memory that wgpu's allocator holds, by the kind of object
@@ -28,6 +30,8 @@ static LAST_SUBMISSION: Mutex<Option<wgpu::SubmissionIndex>> = Mutex::new(None);
 static LOST: AtomicBool = AtomicBool::new(false);
 /// `test_loss` destroys the device: its loss is then handled as a loss for an unknown reason.
 static TEST_LOSS: AtomicBool = AtomicBool::new(false);
+/// The polls that [`poll`] made, for its tests.
+static POLLS: AtomicU64 = AtomicU64::new(0);
 static SUBMITS: AtomicU64 = AtomicU64::new(0);
 static SUBMIT_NANOS: AtomicU64 = AtomicU64::new(0);
 static GROUPS: AtomicU64 = AtomicU64::new(0);
@@ -79,17 +83,49 @@ pub fn errors() -> u64 {
     ERRORS.load(Ordering::Relaxed)
 }
 
-/// Destroys the device, and its loss is handled as a real one: the test of the loss. The poll
-/// gives the loss to the callback, as a submit or a poll does with a real loss.
-pub fn test_loss(device: &wgpu::Device) {
-    TEST_LOSS.store(true, Ordering::Relaxed);
-    device.destroy();
-    let _ = device.poll(wgpu::PollType::Poll);
-    // The callback can come later than the poll (wgpu 30, a test of 2026-10-21): the loss
-    // counts from here, as it would for the driver's own report.
-    if !LOST.swap(true, Ordering::Relaxed) {
-        println!("gpu: the device is lost (the test)");
+/// Polls `device`, unless the device is lost: wgpu 31 ends the program with a panic at a poll
+/// that meets a lost device, also at a poll that does not wait (W78). Gives false when the device
+/// is lost, before the poll or after it; the caller then takes its path with no data.
+///
+/// A loss that this poll is the first call to meet still ends the program in wgpu, as the device
+/// is lost only inside the poll. The panic hook names that case and ends the program with the
+/// code of the loss (`crash.rs`, W849).
+pub fn poll(device: &wgpu::Device, kind: wgpu::PollType) -> bool {
+    if lost() {
+        return false;
     }
+    POLLS.fetch_add(1, Ordering::Relaxed);
+    let _ = device.poll(kind);
+    !lost()
+}
+
+/// The polls that [`poll`] made since the start.
+#[cfg(test)]
+pub(crate) fn polls() -> u64 {
+    POLLS.load(Ordering::Relaxed)
+}
+
+/// Marks the device as lost with no device: for a test in a process of its own.
+#[cfg(test)]
+pub(crate) fn mark_lost_for_test() {
+    LOST.store(true, Ordering::Relaxed);
+}
+
+/// Destroys the device, and its loss is handled as a real one: the test of the loss. The poll
+/// gives the loss to the callback, as a submit or a poll does with a real loss. A second test
+/// does nothing.
+pub fn test_loss(device: &wgpu::Device) {
+    if TEST_LOSS.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    device.destroy();
+    poll(device, wgpu::PollType::Poll);
+    // The callback can come later than the poll (wgpu 30, a test of 2026-10-21): the loss
+    // counts from here, as it would for the driver's own report. The line comes once, also when
+    // the callback came: the runner knows a test of the loss by it
+    // (run_own_device.py `DEVICE_LOST_TEST_REASONS`).
+    LOST.store(true, Ordering::Relaxed);
+    println!("gpu: the device is lost (the test)");
 }
 
 /// Makes a GPU object under two error scopes, `Validation` and `Internal`, and gives it with the
@@ -694,6 +730,19 @@ fn close_window(window: isize, lines: &mut ExitLines) {
 
 #[cfg(not(windows))]
 fn close_window(_window: isize, _lines: &mut ExitLines) {}
+
+/// The end of this program after the loss of its device (W849): the line of the end after
+/// `lines`, then [`exit_now`] with [`EXIT_DEVICE_LOST`](crate::stream_format::EXIT_DEVICE_LOST),
+/// which drains the log pipe first. No minidump: the cause is the driver, and no DLL detach then
+/// runs in a lost driver. The caller announced the code before its lines (`live::announce_exit`).
+pub(crate) fn end_lost(mut lines: ExitLines) -> ! {
+    let code = crate::stream_format::EXIT_DEVICE_LOST;
+    lines.line(&format!(
+        "gpu: the device is lost: the end with the exit code {code}, no minidump"
+    ));
+    lines.write_dropped_count();
+    exit_now(code)
+}
 
 /// Ends this program at once with `code`, for a refusal: TerminateProcess, not the orderly
 /// exit, so that no thread of the program (the loader, the device) can hold the end. The

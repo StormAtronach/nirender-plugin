@@ -245,6 +245,9 @@ DATA_FILES = "data files/"
 MGE_ROOT_FILES = ("d3d8.dll", "dinput8.dll", "numidium.exe", "mgexegui.exe")
 MGE_DATA_FOLDERS = ("meshes/", "textures/", "shaders/", "mwse/mods/mge xe options/")
 MWSE_ROOT_FILES = ("mwse.dll", "lua51.dll")
+# The archive's folder of the docs and the shader packs (W328, the owner's D1372): it goes to the MGE XE mod's root,
+# as the archive puts it into the Morrowind folder. Its pack files are copies; port_plan places the packs from ports/.
+DOCS_FOLDER = "mge xe docs/"
 KINDS = ("mge", "nirender", "mwse", "test")
 # The kinds that a deploy places: no test files go into an install.
 DEPLOY_KINDS = ("mge", "nirender", "mwse")
@@ -278,6 +281,8 @@ def place_of(path):
         if name in MWSE_ROOT_FILES:
             return "mwse", "Root/" + path
         return None
+    if low.startswith(DOCS_FOLDER):
+        return "mge", "Root/" + path
     if folder == "mge3" and name.endswith(".toml"):
         return "mge", "Root/" + path
     if not low.startswith(DATA_FILES):
@@ -611,6 +616,15 @@ def self_test_placing():
     for odd in ("ports/README.md", "ports/Underwater Dust - wgpu shaders/LICENSE.txt"):
         assert placing_faults({"files": dict(manifest["files"], **{odd: {}})}) == [
             "the file %s has no place in a run or a deploy (sets.place_of)" % odd], odd
+    # W328: each file of the folder "MGE XE docs" goes to the MGE XE mod's root with its case, a pack copy too, which
+    # is no port file; port_plan places only the files below ports/.
+    docs_copy = "MGE XE docs/ports/Ultra Bloom - wgpu shaders/shaders/XEshaders/Bloom.wgsl"
+    docs_files = {"MGE XE docs/README.md": {}, "MGE XE docs/docs/core-mods.md": {}, docs_copy: {}}
+    with_docs = dict(manifest["files"], **docs_files)
+    assert placing_faults({"files": with_docs}) == [], placing_faults({"files": with_docs})
+    assert place_of("MGE XE docs/docs/core-mods.md") == ("mge", "Root/MGE XE docs/docs/core-mods.md")
+    assert place_of(docs_copy) == ("mge", "Root/" + docs_copy) and never_placed(docs_copy) is None
+    assert placing({"files": with_docs}, DEPLOY_KINDS)[0][docs_copy] == ("mge", "Root/" + docs_copy)
 
 
 def self_test_port_plan():

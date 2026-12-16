@@ -106,11 +106,6 @@ impl Player {
             .and_then(|p| p.class_plane)
             .filter(|(class, _)| items.iter().any(|item| matches!(item, Item::Replace(c, ..) if c == class)))
             .map(|(_, plane)| plane);
-        // The origin of the instances follows the camera of the world of the frame.
-        let world_origin = items.iter().find_map(|item| match item {
-            Item::WorldStart(facts) => Some(facts.origin),
-            _ => None,
-        });
         // A split flush did these already when a texture run went ahead of the world's start.
         if let Some(facts) = items.iter().find_map(|item| {
             if let Item::WorldStart(facts) = item {
@@ -149,12 +144,6 @@ impl Player {
         let copies = 3 * self.renderer.record_count + 256;
         let generations = (self.renderer.record_generation, self.renderer.instance_generation);
         let frame = self.renderer.counts.frames;
-        if let Some(path) = self.growth_shot_next.take().filter(|_| world_origin.is_some()) {
-            self.shots.push(path);
-        }
-        if self.growth_test.0 != 0 && world_origin.is_some() && frame % self.growth_test.0 == 0 {
-            self.renderer.force_record_growth = true;
-        }
         self.renderer.upload_instances(&self.frame_instances, copies);
         self.renderer.upload_records(copies);
         let instances = self.retained.counts.instances;
@@ -164,10 +153,6 @@ impl Player {
             // The upload before them sized the segment; this one writes the whole of it.
             self.renderer.retained_upload(&mut self.retained);
             println!("buffers: a buffer grew at frame {frame} with {instances} instances in the table");
-            if let Some(prefix) = self.growth_test.1.clone() {
-                self.shots.push(format!("{prefix}-{frame:06}-growth.png"));
-                self.growth_shot_next = Some(format!("{prefix}-{frame:06}-after.png"));
-            }
         }
         let draws = items.iter().filter(|item| matches!(item, Item::Draw(_))).count();
         // The retained instances: a view of them in the world and in each replay.
@@ -320,30 +305,6 @@ impl Player {
             if !matches!(item, Item::Draw(_)) {
                 self.end_run();
                 self.forget_bound();
-                if self.renderer.runs_dump {
-                    let kind = match &item {
-                        Item::Target(_) => "target",
-                        Item::Clear(..) => "clear",
-                        Item::Viewport(_) => "viewport",
-                        Item::Screen(_) => "screen",
-                        Item::WorldStart(_) => "world-start",
-                        Item::TierStart(..) => "tier-start",
-                        Item::TierEnd(..) => "tier-end",
-                        Item::TierPost(..) => "tier-post",
-                        Item::MainView(_) => "main-view",
-                        Item::WorldEnd(_) => "world-end",
-                        Item::SortedBlends(_) => "sorted-blends",
-                        Item::ViewPlaces(..) => "view-places",
-                        Item::ViewSorted(_) => "view-sorted",
-                        Item::HeldHere(..) => "held",
-                        Item::Replace(..) => "replace",
-                        Item::Post(_) => "post",
-                        Item::FirstPersonDepth(_) => "first-person-depth",
-                        Item::ShadowCastersDepth => "shadow-casters-depth",
-                        Item::Draw(_) => unreachable!(),
-                    };
-                    println!("run frame {} barrier {kind}", self.renderer.counts.frames);
-                }
             }
             match item {
                 Item::Target(target) => {
@@ -638,14 +599,6 @@ impl Player {
                     let length = direction.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
                     (direction.map(|v| v / length), diffuse, light_ambient)
                 });
-            }
-            if switches().replay_debug {
-                println!(
-                    "world start: lights {} sun {:?} ambient {:?}",
-                    shape.lights.len() / STATE_LIGHT_SIZE,
-                    sun,
-                    ambient
-                );
             }
             self.world_sun = sun;
             self.world_ambient = [ambient[0], ambient[1], ambient[2]];

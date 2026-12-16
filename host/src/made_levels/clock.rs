@@ -219,12 +219,10 @@ pub(crate) struct Pending {
     /// The per-level part: its levels and their encoded blocks.
     pub(crate) levels: u32,
     pub(crate) blocks: u32,
-    /// The batches: their tails and their encoded blocks.
+    /// The batches: their tails.
     pub(crate) tails: u32,
-    pub(crate) tail_blocks: u32,
-    /// Where the frame's fill stopped, and the predicted time of its work when every item of it
-    /// had a price, in ms.
-    pub(crate) limit: super::Limit,
+    /// The predicted time of the frame's work when its fill stopped at a time and every item of
+    /// it had a price, in ms.
     pub(crate) predicted: Option<f64>,
 }
 
@@ -365,7 +363,7 @@ impl GpuClock {
         if !self.waits() {
             return Vec::new();
         }
-        let _ = device.poll(wgpu::PollType::Poll);
+        crate::gpu::poll(device, wgpu::PollType::Poll);
         let mut readings = Vec::new();
         while let Ok((index, mapped)) = self.ready.try_recv() {
             let slot = &mut self.slots[index];

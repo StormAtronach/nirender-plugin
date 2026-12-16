@@ -16,6 +16,11 @@
 //! hangs (a thread suspended inside the loader, the failure-path design, section 6.1) is then
 //! ended by the plugin after `ENDING_SECONDS` with that code, so that the box names the crash.
 //!
+//! A panic after the loss of the device (`gpu::lost`; wgpu 31 panics at a poll that is the first
+//! call to meet the loss) is the loss, not a crash (W849): the hook announces
+//! [`EXIT_DEVICE_LOST`], writes its lines and the backtrace, and ends the program with that code
+//! (`gpu::end_lost`), with no dump.
+//!
 //! The frames of the backtrace are `module+offset` lines. The program ships without its pdb
 //! (the owner's rule), so no name is in the log; the pdb of the same build resolves the
 //! offsets later, and the minidump opens in a debugger with it.
@@ -24,11 +29,10 @@ use core::ffi::c_void;
 use std::ffi::OsStr;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::log_pipe::ExitLines;
-use crate::stream_format::EXIT_PANIC;
+use crate::stream_format::{EXIT_DEVICE_LOST, EXIT_PANIC};
 
 /// EXCEPTION_RECORD.
 #[repr(C)]
@@ -176,33 +180,6 @@ static PROGRAM: OnceLock<Vec<u16>> = OnceLock::new();
 /// The seconds that the stall dump may take: then the program ends without it (the dump
 /// writer can wait for a lock that the suspended frame thread holds, \[I\]).
 const STALL_DUMP_SECONDS: u32 = 10;
-/// For the test of the plugin's limit on a dump that hangs ([`hold_next_dump`]): the next
-/// crash path holds where its dump would be.
-static HOLD_DUMP: AtomicBool = AtomicBool::new(false);
-
-/// The next crash of this program holds for good where its dump would be, after its log lines
-/// and the announcement of its exit, as a dump that a held loader stops does. For a test only
-/// (the tune command `crash panic hold` of MGE XE): the plugin must end the program after
-/// `stream_format::ENDING_SECONDS` with the announced code.
-pub fn hold_next_dump() {
-    HOLD_DUMP.store(true, Ordering::Release);
-}
-
-/// Holds this thread for good when [`hold_next_dump`] asked for it. A dump that hangs has
-/// suspended the watchdog's thread too, so the hold disarms the watchdog: else it would end
-/// the program after its limit with the code 30, and the test would not reach the plugin's
-/// limit.
-fn hold_if_asked() {
-    if HOLD_DUMP.load(Ordering::Acquire) {
-        crate::watchdog::disarm();
-        crate::log_pipe::write_direct(b"crash: the dump is held (a test: hold_next_dump); the plugin ends this program\n");
-        loop {
-            // SAFETY: a plain sleep.
-            unsafe { Sleep(u32::MAX) };
-        }
-    }
-}
-
 /// The exit code that an unhandled exception gives the process: its code, when the record is
 /// there.
 ///
@@ -252,14 +229,23 @@ pub(crate) fn install(dump: PathBuf) {
         .and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()));
     let _ = PROGRAM.set(program.unwrap_or_default().encode_utf16().map(lower).collect());
     std::panic::set_hook(Box::new(|info| {
+        // A panic after the loss of the device is the loss (W849): the code 34, the lines, the
+        // end, and no dump.
+        let lost = crate::gpu::lost();
         // First the exit for the plugin: a dump that hangs is then ended with this code.
-        crate::live::announce_exit(EXIT_PANIC);
+        crate::live::announce_exit(if lost { EXIT_DEVICE_LOST } else { EXIT_PANIC });
         let mut lines = ExitLines::new();
-        lines.line(&format!("panic: {info}"));
+        let text = info.to_string();
+        if let Some(line) = lost_device_line(lost, &text) {
+            lines.line(line);
+        }
+        lines.line(&format!("panic: {text}"));
         for line in backtrace() {
             lines.line(&format!("  {line}"));
         }
-        hold_if_asked();
+        if lost {
+            crate::gpu::end_lost(lines);
+        }
         let dump = match DUMP.get() {
             Some(path) => write_dump_here(path).map(|()| path.as_path()),
             None => Err("no path for it: the crash data was not installed".to_string()),
@@ -269,6 +255,18 @@ pub(crate) fn install(dump: PathBuf) {
     }));
     // SAFETY: the filter is a plain function of this program; it stays for the program's life.
     unsafe { SetUnhandledExceptionFilter(Some(filter)) };
+}
+
+/// The first line of a panic after the device was lost (`lost`), or None. wgpu 31 panics at a poll
+/// that is the first call to meet the loss (`gpu::poll`): the race of W78 2a.
+fn lost_device_line(lost: bool, panic: &str) -> Option<&'static str> {
+    if !lost {
+        None
+    } else if panic.contains("Device::poll") {
+        Some("gpu: the device was lost and wgpu panicked in a poll (the race of W78 2a)")
+    } else {
+        Some("gpu: a panic after the device was lost")
+    }
 }
 
 /// The DLLs that the dump writer (dbgcore) loads at each dump and unloads after it, on
@@ -326,7 +324,6 @@ unsafe extern "system" fn filter(pointers: *mut ExceptionPointers) -> i32 {
     for line in backtrace() {
         lines.line(&format!("  {line}"));
     }
-    hold_if_asked();
     let dump = match DUMP.get() {
         Some(path) => write_dump_at(path, GetCurrentThreadId(), pointers).map(|()| path.as_path()),
         None => Err("no path for it: the crash data was not installed".to_string()),
@@ -883,13 +880,13 @@ pub(crate) mod tests {
     /// inside dbghelp, whose functions are single-threaded, and then both wait for ever
     /// (merge_step, 2026-11-03: 14 minutes). In a child of its own a dump shares its process with
     /// no other test. A timer in this process could not end a hang: the dump suspends it too.
-    fn in_child(name: &str) {
-        in_child_of(module_path!(), name);
+    fn in_child(name: &str) -> String {
+        in_child_of(module_path!(), name)
     }
 
     /// [`in_child`] for the ignored test `name` of the test module `module` (its
-    /// `module_path!()`).
-    pub(crate) fn in_child_of(module: &str, name: &str) {
+    /// `module_path!()`). Gives the child's output.
+    pub(crate) fn in_child_of(module: &str, name: &str) -> String {
         let (test, log, child) = start_child(module, name);
         let status = end_of_child(child, CHILD_SECONDS).unwrap_or_else(|| {
             panic!(
@@ -904,6 +901,7 @@ pub(crate) mod tests {
             output.contains("test result: ok. 1 passed"),
             "{test} did not run in its child process:\n{output}"
         );
+        output
     }
 
     /// Runs the ignored test `name` of the test module `module` alone in a child process, for a
@@ -1019,13 +1017,6 @@ pub(crate) mod tests {
             assert_eq!(exit_of_exception(&record), Some(0xC000_0005));
             assert_eq!(exit_of_exception(core::ptr::null()), None);
         }
-    }
-
-    #[test]
-    fn no_dump_is_held_without_the_test_ask() {
-        // Without hold_next_dump the check returns at once (the test would hang, not fail).
-        assert!(!HOLD_DUMP.load(Ordering::Acquire));
-        hold_if_asked();
     }
 
     #[test]

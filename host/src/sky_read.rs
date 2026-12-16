@@ -20,59 +20,17 @@ pub enum SkyMapFilter {
     /// The engine's read: level 0 with a bilinear filter (`graphics.sky_map_filter = "engine"`).
     #[default]
     Engine,
-    /// A filter between the levels in each stage: the sky rule that the owner rejected. A replay arm
-    /// only.
-    Trilinear,
-    /// Stage 0 filters between the levels with its level moved by this bias, a power of 2 (-1 reads
-    /// one level sharper). A replay arm only.
-    Bias(f32),
     /// Stage 0 takes the mean of an n x n grid of reads of a sharp level across the pixel
     /// (`graphics.sky_map_filter = "area"`).
     Area,
-    /// The area read with a tent over two pixels. A replay arm only.
-    AreaTent,
 }
 
 impl SkyMapFilter {
-    /// The filter of a name of the replay flag `--sky-map-filter` (`bias` takes `bias`), or None.
-    pub fn parse(name: &str, bias: f32) -> Option<SkyMapFilter> {
-        match name {
-            "engine" => Some(SkyMapFilter::Engine),
-            "trilinear" => Some(SkyMapFilter::Trilinear),
-            "bias" => Some(SkyMapFilter::Bias(bias)),
-            "area" => Some(SkyMapFilter::Area),
-            "area-tent" => Some(SkyMapFilter::AreaTent),
-            _ => None,
-        }
-    }
-
-    /// The name of the filter for the reports, with the bias of [`SkyMapFilter::Bias`].
-    pub fn name(self) -> String {
+    /// The name of the filter for the reports.
+    pub fn name(self) -> &'static str {
         match self {
-            SkyMapFilter::Engine => "engine".into(),
-            SkyMapFilter::Trilinear => "trilinear".into(),
-            SkyMapFilter::Bias(bias) => format!("bias {bias}"),
-            SkyMapFilter::Area => "area".into(),
-            SkyMapFilter::AreaTent => "area-tent".into(),
-        }
-    }
-
-    /// The code of stage 0's read in its `alpha.w` (`sky_map_read` in `shader.wgsl`): 1 the bias, 2
-    /// the area read, 3 the area read with the tent; 0 for a filter with no read of its own.
-    pub(crate) fn code(self) -> u32 {
-        match self {
-            SkyMapFilter::Bias(_) => 1,
-            SkyMapFilter::Area => 2,
-            SkyMapFilter::AreaTent => 3,
-            SkyMapFilter::Engine | SkyMapFilter::Trilinear => 0,
-        }
-    }
-
-    /// The bias of [`SkyMapFilter::Bias`], in stage 0's `luminance.z`; 0 for the others.
-    pub(crate) fn bias(self) -> f32 {
-        match self {
-            SkyMapFilter::Bias(bias) => bias,
-            _ => 0.0,
+            SkyMapFilter::Engine => "engine",
+            SkyMapFilter::Area => "area",
         }
     }
 }
@@ -86,15 +44,11 @@ pub(crate) fn of_class(filter: SkyMapFilter, class: u32) -> Option<SkyMapFilter>
 
 /// The read of the map of one stage of a draw: `sky` is the draw's ([`of_class`]), `filter` is the
 /// map's FILTER_* and `stage` its stage. None when the map does not take the sky's filter (the draw
-/// is not the sky's, or the map is not BILERP). A read of stage 0 only (the bias and the area reads)
-/// gives another stage the engine's read.
+/// is not the sky's, or the map is not BILERP). The area read is of stage 0 only: another stage
+/// gets the engine's read.
 pub(crate) fn of_stage(sky: Option<SkyMapFilter>, filter: u32, stage: usize) -> Option<SkyMapFilter> {
     let sky = sky.filter(|_| filter == FILTER_BILERP)?;
-    Some(if stage > 0 && sky.code() != 0 {
-        SkyMapFilter::Engine
-    } else {
-        sky
-    })
+    Some(if stage == 0 { sky } else { SkyMapFilter::Engine })
 }
 
 /// D3DTEXF_NONE and D3DTEXF_LINEAR, the filter between levels (D3DTSS_MIPFILTER).
@@ -105,9 +59,9 @@ const MIP_FILTER_LINEAR: u32 = 2;
 /// levels of the texture, and `sky` is the read of its map ([`of_stage`]).
 ///
 /// - A BILERP map of a draw of the sky takes W632's `sky_map_filter` (the design's section 4). The
-///   engine's read reads level 0 only, as the engine reads such a map. Every other filter, the area
-///   read among them, gets a linear filter between the levels that the map has, so that a read can
-///   get to the level that it names.
+///   engine's read reads level 0 only, as the engine reads such a map. The area read gets a linear
+///   filter between the levels that the map has, so that a read can get to the level that it
+///   names.
 /// - Any other texture with one level gets no filter between levels. The engine's filter for a
 ///   texture with one level was not read (an inference).
 /// - A stage with a point minify filter over a texture with levels that this program made
@@ -190,22 +144,21 @@ mod tests {
         }
     }
 
-    /// The design's section 4: a BILERP map of a draw of the sky takes the filter, and the bias and
-    /// the area reads are for stage 0 only: a sky BILERP map in another stage keeps the engine's
-    /// read. The null: a TRILERP map of the sky, and a map of a draw that is not the sky's, take none.
+    /// The design's section 4: a BILERP map of a draw of the sky takes the filter, and the area
+    /// read is for stage 0 only: a sky BILERP map in another stage keeps the engine's read. The
+    /// null: a TRILERP map of the sky, and a map of a draw that is not the sky's, take none.
     #[test]
     fn the_area_read_is_for_stage_0_only() {
         let bilerp = FILTER_BILERP;
-        for filter in [SkyMapFilter::Bias(-1.0), SkyMapFilter::Area, SkyMapFilter::AreaTent] {
-            assert_eq!(of_stage(Some(filter), bilerp, 0), Some(filter));
-            for stage in 1..6 {
-                assert_eq!(of_stage(Some(filter), bilerp, stage), Some(SkyMapFilter::Engine));
-            }
+        assert_eq!(of_stage(Some(SkyMapFilter::Area), bilerp, 0), Some(SkyMapFilter::Area));
+        for stage in 1..6 {
+            assert_eq!(of_stage(Some(SkyMapFilter::Area), bilerp, stage), Some(SkyMapFilter::Engine));
         }
-        for filter in [SkyMapFilter::Engine, SkyMapFilter::Trilinear] {
-            for stage in 0..6 {
-                assert_eq!(of_stage(Some(filter), bilerp, stage), Some(filter));
-            }
+        for stage in 0..6 {
+            assert_eq!(
+                of_stage(Some(SkyMapFilter::Engine), bilerp, stage),
+                Some(SkyMapFilter::Engine)
+            );
         }
         for filter in [0, 2, 3, 4, 5] {
             assert_eq!(of_stage(Some(SkyMapFilter::Area), filter, 0), None, "filter {filter}");
@@ -226,19 +179,8 @@ mod tests {
         }
     }
 
-    /// Each name of the flag gives its filter, and the name of the report gives it back.
-    #[test]
-    fn the_names_of_the_filter_go_both_ways() {
-        for name in ["engine", "trilinear", "area", "area-tent"] {
-            assert_eq!(SkyMapFilter::parse(name, 0.0).unwrap().name(), name);
-        }
-        assert_eq!(SkyMapFilter::parse("bias", -0.5), Some(SkyMapFilter::Bias(-0.5)));
-        assert_eq!(SkyMapFilter::Bias(-1.0).name(), "bias -1");
-        assert_eq!(SkyMapFilter::parse("on", 0.0), None);
-    }
-
     /// The design's section 4: on a sky BILERP map the engine's read gets no filter between levels,
-    /// and every other filter gets a linear one when the map has levels; a map with one level gets
+    /// and the area read gets a linear one when the map has levels; a map with one level gets
     /// none. The null: a map that does not take the sky's filter keeps the material's filter
     /// (BILERP's 0, TRILERP's 2) when it has levels, and gets none with one level.
     #[test]
@@ -253,15 +195,8 @@ mod tests {
         for levels in [12, 1] {
             assert_eq!(with(bilerp, levels, Some(SkyMapFilter::Engine)), 0, "{levels} levels");
         }
-        for sky in [
-            SkyMapFilter::Trilinear,
-            SkyMapFilter::Bias(-1.0),
-            SkyMapFilter::Area,
-            SkyMapFilter::AreaTent,
-        ] {
-            assert_eq!(with(bilerp, 7, Some(sky)), 2, "{sky:?}");
-            assert_eq!(with(bilerp, 1, Some(sky)), 0, "{sky:?}");
-        }
+        assert_eq!(with(bilerp, 7, Some(SkyMapFilter::Area)), 2);
+        assert_eq!(with(bilerp, 1, Some(SkyMapFilter::Area)), 0);
         assert_eq!(with(bilerp, 12, None), 0);
         assert_eq!(with(trilerp, 12, None), 2);
         assert_eq!(with(trilerp, 1, None), 0);
@@ -359,7 +294,6 @@ struct Test {{ shift: f32, arm: u32, scale: f32, unused: f32 }}
 fn first_map_size() -> vec2f {{ return vec2f(textureDimensions(map, 0)); }}
 fn first_map_levels() -> u32 {{ return textureNumLevels(map); }}
 fn first_map_level(uv: vec2f, level: f32) -> vec4f {{ return textureSampleLevel(map, between, uv, level); }}
-fn first_map_grad(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {{ return textureSampleGrad(map, between, uv, dx, dy); }}
 
 {}
 @vertex
@@ -381,7 +315,7 @@ fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {{
     if test.arm == 1u {{
         return trilinear;
     }}
-    return sky_map_read(uv, dx, dy, 2u, 0.0, engine);
+    return sky_map_read(uv, dx, dy, engine);
 }}
 ",
             read_text()

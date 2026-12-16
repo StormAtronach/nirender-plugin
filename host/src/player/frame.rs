@@ -80,9 +80,6 @@ impl Player {
             tile_losses_told: Vec::new(),
             first_world_frames: super::FirstWorldFrames::default(),
             shots: Vec::new(),
-            growth_test: (switches().force_growth, switches().growth_shots.clone()),
-            growth_shot_next: None,
-            segment_growth_at: switches().force_segment_growth,
             early_pictures: Vec::new(),
             overlay_record: None,
             gamma_ramp: None,
@@ -91,7 +88,6 @@ impl Player {
             gone_materials: Vec::new(),
             gone_materials_new: false,
             film_shot: None,
-            film_shot_at: 1,
             film_draws: 0,
             extension: None,
             items: Vec::new(),
@@ -712,14 +708,15 @@ impl Player {
                 &player.renderer.queue,
                 player.renderer.commands.take().into_iter().chain([encoder.finish()]),
             );
-            // A device lost during the read: no pixels, and the game gets a width of 0.
+            // A device lost before or during the read: no pixels, and the game gets a width of 0.
             let mapped_ok = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let flag = mapped_ok.clone();
             buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
                 flag.store(result.is_ok(), std::sync::atomic::Ordering::Release)
             });
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            if !mapped_ok.load(std::sync::atomic::Ordering::Acquire) || crate::gpu::lost() {
+            if !crate::gpu::poll(&device, wgpu::PollType::wait_indefinitely())
+                || !mapped_ok.load(std::sync::atomic::Ordering::Acquire)
+            {
                 return None;
             }
             let Ok(mapped) = buffer.slice(..).get_mapped_range() else {
@@ -1087,5 +1084,35 @@ mod tests {
             lost + 1,
             "the waiting place of the table"
         );
+    }
+
+    /// W78 2a: after a loss of the device, a read of the back buffer gives no pixels and makes no
+    /// poll, as wgpu 31 ends the program at a poll of a lost device. The loss is planted
+    /// (`gpu::test_loss` destroys the device). That does not make Vulkan answer "lost", so the
+    /// test shows the missing poll, not the panic. The null: `gpu::poll` without its check of the
+    /// loss polls, and the count moves. The loss is for the whole process, so the test runs in a
+    /// child. Needs a GPU: `cargo test -- --ignored read_after_a_lost_device` in `host`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_read_after_a_lost_device_gives_no_pixels_and_no_poll() {
+        crate::crash::tests::in_child_of(
+            module_path!(),
+            "a_read_after_a_lost_device_gives_no_pixels_and_no_poll_in_this_process",
+        );
+    }
+
+    #[test]
+    #[ignore = "loses the device of its process: run alone by a_read_after_a_lost_device_gives_no_pixels_and_no_poll"]
+    fn a_read_after_a_lost_device_gives_no_pixels_and_no_poll_in_this_process() {
+        let mut player = player_in_a_frame();
+        let polls = crate::gpu::polls();
+        assert!(player.read_pixels(0).is_some(), "the read before the loss");
+        assert!(crate::gpu::polls() > polls, "the read before the loss polls");
+
+        crate::gpu::test_loss(&player.renderer.device);
+        assert!(crate::gpu::lost(), "the planted loss");
+        let polls = crate::gpu::polls();
+        assert!(player.read_pixels(0).is_none(), "no pixels after the loss");
+        assert_eq!(crate::gpu::polls(), polls, "no poll after the loss");
     }
 }

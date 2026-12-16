@@ -206,9 +206,6 @@ The run:
   driver's. Everything that reads the budget takes it: the statics' cap, the views and the made
   levels. Without a Vulkan budget (Direct3D 12, or a driver without `VK_EXT_memory_budget`) it
   does nothing. The log says `gpu budget:` at the start.
-- `MGE_XE_MEMORY_HINTS=performance|memory`: the memory hints of the helper's device.
-  `performance` (the default): wgpu's large blocks. `memory`: `MemoryUsage`, smaller blocks with
-  less free space in them. The log says `memory hints:` at the start.
 - `MGE_XE_BOX_SECONDS=<n>`: a message box of the plugin, of the helper or of MGE XE's
   d3d8.dll closes itself after n seconds, and its text is in that part's log as `box:` lines
   (always); unset or 0, the box waits for the click. The runner sets 5.
@@ -254,9 +251,6 @@ The A/B:
   table's copy differ from the words at the draw (the effects with a turning chain apart).
   Also the resets by their kind and the calls of `BeginPaint` in each frame
   (`src/effect_cache_count.rs`; a log line every 600 frames).
-- `MGE_XE_DEPTH_FORMAT=24` keeps the depth of the frame in `Depth24PlusStencil8` when the
-  adapter has `Depth32FloatStencil8` (the format before 2026-10-27; the helper's log line
-  `depth:` names the format in use).
 - `MGE_XE_TABLE_ORDER=grouped|engine`: the order of the table's unsorted draws
   (`host/src/table_order.rs`). Both values are the engine's order, from the list of the shapes
   that the engine displayed. `grouped` (the default, also for a value that is not known) joins
@@ -300,12 +294,6 @@ The instruments and the tests:
 - `NIRENDER_STATE_SUMMARY=1`: `nirender.stateSummary()` gives a summary of the state of the
   engine and of the plugin by part, for the test that a capture leaves the game as it found it
   (`src/state_summary.rs`).
-- `NIRENDER_FORCE_GROWTH=<frames>`: the helper makes its record buffer again every so many
-  world frames, as a growth does; with `NIRENDER_GROWTH_SHOTS=<prefix>` it takes the picture
-  of each growth frame and of the frame after it (`host/src/player/items.rs`).
-- `NIRENDER_FORCE_SEGMENT_GROWTH=<n>`: the segment of the table doubles in the frame of the
-  n-th draw into a small rendered texture (a fog texture of the map), for the test of a growth
-  in the middle of a frame (`host/src/player/draws.rs`).
 - `NIRENDER_FOG_CHECK=1`: each lock of a fog texture also reads the GPU and compares it with
   the CPU copy; `NIRENDER_FOG_DUMP=<folder>` writes the first 8 pairs that differ.
 - `NIRENDER_MAP_TILES_HOLD=<N>`: a map tile completes only N Presents after it opened, so that
@@ -321,15 +309,14 @@ The instruments and the tests:
   (`input_missing` in `src/switches.rs`). `tools/merge_step.py` sets it for the plugin's tests,
   with the three inputs from `local.json`.
 
-The helper's diagnostic and test switches (`host/src/switches.rs`, read once; none is a
-setting). The one of the A/B list above (`MGE_XE_DEPTH_FORMAT`) is there too. MGE XE's own
-switches are in the RENDERER.md of the MGE-XE-G7 render-link worktree. One of them,
-`MGE_XE_CORE_MODS=0` (no core mod joins the shaders), is set by the baseline gate for its
-replays. Two more are set by the gate's second pass, the hook fixtures (W528 item 5):
-`MGE_XE_CORE_MODS_DIR=<folder>` (the core mods only from `tools/hook-fixtures/`, never from the
-game folder; W317) and `MGE_XE_CORE_MOD_MARKERS=<folder>` (the build markers of the core mods
-in a new folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the first
-one, or `MGE_XE_CORE_MODS=0` with `off`.
+The helper's diagnostic and test switches (`host/src/switches.rs`, read once; none is a setting).
+MGE XE's own switches are in the RENDERER.md of the MGE-XE-G7 render-link worktree. One of them,
+`MGE_XE_CORE_MODS=0` (no core mod joins the shaders), is set by the baseline gate for its replays.
+Two more are set by the gate's second pass, the hook fixtures (W528 item 5):
+`MGE_XE_CORE_MODS_DIR=<folder>` (the core mods only from `tools/hook-fixtures/`, never from the game
+folder; W317) and `MGE_XE_CORE_MOD_MARKERS=<folder>` (the build markers of the core mods in a new
+folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the first one, or
+`MGE_XE_CORE_MODS=0` with `off`.
 
 - `MGE_XE_CLUSTERS=1` or `0`: the clusters of the lights on or off, over the setting. The
   baseline gate replays with both.
@@ -346,15 +333,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   tests. Both are read in `host/src/land_blend.rs`
   (`LandBlendMode::of`). With the blend off, the helper takes no frame texture slots for the
   land grid.
-- `NIRENDER_BLIND_LIGHT_KEY=0`: a draw lit for each pixel whose colour cannot take light (the
-  diffuse and the ambient colours from the material and black) keeps its lights. On by
-  default, the draw drops them (`host/src/light_keys.rs`); the picture is the same.
-- `NIRENDER_ZERO_LIGHT_KEY=0`: a draw lit for each pixel with no lights keeps the light loop in
-  its shader. On by default, the draw takes `NO_LIGHTS_BIT` and its stage key leaves the loop
-  out; the picture is the same.
-- `NIRENDER_OBJECTS_WARN_ALL=1`: each steady frame that makes GPU objects gives its warning
-  line in the log (`host/src/objects.rs`). Unset, the first 10 such frames give one, and then
-  each 600th; the report at the end counts them all.
 - `MGE_XE_INDIRECT=0`: one draw call for each retained draw, no indirect runs: it rules the
   indirect runs out when a picture is wrong, and goes around a driver's fault in them.
 - `MGE_XE_SAMPLES=<n>`: the samples for each pixel of the targets of the frame (1, 2, 4 or 8),
@@ -385,10 +363,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   It also turns off the limit of the request of the device (30 s, then the box "The graphics
   driver gave no answer" and the exit code 21): the plugin's limit of 60 s then ends a hang at
   the start, with the exit code 31.
-- `MGE_XE_REQUEST_STALL=instance|surface|adapter|device`: the request of the device sleeps
-  120 s at the start of that step of its first backend, for the test of the limit of a hang at
-  the start: after 30 s the helper's box names the backend and the step, and the helper ends
-  with the exit code 21.
 - `MGE_XE_CORES=0`: the threads of the helper are left to the scheduler.
 - `MGE_XE_PBR=1`: PBR lighting (W755), off by default. The plugin reads the PBR maps of each
   texture with a file (`<name>_nh.dds` or `<name>_n.dds`, and `<name>_spec.dds`, as the PBR
@@ -398,31 +372,25 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   read the switch: a replay of a capture with the maps and without the switch draws as before.
   With PBR materials, a shadow removes the sun's light; the shadow colour of a shadow shader mod
   acts only on draws without PBR maps.
-- `MGE_XE_PBR_GREEN_FLIP=1`: with `MGE_XE_PBR=1`, the green of each normal map points the other
-  way. It is for the test of the sign (W755 T5).
-- `MGE_XE_NO_MADE_LEVELS=1`: the helper makes no mip levels. Without it, a block texture (DXT1,
-  DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets all
-  its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
-  draws its level 0 until its levels are made at the start of later frames, within a GPU time
-  of each frame (W770, `MGE_XE_MADE_LEVELS_MS`); a replay makes all of them in each frame. The
-  levels stay in
-  the block format: a filter of the texture's role (a colour in linear light, a normal map
+- `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). A block texture
+  (DXT1, DXT3, DXT5) with one level, both sides 8 or more, that the game does not write again, gets
+  all its levels from the helper, with PBR on or off (W755; `host/src/made_levels.rs`). The texture
+  draws its level 0 until its levels are made at the start of later frames, within a GPU time of
+  each frame (W770, `MGE_XE_MADE_LEVELS_MS`); a replay makes all of them in each frame. The levels
+  stay in the block format: a filter of the texture's role (a colour in linear light, a normal map
   renormalized, a spec map as stored) into an `Rgba16Float` level, then the block encoder of
   block_compression (MIT; the submodule `third_party/block_compression`). A DXT1 texture with a
-  transparent texel keeps its one level. The counts file has the line `made mip levels: ...`.
-  The levels of 64 texels or less (the tail of a texture) are made in one batch for many textures
-  (W762; `host/src/made_levels/tail.rs`): one compute pass with one workgroup for each texture,
-  one encoder dispatch for each block format, and one copy for each level.
-  The made levels of a texture start at its first use (W762): a draw outside the UI scene with a
-  stage that reads its levels (a filter between levels). A texture that only the UI draws, or
-  only a stage with a point filter, gets no levels made; a texture that a slot of the table
-  pins at its load starts at once. The line `made mip levels: ...` counts the textures that
-  waited for a use.
-- `MGE_XE_MADE_LEVELS=budget|all`: the stop of the made levels in each frame (W762). `budget`:
-  the time budget (below), also in a replay. `all`: all the queued levels in each frame, also in
-  the live game (the arm "all at once"). Without it, the live game keeps the budget and a replay
-  makes all: the owner's default after W762 M2 and M3. The line `made mip levels: ...` names the
-  arm.
+  transparent texel keeps its one level. The counts file has the line `made mip levels: ...`. The
+  levels of 64 texels or less (the tail of a texture) are made in one batch for many textures (W762;
+  `host/src/made_levels/tail.rs`): one compute pass with one workgroup for each texture, one encoder
+  dispatch for each block format, and one copy for each level. The made levels of a texture start at
+  its first use (W762): a draw outside the UI scene with a stage that reads its levels (a filter
+  between levels). A texture that only the UI draws, or only a stage with a point filter, gets no
+  levels made; a texture that a slot of the table pins at its load starts at once. The line `made
+  mip levels: ...` counts the textures that waited for a use. `budget`: the time budget (below),
+  also in a replay. `all`: all the queued levels in each frame, also in the live game (the arm "all
+  at once"). Without it, the live game keeps the budget and a replay makes all: the owner's default
+  after W762 M2 and M3. The line `made mip levels: ...` names the arm.
 - `MGE_XE_MADE_LEVELS_MS=<ms>` (above 0; not set: 0.5): the GPU time of a frame's made levels
   where the budget stops (W770; `host/src/made_levels/clock.rs`). A pair of time stamps goes
   around each of the two parts of a frame's made levels: the per-level path and the tail
@@ -437,15 +405,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   a device with no time stamps in an encoder (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and after 8 bad
   readings in a row, the whole fill does. The line `made mip levels: ...` says which, and gives
   the readings of each part, the frames above the target, the prices, the margin and the reach.
-- `MGE_XE_MADE_LEVELS_FRAMES=1`: a log line for each reading of the GPU time of the made levels
-  (W770 M4): the frame, its levels and tails with their blocks, the predicted and the measured
-  ms, the frame of the reading, the time of each part, and the limit of the frame's fill (the
-  aim, the margin, the prices and the reach). A measuring switch.
-- `MGE_XE_MIP_NEAREST=1`: each sampler reads the nearest mip level and has no anisotropy (wgpu
-  takes anisotropy only with all filters linear). Without it, a sampler takes the game's filter
-  between levels (linear for the engine's TRILERP mode) and MGE XE's anisotropy. It is for the
-  softness test of the made levels (W755 test 8): a replay at anisotropy 1 with and without it
-  shows the share of the linear filter between levels. A test switch only.
 - `MGE_XE_ROUND_DRAWS=1`: each draw into the scene rounds its rgb (not its alpha, the blend
   factor) to 1/255 after its store clamp (W766, test T1: it shows how much of the difference of the float scene the blends make).
   The shader rounds before the blend; the store of an 8-bit scene rounds after it, so a blended
@@ -471,31 +430,15 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
     The counts at the end of a session or a replay print the `gpu:` line of all timed frames, then
     `gpu by part` (the parts of `host/src/player/items.rs`: the game's draws before, in and after
     the world, the interface, the views and the extension's parts), `gpu copies and resolves`, and
-    `gpu details` (for example each post shader of MGE XE). With `MGE_XE_LOAD_WATCH=1`, each
-    `load watch:` line has the GPU frame times that the frame read back: they are of earlier
-    frames.
+    `gpu details` (for example each post shader of MGE XE).
   - The `gpu:` line: the time in the passes; the time of the frame, which is the sum of its parts
     (the GPU's commands without its waits between the parts); the count of timed frames; and the
     span from the first stamp of the frame to its last, with the waits.
   - MGE XE has one more timer with this switch, for its work before the frame (the shadow map
     and the reflection). It waits for the GPU, so it runs in a replay only (RENDERER.md).
-- `MGE_XE_LOAD_WATCH=1`: one `load watch: frame N` line for each frame of the helper from a frame
-  with no world (a loading screen) to 20 s after the last such frame: the QueryPerformanceCounter
-  at the frame's end in ms (the clock of a batch's frame recorder), the frame's interval, its busy
-  time, the GPU times read back (with `MGE_XE_GPU_TIME=1`), the uber-shader's draws by cause,
-  the stage pipelines given back with their thread time, and the list's pipelines left
-  (`host/src/load_watch.rs`; W640). MGE XE adds its own `load watch:` lines (RENDERER.md). Off by
-  default.
 - `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
   (`host/src/stage_shaders.rs`); the world shader's own `fs` (the uber-shader) draws every
   draw. On by default; the A/B and the look test of W293 compare the two.
-- `MGE_XE_CORE_MOD_FAULT=world key` (W317's test): the pipeline of the first world key fails
-  whatever the world shader's text, a fault that is no core mod's (`world_key_fault` in
-  `host/src/lib.rs`). The build of that key with the extension's built-in text fails too, and
-  the extension drops no core mod. The other values of the switch are MGE XE's (RENDERER.md).
-- `MGE_XE_STAGE_SLOW_MS=<ms>` (W640 part 3's test): the helper's thread sleeps that long before
-  each stage pipeline of the list, so that the list ends after the distant statics, as with a cold
-  driver (about 30 ms a pipeline). Off by default; the helper prints one line when it is on.
 - `MGE_XE_PIPELINE_LIST=<file>`: the list of the stage pipelines of a live session, in place of
   `%LOCALAPPDATA%\MGE XE\numidium-stage-pipelines-<format>-<install>.txt`. The install part is a
   hash of the helper's working folder (the Morrowind folder): each install has one list, which
@@ -505,17 +448,6 @@ one, or `MGE_XE_CORE_MODS=0` with `off`.
   each pipeline to its first use.
 - `MGE_XE_GRASS_HASH=1`: the helper prints one line for each grass call with the hash of its records (MGE XE's
   RENDERER.md has the form). `tools/instance_ab.py` sets it for its replays.
-- `MGE_XE_RUNS_DUMP=1`: the runs of the table of each frame.
-- `MGE_XE_DRAW_DUMP=<geometry handle, hex>`: the words of each draw of that geometry.
-- `MGE_XE_HELD_DUMP=<folder>`: a mark whose text starts with `held dump ` writes the geometries
-  that the helper holds to `<folder>/held-<the rest of the text, spaces as _>.tsv`: a header, then
-  one line for each geometry, split by tabs: the serial, the unique id (`-` for the quads of
-  particles), the vertices (a count, not bytes), the index entries, `strips` or `list`, the fvf
-  in hex, the bones needed, particles (0 or 1), the frame of the last draw (0: never drawn) and
-  the frame of the dump (W723 step B). The mark report gets one `held dump:` line. Off when it
-  is not set or is empty.
-- `MGE_XE_REPLAY_DEBUG=1`: a line for each draw a replay issues, and the values of the
-  world's start.
 
 ## Since the last release
 

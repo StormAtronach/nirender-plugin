@@ -283,7 +283,6 @@ type LateSlots = ([[u32; 2]; STAGES], [u32; 2]);
 
 /// One pass of one instance: a record and an instance of the segments.
 struct Slot {
-    #[allow(dead_code)]
     id: u32,
     /// The handles, the class, the flags and the colours the record was made from.
     geometry: u32,
@@ -1624,24 +1623,6 @@ impl RetainedSet {
         out
     }
 
-    /// The lights of each slot of a geometry as the table resolves them: the run of the
-    /// slot and the shaded values behind the indexes (`MGE_XE_DRAW_DUMP`).
-    pub fn dump_lights(&self, geometry: u32, lights: &[LightData]) {
-        for slot in self.slots.iter().flatten() {
-            if slot.geometry != geometry {
-                continue;
-            }
-            let (first, count) = (slot.data.light_range[0] as usize, slot.data.light_range[1] as usize);
-            let indexes: Vec<u32> = self.light_indexes[first..(first + count).min(self.light_indexes.len())].to_vec();
-            println!(
-                "light dump retained table slot {} id {}: light_range {:?} counts {:?} indexes {:?} origin {:?} relative {}",
-                slot.bucket, slot.id, slot.data.light_range, slot.data.counts, indexes, self.origin, self.relative
-            );
-            let values: Vec<LightData> = indexes.iter().filter_map(|&i| lights.get(i as usize).copied()).collect();
-            crate::light_dump("retained table", &values);
-        }
-    }
-
     /// The ids of the instances of the table.
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.by_id.keys().copied()
@@ -2602,12 +2583,7 @@ impl Renderer {
     /// the frame. A new buffer gets the whole segment.
     pub fn retained_upload(&mut self, set: &mut RetainedSet) {
         self.upload_effect_entries(set);
-        let slots = if std::mem::take(&mut self.force_segment_growth) {
-            set.slots.len().max(self.retained_records + 1)
-        } else {
-            set.slots.len()
-        };
-        self.retained_room(slots);
+        self.retained_room(set.slots.len());
         let all = set.all_dirty
             || self.record_generation != set.record_generation
             || self.instance_generation != set.instance_generation;
@@ -3507,7 +3483,6 @@ impl Player {
             };
             let mut dummy = Vec::new();
             let mut data = self.stream.draw_data(&derived, &p, &mut self.renderer.counts, &mut dummy);
-            crate::draw_dump("retained table, before the record bits", r.geometry, &data);
             data.world[0] = self.retained.world_of(r);
             // A skinned instance blends four bones of its instance for each vertex, or each
             // influence of a shape that the game skins in software.
@@ -3535,7 +3510,6 @@ impl Player {
                 data.fog_color = color(colour);
                 data.fog = [start, end, 2.0, derived.range_fog as u32 as f32];
             }
-            crate::draw_dump("retained table, with the record bits", r.geometry, &data);
             let mut handles = [0u32; STAGES];
             let mut sampler_values = [[0u32; 5]; STAGES];
             for stage in 0..STAGES {
@@ -3546,9 +3520,6 @@ impl Player {
                     handles[stage] = handle;
                     sampler_values[stage] = p.stages[stage].sampler;
                 }
-            }
-            if r.geometry == crate::dump_wanted() {
-                println!("key dump retained table: fvf {} stride {} topology {} blend {:?} depth {:?} cull {} fill {} color_write {} stencil {:?} reference {} textures {:?} samplers {:?} stages {} passes {} ranges {:?} base {}", key.fvf, key.stride, key.topology, key.blend, key.depth, key.cull, key.fill, key.color_write, key.stencil, stencil[2], handles, sampler_values, data.counts[1], derived.passes.len(), ranges, base_vertex);
             }
             let mut pinned = [0u32; PINNED];
             // The pinned slots of the stages, and whether one of them is not in the arrays of
@@ -3680,12 +3651,8 @@ impl Player {
                 NO_BONES
             };
             // The engine's sorter takes the instance: the plugin's mark of its alpha property
-            // (stream format 10), outside the sky. The helper's rule from the derived material
-            // stays as the check.
+            // (stream format 10), outside the sky.
             let sorted = r.flags & INSTANCE_SORTED_BLEND != 0 && !scene::sky_class(r.class);
-            if sorted != crate::engine::alpha::sorted_by_engine(r.class, &derived.blends, derived.no_sorter) {
-                self.renderer.counts.sort_mark_differs += 1;
-            }
             set.slots[slot as usize] = Some(Slot {
                 id,
                 geometry: r.geometry,
@@ -3956,18 +3923,9 @@ impl Player {
         if let Some(shade) = shade {
             apply_shade(&mut scene, &shade);
         }
-        if crate::dump_wanted() != 0 {
-            self.retained.dump_lights(crate::dump_wanted(), &lights);
-        }
         self.lights_drawn = Some(lights);
         self.renderer.scene_main = scene;
         self.renderer.write_scene(0, &scene);
-        if crate::dump_wanted() != 0 {
-            println!(
-                "scene dump: fog_color {:?} fog {:?} ambient {:?} counts {:?} extension5 {:?} extension7 {:?}",
-                scene.fog_color, scene.fog, scene.scene_ambient, scene.counts, scene.extension5, scene.extension7
-            );
-        }
         // The cull is in the space of the world: the bounds of the slots are the engine's.
         let planes = view_planes(&facts.view, &facts.projection);
         let held = self.retained_hold(facts, &planes);
@@ -4098,15 +4056,6 @@ impl Player {
             crate::pass_report::on_request(&[super::player::LATE_BEFORE]);
             self.copy_depth(3, super::player::LATE_BEFORE);
             self.open_pass(crate::gpu::PassReason::AfterCopy, None, None, None);
-        }
-        if crate::dump_wanted() != 0 {
-            println!(
-                "sorted blends: {} without a place (not drawn), {} of the engine's path, pass open {}, frame {}",
-                without_place,
-                deferred.len(),
-                self.pass.is_some(),
-                self.renderer.counts.frames
-            );
         }
         if deferred.is_empty() {
             return;
@@ -4547,10 +4496,9 @@ impl Player {
         self.renderer.write_scene(slot, &scene);
         let g = self.views.group_mut(group)?;
         g.slot = Some(slot);
-        let (kind, additions) = (g.kind, g.additions);
+        let kind = g.kind;
         self.renderer.counts.views += 1;
         self.renderer.counts.view_kinds[kind as usize] += 1;
-        self.renderer.counts.view_with_shade += u64::from(additions.contains(Additions::SHADE));
         Some(slot)
     }
 }
