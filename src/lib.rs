@@ -53,6 +53,7 @@ pub mod debug_shapes_format;
 pub mod device;
 #[cfg(feature = "rig")]
 pub mod dump;
+pub mod dump_name;
 pub mod effect_cache_count;
 pub mod effect_chain;
 pub mod engine;

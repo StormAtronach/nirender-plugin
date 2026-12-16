@@ -582,6 +582,8 @@ fn lua_late(found_at: i64, asked_at: i64, now: i64, second: i64) -> Option<&'sta
 /// Marks the box as shown, one time, and gives its text; `None` when it was shown. The
 /// state's lock is free again before the modal box goes up.
 fn take_box(now: &str) -> Option<String> {
+    // Before the lock: a look at a file.
+    let dump = crate::own_device::helper_dump();
     let mut failure = FAILURE.lock().unwrap();
     let failure = failure.as_mut().filter(|failure| !failure.answered)?;
     failure.answered = true;
@@ -590,6 +592,7 @@ fn take_box(now: &str) -> Option<String> {
         now,
         &crate::own_device::host_program(),
         failure.helper,
+        dump.as_deref(),
     ))
 }
 
@@ -690,23 +693,21 @@ fn now_line(save: Option<&str>, why: Option<&str>) -> String {
 
 /// The text of the box: WHAT, WHY, NOW, WHERE (the failure-path design, section 5). `program`
 /// is the file name of the host program (`own_device::host_program`), `helper` the number of
-/// the helper that failed (its log and its minidump have [`helper_suffix`] in their names).
-fn box_text(cause: Cause, now: &str, program: &str, helper: u32) -> String {
+/// the helper that failed (its log has [`helper_suffix`] in its name), `dump` the file name of
+/// the minidump that this helper wrote (`own_device::helper_dump`), or `None` when it wrote
+/// none (W869).
+fn box_text(cause: Cause, now: &str, program: &str, helper: u32, dump: Option<&str>) -> String {
     if let Cause::NotStarted(kind) = cause {
         return not_started_box_text(kind, now, program, windows_error_text);
     }
-    // The minidump has the name of the program and the suffix of the helper's log
-    // (`host/src/crash.rs`, `dump_path`).
     let suffix = helper_suffix(helper);
-    let stem = std::path::Path::new(program)
-        .file_stem()
-        .map_or_else(|| program.to_string(), |stem| stem.to_string_lossy().into_owned());
+    let dump = dump.map_or_else(String::new, |dump| format!(", and the minidump {dump}"));
     format!(
         "Numidium, the renderer of MGE XE ({program}), has stopped.\n\
          It {}.\n\n\
          {now}\n\n\
          The folder of the game has the details: the logs nirender-host{suffix}.log and mgeXE.log (its lines \
-         that start with \"akulakhan.dll: \"), and the minidump {stem}{suffix}.dmp after a crash of the renderer.",
+         that start with \"akulakhan.dll: \"){dump}.",
         cause.word()
     )
 }
@@ -791,26 +792,38 @@ mod tests {
             &now_line(Some("MGE XE autosave 2026-10-27 12:00"), None),
             "numidium.exe",
             0,
+            Some("numidium.dmp"),
         );
         assert!(text.starts_with(
             "Numidium, the renderer of MGE XE (numidium.exe), has stopped.\nIt stalled for 5 s (exit code 30).\n\n"
         ));
         assert!(text.contains("The game was saved as \"MGE XE autosave 2026-10-27 12:00\". Close this box: the game closes. Start it again and load the save."));
-        assert!(text.ends_with("the minidump numidium.dmp after a crash of the renderer."));
-        // The harness starts nirender-host.exe: the box names that program and its minidump.
-        let harness = box_text(Cause::Stalled(5), "", "nirender-host.exe", 0);
+        assert!(text.ends_with("(its lines that start with \"akulakhan.dll: \"), and the minidump numidium.dmp."));
+        // The harness starts nirender-host.exe: the box names that program.
+        let harness = box_text(Cause::Stalled(5), "", "nirender-host.exe", 0, Some("nirender-host.dmp"));
         assert!(harness.starts_with("Numidium, the renderer of MGE XE (nirender-host.exe), has stopped."));
-        assert!(harness.ends_with("the minidump nirender-host.dmp after a crash of the renderer."));
+        assert!(harness.ends_with("and the minidump nirender-host.dmp."));
         // The helper of the second restart: its own log and minidump.
-        let second = box_text(Cause::LostDevice, "", "numidium.exe", 2);
+        let second = box_text(
+            Cause::Crashed(0xc000_0409),
+            "",
+            "numidium.exe",
+            2,
+            Some("numidium-restart2.dmp"),
+        );
         assert!(
             second.contains("the logs nirender-host-restart2.log and mgeXE.log"),
             "{second}"
         );
+        assert!(second.ends_with("and the minidump numidium-restart2.dmp."), "{second}");
+        // A helper that wrote no minidump (a kill, exit code 1; a lost device): the box names
+        // none (W869).
+        let killed = box_text(Cause::Crashed(1), "", "numidium.exe", 0, None);
         assert!(
-            second.ends_with("the minidump numidium-restart2.dmp after a crash of the renderer."),
-            "{second}"
+            killed.ends_with("mgeXE.log (its lines that start with \"akulakhan.dll: \")."),
+            "{killed}"
         );
+        assert!(!killed.contains("minidump"), "{killed}");
         assert_eq!(
             now_line(None, Some("in this state")),
             "No save was possible in this state. Close this box: the game closes. Start it again."
