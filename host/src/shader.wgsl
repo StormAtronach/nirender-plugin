@@ -1423,9 +1423,12 @@ fn fs_body(stage_in: StageOut) -> vec4f {
 // casters keep a texel from 180 / 255 (`XE Shadowmap.wgsl` of MGE XE).
 const CAST_ALPHA_LEAST: f32 = 180.0 / 255.0;
 
+// The fragments write the depth of `clip` (`@builtin(position)`), the value of the depth test: the
+// cast has no depth bias. With an interpolated copy, two coplanar casters could pass the test
+// with values that differ in their last bits, and the texel would depend on the order of the
+// draws (W866 4.0).
 struct CastOut {
     @builtin(position) clip: vec4f,
-    @location(0) depth: f32,
     @location(1) coordinate0: vec4f,
     // The alpha of the diffuse colour, as `vs` gives it to the stages.
     @location(2) diffuse_alpha: f32,
@@ -1484,7 +1487,6 @@ fn vs_cast(in: VertexIn) -> CastOut {
 
     var out: CastOut;
     out.clip = clip;
-    out.depth = clip.z / clip.w;
     out.record = record;
     // Stage 0 only: an alpha-tested draw takes its alpha from its first stage. The stage's
     // coordinate needs no normal for the coordinates of the model.
@@ -1506,7 +1508,7 @@ fn vs_cast(in: VertexIn) -> CastOut {
 // A cast with no alpha test: the value only.
 @fragment
 fn fs_cast(in: CastOut) -> @location(0) vec4f {
-    return vec4f(scene.pixel.z * in.depth, 0.0, 0.0, 1.0);
+    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
 }
 
 // A cast with the draw's alpha test, on the result of its first stage.
@@ -1529,5 +1531,5 @@ fn fs_cast_alpha(in: CastOut) -> @location(0) vec4f {
         // A draw that blends with no alpha test: the rule of the extension's own casters.
         discard;
     }
-    return vec4f(scene.pixel.z * in.depth, 0.0, 0.0, 1.0);
+    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
 }
