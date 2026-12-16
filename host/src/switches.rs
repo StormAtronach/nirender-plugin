@@ -104,15 +104,6 @@ pub(crate) struct Switches {
     /// `MGE_XE_WATCHDOG=0`: no watchdog of the frame thread and no limit of the request of the
     /// device ([`crate::watchdog`]): for a test of the plugin's own limit on a stalled helper.
     pub(crate) watchdog: bool,
-    /// `NIRENDER_FORCE_GROWTH=<n>`: every n frames the retained table grows on purpose, for
-    /// the test of its growth; 0 is never.
-    pub(crate) force_growth: u32,
-    /// `NIRENDER_GROWTH_SHOTS=<prefix>`: a picture after each forced growth, at that prefix.
-    pub(crate) growth_shots: Option<String>,
-    /// `NIRENDER_FORCE_SEGMENT_GROWTH=<n>`: the segment of the table doubles in the frame of the
-    /// n-th draw into a small rendered texture (a fog texture of the map), for the test of a
-    /// growth in the middle of a frame; 0 is never.
-    pub(crate) force_segment_growth: u32,
     /// `MGE_XE_BOX_SECONDS=<n>`: a message box of this program closes itself after n seconds
     /// (the harness mode of the boxes, [`crate::gpu::refuse`]); 0 or unset: the box waits
     /// for the click. The plugin and MGE XE's d3d8.dll read the same variable for their boxes.
@@ -132,9 +123,6 @@ pub(crate) struct Switches {
     /// for the check of a small card on a large one (W719); the use stays the driver's
     /// ([`crate::gpu::apply_budget_switch`]). Without a Vulkan budget it does nothing.
     pub(crate) gpu_budget_mib: Option<u64>,
-    /// `NIRENDER_OBJECTS_WARN_ALL=1`: each steady frame that makes GPU objects gives its
-    /// warning line ([`crate::objects`]). Unset: the first 10 such frames and then each 600th.
-    pub(crate) objects_warn_all: bool,
 }
 
 impl Switches {
@@ -181,9 +169,6 @@ impl Switches {
                 }),
             game_window: read.choice("MGE_XE_WINDOW", &["game", "child"]) == Some("game"),
             watchdog: read.on("MGE_XE_WATCHDOG") != Some(false),
-            force_growth: read.number("NIRENDER_FORCE_GROWTH").unwrap_or(0),
-            growth_shots: read.text("NIRENDER_GROWTH_SHOTS"),
-            force_segment_growth: read.number("NIRENDER_FORCE_SEGMENT_GROWTH").unwrap_or(0),
             // At most an hour: the timeout of the box is in ms, and a larger value overflows it.
             box_seconds: read
                 .parsed("MGE_XE_BOX_SECONDS", "a number of seconds", |v| v.trim().parse::<u32>().ok())
@@ -206,7 +191,6 @@ impl Switches {
             gpu_budget_mib: read.parsed("MGE_XE_GPU_BUDGET_MB", "a number of MiB above 0", |v| {
                 v.trim().parse::<u64>().ok().filter(|mib| *mib > 0)
             }),
-            objects_warn_all: read.on("NIRENDER_OBJECTS_WARN_ALL") == Some(true),
         };
         read.report();
         switches

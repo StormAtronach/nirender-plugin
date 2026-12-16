@@ -893,8 +893,6 @@ impl Renderer {
             retained_instance_copy: Vec::new(),
             record_generation: 0,
             instance_generation: 0,
-            force_record_growth: false,
-            force_segment_growth: false,
             pinned_textures: Vec::new(),
             pinned_free: Vec::new(),
             pinned_index: FxHashMap::default(),
@@ -1408,7 +1406,7 @@ impl Renderer {
         let wanted = self.retained_records + self.record_count + copies;
         self.record_peak.note((wanted * RECORD_SIZE) as u64);
         let needed = wanted.min(self.record_limit);
-        if needed > self.record_capacity || std::mem::take(&mut self.force_record_growth) {
+        if needed > self.record_capacity {
             self.record_capacity = needed.next_power_of_two().min(self.record_limit).max(self.record_capacity);
             self.record_buffer = Rc::new(record_buffer(&self.device, self.record_capacity));
             self.record_written = 0;

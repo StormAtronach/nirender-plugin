@@ -294,12 +294,6 @@ The instruments and the tests:
 - `NIRENDER_STATE_SUMMARY=1`: `nirender.stateSummary()` gives a summary of the state of the
   engine and of the plugin by part, for the test that a capture leaves the game as it found it
   (`src/state_summary.rs`).
-- `NIRENDER_FORCE_GROWTH=<frames>`: the helper makes its record buffer again every so many
-  world frames, as a growth does; with `NIRENDER_GROWTH_SHOTS=<prefix>` it takes the picture
-  of each growth frame and of the frame after it (`host/src/player/items.rs`).
-- `NIRENDER_FORCE_SEGMENT_GROWTH=<n>`: the segment of the table doubles in the frame of the
-  n-th draw into a small rendered texture (a fog texture of the map), for the test of a growth
-  in the middle of a frame (`host/src/player/draws.rs`).
 - `NIRENDER_FOG_CHECK=1`: each lock of a fog texture also reads the GPU and compares it with
   the CPU copy; `NIRENDER_FOG_DUMP=<folder>` writes the first 8 pairs that differ.
 - `NIRENDER_MAP_TILES_HOLD=<N>`: a map tile completes only N Presents after it opened, so that
@@ -344,9 +338,6 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
 - `NIRENDER_ZERO_LIGHT_KEY=0`: a draw lit for each pixel with no lights keeps the light loop in
   its shader. On by default, the draw takes `NO_LIGHTS_BIT` and its stage key leaves the loop
   out; the picture is the same.
-- `NIRENDER_OBJECTS_WARN_ALL=1`: each steady frame that makes GPU objects gives its warning
-  line in the log (`host/src/objects.rs`). Unset, the first 10 such frames give one, and then
-  each 600th; the report at the end counts them all.
 - `MGE_XE_INDIRECT=0`: one draw call for each retained draw, no indirect runs: it rules the
   indirect runs out when a picture is wrong, and goes around a driver's fault in them.
 - `MGE_XE_SAMPLES=<n>`: the samples for each pixel of the targets of the frame (1, 2, 4 or 8),
