@@ -112,6 +112,9 @@ pub unsafe fn check_host(allowance: u32) -> bool {
         "own device: {} ended with the exit code {code:#x}; the window gets no new picture",
         host_program()
     );
+    // MGE XE stops a wait for an answer of the helper, which no ended helper gives (W869): the
+    // hold of a game load in the engine's loading bar.
+    crate::link_client::stream_message(crate::stream_format::MESSAGE_STREAM_ENDED, &[]);
     // The host program ended on a refusal of its own (a stream of another build, no device):
     // it named the reason in its log and in its own message box.
     if crate::stream_format::helper_said_why(code) {
