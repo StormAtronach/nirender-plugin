@@ -818,7 +818,7 @@ impl Renderer {
             depth_format,
             wireframe,
             planted: source.contains(crate::CORE_MOD_FAULT_PLANT),
-            fault_key: crate::world_key_fault().then(|| crate::stage_shaders::first_world_key(samples)),
+            fault_key: None,
             times: Default::default(),
         };
         let stage_shaders = crate::stage_shaders::StageShaders::new(switches().stage_shaders, &source);
@@ -3070,9 +3070,8 @@ pub(crate) struct PipelineMaker {
     /// entry point that the module lacks, so that it fails at the pipeline as a core mod that
     /// fails in the driver does (W317's test).
     planted: bool,
-    /// `MGE_XE_CORE_MOD_FAULT=world key`: the pipeline of this key fails in the same way whatever
-    /// the text, a fault that is no core mod's (the null of the probe of
-    /// [`Renderer::settle_world_shader`]).
+    /// The pipeline of this key fails in the same way whatever the text, a fault that is no core
+    /// mod's. Only the tests of the probe of [`Renderer::settle_world_shader`] set it.
     fault_key: Option<PipelineKey>,
     /// The times of the work of this maker and its clones.
     times: std::sync::Arc<MakingTimes>,

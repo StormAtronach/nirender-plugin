@@ -447,10 +447,6 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
 - `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
   (`host/src/stage_shaders.rs`); the world shader's own `fs` (the uber-shader) draws every
   draw. On by default; the A/B and the look test of W293 compare the two.
-- `MGE_XE_CORE_MOD_FAULT=world key` (W317's test): the pipeline of the first world key fails
-  whatever the world shader's text, a fault that is no core mod's (`world_key_fault` in
-  `host/src/lib.rs`). The build of that key with the extension's built-in text fails too, and
-  the extension drops no core mod. The other values of the switch are MGE XE's (RENDERER.md).
 - `MGE_XE_STAGE_SLOW_MS=<ms>` (W640 part 3's test): the helper's thread sleeps that long before
   each stage pipeline of the list, so that the list ends after the distant statics, as with a cold
   driver (about 30 ms a pipeline). Off by default; the helper prints one line when it is on.
