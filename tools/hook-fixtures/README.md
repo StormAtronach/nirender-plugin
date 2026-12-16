@@ -8,12 +8,12 @@ baseline folder. Each of its replays must show the route: the helper names this 
 each `XE Mod *.wgsl` file of it and no other file, uses each file with all of its hooks, and
 prints no other line of the core mods. This README is not a fixture.
 
-There is one file for each kind of hook of interface `mge-xe-core 1`. Each hook calls its
+There is one file for each kind of hook of interface `mge-xe-core 2`. Each hook calls its
 library, and each file changes the picture where its home is drawn:
 
 | File | Hooks | The change |
 | --- | --- | --- |
-| `XE Mod Shadow.wgsl` | `shadow_esm` | 1.5 times the exponent (a sharper edge) |
+| `XE Mod Shadow.wgsl` | `shadow_filter` | one compare of 2 x 2 texels (a harder edge than the built-in tent of 5 x 5 texels) |
 | `XE Mod Shadow Data.wgsl` | none (values) | `shade = 0.6` (the built-in is 0.4) |
 | `XE Mod Water.wgsl` | `water_normal`, `water_color`, `underwater_color` | half the slope of the waves; a colour of the water of its own, tinted red |
 | `XE Mod Sky.wgsl` | `clouds_color` | the built-in colour of the clouds, tinted red |

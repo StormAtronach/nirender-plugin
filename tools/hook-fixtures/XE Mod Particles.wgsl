@@ -1,4 +1,4 @@
-//! interface: mge-xe-core 1
+//! interface: mge-xe-core 2
 // A fixture of the replay gate (W525), not a mod: the colour of the stages tinted red for a
 // draw that adds and green for any other. Each function of the library is called; the time,
 // the texture read and the other fields have no effect on the picture.

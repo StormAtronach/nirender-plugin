@@ -1,4 +1,4 @@
-//! interface: mge-xe-core 1
+//! interface: mge-xe-core 2
 // A fixture of the replay gate (W528 item 5), not a mod: the colour of the vertex times the
 // clouds' texture (the built-in CloudsPS), tinted red.
 

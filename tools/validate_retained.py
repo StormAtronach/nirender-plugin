@@ -207,7 +207,7 @@ HOOK_DEFINITION = re.compile(r"^fn (?!mod_)(\w+)\(", re.M)
 # The lines of the core mods in a replay's output that show the route (the helper's core_mods.rs and renderer.rs).
 ROUTE_FOLDER = re.compile(r"core mods: only the folder (.+) \(MGE_XE_CORE_MODS_DIR\)")
 ROUTE_READ = re.compile(r"core mods: read (.+)")
-ROUTE_USED = re.compile(r"core mods: (XE Mod .+) \(interface mge-xe-core 1\)")
+ROUTE_USED = re.compile(r"core mods: (XE Mod .+) \(interface mge-xe-core 2\)")
 ROUTE_USED_FILE = re.compile(r"(XE Mod [^(]+?\.wgsl) \(([^)]*)\)")
 # The other lines of the core mods that a fixture in use prints. Any other line of the core mods fails the route: a
 # dropped file, a failed home or pipeline, a marker of a start before, a plant, a switch of the world text
@@ -1905,10 +1905,11 @@ def route_plant(root):
     a README), and the lines of a replay that shows their route: (folder, lines)."""
     folder = os.path.join(root, "fixtures")
     os.makedirs(folder)
-    texts = {"XE Mod Shadow.wgsl": "//! interface: mge-xe-core 1\nfn shadow_delta(s0: vec3f, s1: vec3f) -> f32 {\n    return mod_far();\n}\n"
-                                   "fn shadow_esm(dz: f32) -> f32 {\n    return 0.5;\n}\nfn mod_far() -> f32 {\n    return 1e-6;\n}\n",
-             "XE Mod Shadow Data.wgsl": "//! interface: mge-xe-core 1\n//! values: shade = 0.6\n",
-             "XE Mod Water.wgsl": "//! interface: mge-xe-core 1\nfn water_normal(texcoords: vec4f, distance: f32, world_xy: vec2f) -> vec3f {\n    return vec3f(0.0, 0.0, 1.0);\n}\n",
+    texts = {"XE Mod Shadow.wgsl": "//! interface: mge-xe-core 2\nfn shadow_filter(cascade: u32, uv: vec2f, depth: f32) -> f32 {\n    return mod_far();\n}\n"
+                                   "fn mod_far() -> f32 {\n    return 1e-6;\n}\n",
+             "XE Mod Shadow Data.wgsl": "//! interface: mge-xe-core 2\n//! values: shade = 0.6\n",
+             "XE Mod Water.wgsl": "//! interface: mge-xe-core 2\nfn water_normal(texcoords: vec4f, distance: f32, world_xy: vec2f) -> vec3f {\n    return vec3f(0.0, 0.0, 1.0);\n}\n"
+                                  "fn water_color(p: WaterPixel) -> vec4f {\n    return vec4f(1.0);\n}\n",
              "README.md": "fn not_a_hook() {}\n"}
     for name, text in texts.items():
         with open(os.path.join(folder, name), "w", encoding="utf-8", newline="\n") as file:
@@ -1916,7 +1917,7 @@ def route_plant(root):
     read = ["core mods: read " + os.path.join(folder, name) for name in ("XE Mod Shadow.wgsl", "XE Mod Shadow Data.wgsl", "XE Mod Water.wgsl")]
     lines = ["core mods: only the folder %s (MGE_XE_CORE_MODS_DIR)" % folder] + read + read[:2] + [
         "core mod: XE Mod Water.wgsl: the plane of the water takes its hooks; the water volumes and the dry spaces keep the built-in water",
-        "core mods: XE Mod Shadow.wgsl (shadow_delta, shadow_esm), XE Mod Shadow Data.wgsl (shade = 0.6), XE Mod Water.wgsl (water_normal) (interface mge-xe-core 1)"]
+        "core mods: XE Mod Shadow.wgsl (shadow_filter), XE Mod Shadow Data.wgsl (shade = 0.6), XE Mod Water.wgsl (water_normal, water_color) (interface mge-xe-core 2)"]
     return folder, lines
 
 
@@ -1927,7 +1928,7 @@ def self_test_route():
     with tempfile.TemporaryDirectory() as root:
         folder, good = route_plant(root)
         fixtures = hook_fixtures(folder)
-        assert fixtures == {"XE Mod Shadow.wgsl": {"shadow_delta", "shadow_esm"}, "XE Mod Shadow Data.wgsl": set(), "XE Mod Water.wgsl": {"water_normal"}}, fixtures
+        assert fixtures == {"XE Mod Shadow.wgsl": {"shadow_filter"}, "XE Mod Shadow Data.wgsl": set(), "XE Mod Water.wgsl": {"water_normal", "water_color"}}, fixtures
         assert hook_fixtures(os.path.join(root, "missing")) == {}
         env = hooks_env(folder, os.path.join(root, "markers"))
         assert env == {"MGE_XE_CORE_MODS_DIR": folder, "MGE_XE_CORE_MOD_MARKERS": os.path.join(root, "markers")}, env
@@ -1939,11 +1940,12 @@ def self_test_route():
             "another folder": ([line.replace(folder, folder + "2") if "only the folder" in line else line for line in good], "does not read the core mods from the folder"),
             "a missing read": ([line for line in good if line != water_read], "XE Mod Water.wgsl is not read"),
             "the README read": (good + ["core mods: read " + os.path.join(folder, "README.md")], "a file that is not a fixture is read"),
-            "a dropped file": ([line for line in good if line != used] + [used.replace(", XE Mod Water.wgsl (water_normal)", ""),
-                                "core mod: XE Mod Water.wgsl: no hook of interface 1; the built-in water is used"], "XE Mod Water.wgsl is not in use"),
-            "a used line short of a hook": ([line for line in good if line != used] + [used.replace("shadow_delta, shadow_esm", "shadow_delta")],
-                                            "XE Mod Shadow.wgsl is in use with the hooks shadow_delta, not shadow_delta, shadow_esm"),
-            "none used": ([line for line in good if line != used] + ["core mods: none used (Data Files/shaders/core-mods, interface mge-xe-core 1)"], "XE Mod Shadow.wgsl is not in use"),
+            "a dropped file": ([line for line in good if line != used] + [used.replace(", XE Mod Water.wgsl (water_normal, water_color)", ""),
+                                "core mod: XE Mod Water.wgsl: no hook of interface 2; the built-in water is used"], "XE Mod Water.wgsl is not in use"),
+            "a used line short of a hook": ([line for line in good if line != used] + [used.replace("water_normal, water_color", "water_normal")],
+                                            "XE Mod Water.wgsl is in use with the hooks water_normal, not water_color, water_normal"),
+            "an old interface": ([line for line in good if line != used] + [used.replace("mge-xe-core 2", "mge-xe-core 1")], "XE Mod Shadow.wgsl is not in use"),
+            "none used": ([line for line in good if line != used] + ["core mods: none used (Data Files/shaders/core-mods, interface mge-xe-core 2)"], "XE Mod Shadow.wgsl is not in use"),
             "a device failure": (good + ["core mod: XE Mod Shadow.wgsl: the world shader failed with it on the device (x); the built-in hooks are used"], "a line of the core mods that a fixture in use does not print"),
             "the built-in text too": (good + ["core mods: the world shader's pipeline failed with the built-in text too (x); the key stays"], "a line of the core mods that a fixture in use does not print"),
             "a marker": (good + ["core mod: XE Mod Water.wgsl: a start before ended in the build of the water plane with it; it is not used until it changes"], "a line of the core mods that a fixture in use does not print"),

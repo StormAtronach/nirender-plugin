@@ -1,4 +1,4 @@
-//! interface: mge-xe-core 1
+//! interface: mge-xe-core 2
 // A fixture of the replay gate (W528 item 5), not a mod. Each of the three hooks reads the
 // library: calmer waves (half the slope of the built-in), and a colour of the water from the
 // reflection, the picture behind the water and the sun, tinted red.
