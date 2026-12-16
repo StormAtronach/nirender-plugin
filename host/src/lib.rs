@@ -90,6 +90,7 @@ pub use data::*;
 mod made_levels;
 mod renderer;
 use renderer::*;
+pub use renderer::{no_shadow_map, shadow_compare_sampler};
 mod stream;
 pub use cli::{run, run_with};
 use stream::*;
@@ -988,6 +989,10 @@ struct Renderer {
     frame_layout: wgpu::BindGroupLayout,
     frame_uniform: wgpu::Buffer,
     frame_sampler: wgpu::Sampler,
+    /// The shadow map of a frame whose extension gives none, and the map's comparison sampler
+    /// ([`FrameParameters::shadow_map`]).
+    no_shadow_map: Rc<wgpu::TextureView>,
+    shadow_sampler: wgpu::Sampler,
     frame_group: Rc<wgpu::BindGroup>,
     /// The frame group, kept while what it binds stays the same.
     frame_kept: crate::gpu::KeptGroup,

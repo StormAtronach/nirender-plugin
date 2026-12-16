@@ -167,6 +167,9 @@ pub struct Status {
     pub frame_rate: bool,
 }
 
+/// The layers of the extension's shadow map: one for each cascade ([`FrameParameters::shadow_map`]).
+pub const SHADOW_MAP_LAYERS: u32 = 4;
+
 /// The answers of an extension for a frame. See [`Extension::frame`].
 #[derive(Clone, Default)]
 pub struct FrameParameters {
@@ -178,6 +181,12 @@ pub struct FrameParameters {
     /// valid for the frame; the extension draws into the texture before the draws of the
     /// game read it (in `before_world`, in a pass of its own).
     pub texture: Option<Rc<wgpu::TextureView>>,
+    /// The extension's shadow map for its shader functions: `extension_shadow_map` with
+    /// `extension_shadow_sampler` in WGSL, a view of a depth texture with
+    /// [`crate::SHADOW_MAP_LAYERS`] array layers, read through a comparison sampler (linear,
+    /// clamp, `LessEqual`). Depth 1 (no shadow) without one. As with `texture`, the view stays
+    /// valid for the frame, and the extension writes the map before the draws of the game.
+    pub shadow_map: Option<Rc<wgpu::TextureView>>,
     /// The distances of the start and of the end of the fog for the draws of the world of
     /// the game, in place of those of the game: so that they go into the fog as what the
     /// extension draws does. [`None`]: the fog of the game.

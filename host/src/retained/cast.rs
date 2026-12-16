@@ -235,6 +235,7 @@ fn cast_counted(
             alpha,
             color: cast.color_format,
             depth: cast.depth_format,
+            bias: cast.depth_bias,
         };
         let Some(pipeline) = renderer.cast_pipeline(key) else {
             continue;
@@ -299,8 +300,9 @@ mod tests {
         TableCast {
             view_projection: CASCADE,
             scale: 32768.0,
-            color_format: wgpu::TextureFormat::R16Float,
+            color_format: Some(wgpu::TextureFormat::R16Float),
             depth_format: wgpu::TextureFormat::Depth32Float,
+            depth_bias: Default::default(),
             classes,
             skinned,
             eye: [0.0; 3],
@@ -592,7 +594,9 @@ mod tests {
 
     /// The cast pipelines, opaque and alpha, build with no error of the device for the vertex
     /// formats of the table: a pipeline that fails only skips its calls, with a line (verdict 1275
-    /// C1). The null: a format of transformed vertices has no pipeline. Needs a GPU:
+    /// C1). Also with no colour target (a pass of the depth only) and with a depth bias on a
+    /// Depth16Unorm map (the PCF map, W874). The null: a format of transformed vertices has no
+    /// pipeline. Needs a GPU:
     /// `cargo test -p nirender-host -- --ignored cast_pipelines --test-threads=1`.
     #[test]
     #[ignore = "needs a GPU"]
@@ -620,29 +624,44 @@ mod tests {
             (0x112 | FVF_TANGENTS, 36),
             (FVF_INFLUENCES | 0x100C | 0x10 | 0x100, 48),
         ];
-        let key = |fvf, stride, topology, alpha, depth| CastPipelineKey {
+        let bias = wgpu::DepthBiasState {
+            constant: 4,
+            slope_scale: 1.1,
+            clamp: 0.01,
+        };
+        let key = |fvf, stride, topology, alpha, color, depth| CastPipelineKey {
             fvf,
             stride,
             topology,
             cull: 1,
             alpha,
-            color: wgpu::TextureFormat::R16Float,
+            color,
             depth,
+            bias: if depth == wgpu::TextureFormat::Depth16Unorm {
+                bias
+            } else {
+                Default::default()
+            },
         };
+        let passes = [
+            (Some(wgpu::TextureFormat::R16Float), wgpu::TextureFormat::Depth32Float),
+            (Some(wgpu::TextureFormat::R16Float), wgpu::TextureFormat::Depth24Plus),
+            (None, wgpu::TextureFormat::Depth16Unorm),
+        ];
         for (fvf, stride) in formats {
             for topology in [4, 5] {
                 for alpha in [false, true] {
-                    for depth in [wgpu::TextureFormat::Depth32Float, wgpu::TextureFormat::Depth24Plus] {
-                        let made = renderer.cast_pipeline(key(fvf, stride, topology, alpha, depth));
+                    for (color, depth) in passes {
+                        let made = renderer.cast_pipeline(key(fvf, stride, topology, alpha, color, depth));
                         assert!(
                             made.is_some(),
-                            "fvf {fvf:#x}, stride {stride}, topology {topology}, alpha {alpha}, {depth:?}"
+                            "fvf {fvf:#x}, stride {stride}, topology {topology}, alpha {alpha}, {color:?}, {depth:?}"
                         );
                     }
                 }
             }
         }
-        let transformed = key(0x004 | 0x100, 24, 4, false, wgpu::TextureFormat::Depth32Float);
+        let transformed = key(0x004 | 0x100, 24, 4, false, None, wgpu::TextureFormat::Depth16Unorm);
         assert!(renderer.cast_pipeline(transformed).is_none());
     }
 }

@@ -88,9 +88,13 @@ pub struct TableCast {
     pub view_projection: [f64; 16],
     /// The value of a cast is its depth times this, as the extension's own casters write it.
     pub scale: f32,
-    /// The formats of the pass's colour and depth targets.
-    pub color_format: wgpu::TextureFormat,
+    /// The formats of the pass's colour and depth targets. No colour format: the pass has the
+    /// depth only, and a cast writes no value.
+    pub color_format: Option<wgpu::TextureFormat>,
     pub depth_format: wgpu::TextureFormat,
+    /// The depth bias of the casts (constant, slope scale and clamp), as the extension's own
+    /// casters have it.
+    pub depth_bias: wgpu::DepthBiasState,
     /// The classes that cast, one bit for each (MGE_LINK_CLASS_*).
     pub classes: u32,
     pub skinned: bool,
