@@ -149,13 +149,11 @@ fn cast_counted(
         return count;
     };
     renderer.scene_slots_most = renderer.scene_slots_most.max(renderer.scene_slots_used);
-    // The cascade's box is the view, in the space of the set as the slots' matrices are;
-    // `vs_cast` reads the scale of the value in `pixel.z`.
+    // The cascade's box is the view, in the space of the set as the slots' matrices are.
     let box_in_set = set.set_space(&cast.view_projection);
     let mut scene: SceneData = bytemuck::Zeroable::zeroed();
     scene.view = box_in_set.map(|v| v as f32);
     scene.projection = IDENTITY;
-    scene.pixel = [0.0, 0.0, cast.scale, 0.0];
     renderer.write_scene(scene_slot, &scene);
 
     // The arguments of every call first: they go to the GPU in one write. A call is one unit of
@@ -233,9 +231,9 @@ fn cast_counted(
             topology: group.key.topology,
             cull: group.key.cull,
             alpha,
-            color: cast.color_format,
             depth: cast.depth_format,
             bias: cast.depth_bias,
+            unclipped: cast.unclipped_depth,
         };
         let Some(pipeline) = renderer.cast_pipeline(key) else {
             continue;
@@ -299,10 +297,9 @@ mod tests {
     fn cast(classes: u32, skinned: bool) -> TableCast {
         TableCast {
             view_projection: CASCADE,
-            scale: 32768.0,
-            color_format: Some(wgpu::TextureFormat::R16Float),
-            depth_format: wgpu::TextureFormat::Depth32Float,
+            depth_format: wgpu::TextureFormat::Depth16Unorm,
             depth_bias: Default::default(),
+            unclipped_depth: false,
             classes,
             skinned,
             eye: [0.0; 3],
@@ -629,39 +626,33 @@ mod tests {
             slope_scale: 1.1,
             clamp: 0.01,
         };
-        let key = |fvf, stride, topology, alpha, color, depth| CastPipelineKey {
+        let key = |fvf, stride, topology, alpha, unclipped| CastPipelineKey {
             fvf,
             stride,
             topology,
             cull: 1,
             alpha,
-            color,
-            depth,
-            bias: if depth == wgpu::TextureFormat::Depth16Unorm {
-                bias
-            } else {
-                Default::default()
-            },
+            depth: wgpu::TextureFormat::Depth16Unorm,
+            bias,
+            unclipped,
         };
-        let passes = [
-            (Some(wgpu::TextureFormat::R16Float), wgpu::TextureFormat::Depth32Float),
-            (Some(wgpu::TextureFormat::R16Float), wgpu::TextureFormat::Depth24Plus),
-            (None, wgpu::TextureFormat::Depth16Unorm),
-        ];
+        // The unclipped depth only where the device has it.
+        let unclipped = renderer.device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
+        println!("the device has DEPTH_CLIP_CONTROL: {unclipped}");
         for (fvf, stride) in formats {
             for topology in [4, 5] {
                 for alpha in [false, true] {
-                    for (color, depth) in passes {
-                        let made = renderer.cast_pipeline(key(fvf, stride, topology, alpha, color, depth));
+                    for clip in [false, unclipped] {
+                        let made = renderer.cast_pipeline(key(fvf, stride, topology, alpha, clip));
                         assert!(
                             made.is_some(),
-                            "fvf {fvf:#x}, stride {stride}, topology {topology}, alpha {alpha}, {color:?}, {depth:?}"
+                            "fvf {fvf:#x}, stride {stride}, topology {topology}, alpha {alpha}, unclipped {clip}"
                         );
                     }
                 }
             }
         }
-        let transformed = key(0x004 | 0x100, 24, 4, false, None, wgpu::TextureFormat::Depth16Unorm);
+        let transformed = key(0x004 | 0x100, 24, 4, false, false);
         assert!(renderer.cast_pipeline(transformed).is_none());
     }
 }

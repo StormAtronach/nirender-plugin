@@ -368,8 +368,8 @@ pub fn shadow_compare_sampler(device: &wgpu::Device) -> wgpu::Sampler {
 const CAST_ARGS_AT_FIRST: usize = 4096;
 
 /// What a cast pipeline of the table depends on ([`Renderer::cast_pipeline`]): the vertex layout
-/// and the face cull of the draw's key, the alpha test, and the formats and the depth bias of
-/// the extension's pass (no colour format: a pass of the depth only).
+/// and the face cull of the draw's key, the alpha test, and the depth format, the depth bias
+/// and the unclipped depth of the extension's pass (a pass of the depth only).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct CastPipelineKey {
     pub(crate) fvf: u32,
@@ -377,9 +377,9 @@ pub(crate) struct CastPipelineKey {
     pub(crate) topology: u32,
     pub(crate) cull: u32,
     pub(crate) alpha: bool,
-    pub(crate) color: Option<wgpu::TextureFormat>,
     pub(crate) depth: wgpu::TextureFormat,
     pub(crate) bias: wgpu::DepthBiasState,
+    pub(crate) unclipped: bool,
 }
 
 /// The buffer of the arguments of the indirect draws of a frame.
@@ -3251,7 +3251,7 @@ fn target_format_of(
 pub(crate) struct PipelineMaker {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
-    /// The layout of an opaque cast of the table (`fs_cast`): the frame group only, the same
+    /// The layout of an opaque cast of the table (no fragment stage): the frame group only, the same
     /// group layout object as the first of `layout`. The opaque cast reads no texture, so a cast
     /// pass that has no alpha cast sets no texture group (W866 4.B).
     cast_layout: wgpu::PipelineLayout,
@@ -3444,7 +3444,8 @@ impl PipelineMaker {
     }
 
     /// The pipeline of a cast of the table into the extension's shadow map (W437): `vs_cast`, and
-    /// `fs_cast_alpha` or `fs_cast` of `fragment`, the general module. The draw's vertex layout and
+    /// `fs_cast_alpha` of `fragment` (the general module) for an alpha cast, no fragment stage for
+    /// another; the depth only. The draw's vertex layout and
     /// face cull; the depth test and write as the extension's own casters have them (less or
     /// equal), with no stencil and no blend. An opaque cast takes `cast_layout`, an alpha cast
     /// `layout`. None for a vertex layout that has no pipeline.
@@ -3461,13 +3462,6 @@ impl PipelineMaker {
             3 => Some(wgpu::Face::Back),
             _ => None,
         };
-        let color_targets = key.color.map(|format| {
-            [Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })]
-        });
         let pipeline = self.device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("table cast"),
             layout: Some(if key.alpha { &self.layout } else { &self.cast_layout }),
@@ -3481,6 +3475,7 @@ impl PipelineMaker {
                 topology,
                 front_face: wgpu::FrontFace::Cw,
                 cull_mode,
+                unclipped_depth: key.unclipped,
                 ..Default::default()
             },
             // The extension's depth bias: wgpu takes one only on a pipeline of triangles, and a
@@ -3495,21 +3490,12 @@ impl PipelineMaker {
             multisample: wgpu::MultisampleState::default(),
             // A pass of the depth only: no fragment stage for a cast with no alpha test, and the
             // alpha test with no output for one with it.
-            fragment: match (&color_targets, key.alpha) {
-                (Some(targets), alpha) => Some(wgpu::FragmentState {
-                    module: fragment,
-                    entry_point: Some(if alpha { "fs_cast_alpha" } else { "fs_cast" }),
-                    compilation_options: Default::default(),
-                    targets,
-                }),
-                (None, true) => Some(wgpu::FragmentState {
-                    module: fragment,
-                    entry_point: Some("fs_cast_alpha_depth"),
-                    compilation_options: Default::default(),
-                    targets: &[],
-                }),
-                (None, false) => None,
-            },
+            fragment: key.alpha.then_some(wgpu::FragmentState {
+                module: fragment,
+                entry_point: Some("fs_cast_alpha"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
             multiview_mask: None,
             cache: None,
         });

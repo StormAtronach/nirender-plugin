@@ -86,12 +86,13 @@ pub struct TableCast {
     /// The cascade's matrix from the world of the game to its clip space, with the layout of
     /// Direct3D: an orthographic box, depth 0 to 1 from the sun.
     pub view_projection: [f64; 16],
-    /// The value of a cast is its depth times this, as the extension's own casters write it.
-    pub scale: f32,
-    /// The formats of the pass's colour and depth targets. No colour format: the pass has the
-    /// depth only, and a cast writes no value.
-    pub color_format: Option<wgpu::TextureFormat>,
+    /// The format of the pass's depth target. The pass has the depth only: a cast writes no
+    /// colour.
     pub depth_format: wgpu::TextureFormat,
+    /// The depth of the casts is not clipped (`wgpu::Features::DEPTH_CLIP_CONTROL`, which the
+    /// device must have): a caster nearer to the sun than the near plane gets the depth 0 in
+    /// each of its pixels. Without it such a caster is clipped.
+    pub unclipped_depth: bool,
     /// The depth bias of the casts (constant, slope scale and clamp), as the extension's own
     /// casters have it.
     pub depth_bias: wgpu::DepthBiasState,

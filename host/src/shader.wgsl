@@ -1492,9 +1492,10 @@ fn vs_cast(in: VertexIn) -> CastOut {
     record = in.record.x;
     let world_position = cast_world_position(in);
     let view_position = scene.view * vec4f(world_position.xyz, 1.0);
-    var clip = scene.projection * view_position;
-    // What is nearer to the sun than the near plane stays, at the near plane.
-    clip.z = max(0.0, clip.z);
+    // What is nearer to the sun than the near plane: with `TableCast::unclipped_depth` the
+    // depth of each of its pixels is clamped to 0; else the extension's range reaches far
+    // enough toward the sun.
+    let clip = scene.projection * view_position;
 
     var out: CastOut;
     out.clip = clip;
@@ -1516,27 +1517,10 @@ fn vs_cast(in: VertexIn) -> CastOut {
     return out;
 }
 
-// A cast with no alpha test: the value only.
+// A cast with the draw's alpha test, on the result of its first stage: a pixel that fails it
+// is discarded. A cast writes the depth only (a cast with no alpha test has no fragment stage).
 @fragment
-fn fs_cast(in: CastOut) -> @location(0) vec4f {
-    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
-}
-
-// A cast with the draw's alpha test, on the result of its first stage.
-@fragment
-fn fs_cast_alpha(in: CastOut) -> @location(0) vec4f {
-    cast_alpha_test(in);
-    return vec4f(scene.pixel.z * in.clip.z, 0.0, 0.0, 1.0);
-}
-
-// A cast with the draw's alpha test into a pass with no colour target: the depth only.
-@fragment
-fn fs_cast_alpha_depth(in: CastOut) {
-    cast_alpha_test(in);
-}
-
-// The alpha test of a cast: a pixel that fails it is discarded.
-fn cast_alpha_test(in: CastOut) {
+fn fs_cast_alpha(in: CastOut) {
     record = in.record;
     let uv = final_coordinate(0u, in.coordinate0);
     let texel = textureSample(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv);
