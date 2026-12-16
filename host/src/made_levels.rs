@@ -1046,9 +1046,6 @@ impl MadeLevels {
             c.above_half_again += u32::from(ms > 1.5 * self.target_ms);
             self.model.add_error(ms - predicted);
         }
-        if crate::switches::switches().made_levels_frames {
-            println!("{}", reading_line(frame, &pending, ms, parts, self.target_ms));
-        }
     }
 
     /// After the submit of the frame's encoder: the map of its time stamps.
@@ -1299,8 +1296,6 @@ impl MadeLevels {
                 levels: spent.levels,
                 blocks: spent.level_blocks,
                 tails: spent.tails,
-                tail_blocks: spent.blocks - spent.level_blocks,
-                limit,
                 predicted: spent.predicted(limit),
             };
             clock.end(encoder, pending);
@@ -1533,36 +1528,6 @@ fn prices_text(prices: clock::Prices) -> String {
 /// The reach of the parts for a report line.
 fn reach_text(reach: clock::Reach) -> String {
     format!("{} levels, {} blocks and {} tails", reach.levels, reach.blocks, reach.tails)
-}
-
-/// The line of one reading (`MGE_XE_MADE_LEVELS_FRAMES`, W770 M4): the frame's work and time, the
-/// time of each part, and the limit that its fill had (addendum 2, D2: the aim and the margin, the
-/// prices and the reach of each part). Its start is the line of the first M4 (`m4_report.py`).
-fn reading_line(frame: u32, pending: &clock::Pending, ms: f64, parts: clock::PartTimes, target_ms: f64) -> String {
-    let predicted = pending.predicted.map_or("none".to_owned(), |p| format!("{p:.3} ms"));
-    let part = |time: Option<f64>| time.map_or("-".to_owned(), |ms| format!("{ms:.3} ms"));
-    let limit = match pending.limit {
-        Limit::None => "no limit".to_owned(),
-        Limit::Blocks(most) => format!("blocks {most}"),
-        Limit::Time { aim, prices, reach } => format!(
-            "aim {aim:.3} ms (margin {:.3} ms), {}, the reach {}",
-            target_ms - aim,
-            prices_text(prices),
-            reach_text(reach)
-        ),
-    };
-    format!(
-        "made levels time: frame {}, {} units, {} blocks, predicted {predicted}, measured {ms:.3} ms, read at frame {frame}; {} levels of {} blocks in {}, {} tails of {} blocks in {}; {limit}",
-        pending.frame,
-        pending.levels + pending.tails,
-        pending.blocks.saturating_add(pending.tail_blocks),
-        pending.levels,
-        pending.blocks,
-        part(parts[0]),
-        pending.tails,
-        pending.tail_blocks,
-        part(parts[1]),
-    )
 }
 
 /// The bytes of the two large temporaries of level `level` of a `width` x `height` texture of
@@ -2217,8 +2182,6 @@ mod tests {
             levels: 2,
             blocks: 20_000,
             tails,
-            tail_blocks: 288 * tails,
-            limit: Limit::Blocks(BLOCKS_PER_FRAME),
             predicted: Some(0.4),
         };
         let mut levels = MadeLevels::new(false, 0.5);

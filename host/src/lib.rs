@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! nirender-host <capture file> <picture.png> [--backend vulkan|dx12] [--frame N] [--anisotropy N]
-//! nirender-host --live <name of the shared memory> [--backend vulkan|dx12] [--frames N] [--shot picture.png]
+//! nirender-host --live <name of the shared memory> [--backend vulkan|dx12] [--shot picture.png]
 //!               [--embed] [--window-shots]
 //! ```
 //!
@@ -45,7 +45,6 @@ mod land_grid;
 mod late_depth;
 mod line_pass;
 mod live;
-mod load_watch;
 mod multisample;
 mod picture;
 pub mod spot;
@@ -55,7 +54,7 @@ mod checks;
 mod cli;
 use cli::*;
 mod crash;
-pub use crash::{hold_next_dump, rotate_log};
+pub use crash::rotate_log;
 #[cfg(test)]
 mod exit_drain_tests;
 mod log_pipe;
@@ -426,10 +425,8 @@ pub const CLOUDS_HOOK_BIT: u32 = 1 << 10;
 pub const PARTICLE_HOOK_BIT: u32 = 1 << 11;
 
 /// Bit 8192 of `counts.w`, set by this crate: stage 0 reads a BILERP map of the sky with its own
-/// read of W632's `graphics.sky_map_filter` ([`SkyMapFilter`]): the area read, or a bias of the
-/// level for a replay arm (`sky_map_read` in `shader.wgsl`; the code of the read is in stage 0's
-/// `alpha.w`, the bias in its `luminance.z`). A fact of the stage key: no other draw's shader has
-/// the read's code. A line of the stage pipeline list from before W632 has the bit clear, which
+/// read of W632's `graphics.sky_map_filter` ([`SkyMapFilter`]): the area read (`sky_map_read` in
+/// `shader.wgsl`). A fact of the stage key: no other draw's shader has the read's code. A line of the stage pipeline list from before W632 has the bit clear, which
 /// is the same pipeline as before.
 pub const AREA_READ_BIT: u32 = 1 << 13;
 
@@ -446,10 +443,6 @@ pub const PBR_BIT: u32 = 1 << 12;
 /// are the plugin's flags: 1 the normal map has a height in its alpha, 2 the spec map is a PBR map.
 pub const PBR_NORMAL: u32 = 4;
 
-/// Bit 8 of `pbr.z` of a draw with [`PBR_BIT`]: the green of the normal map points the other way
-/// (the switch `MGE_XE_PBR_GREEN_FLIP=1`, for the test of the sign, W755 T5).
-pub const PBR_GREEN_FLIP: u32 = 8;
-
 /// Bit 16384 of `counts.w`, set by this crate (W811, design w811-near-ground-v2 section 3.3): the
 /// land variant of a land shape's first pass, which the main view draws in the place of the
 /// shape's passes while the ground blend is on and the land grid exists. Stage 0 reads 4 land
@@ -459,17 +452,10 @@ pub const PBR_GREEN_FLIP: u32 = 8;
 /// has the bit clear, which is the same pipeline as before.
 pub const LAND_BIT: u32 = 1 << 14;
 
-/// A line of WGSL that an extension puts into its text only for W317's test of a core mod that
-/// fails in the driver: each world pipeline of a text with it names a fragment entry point that
-/// the module lacks, so the pipeline fails with an error of the device, after naga.
+/// A line of WGSL that the host's tests put into a shader text, for W317's test of a core mod
+/// that fails in the driver: each world pipeline of a text with it names a fragment entry point
+/// that the module lacks, so the pipeline fails with an error of the device, after naga.
 pub const CORE_MOD_FAULT_PLANT: &str = "// core mod fault plant: each world pipeline of this text fails (W317)";
-
-/// `MGE_XE_CORE_MOD_FAULT=world key` (W317's test): the pipeline of the first world key fails
-/// whatever the world shader's text, as a fault of the driver that is no core mod's would. The
-/// probe with the built-in text then fails too, and no core mod is dropped.
-pub(crate) fn world_key_fault() -> bool {
-    std::env::var("MGE_XE_CORE_MOD_FAULT").is_ok_and(|plant| plant.trim() == "world key")
-}
 
 /// The lines `early world draws: ...` of a run: one for each scene whose world draws reached the
 /// target before its world began, for the first ones only.
@@ -576,9 +562,9 @@ struct Pass {
     /// alpha 8): for the draws of the Code Patch into the picture of the character.
     alpha_test: Option<[u32; 3]>,
     color_write: u32,
-    /// The read of stage 0 when it has a sky BILERP map with a read of its own (the bias or the
-    /// area read of [`SkyMapFilter`]): the record gets [`AREA_READ_BIT`] (`Stream::draw_data`).
-    first_read: Option<SkyMapFilter>,
+    /// Stage 0 has a sky BILERP map with the area read of [`SkyMapFilter`]: the record gets
+    /// [`AREA_READ_BIT`] (`Stream::draw_data`).
+    area_read: bool,
 }
 
 impl Pass {
@@ -610,7 +596,7 @@ impl Pass {
         let blend = d.blends.get(pass).copied().unwrap_or([0; 3]);
         let blend = if blend[0] != 0 { [1, blend[1], blend[2]] } else { [0, 2, 1] };
         let mut stages = [NONE; 8];
-        let mut first_read = None;
+        let mut area_read = false;
         for (index, (stage, st)) in stages.iter_mut().zip(&d.passes[pass]).enumerate() {
             let effect = effects
                 .and_then(|e| match st.source {
@@ -645,7 +631,7 @@ impl Pass {
                 sky_read::level_filter(&mut sampler, view.texture().mip_level_count(), made, read);
             }
             if index == 0 && st.texture != 0 {
-                first_read = read.filter(|read| read.code() != 0);
+                area_read = read == Some(SkyMapFilter::Area);
             }
             *stage = PassStage {
                 color: st.color,
@@ -670,7 +656,7 @@ impl Pass {
             stages,
             alpha_test,
             color_write: 15,
-            first_read,
+            area_read,
         }
     }
 
@@ -832,7 +818,7 @@ struct Renderer {
     /// filters that the game asks for.
     anisotropy: u16,
     /// How the draws of the sky read their BILERP maps ([`Renderer::sky_filter`]; W632), from the
-    /// extension's settings (`graphics.sky_map_filter`) or the replay's `--sky-map-filter`.
+    /// extension's settings (`graphics.sky_map_filter`), in the game and in a replay.
     sky_map_filter: SkyMapFilter,
     /// The samples for each pixel of the targets of the frame ([`Extension::samples`], cut to
     /// what the adapter has), and the pipelines of the resolves with more than one.
@@ -880,8 +866,6 @@ struct Renderer {
     /// the frame draws (`append_instances`), from the end of the room.
     instance_len: usize,
     instance_extras: usize,
-    /// `MGE_XE_RUNS_DUMP=1`: a line for each draw of a pass, for a study of the runs.
-    runs_dump: bool,
     /// The draws of a run (one pipeline, one stencil reference, the buffers of one chunk) as
     /// one indirect call. `MGE_XE_INDIRECT=0` draws them one by
     /// one. The buffer of the arguments of the frame's draws, its room (arguments), and how
@@ -914,12 +898,6 @@ struct Renderer {
     retained_instance_copy: Vec<Instance>,
     record_generation: u32,
     instance_generation: u32,
-    /// A test (`NIRENDER_FORCE_GROWTH`): the next `upload_records` makes its buffer again, as a
-    /// growth does.
-    force_record_growth: bool,
-    /// A test (`NIRENDER_FORCE_SEGMENT_GROWTH`): the next `retained_upload` doubles the segment
-    /// of the table.
-    force_segment_growth: bool,
     /// The textures and the samplers with a slot of the arrays that stays from frame to
     /// frame, for the records of the retained instances. A texture slot counts the stages of
     /// the instances that use it; at 0 it is free (handle 0, the white view) and a later
@@ -1202,15 +1180,6 @@ struct Player {
     first_world_frames: player::FirstWorldFrames,
     /// The picture files that the game asked for: the frame in progress goes into them.
     shots: Vec<String>,
-    /// A test of the growth of the buffers (`NIRENDER_FORCE_GROWTH=<frames>`,
-    /// `NIRENDER_GROWTH_SHOTS=<prefix>`): every so many world frames the record buffer is made
-    /// again; the frame of each growth while the table holds instances, and the frame after it,
-    /// go into pictures. The picture of the next frame waits here.
-    growth_test: (u32, Option<String>),
-    growth_shot_next: Option<String>,
-    /// A test (`NIRENDER_FORCE_SEGMENT_GROWTH`): the draws into a small rendered texture until
-    /// the segment of the table grows; 0 is never.
-    segment_growth_at: u32,
     /// The pictures of the frame from before the interface of the game, for an extension:
     /// the buffer, the length of a row, the size, the file. Saved at the end of the frame.
     early_pictures: Vec<(wgpu::Buffer, usize, u32, u32, String)>,
@@ -1221,11 +1190,10 @@ struct Player {
     /// mode (`gamma.rs`), and true until the window takes a new ramp.
     gamma_ramp: Option<Vec<u16>>,
     gamma_new: bool,
-    /// A picture file for a frame with a draw of the film player (`--shot-film`, the
-    /// `--shot-film-frame`th such draw: a film starts from black): a film holds the main loop
-    /// of the game, so the game cannot ask for it in time.
+    /// A picture file for a frame with a draw of the film player (`--shot-film`, at a fixed
+    /// draw of the film, because a film starts from black): a film holds the main loop of the
+    /// game, so the game cannot ask for it in time.
     film_shot: Option<String>,
-    film_shot_at: u32,
     film_draws: u32,
     /// A program that draws more than the game does.
     extension: Option<Box<dyn Extension>>,

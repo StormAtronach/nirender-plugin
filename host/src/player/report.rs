@@ -85,13 +85,6 @@ impl Player {
         if let Some(line) = self.renderer.pbr_line() {
             println!("  {line}");
         }
-        if let Some(file) = crate::switches::switches()
-            .held_dump
-            .as_deref()
-            .and_then(|folder| held_dump_file(folder, text))
-        {
-            self.write_held_dump(&file);
-        }
         let errors = gpu::errors();
         if errors != self.mark_errors {
             println!("  gpu errors: {}", errors - self.mark_errors);
@@ -103,21 +96,6 @@ impl Player {
         self.mark_frames = counts.frames;
         self.mark_draws = counts.draws;
         self.mark_runs = counts.pipeline_runs;
-    }
-
-    /// Writes the held dump ([`Renderer::held_dump`]) to `file`, and one line of the mark
-    /// report with the count and the file, or with the error of the write.
-    fn write_held_dump(&self, file: &std::path::Path) {
-        let lines = self.renderer.held_dump();
-        let geometries = lines.len() - 1;
-        let written = file
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(file, lines.join("\n") + "\n"));
-        match written {
-            Ok(()) => println!("  held dump: {geometries} geometries to {}", file.display()),
-            Err(error) => println!("  held dump: not written to {}: {error}", file.display()),
-        }
     }
 
     pub(crate) fn print_counts(&self) {
@@ -213,8 +191,8 @@ impl Player {
         );
         println!("instances: {} records and {} moves ({} checked against a full record, {} different), {} draws from them, {} draws of an instance not known, {} blends of the engine merged into the sorted list", c.instance_records, c.instance_moves, c.moves_checked, c.moves_different, c.instance_draws, c.instance_missing, c.merged_blends);
         println!(
-            "sorted queue: {} places of the table's blends drawn in the engine's order, {} of an instance not known, {} outside the world scene, {} of an instance the table does not sort; {} sorted blends of the table without a place, not displayed by the engine ({} of them in frames with no place at all); {} places after the frame's first sorted blends; {} items of the table's blends before a depth clear after the world (the queue still open); {} instances whose sort mark differs from the rule of their material",
-            c.queued_places, c.queued_unknown, c.queued_outside, c.queued_not_sorted, c.sorted_without_place, c.sorted_without_place_no_places, c.queued_late_places, c.blends_before_clear, c.sort_mark_differs
+            "sorted queue: {} places of the table's blends drawn in the engine's order, {} of an instance not known, {} outside the world scene, {} of an instance the table does not sort; {} sorted blends of the table without a place, not displayed by the engine ({} of them in frames with no place at all); {} places after the frame's first sorted blends; {} items of the table's blends before a depth clear after the world (the queue still open)",
+            c.queued_places, c.queued_unknown, c.queued_outside, c.queued_not_sorted, c.sorted_without_place, c.sorted_without_place_no_places, c.queued_late_places, c.blends_before_clear
         );
         println!("{}", self.retained.counts.order.line(self.retained.table_order));
         println!(
@@ -230,8 +208,8 @@ impl Player {
             c.split_slots_dropped
         );
         println!(
-            "view kinds: of the views drawn, {} main (the world camera on a root of its own), {} pictures (a texture), {} of another screen; {} of them have the shade in their additions",
-            c.view_kinds[ViewKind::Main as usize], c.view_kinds[ViewKind::Picture as usize], c.view_kinds[ViewKind::OtherScreen as usize], c.view_with_shade
+            "view kinds: of the views drawn, {} main (the world camera on a root of its own), {} pictures (a texture), {} of another screen",
+            c.view_kinds[ViewKind::Main as usize], c.view_kinds[ViewKind::Picture as usize], c.view_kinds[ViewKind::OtherScreen as usize]
         );
         if c.tier_views != 0 || c.tier_ends != 0 || c.tier_posts != 0 || c.tier_unserved != 0 {
             println!(
@@ -578,7 +556,7 @@ impl Player {
         }
         let influences = self.renderer.influences.report();
         println!(
-            "geometry pools: {:.1} MB of vertices in {} buffers of {:.0} MB in all, {:.1} MB of indexes in {} buffers of {:.0} MB in all, {} bytes of bone influences in a buffer of {} bytes that grew {} times, {} vertex and {} index ranges of another buffer given back and ignored",
+            "geometry pools: {:.1} MB of vertices in {} buffers of {:.0} MB in all, {:.1} MB of indexes in {} buffers of {:.0} MB in all, {} bytes of bone influences in a buffer of {} bytes that grew {} times",
             self.renderer.vertex_pool.used as f64 / 1e6,
             self.renderer.vertex_pool.chunks(),
             self.renderer.vertex_pool.capacity() as f64 / 1e6,
@@ -587,9 +565,7 @@ impl Player {
             self.renderer.index_pool.capacity() as f64 / 1e6,
             influences.0,
             influences.1,
-            influences.2,
-            self.renderer.vertex_pool.ignored_gives,
-            self.renderer.index_pool.ignored_gives
+            influences.2
         );
         for (format, count) in &c.texture_formats {
             println!("texture format {format:#x} not made: {count}");
@@ -629,16 +605,6 @@ impl Player {
             );
         }
     }
-}
-
-/// The text of a mark that asks for the held dump starts with this.
-const HELD_DUMP_MARK: &str = "held dump ";
-
-/// The file of the held dump for a mark in `folder`: `held-<the rest of the mark's text, with
-/// spaces as _>.tsv`. [`None`] when the mark does not ask for the dump, or names no label.
-fn held_dump_file(folder: &std::path::Path, mark: &str) -> Option<std::path::PathBuf> {
-    let label = mark.strip_prefix(HELD_DUMP_MARK).filter(|label| !label.is_empty())?;
-    Some(folder.join(format!("held-{}.tsv", label.replace(' ', "_"))))
 }
 
 /// The GPU totals of [`Counts`] for a mark ([`data::GpuMark`]).
@@ -688,31 +654,6 @@ pub(crate) fn gpu_line(totals: &crate::data::GpuMark, first: Option<(f64, f64, u
         );
     }
     line
-}
-
-#[cfg(test)]
-mod held_dump_file_tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn a_held_dump_mark_names_its_file_with_spaces_as_underscores() {
-        let folder = Path::new("C:/tmp/run-held");
-        assert_eq!(
-            held_dump_file(folder, "held dump return 2"),
-            Some(folder.join("held-return_2.tsv"))
-        );
-        assert_eq!(held_dump_file(folder, "held dump w3"), Some(folder.join("held-w3.tsv")));
-    }
-
-    /// The null: other marks, a mark with no label, and a mark without the space write nothing.
-    #[test]
-    fn other_marks_ask_for_no_held_dump() {
-        let folder = Path::new("C:/tmp/run-held");
-        for mark in ["return 2", "replay frame 10", "held dump ", "held dumpx", "held  dump a"] {
-            assert_eq!(held_dump_file(folder, mark), None, "{mark}");
-        }
-    }
 }
 
 #[cfg(test)]

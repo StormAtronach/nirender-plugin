@@ -250,7 +250,7 @@ unsafe extern "C" fn overlay(l: LuaState) -> i32 {
 /// sends these from its sliders (the row "water (renderer)" of its shader list).
 ///
 /// `crash panic plugin` is a panic of the plugin on purpose, for a test of its crash data
-/// (`crash`); the helper takes `crash panic` and `crash fault` the same way.
+/// (`crash`).
 unsafe extern "C" fn tune(l: LuaState) -> i32 {
     let command = arg_str(l, 1).unwrap_or_default();
     if command.trim() == "crash panic plugin" {

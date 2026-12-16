@@ -930,7 +930,7 @@ mod tests {
         assert!(views.scene_begin(SCENE_OTHER, false, false));
         let screen = views.group(1).unwrap();
         assert_eq!(screen.kind, ViewKind::OtherScreen);
-        assert!(screen.additions.contains(Additions::SHADOW_RECEIVE) && !screen.additions.contains(Additions::LAND));
+        assert_eq!(screen.additions, Additions::POST_COVER);
         assert!(views.scene_begin(SCENE_WORLD, true, true));
         assert_eq!(
             (views.group(2).unwrap().kind, views.group(2).unwrap().additions),

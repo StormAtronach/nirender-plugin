@@ -72,17 +72,6 @@ impl Geometry {
             None => bound,
         })
     }
-
-    /// The number of vertices, not bytes. A geometry record's vertices are the bytes of its
-    /// range divided by the stride: the pool rounds a range up to a multiple of 4, and each FVF
-    /// stride is a multiple of 4 already. The quads of particles have no range of a pool: 4
-    /// vertices for each 6 index entries.
-    pub(crate) fn vertices(&self) -> u32 {
-        match &self.vertex_range {
-            Some(range) => (range.size / u64::from(self.stride.max(1))) as u32,
-            None => self.entries / 6 * 4,
-        }
-    }
 }
 
 pub(crate) const COMMAND_TRANSFORM: u32 = 3;
@@ -869,9 +858,6 @@ pub(crate) struct Counts {
     pub(crate) sorted_without_place: u64,
     /// Of those, the ones in frames with no place at all (risk 34: a cause of the frame).
     pub(crate) sorted_without_place_no_places: u64,
-    /// The instances whose sort mark of the plugin differs from the helper's rule of the derived
-    /// material (`engine::alpha::sorted_by_engine`): the check of the mark.
-    pub(crate) sort_mark_differs: u64,
     /// The places that came after the frame's first sorted blends (a later generation).
     pub(crate) queued_late_places: u64,
     /// The items of the table's sorted blends that went before a depth clear after the world
@@ -898,10 +884,8 @@ pub(crate) struct Counts {
     /// of the frame were full (`Player::split_slots`).
     pub(crate) split_slots_dropped: u64,
     pub(crate) view_shade_late: u64,
-    /// The views drawn by kind ([`ViewKind`]: main, picture, other screen), and the ones whose
-    /// additions have the shade ([`Additions::SHADE`]).
+    /// The views drawn by kind ([`ViewKind`]: main, picture, other screen).
     pub(crate) view_kinds: [u64; 3],
-    pub(crate) view_with_shade: u64,
     /// The scenes of a view of its own that got the call of [`Extension::view_before_world`],
     /// the ones where the extension answered that it drew (it asked for the depth to clear), and
     /// the ones with parts of the full tier that the call could not serve (no extension, no

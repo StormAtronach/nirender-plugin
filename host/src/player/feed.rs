@@ -76,6 +76,10 @@ fn instance_lights(data: &[u8]) -> Option<(u32, Vec<u32>, u32)> {
 /// The lines of orphans in the log of a session; the report counts them all.
 const MOST_ORPHAN_LINES: u32 = 256;
 
+/// The draw of the film player whose frame the picture of `--shot-film` holds (the first is 1):
+/// a film starts from black.
+const FILM_SHOT_DRAW: u32 = 120;
+
 /// The ids of `held` that `listed` lacks, each once and in order.
 fn orphans_of(held: impl Iterator<Item = u32>, listed: &[u32]) -> Vec<u32> {
     let listed: FxHashSet<u32> = listed.iter().copied().collect();
@@ -587,7 +591,7 @@ impl Player {
             return;
         }
         self.film_draws += 1;
-        if self.film_draws >= self.film_shot_at {
+        if self.film_draws >= FILM_SHOT_DRAW {
             if let Some(path) = self.film_shot.take() {
                 self.shots.push(path);
             }

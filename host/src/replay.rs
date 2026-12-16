@@ -247,14 +247,6 @@ impl Replay for Replayer<'_> {
             pass.set_vertex_buffer(2, self.renderer.instance_buffer.slice(..));
             let (first, count) = kept.range;
             let instances = first_instance..first_instance + kept.instances.1;
-            // `MGE_XE_REPLAY_DEBUG=1`: each draw that a replay issues, for a comparison of
-            // the two paths of the shapes.
-            if switches().replay_debug {
-                println!(
-                    "replay class {} blend {:?} depth {:?} cull {} fill {} origin {:?} range {:?} instances {:?} world {:?} view {:?} flags {:?} light_range {:?}",
-                    kept.class, key.blend, key.depth, key.cull, key.fill, kept.origin, kept.range, kept.instances, data.world[0], &data.view[12..16], data.flags, data.light_range
-                );
-            }
             pass.set_index_buffer(kept.indexes.slice(..), wgpu::IndexFormat::Uint16);
             pass.draw_indexed(first..first + count, kept.base_vertex, instances);
             self.renderer.counts.replayed += 1;
