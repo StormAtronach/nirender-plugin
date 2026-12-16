@@ -10,9 +10,8 @@
 //! lights its colour cannot take, so that the view shows where they reach. The zero key stays:
 //! no lights is the truth.
 //!
-//! The switches `NIRENDER_BLIND_LIGHT_KEY=0` and `NIRENDER_ZERO_LIGHT_KEY=0` turn the keys
-//! off. The draws of the retained table that the GPU makes (`retained`, by kind) do not take
-//! them.
+//! The draws of the retained table that the GPU makes (`retained`, by kind) do not take the
+//! keys.
 
 use crate::data::DrawData;
 

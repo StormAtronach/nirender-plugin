@@ -29,13 +29,6 @@ pub(crate) struct Switches {
     /// no set of the world's lights (no light events of MWSE) keeps the draws' own lights.
     /// `engine`: the lights the engine chose for the draw's node, for the A/B.
     pub(crate) world_lights: bool,
-    /// `NIRENDER_BLIND_LIGHT_KEY=0`: a lit draw whose colour cannot take light keeps its lights
-    /// ([`crate::light_keys`]). On by default; the switch is for a diagnostic.
-    pub(crate) blind_light_key: bool,
-    /// `NIRENDER_ZERO_LIGHT_KEY=0`: a lit draw with no lights does not take
-    /// [`crate::NO_LIGHTS_BIT`], and its shader keeps the light loop. On by default; the switch
-    /// is for a diagnostic.
-    pub(crate) zero_light_key: bool,
     /// `MGE_XE_PBR=1`: the PBR maps of a texture (`tag::TEXTURE_COMPANIONS`, W755) go into the
     /// draws whose base map has them, and those draws take [`crate::PBR_BIT`]. Off by default:
     /// the helper then ignores the record, and no draw has the bit.
@@ -133,8 +126,6 @@ impl Switches {
             cores_to_scheduler: read.on("MGE_XE_CORES") == Some(false),
             clusters: read.on("MGE_XE_CLUSTERS"),
             world_lights: read.choice("MGE_XE_LIGHTS", &["world", "engine"]) != Some("engine"),
-            blind_light_key: read.on("NIRENDER_BLIND_LIGHT_KEY") != Some(false),
-            zero_light_key: read.on("NIRENDER_ZERO_LIGHT_KEY") != Some(false),
             pbr: read.on("MGE_XE_PBR") == Some(true),
             made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
             made_levels_ms: read.parsed("MGE_XE_MADE_LEVELS_MS", "a number of ms above 0", |value| {

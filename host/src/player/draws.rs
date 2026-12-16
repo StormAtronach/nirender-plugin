@@ -475,10 +475,7 @@ impl Player {
         // world. The extension still gets them as lights of the frame. A view that shows the
         // light of each draw keeps them (`FrameParameters::debug_view`).
         let light_view = self.parameters.as_ref().is_some_and(FrameParameters::lights_view);
-        let blind = shaded
-            && !light_view
-            && crate::switches::switches().blind_light_key
-            && crate::light_keys::colour_takes_no_light(&draw_data);
+        let blind = shaded && !light_view && crate::light_keys::colour_takes_no_light(&draw_data);
         if blind {
             draw_data.light_range[1] = 0;
             renderer.counts.blind_light_draws += 1;
@@ -700,7 +697,7 @@ impl Player {
             }
         }
         // A draw lit for each pixel with no lights of any source: its shader has no light loop.
-        if crate::switches::switches().zero_light_key && crate::light_keys::has_no_lights(&draw_data) {
+        if crate::light_keys::has_no_lights(&draw_data) {
             draw_data.counts[3] |= crate::NO_LIGHTS_BIT;
             renderer.counts.zero_light_draws += 1;
         }
