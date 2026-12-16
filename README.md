@@ -71,7 +71,7 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
 - The ponds and rivers of True Water, which comes with this build. True Water is a mod that puts water anywhere,
   for example a pond on a hill.
 - **Post shaders**, the effects on the whole picture. MGE XE's shaders run, and 3 new ones use several passes:
-  Bloom S_A, SSAO S_A and Depth of Field S_A. 25 shader packs port other mods' shaders.
+  Bloom S_A, SSAO S_A and Depth of Field S_A. 26 shader packs port other mods' shaders.
 - No shimmer far from the world's centre, for example in province mods.
 - **The F10 overlay** shows the frame rate, the worst frames and the memory of the renderer, the GPU and the game.
 - An autosave and a new renderer when the renderer fails, for example after a driver reset. You play on. The Load
@@ -117,8 +117,8 @@ These steps use Mod Organizer 2 with Root Builder. [Before the steps](docs/INSTA
 Root Builder does and where to get it. Without Root Builder, or without a mod manager, use
 [the install guide](docs/INSTALL.md) instead.
 
-1. Download the main archive from the release page. The second archive, whose name ends in
-   `-wgpu-shader-packs.7z`, is optional. See [Shader packs](docs/INSTALL.md#shader-packs).
+1. Download the archive from the release page. Its folder `MGE XE docs\ports` has the shader packs, which are
+   optional. See [Shader packs](docs/INSTALL.md#shader-packs).
 2. Make a copy of your own `MWSE.dll`. It is in your MWSE mod's `Root` folder, or in the Morrowind folder if you
    installed MWSE there. Keep the copy outside the game and the mods.
 3. If your old MGE XE is a mod, untick it in the mod list. If it is in the Morrowind folder, see
