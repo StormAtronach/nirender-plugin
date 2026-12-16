@@ -406,7 +406,8 @@ pub(crate) fn parts_sum(parts: impl IntoIterator<Item = (u64, u64)>) -> u64 {
 /// GPU time stamps: a pair for each render pass of the frame, and a pair for the frame
 /// (when the adapter writes them outside a pass). They are resolved at the end of the
 /// frame into one of [`TIMING_STAGING`] staging buffers, and read when the buffer is mapped,
-/// frames later, so the program never waits for the GPU.
+/// frames later. The program waits for the GPU only when all of them are busy, and before the
+/// report of a replay.
 pub(crate) struct Timing {
     pub(crate) set: wgpu::QuerySet,
     pub(crate) resolve: wgpu::Buffer,
@@ -542,6 +543,44 @@ impl Timing {
         counts: &mut Counts,
     ) -> Option<usize> {
         crate::gpu::poll(device, wgpu::PollType::Poll);
+        self.read_ready(counts);
+        if !self.busy.contains(&false) {
+            // The ring is full: the program is TIMING_STAGING frames ahead of the GPU (a replay
+            // with no marks has nothing else that waits). Wait for the GPU, so that this frame
+            // is timed too (W847).
+            crate::gpu::poll(device, wgpu::PollType::wait_indefinitely());
+            self.read_ready(counts);
+        }
+        if self.frame_stamps {
+            // The end of the last part (with all pairs used, of the pair that stayed open).
+            if self.parts > 0 {
+                encoder.write_timestamp(&self.set, PARTS_FIRST + 2 * (self.parts - 1) + 1);
+            }
+            encoder.write_timestamp(&self.set, 2 * TIMING_PASSES + 1);
+        }
+        let slot = take_staging(&mut self.busy, &mut counts.gpu_untimed)?;
+        encoder.clear_buffer(&self.resolve, 0, None);
+        encoder.resolve_query_set(&self.set, 0..TIMING_QUERIES, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.staging[slot], 0, TIMING_QUERIES as u64 * 8);
+        self.slot_passes[slot] = self.passes;
+        self.slot_parts[slot] = (self.parts, self.parts_overflow);
+        self.slot_names[slot] = self.stamps.take_names();
+        counts.gpu_named_most = counts.gpu_named_most.max(self.slot_names[slot].len() as u32);
+        counts.gpu_named_refused += self.stamps.take_refused() as u64;
+        Some(slot)
+    }
+
+    /// Before the report of a replay: waits for the GPU and reads the staging buffers that
+    /// are still mapped or being mapped, so that the last frames are counted too (W847).
+    pub(crate) fn drain(&mut self, device: &wgpu::Device, counts: &mut Counts) {
+        if self.busy.contains(&true) {
+            crate::gpu::poll(device, wgpu::PollType::wait_indefinitely());
+            self.read_ready(counts);
+        }
+    }
+
+    /// Reads the stamps of each staging buffer whose map is done into `counts`, and frees it.
+    fn read_ready(&mut self, counts: &mut Counts) {
         while let Ok(slot) = self.ready.try_recv() {
             {
                 let mapped = self.staging[slot].slice(..).get_mapped_range().expect("the time stamps");
@@ -576,23 +615,6 @@ impl Timing {
             self.staging[slot].unmap();
             self.busy[slot] = false;
         }
-        if self.frame_stamps {
-            // The end of the last part (with all pairs used, of the pair that stayed open).
-            if self.parts > 0 {
-                encoder.write_timestamp(&self.set, PARTS_FIRST + 2 * (self.parts - 1) + 1);
-            }
-            encoder.write_timestamp(&self.set, 2 * TIMING_PASSES + 1);
-        }
-        let slot = take_staging(&mut self.busy, &mut counts.gpu_untimed)?;
-        encoder.clear_buffer(&self.resolve, 0, None);
-        encoder.resolve_query_set(&self.set, 0..TIMING_QUERIES, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.staging[slot], 0, TIMING_QUERIES as u64 * 8);
-        self.slot_passes[slot] = self.passes;
-        self.slot_parts[slot] = (self.parts, self.parts_overflow);
-        self.slot_names[slot] = self.stamps.take_names();
-        counts.gpu_named_most = counts.gpu_named_most.max(self.slot_names[slot].len() as u32);
-        counts.gpu_named_refused += self.stamps.take_refused() as u64;
-        Some(slot)
     }
 
     /// After the submit: asks for the map of the buffer of the frame.
