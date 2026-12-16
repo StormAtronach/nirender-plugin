@@ -822,13 +822,8 @@ pub unsafe fn scene_end(mt: &MainThread) {
     };
     // Outside the tables: the hold applies the worker's events first, and they open them.
     if reach_camera != 0 {
-        reach_send(mt, reach_camera);
-        // After the reach send, which takes only the instances that have their record: the
-        // prologue sends those that do not.
-        let due = core::mem::take(&mut tables(mt).prologue_due);
-        if due && capture::file_takes_frames() {
-            prologue(mt);
-        }
+        let due = core::mem::take(&mut tables(mt).prologue_due) && capture::file_takes_frames();
+        main_view_end(due, || prologue(mt), || reach_send(mt, reach_camera));
     }
     if let Some(view) = view {
         if let Some(views) = VIEWS.get(mt).as_mut() {
@@ -836,6 +831,17 @@ pub unsafe fn scene_end(mt: &MainThread) {
         }
     }
     crate::scene_kinds::end(mt);
+}
+
+/// The end of the main view's world scene in a capture: the prologue first when `prologue_due`,
+/// then the reach send. The prologue sends the records of the instances that have none in the
+/// helper. The cast test of the reach send then reads them too, so the first frame of the file
+/// has their cast state (W863 item 13).
+fn main_view_end(prologue_due: bool, prologue: impl FnOnce(), reach: impl FnOnce()) {
+    if prologue_due {
+        prologue();
+    }
+    reach();
 }
 
 /// What [`reach_send`] does for an instance.
@@ -1318,15 +1324,17 @@ const MOST_OUTSIDE_LINES: usize = 1024;
 ///
 /// On the main thread, under the worker's hold, after [`check_shape`] found the shape.
 unsafe fn outside_scene_graphs(mt: &MainThread, candidate: &Candidate, roots: &[usize], frame: u32) -> Option<u32> {
+    use crate::gen::layouts::NiGeometryData as GD;
     use crate::gen::layouts::NiTriBasedGeomData as TBD;
     use crate::shape_classes as classes;
     let chain = chain_top(candidate.shape);
     if chain.complete && roots.contains(&chain.top) {
         return None;
     }
+    let model_data: usize = rd(candidate.shape, GEOMETRY_MODEL_DATA);
     let tri_based = classes::vtable_of(candidate.shape).is_some_and(|vtable| classes::draw_kind(vtable).is_some());
     let triangles = if tri_based {
-        u32::from(rd::<u16>(rd(candidate.shape, GEOMETRY_MODEL_DATA), TBD::triangleCount))
+        u32::from(rd::<u16>(model_data, TBD::triangleCount))
     } else {
         0
     };
@@ -1349,12 +1357,14 @@ unsafe fn outside_scene_graphs(mt: &MainThread, candidate: &Candidate, roots: &[
             format!("no readable parent above 0x{:x}, depth {}", chain.top, chain.depth)
         };
         crate::log!(
-            "capture: outside the scene graphs: instance {}, geometry {}, {triangles} triangles, shape 0x{:x} '{}' {}, {top}, shown last {shown}, frame now {frame}",
+            "capture: outside the scene graphs: instance {}, geometry {}, {triangles} triangles, shape 0x{:x} '{}' {}, data 0x{model_data:x} unique {}, {top}, shown last {shown}, frame now {frame}, ticks {}",
             candidate.id,
             candidate.geometry,
             candidate.shape,
             crate::animation::node_name(candidate.shape),
-            class_name(candidate.shape)
+            class_name(candidate.shape),
+            rd::<u32>(model_data, GD::uniqueID),
+            capture::ticks()
         );
     }
     Some(triangles)
@@ -5189,6 +5199,26 @@ mod tests {
         assert!(core::mem::take(&mut tables(&mt).prologue_due));
         assert!(!tables(&mt).prologue_due);
         crate::shadow::restore_main_thread(before);
+    }
+
+    /// The prologue goes before the reach send, so that the cast test reads the instances that
+    /// the prologue sent (W863 item 13). With no prologue due, only the reach send runs.
+    #[test]
+    fn the_prologue_goes_before_the_cast_test() {
+        let order = core::cell::RefCell::new(Vec::new());
+        main_view_end(
+            true,
+            || order.borrow_mut().push("prologue"),
+            || order.borrow_mut().push("reach"),
+        );
+        assert_eq!(*order.borrow(), ["prologue", "reach"]);
+        order.borrow_mut().clear();
+        main_view_end(
+            false,
+            || order.borrow_mut().push("prologue"),
+            || order.borrow_mut().push("reach"),
+        );
+        assert_eq!(*order.borrow(), ["reach"]);
     }
 
     /// The cast test (W437 8.1, D1438) reads every instance with a record in the helper, except
