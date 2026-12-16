@@ -1369,6 +1369,10 @@ def self_test_fade_stage():
         assert lost_timing(marks.replace("for each of 30 timed", "for each of 29 timed")) == "mark 3 timed 29 of 30 frames"
         assert lost_timing(marks.replace("for each of 10 timed frames\nmark b", "for each of 9 timed frames\nmark b")) is None
         assert lost_timing(marks + run + "; 1 frames not timed: no free staging buffer\n") == "the run line counts 1 frames not timed"
+        # The waits at a full ring are in the busy time: they stop the cost too (verdict 1271 f3 C1).
+        waits = "; 0 frames not timed: no free staging buffer; %d waits for the GPU at a full ring\n"
+        assert lost_timing(marks + run + waits % 0 + frames) is None
+        assert lost_timing(marks + run + waits % 3) == "the run line counts 3 waits for the GPU at a full ring, which are in the busy time"
         assert lost_timing("mark a: 10 frames, x busy 9.000 ms for each frame:\n") is None
         assert cost_of("mark a: 10 frames, x busy 9.000 ms for each frame:\n") == (None, None)
         assert cost_of("mark a: 1 frames, busy 9.000 ms for each frame:\nmark b: 2 frames, busy 1.000 ms for each frame:\n") == (None, 1.0)
@@ -3430,8 +3434,9 @@ GPU_LINE = re.compile(r"^\s+gpu: [0-9.]+ ms in the passes, ([0-9.]+) ms the fram
 BEFORE_LINE = re.compile(r"^gpu of the parts before the frame: (.+?)(?:; (\d+) timed frames)?$")
 BEFORE_PART = re.compile(r"([0-9.]+) ms \((\d+) times\)")
 FRAMES_LINE = re.compile(r"^check gpu errors: (\d+) judged")
-# W847: the end of the run's gpu line (not a mark's): the frames that found no free staging buffer of the stamps.
-UNTIMED_LINE = re.compile(r"^gpu: .*; (\d+) frames not timed: no free staging buffer$")
+# W847: the end of the run's gpu line (not a mark's): the frames that found no free staging buffer of the stamps, and
+# the frames that waited for the GPU at a full ring of them (their busy time holds the wait).
+UNTIMED_LINE = re.compile(r"^gpu: .*; (\d+) frames not timed: no free staging buffer(?:; (\d+) waits for the GPU at a full ring)?$")
 
 
 def fade_of(config):
@@ -3523,9 +3528,12 @@ def cost_of(output):
 
 
 def lost_timing(output):
-    """W847 (verdict 1271 f1 C1): why the GPU time of one cost replay leaves frames out, or None. A mark after the first
-    whose gpu line has fewer timed frames than the mark's frames, or a run line that counts frames not timed, makes the
-    cost a mean of some frames only. A set before W847 prints no such count in its run line, so only its marks are read."""
+    """W847 (verdict 1271 f1 C1, f3 C1): why the numbers of one cost replay cannot be judged, or None. A mark after the
+    first whose gpu line has fewer timed frames than the mark's frames, or a run line that counts frames not timed, makes
+    the cost a mean of some frames only. A run line that counts waits for the GPU at a full ring of stamps has those
+    waits in its busy time. A set before W847 prints no such counts in its run line, so only its marks are read. A mark
+    that timed no frame prints no gpu line, so this does not see it; `cost_of` then has no GPU time for that mark, and
+    the cost is NOT RUN all the same."""
     lost = []
     marks = 0
     frames = None
@@ -3544,6 +3552,8 @@ def lost_timing(output):
         found = UNTIMED_LINE.match(line.rstrip())
         if found and int(found.group(1)) != 0:
             lost.append("the run line counts %s frames not timed" % found.group(1))
+        if found and found.group(2) and int(found.group(2)) != 0:
+            lost.append("the run line counts %s waits for the GPU at a full ring, which are in the busy time" % found.group(2))
     return "; ".join(lost) or None
 
 
