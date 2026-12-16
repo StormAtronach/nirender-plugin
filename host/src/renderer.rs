@@ -3953,13 +3953,6 @@ mod link_decode_tests {
     }
 }
 
-/// The levels that the helper makes for one-level block textures (`made_levels`; the design
-/// "mip levels made on the GPU for one-level textures" v1, section 6). Each test makes a texture
-/// of flat 4 x 4 blocks in a checker of two colours, makes its levels, reads each level back,
-/// and compares it with the filter on the CPU (`made_levels::shrink_texel`). The checker gives
-/// levels that the block formats hold without a loss: two colours in a block, then one. Needs a
-/// GPU: `cargo test -p nirender-host --release -- --ignored made_levels_gpu --test-threads=1
-/// --nocapture` (the GPU times of the budget print).
 #[cfg(test)]
 mod timing_gpu_tests {
     use super::*;
@@ -4016,6 +4009,13 @@ mod timing_gpu_tests {
     }
 }
 
+/// The levels that the helper makes for one-level block textures (`made_levels`; the design
+/// "mip levels made on the GPU for one-level textures" v1, section 6). Each test makes a texture
+/// of flat 4 x 4 blocks in a checker of two colours, makes its levels, reads each level back,
+/// and compares it with the filter on the CPU (`made_levels::shrink_texel`). The checker gives
+/// levels that the block formats hold without a loss: two colours in a block, then one. Needs a
+/// GPU: `cargo test -p nirender-host --release -- --ignored made_levels_gpu --test-threads=1
+/// --nocapture` (the GPU times of the budget print).
 #[cfg(test)]
 mod made_levels_gpu_tests {
     use super::*;

@@ -425,8 +425,9 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
   - At the end of each frame the helper resolves the stamps into one of eight staging buffers.
     It reads a buffer when its map is done, a few frames later. When all eight buffers are busy,
     the helper is eight frames ahead of the GPU: it waits for the GPU there, so that the frame is
-    timed too. Live play does not get that far ahead, because the present lets at most 3 frames
-    wait for the GPU (`MGE_XE_FRAME_LATENCY` or the extension's value, 1 to 3). A replay with no marks does,
+    timed too. Live play should not get that far ahead, because the helper asks the present to let
+    at most 3 frames wait for the GPU (`MGE_XE_FRAME_LATENCY` or the extension's value, 1 to 3).
+    That is a request to the backend, and a live wait is counted in the same way. A replay with no marks does,
     and a replay reads the last buffers before its report. A frame that still finds no free
     buffer is not timed. The run's `gpu:` line ends with both counts:
     `N frames not timed: no free staging buffer; M waits for the GPU at a full ring`. The busy
