@@ -575,9 +575,8 @@ impl Player {
                 .and_then(|model| crate::bound::draw_sphere(&model, draw_data.flags[3], &draw_data.world, palette));
             match (sphere, space) {
                 (_, None) if per_pixel => renderer.counts.pixel_world_no_space += 1,
-                (_, None) => {}
                 (None, Some(_)) if per_pixel => renderer.counts.pixel_world_no_bound += 1,
-                (None, Some(_)) => {}
+                (_, None) | (None, Some(_)) => {}
                 (Some(sphere), Some(space)) => {
                     let world = &mut self.vertex_world;
                     let frame = renderer.counts.frames as u64 + 1;
