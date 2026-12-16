@@ -1676,11 +1676,33 @@ def self_test_run_toml():
     assert wgpu_switch(args) is None
 
 
+def main_with_test_registry(shadows):
+    """main with a fixed registry in place of the machine's: HKLM "Shadows" is `shadows` (None:
+    missing), the VirtualStore has no value and the window's values are missing. The process of
+    self_test_check_command runs it, so that the test does not read the owner's game setting: on
+    2026-12-16 HKLM Shadows 0 refused every command of the test that has the capture step."""
+    global registry_shadows, registry_window_line
+    machine_shadows, machine_window_line = registry_shadows, registry_window_line
+
+    def read_shadows(root, path, view, name="Shadows"):
+        return shadows if root == winreg.HKEY_LOCAL_MACHINE else None
+
+    def fixed_shadows():
+        return machine_shadows(read_shadows)
+
+    def fixed_window_line():
+        return machine_window_line(lambda root, path, view, name: None)
+
+    registry_shadows, registry_window_line = fixed_shadows, fixed_window_line
+    return main()
+
+
 def self_test_check_command():
     """`--check` through main, in a process of its own, against an instance made for the test:
     a fault of the arguments, a missing save and the plugin in the overwrite folder each refuse
     the command, and a good command passes. The checks have their own tests above; this test
-    covers their calls in main."""
+    covers their calls in main. The process reads a fixed registry (main_with_test_registry), not
+    the machine's."""
     with tempfile.TemporaryDirectory() as instance:
         game = os.path.join(instance, "game")
         os.makedirs(os.path.join(game, "Saves"))
@@ -1702,9 +1724,12 @@ def self_test_check_command():
             sets.write(os.path.join(folder, *path.split("/")), b"plugin" if "akulakhan" in path else path.encode())
         sets.scratch_manifest(folder, name)
 
-        def check(*extra, environment=None):
-            command = [sys.executable, "-I", os.path.abspath(__file__), "--check", "--instance", instance, "--game-dir", game,
-                       "--save", "a.ess", "--mge-build", folder, *extra]
+        def check(*extra, environment=None, shadows=6):
+            # The first argument after the code is the folder of this module; the code takes it out of sys.argv.
+            start = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import run_own_device; "
+                     "sys.exit(run_own_device.main_with_test_registry(%r))" % shadows)
+            command = [sys.executable, "-I", "-c", start, os.path.dirname(os.path.abspath(__file__)), "--check", "--instance", instance,
+                       "--game-dir", game, "--save", "a.ess", "--mge-build", folder, *extra]
             result = subprocess.run(command, capture_output=True, text=True, env=environment)
             return result.returncode, result.stdout + result.stderr
 
@@ -1713,9 +1738,17 @@ def self_test_check_command():
         open(os.path.join(game, "Saves", "a.ess"), "wb").close()
         code, text = check()
         assert code == 0 and "nothing started" in text, text
+        assert "shadows: registry Shadows 6 (HKLM; VirtualStore missing), Morrowind.ini Number of Shadows 6: the game's level 6" in text, text
         assert "--full-dump" not in text, text
         # The frame limit and the displays (W741): a timing run's raise, and the null of a run that is not one.
         assert "run_own_device: frame limit: Max FPS 2000 (profile 300)\n" in text and "run_own_device: displays: \\\\.\\DISPLAY" in text, text
+        # The registry's 0 refuses a command with the capture step and lets one without it pass; a missing value refuses nothing.
+        code, text = check(shadows=0)
+        assert code != 0 and "real-time shadows off" in text and "registry Shadows 0 (HKLM; VirtualStore missing)" in text, text
+        code, text = check("--steps", "exterior", shadows=0)
+        assert code == 0 and "the game's level 0" in text, text
+        code, text = check(shadows=None)
+        assert code == 0 and "registry Shadows missing" in text and "the game's level missing" in text, text
         code, text = check("--steps", "exterior")
         assert code == 0 and "run_own_device: frame limit: Max FPS 300 (profile 300)\n" in text, text
         # The set's line: its name and its manifest's md5 (test 4 of the design).
@@ -1797,14 +1830,11 @@ def self_test_check_command():
         # The steps without a capture: the ini has no "Number of Shadows", so the game's level is 0.
         code, text = check("--engine-reference", "--reference-plugin", "--enable-mod", "Some mod", "--enable-plugin", "some.esp", "--steps", "exterior")
         assert code == 0 and "some.esp becomes GameFile1" in text and "Some mod is on for the run" in text, text
-        assert "shadows: registry Shadows " in text and "Morrowind.ini Number of Shadows 0" in text, text
+        assert "shadows: registry Shadows 6 " in text and "Morrowind.ini Number of Shadows 0" in text, text
         # A capture run with the level 0 is refused. The level is the smaller value, so the ini's 0 is
-        # enough; without the registry value on this machine the level is unknown and nothing refuses.
+        # enough with the registry's 6.
         code, text = check("--steps", "exterior,capture")
-        if registry_shadows()[0] is None:
-            assert code == 0 and "the game's level missing" in text, text
-        else:
-            assert code != 0 and "real-time shadows off" in text and "Number of Shadows 0" in text, text
+        assert code != 0 and "real-time shadows off" in text and "Number of Shadows 0" in text, text
 
 
 def self_test_shadows():
