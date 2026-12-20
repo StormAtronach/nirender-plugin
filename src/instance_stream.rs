@@ -358,6 +358,16 @@ struct Tables {
     /// The keys of the lights of the shape in progress, kept between the shapes so that a
     /// display does not allocate.
     scratch_keys: Vec<u32>,
+    /// The scratch buffers of [`reach_walk`], kept between its walks so that a frame with no
+    /// cast change allocates nothing: the answer of each node above a shape read so far this
+    /// walk ([`crate::animation::CastTest`], cleared at the walk's start), the path up from a
+    /// shape to the first known answer (cleared per shape, inside
+    /// [`crate::animation::cast_withheld_by`]), the instances to send after the walk's main
+    /// loop, and the cast changes to write back into `instances`.
+    scratch_cast_above: crate::ptr_hash::HashMap<usize, Option<crate::animation::CastWithheld>>,
+    scratch_cast_path: Vec<usize>,
+    scratch_sends: Vec<(usize, u32, Reach)>,
+    scratch_cast_changes: Vec<(usize, bool)>,
     fast_draws: u64,
     records: u64,
     /// The instance records sent again: for changed handles, and for changed values of
@@ -548,6 +558,10 @@ fn tables(mt: &MainThread) -> Open<'_, Tables> {
             scratch_entry: [0; E::SIZE / 4],
             scratch_lights: Vec::new(),
             scratch_keys: Vec::new(),
+            scratch_cast_above: Default::default(),
+            scratch_cast_path: Vec::new(),
+            scratch_sends: Vec::new(),
+            scratch_cast_changes: Vec::new(),
             fast_draws: 0,
             records: 0,
             handle_updates: 0,
@@ -845,7 +859,7 @@ fn main_view_end(prologue_due: bool, prologue: impl FnOnce(), reach: impl FnOnce
 }
 
 /// What [`reach_send`] does for an instance.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reach {
     /// Not checked: the frame displayed it, the helper has no record of it, the helper draws
     /// it at the place of the engine's draw, or it is out of the reach.
@@ -988,18 +1002,20 @@ unsafe fn reach_send(mt: &MainThread, camera: usize) {
 
 /// The walk of [`reach_send`]: the counts from `REACH_CHECKED` on.
 unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32; 3], reach: f32) -> [u64; 4] {
-    let mut test = crate::animation::CastTest::new(mt, camera);
     let mut tables_open = tables(mt);
     let t = &mut *tables_open;
     let frame = t.frame;
     let main_send = t.shown.open.then_some(t.shown.send);
     *REACH_WALKED.get(mt) += t.instances.len() as u64;
     let mut checked = 0;
-    let mut sends = Vec::new();
-    let mut cast_changes = Vec::new();
+    t.scratch_sends.clear();
+    t.scratch_cast_changes.clear();
     let mut tested = 0;
     let mut withheld = [0; crate::animation::CAST_REASONS];
     let mut triangles = [0; crate::animation::CAST_REASONS];
+    // `test` borrows the walk's scratch buffers on `t` (`above`, `path`): a frame with no new
+    // chain to read costs no heap allocation here.
+    let mut test = crate::animation::CastTest::new(mt, camera, &mut t.scratch_cast_above, &mut t.scratch_cast_path);
     for (&shape, instance) in &t.instances {
         let reason = if cast_tested(instance, main_send) {
             tested += 1;
@@ -1008,7 +1024,7 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
             None
         };
         if let Some(off) = cast_change(instance, reason.is_some()) {
-            cast_changes.push((shape, off));
+            t.scratch_cast_changes.push((shape, off));
         }
         if let Some(reason) = reason {
             // The shadow map does not cast it: its moves and its bones can wait for its next
@@ -1023,7 +1039,7 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
             Reach::Current => checked += 1,
             work => {
                 checked += 1;
-                sends.push((shape, instance.id, work));
+                t.scratch_sends.push((shape, instance.id, work));
             }
         }
     }
@@ -1031,7 +1047,8 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
     cast_counts.tested += tested;
     cast_counts.withheld = withheld;
     cast_counts.triangles = triangles;
-    for (shape, off) in cast_changes {
+    for i in 0..t.scratch_cast_changes.len() {
+        let (shape, off) = t.scratch_cast_changes[i];
         if let Some(instance) = t.instances.get_mut(&shape) {
             instance.cast_off = off;
             capture::instance_cast(instance.id, off);
@@ -1039,7 +1056,8 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
         }
     }
     let (mut bones, mut moves, mut failed) = (0, 0, 0);
-    for (shape, id, work) in sends {
+    for i in 0..t.scratch_sends.len() {
+        let (shape, id, work) = t.scratch_sends[i];
         let sent = if work == Reach::Bones {
             bones += 1;
             send_bones(mt, t, shape, id)

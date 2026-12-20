@@ -518,21 +518,32 @@ impl CastWithheld {
 
 /// The test of the table's shapes for the cast, at the end of the main world scene
 /// (`instance_stream::reach_send`). It keeps the answer of each node above a shape for the walk:
-/// the shapes of one reference share their chain.
-pub(crate) struct CastTest {
+/// the shapes of one reference share their chain. `above` and `path` borrow the scratch buffers
+/// `Tables` keeps between frames (`instance_stream::reach_walk`), so one walk's chains cost no
+/// heap allocation beyond their first frame.
+pub(crate) struct CastTest<'a> {
     root: usize,
     camera: Camera,
-    above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>>,
+    above: &'a mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>,
+    path: &'a mut Vec<usize>,
 }
 
-impl CastTest {
+impl<'a> CastTest<'a> {
     /// The test for the scene of the world camera `camera`, whose camera values `note_camera`
-    /// kept at the scene's start.
+    /// kept at the scene's start. Clears `above` for the new frame: the answers of the walk
+    /// before do not apply to this one's. `path` is cleared per shape, inside
+    /// [`cast_withheld_by`].
     ///
     /// # Safety
     ///
     /// `camera` points at a live `NiCamera`.
-    pub(crate) unsafe fn new(t: &MainThread, camera: usize) -> CastTest {
+    pub(crate) unsafe fn new(
+        t: &MainThread,
+        camera: usize,
+        above: &'a mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>,
+        path: &'a mut Vec<usize>,
+    ) -> CastTest<'a> {
+        above.clear();
         let noted = CAMERA.get(t);
         CastTest {
             root: rd(camera, C::spScene),
@@ -541,7 +552,8 @@ impl CastTest {
                 position: noted.position,
                 lod_adjust: noted.lod_adjust,
             },
-            above: Default::default(),
+            above,
+            path,
         }
     }
 
@@ -554,7 +566,8 @@ impl CastTest {
     pub(crate) unsafe fn withheld(&mut self, shape: usize) -> Option<CastWithheld> {
         let camera = &self.camera;
         cast_withheld_by(
-            &mut self.above,
+            self.above,
+            self.path,
             self.root,
             shape,
             |parent| crate::ports::ni::is_kind_of(parent, RTTI_SWITCH_NODE),
@@ -573,6 +586,7 @@ impl CastTest {
 /// each parent.
 unsafe fn cast_withheld_by(
     above: &mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>,
+    path: &mut Vec<usize>,
     root: usize,
     shape: usize,
     is_switch: impl Fn(usize) -> bool,
@@ -581,7 +595,7 @@ unsafe fn cast_withheld_by(
     if rd::<u16>(shape, AV::flags) & APP_CULLED != 0 {
         return Some(CastWithheld::Walk(Withheld::Itself));
     }
-    let mut path = Vec::new();
+    path.clear();
     let mut child = shape;
     let answer = loop {
         if let Some(&known) = above.get(&child) {
@@ -603,7 +617,7 @@ unsafe fn cast_withheld_by(
         child = parent;
     };
     // Each node of the path reaches the root through the last one read.
-    for node in path {
+    for node in path.drain(..) {
         above.insert(node, answer);
     }
     answer
@@ -881,8 +895,9 @@ mod tests {
             let top = nodes.last().unwrap().as_ptr() as usize;
             let root = if root_is_world { top } else { 0x5000 };
             let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
+            let mut path = Vec::new();
             // SAFETY: each node is a block of the size of a NiAVObject whose parent is in the list.
-            unsafe { cast_withheld_by(&mut above, root, nodes[0].as_ptr() as usize, none, unread) }
+            unsafe { cast_withheld_by(&mut above, &mut path, root, nodes[0].as_ptr() as usize, none, unread) }
         };
         let chain = [(g, Some(1)), (g, Some(2)), (g, None)];
         assert_eq!(check(&chain, true), None);
@@ -912,13 +927,14 @@ mod tests {
         let nodes = nodes(&[(g, Some(2)), (g, Some(2)), (g, Some(3)), (g, None)]);
         let [near, far, lod, root] = [0, 1, 2, 3].map(|i| nodes[i].as_ptr() as usize);
         let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
+        let mut path = Vec::new();
         // SAFETY: as above; the level of detail is told by its address and selects `near`.
         unsafe {
-            let test = |above: &mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>, shape: usize| {
-                cast_withheld_by(above, root, shape, |p| p == lod, |_| near)
-            };
-            assert_eq!(test(&mut above, near), None);
-            assert_eq!(test(&mut above, far), Some(CastWithheld::Walk(Withheld::NotSelected)));
+            let test = |above: &mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>,
+                        path: &mut Vec<usize>,
+                        shape: usize| { cast_withheld_by(above, path, root, shape, |p| p == lod, |_| near) };
+            assert_eq!(test(&mut above, &mut path, near), None);
+            assert_eq!(test(&mut above, &mut path, far), Some(CastWithheld::Walk(Withheld::NotSelected)));
         }
     }
 
@@ -931,6 +947,7 @@ mod tests {
         let nodes = nodes(&[(g, Some(2)), (g, Some(2)), (g, Some(3)), (g | APP_CULLED, Some(4)), (g, None)]);
         let [first, second, parent, culled, root] = [0, 1, 2, 3, 4].map(|i| nodes[i].as_ptr() as usize);
         let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
+        let mut path = Vec::new();
         let reads = core::cell::Cell::new(0);
         let is_switch = |_: usize| {
             reads.set(reads.get() + 1);
@@ -939,15 +956,60 @@ mod tests {
         let above_culled = Some(CastWithheld::Walk(Withheld::Above));
         // SAFETY: as above.
         unsafe {
-            assert_eq!(cast_withheld_by(&mut above, root, first, is_switch, |_| 0), above_culled);
+            assert_eq!(cast_withheld_by(&mut above, &mut path, root, first, is_switch, |_| 0), above_culled);
             assert_eq!(reads.get(), 2, "the parents 2 and 3 were read");
             assert_eq!(above.get(&parent), Some(&above_culled));
             assert!(!above.contains_key(&culled), "the walk stopped below the app-culled node");
-            assert_eq!(cast_withheld_by(&mut above, root, second, is_switch, |_| 0), above_culled);
+            assert_eq!(cast_withheld_by(&mut above, &mut path, root, second, is_switch, |_| 0), above_culled);
             assert_eq!(
                 reads.get(),
                 3,
                 "the second shape read only its own parent, then took the kept answer of node 2"
+            );
+        }
+    }
+
+    /// The scratch buffers of the walk are kept between the frames, so a walk must not take an
+    /// answer that the walk before it kept: an app cull that went would leave the shape
+    /// withheld for the rest of the session. `CastTest::new` clears `above` for each walk, and
+    /// `cast_withheld_by` clears `path` for each shape.
+    #[test]
+    fn a_new_walk_takes_no_answer_of_the_walk_before() {
+        let g = CONTAINS_GEOMETRY;
+        // 0: the shape, under node 1, under the root 2. Node 1 is app-culled to start.
+        let mut nodes = nodes(&[(g, Some(1)), (g | APP_CULLED, Some(2)), (g, None)]);
+        let [shape, parent, root] = [0, 1, 2].map(|i| nodes[i].as_ptr() as usize);
+        let none = |_: usize| false;
+        let unread = |_: usize| -> usize { unreachable!("no switch") };
+        let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
+        let mut path = Vec::new();
+        // SAFETY: as above.
+        unsafe {
+            let withheld = cast_withheld_by(&mut above, &mut path, root, shape, none, unread);
+            assert_eq!(withheld, Some(CastWithheld::Walk(Withheld::Above)));
+            assert!(path.is_empty(), "the path is drained into `above` at the end of a walk");
+            assert_eq!(above.get(&shape), Some(&withheld), "the answer is kept for this walk");
+        }
+        // The app cull goes, as a mod's Lua or the engine can take it off between two frames.
+        nodes[1][AV::flags..AV::flags + 2].copy_from_slice(&g.to_le_bytes());
+        // Kept answers that no clear took out hide the change: this is what the clear of
+        // `CastTest::new` is for, so the test states it before it states the clear's effect.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                cast_withheld_by(&mut above, &mut path, root, shape, none, unread),
+                Some(CastWithheld::Walk(Withheld::Above)),
+                "without a clear the walk answers from the walk before"
+            );
+        }
+        // The walk of the next frame, as `CastTest::new` starts one: the shape casts again.
+        above.clear();
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                cast_withheld_by(&mut above, &mut path, root, shape, none, unread),
+                None,
+                "the shape casts once the app cull is gone"
             );
         }
     }
