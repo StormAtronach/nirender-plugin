@@ -450,7 +450,10 @@ unsafe fn skin_data_raw_weights(skin_data: usize, vertices: usize) -> Option<Ver
     let bones: usize = rd(skin_data, DATA_BONES);
     let bone_data = |b: usize| {
         let record = bones + b * BONE_DATA_SIZE;
-        (rd::<usize>(record, BONE_VERT_DATA), rd::<u16>(record, BONE_VERT_COUNT) as usize)
+        (
+            rd::<usize>(record, BONE_VERT_DATA),
+            rd::<u16>(record, BONE_VERT_COUNT) as usize,
+        )
     };
 
     // The number of weights of each vertex, in the place of its own offset: the prefix sums

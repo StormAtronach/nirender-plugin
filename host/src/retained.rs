@@ -1060,7 +1060,9 @@ impl RetainedSet {
     pub fn remove(&mut self, id: u32) -> Vec<u32> {
         let mut pinned = Vec::new();
         self.claimed.remove(&id);
-        let Some(held) = self.instances.remove(&id) else { return pinned };
+        let Some(held) = self.instances.remove(&id) else {
+            return pinned;
+        };
         if let Some(run) = held.engine_run {
             self.light_runs.give(run);
         }
@@ -1788,7 +1790,9 @@ impl RetainedSet {
     /// ([`tag::INSTANCE_CAST`]). An id with no slots changes nothing: its `INSTANCE` record sets
     /// the cast on.
     pub fn set_cast(&mut self, id: u32, on: bool) {
-        let Some(slots) = self.instances.get(&id).map(|held| &held.slots) else { return };
+        let Some(slots) = self.instances.get(&id).map(|held| &held.slots) else {
+            return;
+        };
         for &slot in slots {
             if let Some(s) = self.slots[slot as usize].as_mut() {
                 s.no_cast = !on;

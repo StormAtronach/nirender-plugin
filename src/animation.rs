@@ -930,11 +930,15 @@ mod tests {
         let mut path = Vec::new();
         // SAFETY: as above; the level of detail is told by its address and selects `near`.
         unsafe {
-            let test = |above: &mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>,
-                        path: &mut Vec<usize>,
-                        shape: usize| { cast_withheld_by(above, path, root, shape, |p| p == lod, |_| near) };
+            let test =
+                |above: &mut crate::ptr_hash::HashMap<usize, Option<CastWithheld>>, path: &mut Vec<usize>, shape: usize| {
+                    cast_withheld_by(above, path, root, shape, |p| p == lod, |_| near)
+                };
             assert_eq!(test(&mut above, &mut path, near), None);
-            assert_eq!(test(&mut above, &mut path, far), Some(CastWithheld::Walk(Withheld::NotSelected)));
+            assert_eq!(
+                test(&mut above, &mut path, far),
+                Some(CastWithheld::Walk(Withheld::NotSelected))
+            );
         }
     }
 
@@ -956,11 +960,17 @@ mod tests {
         let above_culled = Some(CastWithheld::Walk(Withheld::Above));
         // SAFETY: as above.
         unsafe {
-            assert_eq!(cast_withheld_by(&mut above, &mut path, root, first, is_switch, |_| 0), above_culled);
+            assert_eq!(
+                cast_withheld_by(&mut above, &mut path, root, first, is_switch, |_| 0),
+                above_culled
+            );
             assert_eq!(reads.get(), 2, "the parents 2 and 3 were read");
             assert_eq!(above.get(&parent), Some(&above_culled));
             assert!(!above.contains_key(&culled), "the walk stopped below the app-culled node");
-            assert_eq!(cast_withheld_by(&mut above, &mut path, root, second, is_switch, |_| 0), above_culled);
+            assert_eq!(
+                cast_withheld_by(&mut above, &mut path, root, second, is_switch, |_| 0),
+                above_culled
+            );
             assert_eq!(
                 reads.get(),
                 3,

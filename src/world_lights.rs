@@ -14,9 +14,9 @@
 //! The destruction of a light (`NiDX8LightManager::RemoveLight`, `forget_destroyed`) takes it out
 //! too.
 
+use crate::ptr_hash::HashMap;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU64, Ordering};
-use crate::ptr_hash::HashMap;
 use std::sync::Mutex;
 
 use crate::gen::layouts::NiLight as L;

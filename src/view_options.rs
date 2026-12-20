@@ -11,8 +11,8 @@
 //! plugin writes it when a scene of a view opens (`view_slots`) and the parts differ from those
 //! that the helper has for the slot, so at the change only.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
 use crate::ptr_hash::HashMap;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use crate::hook::{self, Cleanup};

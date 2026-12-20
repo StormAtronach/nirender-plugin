@@ -362,7 +362,7 @@ struct Tables {
     /// cast change allocates nothing: the answer of each node above a shape read so far this
     /// walk ([`crate::animation::CastTest`], cleared at the walk's start), the path up from a
     /// shape to the first known answer (cleared per shape, inside
-    /// [`crate::animation::cast_withheld_by`]), the instances to send after the walk's main
+    /// `cast_withheld_by` of [`crate::animation`]), the instances to send after the walk's main
     /// loop, and the cast changes to write back into `instances`.
     scratch_cast_above: crate::ptr_hash::HashMap<usize, Option<crate::animation::CastWithheld>>,
     scratch_cast_path: Vec<usize>,
