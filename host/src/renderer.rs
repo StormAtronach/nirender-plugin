@@ -1120,7 +1120,7 @@ impl Renderer {
             materials: FxHashMap::default(),
             derived: FxHashMap::default(),
             defaults,
-            screen_pipelines: HashMap::new(),
+            screen_pipelines: FxHashMap::default(),
             screen_layout: None,
             screen_sampler: None,
             counts: Counts::default(),

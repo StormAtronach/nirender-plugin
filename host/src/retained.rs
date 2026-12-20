@@ -95,6 +95,12 @@ fn rigid_moved(shown: &Retained, now: &Retained) -> bool {
 /// the instance, the values of the view from the scene, the lights through the indexes.
 const RETAINED_RECORD_BITS: u32 = 2 | 4 | 8;
 
+/// Bit 2 of every retained record: the shader reads the world matrix of a retained draw from
+/// its instance, never from `Draw.world[0]` (`shader.wgsl`, `vs` and `cast_world_position`).
+/// [`RetainedSet::rebase`] leans on this, so it does not write the place of every slot through
+/// the record; a retained record without the bit would draw at a stale place after a rebase.
+const _: () = assert!(RETAINED_RECORD_BITS & 2 != 0);
+
 /// The colour of the sphere of a light with an end in the line source `lights`: yellow.
 pub(crate) const LIGHT_WITH_END: [u8; 4] = [255, 220, 0, 255];
 /// The colour of the sphere of a light with no end in the line source `lights`: cyan.
@@ -338,6 +344,10 @@ struct Slot {
     /// The slot's index in `cast_group_table` (W866 4.1): every slot has one, also a slot that
     /// does not cast.
     cast_group: u32,
+    /// The kind of the pass ([`slot_kind`]), the copy of `data.light_range[2]` that the scans
+    /// of the world runs read ([`Slot::takes_world_run`]): the record is made with it and no
+    /// writer changes it, so the two always agree.
+    kind: u32,
     /// The record of the slot, out of line: 2 KB of cold bytes that the scans of the slots
     /// (`rebase`, `refresh_world_runs`, the order of a view) would stride over for the fields
     /// beside it. The box keeps a place of a slot small enough for those scans to walk.
@@ -466,7 +476,8 @@ impl Slot {
     /// each pixel while the world has point lights with no end, [`RetainedSet::world_kinds`]),
     /// and it takes light.
     fn takes_world_run(&self, kinds: u8) -> bool {
-        !self.no_lights && kinds & (1 << (self.data.light_range[2] & 7)) != 0
+        debug_assert_eq!(self.kind, self.data.light_range[2], "the slot's kind and its record's");
+        !self.no_lights && kinds & (1 << (self.kind & 7)) != 0
     }
 
     /// Whether the slot at `index` and its overflow slot ([`Slot::overflow`]) are below `room`,
@@ -1048,6 +1059,14 @@ impl RetainedSet {
         (slot, overflow)
     }
 
+    /// The slots that hold a draw. Every other place of `slots` is free or the overflow record
+    /// of a slot ([`Slot::overflow`], which stays [`None`] and is counted), so the number needs
+    /// no walk of the list: a walk on each insert and each removal is a square of the table's
+    /// size over a change of cell.
+    fn live_slots(&self) -> u32 {
+        (self.slots.len() - self.free.len() - self.counts.overflow_slots as usize) as u32
+    }
+
     /// The cull's record of a slot after a change of the slot.
     fn refresh_cull(&mut self, slot: u32) {
         self.cull[slot as usize] = CullEntry::of(self.slots[slot as usize].as_ref());
@@ -1088,7 +1107,7 @@ impl RetainedSet {
             self.free.push(slot);
         }
         self.counts.instances = self.instances.len() as u32;
-        self.counts.slots = self.slots.iter().flatten().count() as u32;
+        self.counts.slots = self.live_slots();
         pinned
     }
 
@@ -1614,11 +1633,13 @@ impl RetainedSet {
             if slot.flags & INSTANCE_SKINNED != 0 {
                 continue;
             }
-            // The record's copy of the matrix is the slot's matrix at every writer of the two
-            // (the insert, `update_place`, here), so the three numbers are all that changes.
+            // The slot's matrix only: the record's copy goes untouched. No draw of the table
+            // reads it (every retained record has bit 2 of `light_range.w`, the world from the
+            // instance), and a walk of every slot through the box of its record costs more than
+            // the walk itself. The insert and `update_place` still write both, so the record
+            // shows the place its draw was made at.
             let place: [f32; 3] = core::array::from_fn(|i| (slot.exact[i] - target[i]) as f32);
             slot.world[12..15].copy_from_slice(&place);
-            slot.data.world[0][12..15].copy_from_slice(&place);
             if !kind_changes {
                 if let Some(entry) = copy.get_mut(index) {
                     entry.world[12..15].copy_from_slice(&place);
@@ -2034,7 +2055,10 @@ impl RetainedSet {
         let range = self.put_light_run(&run);
         self.run_scratch = run;
         let (first, count) = (range.start, range.end - range.start);
-        let held = self.instances.entry(id).or_default();
+        let held = self
+            .instances
+            .get_mut(&id)
+            .expect("the instance is in the table, tested above");
         held.keys.clear();
         held.keys.extend_from_slice(keys);
         let old = held.engine_run.replace(range);
@@ -3490,7 +3514,15 @@ impl Player {
     /// lights: the plugin sends them again only when the set of its lights changes.
     /// Engine-rules R13 (the skill wgpu-renderer-dev).
     pub(super) fn retained_insert(&mut self, id: u32, r: &Retained) {
-        let keys = self.retained.instances.get(&id).map(|held| held.keys.clone());
+        // Only an instance whose lights record came has keys to carry over: an entry without a
+        // run has an empty list, which is not the same as no list ([`RetainedSet::set_lights`]
+        // would make a run of nothing for it and make each of its slots dirty).
+        let keys = self
+            .retained
+            .instances
+            .get(&id)
+            .filter(|held| held.engine_run.is_some())
+            .map(|held| held.keys.clone());
         self.retained_remove_slots(id);
         let Some((fvf, stride, entries, strips, vertex, index, base_vertex, first_index)) =
             self.renderer.geometries.get(&r.geometry).map(|g| {
@@ -3847,6 +3879,7 @@ impl Player {
                 bound: r.bound,
                 bucket,
                 cast_group,
+                kind,
                 data: Box::new(data),
                 overflow,
                 ranges: ranges.clone(),
@@ -3880,7 +3913,7 @@ impl Player {
             set.claimed.insert(id);
         }
         set.counts.instances = set.instances.len() as u32;
-        set.counts.slots = set.slots.iter().flatten().count() as u32;
+        set.counts.slots = set.live_slots();
         // The lights the instance had, when the record came again (`remove` dropped them).
         if let Some(keys) = keys {
             let known = &self.renderer.lights_known;
@@ -4821,6 +4854,7 @@ mod list_tests {
             bound: [0.0, 0.0, 0.0, 1.0],
             bucket: 0,
             cast_group: 0,
+            kind: 0,
             data: Box::new(bytemuck::Zeroable::zeroed()),
             overflow: None,
             ranges: Vec::new(),
@@ -5485,7 +5519,11 @@ mod list_tests {
                 "axis {i}"
             );
         }
-        assert_eq!(slot.data.world[0], slot.world);
+        // The record's copy stays where the slot was made: no draw reads it, because every
+        // retained record takes the world of its instance (bit 2 of `light_range.w`, pinned by
+        // the assertion beside `RETAINED_RECORD_BITS`; these slots are made bare, without it).
+        assert_ne!(slot.data.world[0][12..15], slot.world[12..15]);
+        assert_eq!(slot.data.world[0][12..15], [0.0; 3]);
         // A skinned slot is not touched: its bones carry the place.
         assert_eq!(set.slots[1].as_ref().unwrap().world, [0.0; 16]);
         // The view of the scene has no translation then.
@@ -5576,6 +5614,7 @@ mod list_tests {
         set.slots[5].as_mut().unwrap().exact = PLACE;
         set.dirty.push(5);
         let before = copy.clone();
+        let records_before = [0, 4].map(|slot| live(&set, slot).data.world[0]);
 
         // The change of the place. The copy has the new place of the slot 0 already; the frame's
         // changed, moved and new slots wait for the making.
@@ -5595,8 +5634,11 @@ mod list_tests {
             assert_eq!(copy[0].world[12 + i].to_bits(), wanted, "axis {i}");
         }
         assert_ne!(copy[0].world, before[0].world);
-        assert_eq!(live(&set, 0).data.world[0], live(&set, 0).world);
-        assert_eq!(live(&set, 4).data.world[0], live(&set, 4).world);
+        // As above: the rebase moves the slot and the copy of the instances, and leaves every
+        // record's copy of the matrix where its own writer put it.
+        for (at, slot) in [0, 4].into_iter().enumerate() {
+            assert_eq!(live(&set, slot).data.world[0], records_before[at], "slot {slot}");
+        }
         // The skinned slot's entry is not touched.
         assert_eq!(bytemuck::bytes_of(&copy[1]), bytemuck::bytes_of(&before[1]));
         // The empty slot: no entry is made for it (its old one stays), it is not live for the
@@ -6191,7 +6233,10 @@ mod list_tests {
         let _ = set.remove(2);
         assert!(set.light_runs.is_empty());
         assert_eq!(set.light_runs.live(), 0);
-        assert!(set.instances.values().all(|held| held.engine_run.is_none()));
+        assert!(
+            set.instances.is_empty(),
+            "both instances are gone, so the runs went with them"
+        );
     }
 
     /// The three parts of an instance share one entry, so each keeps the life it had apart.
@@ -6221,6 +6266,62 @@ mod list_tests {
         assert_eq!(set.ambient_of.get(&1).copied(), Some(0x010203));
         let _ = set.remove(2);
         assert!(set.light_runs.is_empty());
+    }
+
+    /// The keys that `retained_insert` carries over are those of an instance whose lights
+    /// record came: an entry has an empty list of keys until then, and an empty list is not the
+    /// same as no list. The run of the entry tells the two apart, so the carry-over reads it.
+    #[test]
+    fn an_instance_without_a_lights_record_carries_no_keys_over() {
+        let carried = |set: &RetainedSet, id: u32| {
+            set.instances
+                .get(&id)
+                .filter(|held| held.engine_run.is_some())
+                .map(|held| held.keys.clone())
+        };
+        let (mut set, known) = world_set();
+        // Instance 1 is in the table and no lights record came for it.
+        assert!(set.instances.contains_key(&1));
+        assert_eq!(carried(&set, 1), None, "an entry with no run carries no keys");
+        // Its lights record comes: now it has keys to carry over, even an empty list of them.
+        set.set_lights(1, &[LIGHT], None, &known);
+        assert_eq!(carried(&set, 1), Some(vec![LIGHT]));
+        set.set_lights(1, &[], None, &known);
+        assert_eq!(carried(&set, 1), Some(Vec::new()), "a record of no lights is still a record");
+        // An instance the table does not hold has no entry at all.
+        assert_eq!(carried(&set, 404), None);
+    }
+
+    /// The count of the live slots is the one a walk of the list gives, through the inserts and
+    /// the removals of a change of cell: a free place and the overflow record of a slot are the
+    /// only places of `slots` without a draw.
+    #[test]
+    fn the_live_slots_are_counted_without_a_walk() {
+        let mut set = RetainedSet::new();
+        let walked = |set: &RetainedSet| set.slots.iter().flatten().count() as u32;
+        for id in 1..=6 {
+            put(&mut set, id);
+            assert_eq!(set.live_slots(), walked(&set), "after the insert of {id}");
+        }
+        // An overflow slot: it stays None in the list and is not free while it is in use.
+        let mut data: DrawData = bytemuck::Zeroable::zeroed();
+        data.counts[1] = STAGES as u32;
+        let (index, overflow) = set.take_slots(&data);
+        assert!(overflow.is_some());
+        let mut taken = slot(7);
+        *taken.data = data;
+        taken.overflow = overflow;
+        set.slots[index as usize] = Some(taken);
+        set.instances.entry(7).or_default().slots.push(index);
+        assert_eq!(set.live_slots(), walked(&set), "with an overflow slot in use");
+        for id in [2, 5, 7, 1] {
+            let _ = set.remove(id);
+            assert_eq!(set.live_slots(), walked(&set), "after the removal of {id}");
+        }
+        for id in 8..=10 {
+            put(&mut set, id);
+            assert_eq!(set.live_slots(), walked(&set), "after the insert of {id}");
+        }
     }
 
     /// W323 2b, the line source `bounds`: the main view keeps its drawn slots only while the

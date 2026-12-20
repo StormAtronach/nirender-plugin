@@ -1070,7 +1070,7 @@ struct Renderer {
     instance_capacity: usize,
     /// For a draw in screen coordinates: the pipeline for each sample count, the layout of
     /// its group, and its sampler.
-    screen_pipelines: HashMap<(u32, u32), wgpu::RenderPipeline>,
+    screen_pipelines: FxHashMap<(u32, u32), wgpu::RenderPipeline>,
     screen_layout: Option<wgpu::BindGroupLayout>,
     screen_sampler: Option<wgpu::Sampler>,
     counts: Counts,
@@ -1112,7 +1112,7 @@ struct Player {
     renderer: Renderer,
     stream: Stream,
     /// The retained instances of the plugin, by their id.
-    instances: HashMap<u32, Retained>,
+    instances: FxHashMap<u32, Retained>,
     /// The records of each instance in `instances`, for the log of an orphan
     /// (`instance_census`).
     instance_made: FxHashMap<u32, InstanceMade>,
@@ -1205,7 +1205,7 @@ struct Player {
     /// The map tile reads that wait for the GPU, in their order.
     tile_reads: Vec<player::TileRead>,
     /// The pipelines that copy a map tile, by the format of the tile.
-    tile_pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+    tile_pipelines: FxHashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     /// The kinds of tile losses that the log named already, one line each.
     tile_losses_told: Vec<player::TileLoss>,
     /// The picture files that the game asked for: the frame in progress goes into them.

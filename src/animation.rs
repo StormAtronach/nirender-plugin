@@ -720,10 +720,11 @@ pub fn report() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        barred_by, cast_withheld_by, child_at, indexed_child, lod_index, setter_among, withheld_by, within, CastWithheld,
-        Setter, Withheld, APP_CULLED, CONTAINS_GEOMETRY,
+        barred_by, cast_withheld_by, child_at, indexed_child, lod_index, setter_among, withheld_by, within, CastTest,
+        CastWithheld, Setter, Withheld, APP_CULLED, CONTAINS_GEOMETRY,
     };
-    use crate::gen::layouts::{NiAVObject as AV, NiNode as NODE, NiSwitchNode as SWITCH};
+    use crate::gen::layouts::{NiAVObject as AV, NiCamera as C, NiNode as NODE, NiSwitchNode as SWITCH};
+    use crate::main_thread::MainThread;
     use crate::mem::rd;
 
     const SQUARE: fn(f32) -> f32 = |value| value * value;
@@ -981,50 +982,58 @@ mod tests {
 
     /// The scratch buffers of the walk are kept between the frames, so a walk must not take an
     /// answer that the walk before it kept: an app cull that went would leave the shape
-    /// withheld for the rest of the session. `CastTest::new` clears `above` for each walk, and
-    /// `cast_withheld_by` clears `path` for each shape.
+    /// withheld for the rest of the session. The clear belongs to [`CastTest::new`], so the
+    /// test makes its walks through it; `cast_withheld_by` clears `path` for each shape.
     #[test]
     fn a_new_walk_takes_no_answer_of_the_walk_before() {
         let g = CONTAINS_GEOMETRY;
         // 0: the shape, under node 1, under the root 2. Node 1 is app-culled to start.
         let mut nodes = nodes(&[(g, Some(1)), (g | APP_CULLED, Some(2)), (g, None)]);
         let [shape, root] = [0, 2].map(|i| nodes[i].as_ptr() as usize);
+        // A camera whose scene is that root: all `CastTest::new` reads of it.
+        let mut camera_block = vec![0u8; C::SIZE];
+        camera_block[C::spScene..C::spScene + 4].copy_from_slice(&(root as u32).to_le_bytes());
+        let camera = camera_block.as_ptr() as usize;
+        let t = MainThread::for_test();
         let none = |_: usize| false;
         let unread = |_: usize| -> usize { unreachable!("no switch") };
         let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
         let mut path = Vec::new();
-        // SAFETY: as above.
-        unsafe {
-            let withheld = cast_withheld_by(&mut above, &mut path, root, shape, none, unread);
+        // The walk of a frame. `CastTest::withheld` reads the RTTI of each parent for a switch,
+        // which these made-up nodes have none of, so the walks go through `cast_withheld_by`
+        // with the test's own buffers: what each walk takes over is the point here.
+        // SAFETY: the nodes and the camera are the blocks above, live for the test; no switch.
+        let withheld = unsafe {
+            let test = CastTest::new(&t, camera, &mut above, &mut path);
+            assert_eq!(test.root, root, "the walk starts at the camera's scene");
+            let withheld = cast_withheld_by(test.above, test.path, test.root, shape, none, unread);
             assert_eq!(withheld, Some(CastWithheld::Walk(Withheld::Above)));
-            assert!(path.is_empty(), "the path is drained into `above` at the end of a walk");
-            assert_eq!(above.get(&shape), Some(&withheld), "the answer is kept for this walk");
-        }
+            assert!(test.path.is_empty(), "the path is drained into `above` at the end of a walk");
+            assert_eq!(test.above.get(&shape), Some(&withheld), "the answer is kept for this walk");
+            // Within the one walk the kept answer is taken again, by design.
+            assert_eq!(
+                cast_withheld_by(test.above, test.path, test.root, shape, none, unread),
+                withheld,
+                "the walk takes its own kept answer"
+            );
+            withheld
+        };
+        assert_eq!(withheld, Some(CastWithheld::Walk(Withheld::Above)));
         // The app cull goes, as a mod's Lua or the engine can take it off between two frames.
         nodes[1][AV::flags..AV::flags + 2].copy_from_slice(&g.to_le_bytes());
-        // Kept answers that no clear took out hide the change: this is what the clear of
-        // `CastTest::new` is for, so the test states it before it states the clear's effect.
+        // The walk of the next frame: a new test, whose clear drops the answers of the one
+        // before. Without that clear this walk would answer `Above` for the rest of the session.
         // SAFETY: as above.
         unsafe {
+            let test = CastTest::new(&t, camera, &mut above, &mut path);
+            assert!(test.above.is_empty(), "the new walk starts with no kept answer");
             assert_eq!(
-                cast_withheld_by(&mut above, &mut path, root, shape, none, unread),
-                Some(CastWithheld::Walk(Withheld::Above)),
-                "without a clear the walk answers from the walk before"
-            );
-        }
-        // The walk of the next frame, as `CastTest::new` starts one: the shape casts again.
-        above.clear();
-        // SAFETY: as above.
-        unsafe {
-            assert_eq!(
-                cast_withheld_by(&mut above, &mut path, root, shape, none, unread),
+                cast_withheld_by(test.above, test.path, test.root, shape, none, unread),
                 None,
-                "the shape casts once the app cull is gone"
+                "the shape casts again: the app cull above it went"
             );
         }
     }
-
-    /// The null of the test above: a plant that keeps a copy of the first index it reads fails the sequence.
     #[test]
     fn a_kept_copy_of_the_index_fails_the_sequence() {
         let mut kept: Option<i32> = None;

@@ -478,10 +478,21 @@ unsafe fn skin_data_raw_weights(skin_data: usize, vertices: usize) -> Option<Ver
         for j in 0..verts {
             let vertex = rd::<u16>(data, j * 8) as usize;
             let weight: f32 = rd(data, j * 8 + 4);
+            let end = *offsets.get(vertex + 1)?;
             let cursor = at.get_mut(vertex)?;
+            // Both passes read the engine's memory, which it owns: if it changed between them
+            // the build gives up rather than spill a weight into the next vertex's entries.
+            if *cursor >= end {
+                return None;
+            }
             *entries.get_mut(*cursor as usize)? = (b as u8, weight);
             *cursor += 1;
         }
+    }
+    // Each vertex is filled to its end. Fewer weights than the count pass found would leave
+    // entries of no bone and no weight among the real ones.
+    if at[..vertices] != offsets[1..=vertices] {
+        return None;
     }
     Some(VertexWeights { offsets, entries })
 }

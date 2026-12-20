@@ -43,18 +43,22 @@ mod tests {
     use super::*;
     use core::hash::BuildHasher;
 
+    /// The bits that hashbrown reads of a 32-bit build: the bucket comes from the low half
+    /// (h1) and the control byte from its top 7 bits (h2, `(h as u32) >> 25`). A test of the
+    /// top 7 bits of the whole 64-bit hash would pass on a hasher that leaves the half this
+    /// plugin's tables are indexed by unmixed.
     #[test]
-    fn aligned_pointers_spread_over_the_low_and_the_high_bits() {
+    fn aligned_pointers_spread_over_the_bits_a_32_bit_table_reads() {
         let build = PtrBuild::default();
         let mut low = std::collections::HashSet::new();
-        let mut high = std::collections::HashSet::new();
+        let mut control = std::collections::HashSet::new();
         for i in 0..256usize {
             let h = build.hash_one(0x1000_0000usize + i * 16);
             low.insert(h & 0xFF);
-            high.insert(h >> 57);
+            control.insert((h as u32) >> 25);
         }
         assert!(low.len() > 150, "low bits: {} of 256", low.len());
-        assert!(high.len() > 100, "high 7 bits: {} of 128", high.len());
+        assert!(control.len() > 100, "the control byte: {} of 128", control.len());
     }
 
     #[test]
