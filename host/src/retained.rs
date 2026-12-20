@@ -338,7 +338,10 @@ struct Slot {
     /// The slot's index in `cast_group_table` (W866 4.1): every slot has one, also a slot that
     /// does not cast.
     cast_group: u32,
-    data: DrawData,
+    /// The record of the slot, out of line: 2 KB of cold bytes that the scans of the slots
+    /// (`rebase`, `refresh_world_runs`, the order of a view) would stride over for the fields
+    /// beside it. The box keeps a place of a slot small enough for those scans to walk.
+    data: Box<DrawData>,
     /// A slot with more stages than a record holds ([`DrawData::overflows`]): the slot whose
     /// record is its overflow record. That slot stays `None` in the set, so no draw and no
     /// instance names it; it goes to the free list with this one.
@@ -394,6 +397,13 @@ struct Slot {
     /// The slot's part in the ground blend of W811 ([`LandRole`]).
     land: LandRole,
 }
+
+/// A place of a slot stays small. `slots` is a `Vec<Option<Slot>>`, so the scans of it
+/// ([`RetainedSet::rebase`], [`RetainedSet::refresh_world_runs`]) stride by this size while they
+/// read a few fields of each: the record is out of line ([`Slot::data`]) to keep the stride down,
+/// and holding it inline again would make this 2432. A new field of a slot has room here; a new
+/// record-sized one belongs beside `data`, behind the box.
+const _: () = assert!(core::mem::size_of::<Slot>() <= 512);
 
 /// The part of a slot in the ground blend of W811 (design w811-near-ground-v2, section 3.3). A land
 /// shape whose passes are the base pass and the decal layers
@@ -1324,7 +1334,7 @@ impl RetainedSet {
             if matrix.map(f32::to_bits) == entry.matrix.map(f32::to_bits) {
                 continue;
             }
-            let data = turned.get_or_insert(slot.data);
+            let data = turned.get_or_insert(*slot.data);
             *data.texture_transform_mut(stage) = matrix;
             data.stage_mut(stage).slots[2] = 0;
         }
@@ -2992,7 +3002,7 @@ pub(crate) fn draw_retained(
         if let Some(data) = split
             .and(bucket_slot)
             .and_then(|slot| set.slots[slot as usize].as_ref())
-            .map(|s| s.data)
+            .map(|s| *s.data)
         {
             key.stages = renderer.stage_shaders.id_with_scene_plane(&data);
         }
@@ -3812,7 +3822,7 @@ impl Player {
                 bound: r.bound,
                 bucket,
                 cast_group,
-                data,
+                data: Box::new(data),
                 overflow,
                 ranges: ranges.clone(),
                 base_vertex,
@@ -3975,7 +3985,7 @@ impl Player {
                 let derived = self.renderer.derived.get(&(s.material, sets)).cloned();
                 let m = self.renderer.materials.get(&s.material);
                 if let (Some(layout), Some(derived), Some(m)) = (VertexLayout::of(key.fvf, key.stride), derived, m) {
-                    let mut data = s.data;
+                    let mut data = *s.data;
                     data.view = view;
                     data.projection = crate::depth::gpu_projection(&facts.projection);
                     let draw = HeldDraw {
@@ -4786,7 +4796,7 @@ mod list_tests {
             bound: [0.0, 0.0, 0.0, 1.0],
             bucket: 0,
             cast_group: 0,
-            data: bytemuck::Zeroable::zeroed(),
+            data: Box::new(bytemuck::Zeroable::zeroed()),
             overflow: None,
             ranges: Vec::new(),
             base_vertex: 0,
@@ -4953,7 +4963,7 @@ mod list_tests {
             data.stage_mut(stages - 1).color = [id, 0, 0, 0];
             let (index, overflow) = set.take_slots(&data);
             let mut taken = slot(id);
-            taken.data = data;
+            *taken.data = data;
             taken.overflow = overflow;
             uses(set, &mut taken, 0);
             set.slots[index as usize] = Some(taken);
@@ -5274,7 +5284,7 @@ mod list_tests {
         }
         set.turn_effects(main);
         let mut name = |slot: usize, stage: usize, entry: u32| {
-            let data = &mut set.slots[slot].as_mut().unwrap().data;
+            let data = &mut *set.slots[slot].as_mut().unwrap().data;
             data.counts[1] = data.counts[1].max(stage as u32 + 1);
             data.stage_mut(stage).slots[2] = entry + 1;
         };

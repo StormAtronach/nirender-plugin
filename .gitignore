@@ -11,3 +11,5 @@ spikes/*/target/
 # The places of this machine (local.example.json and local.example.bat name the keys).
 /local.json
 /local.bat
+Numidium.code-workspace
+.gitignore
