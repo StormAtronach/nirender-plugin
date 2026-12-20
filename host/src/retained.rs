@@ -810,13 +810,28 @@ impl CullEntry {
     }
 }
 
+/// What an instance holds while the table has it: the slots of its passes, the engine's run of
+/// its lights, and the keys of those lights. One table for the three, so that the paths of an
+/// instance (`retained_insert`, [`RetainedSet::remove`], [`RetainedSet::set_lights`]) find them
+/// in one probe. What outlives the instance stays apart: its ambient (`ambient_of`, kept for the
+/// record that comes again) and its bones (`bones_of`, freed by `forget_bones`).
+#[derive(Default)]
+struct InstanceEntry {
+    /// The slots of its passes, in the order they were made.
+    slots: Vec<u32>,
+    /// The engine's run of its lights, which all its slots share.
+    engine_run: Option<std::ops::Range<u32>>,
+    /// The keys of its lights, for its run when its record comes again.
+    keys: Vec<u32>,
+}
+
 pub struct RetainedSet {
     slots: Vec<Option<Slot>>,
     /// The cull's record of each slot (`refresh_cull`), and the draw ranges of all slots.
     cull: Vec<CullEntry>,
     ranges_total: usize,
     free: Vec<u32>,
-    by_id: FxHashMap<u32, Vec<u32>>,
+    instances: FxHashMap<u32, InstanceEntry>,
     /// The buckets by their index in `bucket_table`: a free index keeps its old bucket until a
     /// new key takes it.
     buckets: Vec<Bucket>,
@@ -835,11 +850,7 @@ pub struct RetainedSet {
     /// run. `light_indexes` has the size of `light_runs`.
     light_indexes: Vec<u32>,
     light_runs: crate::ranges::Ranges,
-    /// The engine's run of each instance, which all its slots share.
-    engine_runs: FxHashMap<u32, std::ops::Range<u32>>,
     light_indexes_dirty: bool,
-    /// The keys of the lights of each instance, for its run when its record comes again.
-    keys_of: FxHashMap<u32, Vec<u32>>,
     /// The lights of the world that are on (`WORLD_LIGHTS`): their keys. Each has a slot in
     /// `light_values`, which is the light buffer of the world mode.
     world_keys: Vec<u32>,
@@ -968,7 +979,7 @@ impl RetainedSet {
             cull: Vec::new(),
             ranges_total: 0,
             free: Vec::new(),
-            by_id: FxHashMap::default(),
+            instances: FxHashMap::default(),
             buckets: Vec::new(),
             bucket_table: BucketTable::new(),
             cast_groups: Vec::new(),
@@ -992,9 +1003,7 @@ impl RetainedSet {
             light_dirty: Vec::new(),
             light_indexes: Vec::new(),
             light_runs: crate::ranges::Ranges::new(0),
-            engine_runs: FxHashMap::default(),
             light_indexes_dirty: false,
-            keys_of: FxHashMap::default(),
             world_keys: Vec::new(),
             vertex_kinds: 0,
             pixel_kinds: 0,
@@ -1051,11 +1060,11 @@ impl RetainedSet {
     pub fn remove(&mut self, id: u32) -> Vec<u32> {
         let mut pinned = Vec::new();
         self.claimed.remove(&id);
-        if let Some(run) = self.engine_runs.remove(&id) {
+        let Some(held) = self.instances.remove(&id) else { return pinned };
+        if let Some(run) = held.engine_run {
             self.light_runs.give(run);
         }
-        let Some(slots) = self.by_id.remove(&id) else { return pinned };
-        for slot in slots {
+        for slot in held.slots {
             if let Some(taken) = self.slots[slot as usize].take() {
                 self.bucket_table.give(taken.bucket);
                 self.cast_group_table.give(taken.cast_group);
@@ -1076,8 +1085,7 @@ impl RetainedSet {
             }
             self.free.push(slot);
         }
-        self.keys_of.remove(&id);
-        self.counts.instances = self.by_id.len() as u32;
+        self.counts.instances = self.instances.len() as u32;
         self.counts.slots = self.slots.iter().flatten().count() as u32;
         pinned
     }
@@ -1086,7 +1094,7 @@ impl RetainedSet {
     /// the same (the handles, the class, the flags). False when the instance is not in the
     /// table or its draw changed: then it is made again.
     pub fn update_place(&mut self, id: u32, r: &Retained) -> bool {
-        let Some(slots) = self.by_id.get(&id) else { return false };
+        let Some(slots) = self.slots_of(id) else { return false };
         let same = slots.iter().all(|&slot| {
             self.slots[slot as usize].as_ref().is_some_and(|s| {
                 s.geometry == r.geometry
@@ -1139,7 +1147,8 @@ impl RetainedSet {
     /// before the step (`Slot::uv_base`) and takes the step over them; [`None`] or no step
     /// gives the slots their stages back.
     pub fn set_uv(&mut self, id: u32, uv: Option<&crate::uv_animation::UvAnimation>) {
-        let Some(slots) = self.by_id.get(&id) else { return };
+        let Some(held) = self.instances.get(&id) else { return };
+        let slots = &held.slots;
         let step = uv.and_then(|uv| uv.matrix().map(|m| (uv.set, m)));
         for &slot in slots {
             let Some(s) = self.slots[slot as usize].as_mut() else {
@@ -1409,7 +1418,7 @@ impl RetainedSet {
         }
         self.bones_dirty = true;
         self.counts.bone_records += 1;
-        let slots = self.by_id.get(&id).cloned().unwrap_or_default();
+        let slots = self.slots_of(id).cloned().unwrap_or_default();
         for slot in slots {
             let mut new_bound = false;
             if let Some(s) = self.slots[slot as usize].as_mut() {
@@ -1513,7 +1522,7 @@ impl RetainedSet {
         if saved.is_none() && camera.is_none() {
             return;
         }
-        for &slot in self.by_id.get(&place.id).map_or(&[][..], Vec::as_slice) {
+        for &slot in self.slots_of(place.id).map_or(&[][..], Vec::as_slice) {
             let Some(s) = self.slots[slot as usize].as_ref().filter(|s| s.fits(slot, room)) else {
                 continue;
             };
@@ -1690,12 +1699,18 @@ impl RetainedSet {
 
     /// The ids of the instances of the table.
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
-        self.by_id.keys().copied()
+        self.instances.keys().copied()
+    }
+
+    /// The slots of the passes of the instance, in the order they were made; none when the
+    /// table does not hold it.
+    fn slots_of(&self, id: u32) -> Option<&Vec<u32>> {
+        self.instances.get(&id).map(|held| &held.slots)
     }
 
     /// The bound of the instance's first slot.
     pub fn first_slot_bound(&self, id: u32) -> Option<[f32; 4]> {
-        let &slot = self.by_id.get(&id)?.first()?;
+        let &slot = self.slots_of(id)?.first()?;
         self.slots[slot as usize].as_ref().map(|s| s.bound)
     }
 
@@ -1773,7 +1788,7 @@ impl RetainedSet {
     /// ([`tag::INSTANCE_CAST`]). An id with no slots changes nothing: its `INSTANCE` record sets
     /// the cast on.
     pub fn set_cast(&mut self, id: u32, on: bool) {
-        let Some(slots) = self.by_id.get(&id) else { return };
+        let Some(slots) = self.instances.get(&id).map(|held| &held.slots) else { return };
         for &slot in slots {
             if let Some(s) = self.slots[slot as usize].as_mut() {
                 s.no_cast = !on;
@@ -1783,9 +1798,10 @@ impl RetainedSet {
 
     /// The instances whose cast is off now.
     pub fn cast_off_count(&self) -> usize {
-        self.by_id
+        self.instances
             .values()
-            .filter(|slots| {
+            .filter(|held| {
+                let slots = &held.slots;
                 slots
                     .iter()
                     .any(|&slot| self.slots[slot as usize].as_ref().is_some_and(|s| s.no_cast))
@@ -1999,10 +2015,9 @@ impl RetainedSet {
         if let Some(ambient) = ambient {
             self.ambient_of.insert(id, ambient);
         }
-        if !self.by_id.contains_key(&id) {
+        if !self.instances.contains_key(&id) {
             return;
         }
-        self.keys_of.insert(id, keys.to_vec());
         // The new run takes its own range; the old one is free after it. The slots' world runs
         // hold copies of the engine's run, and each slot is made stale below.
         let mut run = std::mem::take(&mut self.run_scratch);
@@ -2015,10 +2030,14 @@ impl RetainedSet {
         let range = self.put_light_run(&run);
         self.run_scratch = run;
         let (first, count) = (range.start, range.end - range.start);
-        if let Some(old) = self.engine_runs.insert(id, range) {
+        let held = self.instances.entry(id).or_default();
+        held.keys.clear();
+        held.keys.extend_from_slice(keys);
+        let old = held.engine_run.replace(range);
+        let slots = held.slots.clone();
+        if let Some(old) = old {
             self.light_runs.give(old);
         }
-        let slots = self.by_id.get(&id).cloned().unwrap_or_default();
         for slot in slots {
             if let Some(s) = self.slots[slot as usize].as_mut() {
                 // An emissive-only slot keeps no light and a black ambient.
@@ -2304,11 +2323,12 @@ fn slot_verdict(cull: &CullEntry, tests_planes: bool, planes: &[[f32; 4]; 6]) ->
 /// table does not have gives none.
 fn listed_passes<'a>(
     shown: &'a [u32],
-    by_id: &'a FxHashMap<u32, Vec<u32>>,
+    instances: &'a FxHashMap<u32, InstanceEntry>,
     slots: &'a [Option<Slot>],
     land_view: bool,
 ) -> impl Iterator<Item = (u32, u32)> + 'a {
-    shown.iter().filter_map(|id| by_id.get(id)).flat_map(move |all| {
+    shown.iter().filter_map(|id| instances.get(id)).flat_map(move |held| {
+        let all = &held.slots;
         all.iter()
             .copied()
             .filter(move |&slot| slots[slot as usize].as_ref().is_none_or(|s| s.in_view(land_view)))
@@ -2904,7 +2924,7 @@ pub(crate) fn draw_retained(
     view: &RetainedView,
     mut scene_hook: Option<&mut SceneHook>,
 ) {
-    if set.by_id.is_empty() || pass_slot.is_none() {
+    if set.instances.is_empty() || pass_slot.is_none() {
         return;
     }
     set.counts.views += 1;
@@ -3150,7 +3170,7 @@ pub(crate) fn draw_retained(
 impl RetainedSet {
     /// The centre of the bound of an instance (of its first slot).
     pub(crate) fn centre_of(&self, id: u32) -> Option<[f32; 3]> {
-        let &slot = self.by_id.get(&id)?.first()?;
+        let &slot = self.slots_of(id)?.first()?;
         let s = self.slots[slot as usize].as_ref()?;
         Some([s.bound[0], s.bound[1], s.bound[2]])
     }
@@ -3168,7 +3188,7 @@ impl RetainedSet {
     /// table does not sort: those drew with the other draws of the table.
     fn placed_entries(&self, id: u32, entries: &mut Vec<(u64, u32, u32, u32)>) -> u32 {
         let mut not_sorted = 0;
-        for &slot in self.by_id.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
+        for &slot in self.slots_of(id).map(Vec::as_slice).unwrap_or(&[]) {
             let Some(s) = self.slots[slot as usize].as_ref() else {
                 continue;
             };
@@ -3193,7 +3213,7 @@ impl RetainedSet {
     /// without its bones is always left out, and so is a land variant: a view of its own draws
     /// the passes of a land shape ([`Slot::in_view`]).
     fn view_entries(&self, id: u32, draws_held: bool, entries: &mut Vec<(u64, u32, u32, u32)>) {
-        for &slot in self.by_id.get(&id).map(Vec::as_slice).unwrap_or(&[]) {
+        for &slot in self.slots_of(id).map(Vec::as_slice).unwrap_or(&[]) {
             let Some(s) = self.slots[slot as usize].as_ref() else {
                 continue;
             };
@@ -3236,7 +3256,7 @@ impl RetainedSet {
         }
         // The listed slots with their buckets, but those of the classes the view does not draw.
         let (slots, buckets) = (&self.slots, &self.buckets);
-        let listed = listed_passes(&self.shown, &self.by_id, slots, view.land)
+        let listed = listed_passes(&self.shown, &self.instances, slots, view.land)
             .filter_map(|(pass, slot)| Some((slots[slot as usize].as_ref()?.bucket as usize, pass, slot)))
             .filter(|&(b, _, _)| view.classes & (1 << buckets[b].class.min(31)) != 0);
         for (b, pass, slot) in listed {
@@ -3259,7 +3279,7 @@ impl RetainedSet {
             if s.land == LandRole::Variant {
                 // The variant draws in the place of its instance's other slots, its passes.
                 self.counts.land_variants_drawn += 1;
-                self.counts.land_passes_left += self.by_id.get(&s.id).map_or(0, |all| all.len() as u64 - 1);
+                self.counts.land_passes_left += self.slots_of(s.id).map_or(0, |all| all.len() as u64 - 1);
             }
             sequence += 1;
             if keep_drawn {
@@ -3300,7 +3320,7 @@ impl RetainedSet {
     /// order go to the report.
     fn order_keys(&mut self, main_view: bool, land_view: bool) {
         let order = self.table_order;
-        let (slots, buckets, by_id, entries) = (&self.slots, &self.buckets, &self.by_id, &self.order);
+        let (slots, buckets, instances, entries) = (&self.slots, &self.buckets, &self.instances, &self.order);
         let buffers = &mut self.order_buffers;
         buffers.entries.clear();
         buffers.entries.extend(
@@ -3314,7 +3334,7 @@ impl RetainedSet {
             &mut buffers.keys,
             &mut buffers.first_of_bucket,
             |id| {
-                let all = by_id.get(&id).map_or(&[][..], Vec::as_slice);
+                let all = instances.get(&id).map_or(&[][..], |held| &held.slots[..]);
                 let passes = all
                     .iter()
                     .filter_map(|&slot| slots[slot as usize].as_ref())
@@ -3360,8 +3380,9 @@ impl RetainedSet {
             let id = self.slots[slot as usize].as_ref().map_or(0, |s| s.id);
             let slots = &self.slots;
             let pass = self
-                .by_id
+                .instances
                 .get(&id)
+                .map(|held| &held.slots)
                 .and_then(|all| {
                     all.iter()
                         .filter(|&&other| slots[other as usize].as_ref().is_none_or(|s| s.in_view(land_view)))
@@ -3465,7 +3486,7 @@ impl Player {
     /// lights: the plugin sends them again only when the set of its lights changes.
     /// Engine-rules R13 (the skill wgpu-renderer-dev).
     pub(super) fn retained_insert(&mut self, id: u32, r: &Retained) {
-        let keys = self.retained.keys_of.get(&id).cloned();
+        let keys = self.retained.instances.get(&id).map(|held| held.keys.clone());
         self.retained_remove_slots(id);
         let Some((fvf, stride, entries, strips, vertex, index, base_vertex, first_index)) =
             self.renderer.geometries.get(&r.geometry).map(|g| {
@@ -3850,11 +3871,11 @@ impl Player {
             slots.push(slot);
         }
         let set = &mut self.retained;
-        set.by_id.insert(id, slots);
+        set.instances.entry(id).or_default().slots = slots;
         if claim.is_some() {
             set.claimed.insert(id);
         }
-        set.counts.instances = set.by_id.len() as u32;
+        set.counts.instances = set.instances.len() as u32;
         set.counts.slots = set.slots.iter().flatten().count() as u32;
         // The lights the instance had, when the record came again (`remove` dropped them).
         if let Some(keys) = keys {
@@ -3971,7 +3992,7 @@ impl Player {
         let view = self.retained.scene_view(&facts.view, facts.origin);
         let ids: Vec<u32> = self.retained.claimed.iter().copied().collect();
         for id in ids {
-            let slots = self.retained.by_id.get(&id).cloned().unwrap_or_default();
+            let slots = self.retained.slots_of(id).cloned().unwrap_or_default();
             let Some(&first) = slots.first() else { continue };
             let Some(s) = self.retained.slots[first as usize].as_ref() else {
                 continue;
@@ -4062,7 +4083,7 @@ impl Player {
     /// writes depth and does not blend ([`Extension::shade`]), one time for the frame.
     /// Engine-rules R10, R20 (the skill wgpu-renderer-dev).
     pub(super) fn draw_retained_main(&mut self, facts: &WorldFacts) {
-        if self.retained.by_id.is_empty() {
+        if self.retained.instances.is_empty() {
             return;
         }
         let mut scene = self.retained_scene_main(facts);
@@ -4870,7 +4891,7 @@ mod list_tests {
         uses(set, &mut made, 0);
         set.slots.push(Some(made));
         set.cull.push(CullEntry::of(set.slots.last().and_then(Option::as_ref)));
-        set.by_id.entry(id).or_default().push(index);
+        set.instances.entry(id).or_default().slots.push(index);
     }
 
     /// A slot of the instance `id` out of the box.
@@ -4894,7 +4915,7 @@ mod list_tests {
                 let mut made = slot(id);
                 uses(&mut set, &mut made, 1 + cycle * 1000 + id);
                 set.slots[index as usize] = Some(made);
-                set.by_id.entry(id).or_default().push(index);
+                set.instances.entry(id).or_default().slots.push(index);
             }
             assert_eq!(set.bucket_table.in_use, 100, "cycle {cycle}");
             // One cast group: the textures are not in its key.
@@ -4967,7 +4988,7 @@ mod list_tests {
             taken.overflow = overflow;
             uses(set, &mut taken, 0);
             set.slots[index as usize] = Some(taken);
-            set.by_id.entry(id).or_default().push(index);
+            set.instances.entry(id).or_default().slots.push(index);
             (index, overflow)
         };
         let read = |bytes: &[u8]| {
@@ -5620,7 +5641,7 @@ mod list_tests {
     /// The slots that the view draws, by the list and the verdicts of `collect_order` (a bucket
     /// needs a device, so the classes are not tested here).
     fn drawn(set: &RetainedSet, view: &RetainedView) -> Vec<u32> {
-        listed_passes(&set.shown, &set.by_id, &set.slots, view.land)
+        listed_passes(&set.shown, &set.instances, &set.slots, view.land)
             .map(|(_, slot)| slot)
             .filter(|&slot| slot_verdict(&set.cull[slot as usize], tests_planes(view), &view.planes) == Verdict::Drawn)
             .collect()
@@ -5682,7 +5703,7 @@ mod list_tests {
         put(&mut set, 2);
         set.set_shown([1, 2]);
 
-        let passes = |land_view: bool| listed_passes(&set.shown, &set.by_id, &set.slots, land_view).collect::<Vec<_>>();
+        let passes = |land_view: bool| listed_passes(&set.shown, &set.instances, &set.slots, land_view).collect::<Vec<_>>();
         assert_eq!(passes(false), [(0, 0), (1, 1), (0, 3)]);
         assert_eq!(passes(true), [(0, 2), (0, 3)]);
 
@@ -6166,7 +6187,36 @@ mod list_tests {
         let _ = set.remove(2);
         assert!(set.light_runs.is_empty());
         assert_eq!(set.light_runs.live(), 0);
-        assert!(set.engine_runs.is_empty());
+        assert!(set.instances.values().all(|held| held.engine_run.is_none()));
+    }
+
+    /// The three parts of an instance share one entry, so each keeps the life it had apart.
+    /// The lights record of an instance the table does not hold leaves its ambient and nothing
+    /// else: no entry, so the count of the instances and the free runs stay as they were. The
+    /// removal of an instance drops its keys and its run, and leaves its ambient for the record
+    /// that comes again.
+    #[test]
+    fn the_entry_of_an_instance_holds_only_what_dies_with_it() {
+        let (mut set, known) = world_set();
+        let instances = set.instances.len();
+        // A lights record before the instance: the ambient only.
+        set.set_lights(7, &[LIGHT], Some(0x204060), &known);
+        assert_eq!(set.instances.len(), instances, "no entry for an instance the table has not");
+        assert!(!set.instances.contains_key(&7));
+        assert_eq!(set.ambient_of.get(&7).copied(), Some(0x204060));
+        // The lights record of an instance it does hold: the keys and the run are its own.
+        set.set_lights(1, &[LIGHT], Some(0x010203), &known);
+        let held = &set.instances[&1];
+        assert_eq!(held.keys, [LIGHT]);
+        assert!(held.engine_run.is_some());
+        assert!(!set.light_runs.is_empty());
+        // The removal gives the run back and drops the keys; the ambient stays for the record
+        // that comes again (`retained_insert` reads it).
+        let _ = set.remove(1);
+        assert!(!set.instances.contains_key(&1));
+        assert_eq!(set.ambient_of.get(&1).copied(), Some(0x010203));
+        let _ = set.remove(2);
+        assert!(set.light_runs.is_empty());
     }
 
     /// W323 2b, the line source `bounds`: the main view keeps its drawn slots only while the

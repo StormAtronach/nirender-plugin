@@ -136,7 +136,7 @@ fn cast_counted(
     cast: &TableCast,
 ) -> CastCount {
     let mut count = CastCount::default();
-    if set.by_id.is_empty() {
+    if set.instances.is_empty() {
         return count;
     }
     let tier_c = renderer.tier == crate::request::TextureTier::C;
@@ -366,7 +366,7 @@ mod tests {
         made.cast_group = group_use(set, &draw, cast_alpha(alpha_test, &draw), vertices);
         set.slots.push(Some(made));
         set.cull.push(CullEntry::of(set.slots.last().and_then(Option::as_ref)));
-        set.by_id.entry(id).or_default().push(index as u32);
+        set.instances.entry(id).or_default().slots.push(index as u32);
         index
     }
 
