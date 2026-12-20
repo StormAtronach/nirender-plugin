@@ -32,9 +32,10 @@
 //! data in bytes (u32), and the data. All numbers are little endian. The tags are in `tag`.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
+
+use crate::ptr_hash::{HashMap, HashSet};
 
 use crate::checked::Open;
 use crate::link::{
@@ -1821,13 +1822,13 @@ unsafe fn begin(lock: &DeviceLock, out: Sink, warmup: u32, frames: u32) {
         messages: None,
         tee: None,
         tee_hold: false,
-        tee_dirty: HashSet::new(),
-        tee_dirty_geometry: HashSet::new(),
-        tee_dirty_material: HashSet::new(),
+        tee_dirty: HashSet::default(),
+        tee_dirty_geometry: HashSet::default(),
+        tee_dirty_material: HashSet::default(),
         tee_only: false,
         header: Vec::new(),
-        geometry: HashSet::new(),
-        image_surfaces: HashSet::new(),
+        geometry: HashSet::default(),
+        image_surfaces: HashSet::default(),
         object: (0, 0),
         records: 0,
         bytes: 8,

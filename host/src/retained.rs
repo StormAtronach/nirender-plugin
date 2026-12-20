@@ -806,7 +806,7 @@ pub struct RetainedSet {
     cull: Vec<CullEntry>,
     ranges_total: usize,
     free: Vec<u32>,
-    by_id: HashMap<u32, Vec<u32>>,
+    by_id: FxHashMap<u32, Vec<u32>>,
     /// The buckets by their index in `bucket_table`: a free index keeps its old bucket until a
     /// new key takes it.
     buckets: Vec<Bucket>,
@@ -816,7 +816,7 @@ pub struct RetainedSet {
     cast_group_table: BucketTable<CastGroupKey>,
     /// The lights the instances use: the slot of each key in the retained light buffer,
     /// their values, and the slots whose values changed.
-    light_slot_of: HashMap<u32, u32>,
+    light_slot_of: FxHashMap<u32, u32>,
     light_values: Vec<LightData>,
     light_dirty: Vec<u32>,
     /// The runs of light indexes of the slots: `light_indexes[first..first + count]` are
@@ -826,10 +826,10 @@ pub struct RetainedSet {
     light_indexes: Vec<u32>,
     light_runs: crate::ranges::Ranges,
     /// The engine's run of each instance, which all its slots share.
-    engine_runs: HashMap<u32, std::ops::Range<u32>>,
+    engine_runs: FxHashMap<u32, std::ops::Range<u32>>,
     light_indexes_dirty: bool,
     /// The keys of the lights of each instance, for its run when its record comes again.
-    keys_of: HashMap<u32, Vec<u32>>,
+    keys_of: FxHashMap<u32, Vec<u32>>,
     /// The lights of the world that are on (`WORLD_LIGHTS`): their keys. Each has a slot in
     /// `light_values`, which is the light buffer of the world mode.
     world_keys: Vec<u32>,
@@ -842,7 +842,7 @@ pub struct RetainedSet {
     pixel_kinds: u8,
     /// The world's point lights as the game's records place them, by key: the place and the
     /// reach a world run was made with (addendum 11: a rebase changes `light_values`, not these).
-    world_kept: HashMap<u32, crate::lights::PlacedLight>,
+    world_kept: FxHashMap<u32, crate::lights::PlacedLight>,
     /// The world's lights that moved, came or went since the last refresh: the old and the new.
     world_moves: Vec<(Option<crate::lights::PlacedLight>, Option<crate::lights::PlacedLight>)>,
     /// The slots whose world run is to be made at the next refresh.
@@ -853,7 +853,7 @@ pub struct RetainedSet {
     /// The ambient light of each instance's own effect state (the lights record), the
     /// `D3DRS_AMBIENT` of its draws: the shader multiplies it by the scene's `ambient_scale`.
     /// An instance without one takes the scene's ambient at its insert.
-    ambient_of: HashMap<u32, u32>,
+    ambient_of: FxHashMap<u32, u32>,
     /// The slots whose record changed (and so their instance), the slots that only moved
     /// (their instance: the shader reads the world of a retained draw from it), or all.
     dirty: Vec<u32>,
@@ -897,7 +897,7 @@ pub struct RetainedSet {
     /// instance, `bone_free` the free ranges. The GPU's palette is made from them for the
     /// origin of the set when they changed ([`Renderer::retained_upload`]).
     bones: Vec<Bone>,
-    bones_of: HashMap<u32, (u32, u32)>,
+    bones_of: FxHashMap<u32, (u32, u32)>,
     bone_free: Vec<(u32, u32)>,
     bones_dirty: bool,
     /// The extra instances of the run of places that draws now, by the slot: the first instance
@@ -905,11 +905,11 @@ pub struct RetainedSet {
     /// other draw of the table.
     place_copies: FxHashMap<u32, u32>,
     /// The instances that the extension claims ([`Slot::claim`]).
-    claimed: std::collections::HashSet<u32>,
+    claimed: FxHashSet<u32>,
     /// The texture effects that move in the play, by the id of the chain, and the chain each had
     /// before its last record (for the null test of the live check).
-    effect_chains: HashMap<u32, crate::effect_turn::Chain>,
-    chains_before: HashMap<u32, crate::effect_turn::Chain>,
+    effect_chains: FxHashMap<u32, crate::effect_turn::Chain>,
+    chains_before: FxHashMap<u32, crate::effect_turn::Chain>,
     /// The entries of the texture effects, their numbers by what they hold, the free ones, those
     /// to write, and the origin the plain ones were made for ([`RetainedSet::turn_effects`]).
     effect_entries: Vec<Option<EffectEntry>>,
@@ -925,7 +925,7 @@ pub struct RetainedSet {
     /// views of the main view draw them. A record replaces the last list; the frame's start
     /// clears it.
     shown: Vec<u32>,
-    shown_ids: std::collections::HashSet<u32>,
+    shown_ids: FxHashSet<u32>,
     pub counts: RetainedCounts,
     /// The line source `bounds` is on in this frame: the main view keeps its drawn slots in
     /// `main_drawn` ([`RetainedSet::bound_lines`]). Off, the cull keeps nothing.
@@ -942,9 +942,9 @@ impl RetainedSet {
             keep_main_drawn: false,
             main_drawn: Vec::new(),
             map_marks: None,
-            claimed: std::collections::HashSet::new(),
-            effect_chains: HashMap::new(),
-            chains_before: HashMap::new(),
+            claimed: FxHashSet::default(),
+            effect_chains: FxHashMap::default(),
+            chains_before: FxHashMap::default(),
             effect_entries: Vec::new(),
             entry_of: HashMap::new(),
             free_entries: Vec::new(),
@@ -953,12 +953,12 @@ impl RetainedSet {
             turn_check_words: Vec::new(),
             turn_checks: Default::default(),
             shown: Vec::new(),
-            shown_ids: std::collections::HashSet::new(),
+            shown_ids: FxHashSet::default(),
             slots: Vec::new(),
             cull: Vec::new(),
             ranges_total: 0,
             free: Vec::new(),
-            by_id: HashMap::new(),
+            by_id: FxHashMap::default(),
             buckets: Vec::new(),
             bucket_table: BucketTable::new(),
             cast_groups: Vec::new(),
@@ -973,27 +973,27 @@ impl RetainedSet {
             origin: [0.0; 3],
             relative: false,
             bones: Vec::new(),
-            bones_of: HashMap::new(),
+            bones_of: FxHashMap::default(),
             bone_free: Vec::new(),
             bones_dirty: false,
             place_copies: FxHashMap::default(),
-            light_slot_of: HashMap::new(),
+            light_slot_of: FxHashMap::default(),
             light_values: Vec::new(),
             light_dirty: Vec::new(),
             light_indexes: Vec::new(),
             light_runs: crate::ranges::Ranges::new(0),
-            engine_runs: HashMap::new(),
+            engine_runs: FxHashMap::default(),
             light_indexes_dirty: false,
-            keys_of: HashMap::new(),
+            keys_of: FxHashMap::default(),
             world_keys: Vec::new(),
             vertex_kinds: 0,
             pixel_kinds: 0,
-            world_kept: HashMap::new(),
+            world_kept: FxHashMap::default(),
             world_moves: Vec::new(),
             world_stale: Vec::new(),
             world_in_reach: Vec::new(),
             run_scratch: Vec::new(),
-            ambient_of: HashMap::new(),
+            ambient_of: FxHashMap::default(),
             dirty: Vec::new(),
             moved: Vec::new(),
             all_dirty: false,
@@ -1298,7 +1298,7 @@ impl RetainedSet {
     /// The texture matrix of the effect that moves with the chain `id`, for a camera and the
     /// origin of the set. [`None`] when the chain is gone.
     fn chain_matrix(
-        chains: &HashMap<u32, crate::effect_turn::Chain>,
+        chains: &FxHashMap<u32, crate::effect_turn::Chain>,
         origin: &[f64; 3],
         id: u32,
         camera: &crate::effect_turn::Camera,
@@ -1573,7 +1573,7 @@ impl RetainedSet {
     ///
     /// When the scene changes kind (relative, or in the space of the world), everything is
     /// made again and both segments are written whole; the copy is not touched here.
-    pub fn rebase(&mut self, camera: Option<[f64; 3]>, known: &HashMap<u32, [u8; 104]>, copy: &mut [Instance]) -> bool {
+    pub fn rebase(&mut self, camera: Option<[f64; 3]>, known: &FxHashMap<u32, [u8; 104]>, copy: &mut [Instance]) -> bool {
         let (relative, target) = match camera {
             Some(camera) => (true, camera),
             None => (false, [0.0; 3]),
@@ -1784,7 +1784,7 @@ impl RetainedSet {
     }
 
     /// The lights of the world that are on: a slot for each key that has values.
-    pub fn set_world_lights(&mut self, keys: &[u32], known: &HashMap<u32, [u8; 104]>) {
+    pub fn set_world_lights(&mut self, keys: &[u32], known: &FxHashMap<u32, [u8; 104]>) {
         let before = std::mem::take(&mut self.world_keys);
         for &key in keys {
             if self.light_slot(key, known).is_some() {
@@ -1840,7 +1840,7 @@ impl RetainedSet {
     /// The point lights of the world that are on, with their absolute places and reaches from
     /// the game's records (`known`), into `out` (addendum 11: never from `light_values`, which
     /// each rebase writes again).
-    pub fn world_placed(&self, known: &HashMap<u32, [u8; 104]>, out: &mut Vec<crate::lights::PlacedLight>) {
+    pub fn world_placed(&self, known: &FxHashMap<u32, [u8; 104]>, out: &mut Vec<crate::lights::PlacedLight>) {
         out.clear();
         out.extend(self.world_keys.iter().filter_map(|key| {
             let slot = *self.light_slot_of.get(key)?;
@@ -1883,7 +1883,7 @@ impl RetainedSet {
     /// [`LIGHT_WITH_NO_END`]. Returns the numbers of the two kinds.
     pub(crate) fn world_light_lines(
         &self,
-        known: &HashMap<u32, [u8; 104]>,
+        known: &FxHashMap<u32, [u8; 104]>,
         shaded: Option<&[LightData]>,
         list: &mut crate::debug_lines::LineList,
     ) -> [u32; 2] {
@@ -1971,7 +1971,7 @@ impl RetainedSet {
         self.keep_world_light(key, None);
     }
 
-    fn light_slot(&mut self, key: u32, known: &HashMap<u32, [u8; 104]>) -> Option<u32> {
+    fn light_slot(&mut self, key: u32, known: &FxHashMap<u32, [u8; 104]>) -> Option<u32> {
         if let Some(&slot) = self.light_slot_of.get(&key) {
             return Some(slot);
         }
@@ -1985,7 +1985,7 @@ impl RetainedSet {
     }
 
     /// The lights of the instance: a run of indexes for its slots.
-    pub fn set_lights(&mut self, id: u32, keys: &[u32], ambient: Option<u32>, known: &HashMap<u32, [u8; 104]>) {
+    pub fn set_lights(&mut self, id: u32, keys: &[u32], ambient: Option<u32>, known: &FxHashMap<u32, [u8; 104]>) {
         if let Some(ambient) = ambient {
             self.ambient_of.insert(id, ambient);
         }
@@ -2294,7 +2294,7 @@ fn slot_verdict(cull: &CullEntry, tests_planes: bool, planes: &[[f32; 4]; 6]) ->
 /// table does not have gives none.
 fn listed_passes<'a>(
     shown: &'a [u32],
-    by_id: &'a HashMap<u32, Vec<u32>>,
+    by_id: &'a FxHashMap<u32, Vec<u32>>,
     slots: &'a [Option<Slot>],
     land_view: bool,
 ) -> impl Iterator<Item = (u32, u32)> + 'a {
@@ -5011,7 +5011,7 @@ mod list_tests {
         skinned.flags = INSTANCE_SKINNED;
         skinned.exact = PLACE;
         // The first start of a world: the scene's kind changes, and everything goes up whole.
-        assert!(set.rebase(Some(camera), &HashMap::new(), &mut []));
+        assert!(set.rebase(Some(camera), &FxHashMap::default(), &mut []));
         assert!(set.all_dirty && !set.instances_dirty);
         assert_eq!((set.counts.rebases, set.counts.kind_changes), (0, 1));
         set.all_dirty = false;
@@ -5093,7 +5093,7 @@ mod list_tests {
 
         // The origin moved between the place and its draw.
         let next = [400020.5, -250003.25, 1201.0];
-        assert!(set.rebase(Some(next), &HashMap::new(), &mut []));
+        assert!(set.rebase(Some(next), &FxHashMap::default(), &mut []));
         let mut place = saved(&set, 1, first);
         copy(&set, &mut place, Some(&now), 2, &mut instances);
         assert_eq!(place.copies, [(0, 3)]);
@@ -5425,13 +5425,13 @@ mod list_tests {
         let first = [400010.0, -250000.0, 1200.0];
         let mut set = set_at(first);
         // The camera stands: no rebase, to the bit.
-        assert!(!set.rebase(Some(first), &HashMap::new(), &mut []));
+        assert!(!set.rebase(Some(first), &FxHashMap::default(), &mut []));
         assert!(!set.instances_dirty && !set.all_dirty && !set.bones_dirty);
         assert_eq!((set.counts.rebases, set.counts.kind_changes), (0, 1));
 
         // The smallest change of the place is a change: the next double on one axis.
         let next = [f64::from_bits(first[0].to_bits() + 1), first[1], first[2]];
-        assert!(set.rebase(Some(next), &HashMap::new(), &mut []));
+        assert!(set.rebase(Some(next), &FxHashMap::default(), &mut []));
         assert_eq!(set.origin, next);
         assert_eq!((set.counts.rebases, set.counts.kind_changes), (1, 1));
         // The instances go up whole, the records do not, and the bones are made again.
@@ -5441,7 +5441,7 @@ mod list_tests {
         // A slot that is not skinned: its exact place less the camera in 64 bits, rounded one
         // time, in the slot and in the copy that a held draw takes.
         let moved = [399000.5, -251000.25, 1000.0];
-        assert!(set.rebase(Some(moved), &HashMap::new(), &mut []));
+        assert!(set.rebase(Some(moved), &FxHashMap::default(), &mut []));
         let slot = set.slots[0].as_ref().unwrap();
         for i in 0..3 {
             assert_eq!(
@@ -5465,7 +5465,7 @@ mod list_tests {
         let camera = [100.0, 200.0, 300.0];
         let mut set = set_at(camera);
         // A scene with no origin: the space of the world, whole.
-        assert!(set.rebase(None, &HashMap::new(), &mut []));
+        assert!(set.rebase(None, &FxHashMap::default(), &mut []));
         assert!(set.all_dirty && !set.instances_dirty && !set.relative);
         assert_eq!(set.origin, [0.0; 3]);
         assert_eq!((set.counts.rebases, set.counts.kind_changes), (0, 2));
@@ -5475,10 +5475,10 @@ mod list_tests {
         }
         // The same kind again: nothing to do, whatever the place was before.
         set.all_dirty = false;
-        assert!(!set.rebase(None, &HashMap::new(), &mut []));
+        assert!(!set.rebase(None, &FxHashMap::default(), &mut []));
         assert!(!set.all_dirty && !set.instances_dirty);
         // Back to a relative scene at the old camera: a change of the kind, not of the place.
-        assert!(set.rebase(Some(camera), &HashMap::new(), &mut []));
+        assert!(set.rebase(Some(camera), &FxHashMap::default(), &mut []));
         assert!(set.all_dirty && !set.instances_dirty);
         assert_eq!((set.counts.rebases, set.counts.kind_changes), (0, 3));
     }
@@ -5501,7 +5501,7 @@ mod list_tests {
     fn a_change_of_the_place_keeps_the_copy_of_the_instances_equal_to_the_slots() {
         let first = [400010.0, -250000.0, 1200.0];
         let moved = [399000.5, -251000.25, 1000.0];
-        let known = HashMap::new();
+        let known = FxHashMap::default();
         fn live(set: &RetainedSet, index: usize) -> &Slot {
             set.slots[index].as_ref().unwrap()
         }
@@ -5901,18 +5901,18 @@ mod list_tests {
     /// A relative set with slot S (instance 1) at (150000, -90000, 2000) and slot T
     /// (instance 2) 10000 units east, both of radius 50, the world light 7 of radius 400 near
     /// S, and the world runs made with every kind lit for each vertex.
-    fn world_set() -> (RetainedSet, HashMap<u32, [u8; 104]>) {
+    fn world_set() -> (RetainedSet, FxHashMap<u32, [u8; 104]>) {
         world_set_of(0xFF, 0)
     }
 
     /// [`world_set`] with the runs made for these kinds lit for each vertex and for each pixel.
-    fn world_set_of(vertex_kinds: u8, pixel_kinds: u8) -> (RetainedSet, HashMap<u32, [u8; 104]>) {
+    fn world_set_of(vertex_kinds: u8, pixel_kinds: u8) -> (RetainedSet, FxHashMap<u32, [u8; 104]>) {
         let mut set = RetainedSet::new();
         put(&mut set, 1);
         put(&mut set, 2);
         set.slots[0].as_mut().unwrap().bound = [150000.0, -90000.0, 2000.0, 50.0];
         set.slots[1].as_mut().unwrap().bound = [160000.0, -90000.0, 2000.0, 50.0];
-        let known = HashMap::from([(LIGHT, world_light(NEAR_S, 400.0))]);
+        let known = FxHashMap::from_iter([(LIGHT, world_light(NEAR_S, 400.0))]);
         set.rebase(Some([150000.0, -90000.0, 2000.0]), &known, &mut []);
         set.set_world_lights(&[LIGHT], &known);
         set.refresh_world_runs(vertex_kinds, pixel_kinds);
@@ -6115,7 +6115,7 @@ mod list_tests {
     /// size of the live runs. After the removal of every instance no range is in use.
     #[test]
     fn the_light_runs_give_their_ranges_back() {
-        let lights = |known: &mut HashMap<u32, [u8; 104]>, nine: f32| {
+        let lights = |known: &mut FxHashMap<u32, [u8; 104]>, nine: f32| {
             known.insert(8, world_light([151000.0, -90000.0, 2000.0], 400.0));
             known.insert(9, world_light([nine, -90000.0, 2000.0], 400.0));
         };

@@ -30,7 +30,6 @@
 //! differences, for a test.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::collections::HashMap;
 
 use crate::engine::get_image_converter;
 use crate::gen::layouts::{
@@ -39,6 +38,7 @@ use crate::gen::layouts::{
 };
 use crate::mem::rd;
 use crate::ports::{ni, textures};
+use crate::ptr_hash::HashMap;
 use crate::sync::LockCell;
 
 /// `worldController`, its `mapRenderTarget`, and the target's `screenPolygon`.
@@ -175,7 +175,7 @@ unsafe extern "thiscall" fn render_fog_detour(this: usize, texture: usize, bitma
         if let Some((width, height)) = crate::own_host::texture_size(handle) {
             let lock = crate::sync::device_lock();
             // The clear: black. The blobs come through `draw_blob_detour`.
-            COPIES.get(&lock).get_or_insert_with(HashMap::new).insert(
+            COPIES.get(&lock).get_or_insert_with(HashMap::default).insert(
                 handle,
                 Copy {
                     width,
@@ -463,7 +463,7 @@ unsafe extern "thiscall" fn lock_detour(this: usize, texture: usize) -> usize {
     let address = &*rect as *const [u32; 2] as usize;
     GIVEN
         .get(&lock)
-        .get_or_insert_with(HashMap::new)
+        .get_or_insert_with(HashMap::default)
         .insert(address, (rect, pixels));
     LOCKS.fetch_add(1, Ordering::Relaxed);
     drop(lock);

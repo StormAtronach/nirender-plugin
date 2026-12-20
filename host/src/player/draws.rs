@@ -923,7 +923,7 @@ mod tests {
     use crate::lights::{self, DrawSpace};
     use crate::{DrawData, DrawLights, LightData, WORLD_LIGHTS_BIT, WORLD_SPACE_LIGHTS_BIT};
     use bytemuck::Zeroable;
-    use std::collections::HashMap;
+    use rustc_hash::FxHashMap;
 
     /// The lights that the extension gets for `draws`, in their order: the key and the end
     /// (`cone[3]`, which the shade sets). A draw is (a particle, the keys of its lights);
@@ -936,7 +936,7 @@ mod tests {
             }
         }
         let mut frame_lights = Vec::new();
-        let mut noted = HashMap::new();
+        let mut noted = FxHashMap::default();
         for &(particle, keys) in draws {
             let first = frame_lights.len();
             frame_lights.extend(keys.iter().map(|&key| LightData {

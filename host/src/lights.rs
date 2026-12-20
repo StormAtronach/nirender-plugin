@@ -4,9 +4,9 @@
 //! values come from the records ([`LightData`]).
 
 use crate::objects::Create;
-use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
+use rustc_hash::FxHashMap;
 
 use crate::{light_reach, Counts, FrameLights, LightData};
 
@@ -284,7 +284,7 @@ pub(crate) struct Clusters {
     /// buffer of the frame, the slot of the light in the masks of the draws, and whether
     /// its position is relative to the origin of the scene (the light buffer of the frame
     /// has some relative and some not, as the draws are).
-    pub(crate) unique: HashMap<u32, (u32, u32, bool)>,
+    pub(crate) unique: FxHashMap<u32, (u32, u32, bool)>,
     /// The origin of the scene of the candidates, which the relative positions are
     /// relative to.
     pub(crate) origin: Option<[f64; 3]>,
@@ -320,7 +320,7 @@ impl Clusters {
             table: storage_buffer(device, "cluster table", cells, 8),
             indexes: storage_buffer(device, "cluster lights", index_capacity, 4),
             index_capacity,
-            unique: HashMap::new(),
+            unique: FxHashMap::default(),
             origin: None,
             overflow: false,
             lists: (0..cells).map(|_| Vec::new()).collect(),
@@ -669,7 +669,7 @@ pub(crate) fn view_point(view: &[f32; 16], p: [f32; 4]) -> [f32; 3] {
 pub(crate) struct ExtensionLights {
     /// The lights of the frame by their key: the index of the first copy in the light buffer
     /// of the frame, and whether its position is relative to the origin of the scene.
-    pub(crate) noted: HashMap<u32, (u32, bool)>,
+    pub(crate) noted: FxHashMap<u32, (u32, bool)>,
     pub(crate) lights: wgpu::Buffer,
     pub(crate) light_capacity: usize,
     pub(crate) uniform: wgpu::Buffer,
@@ -714,13 +714,13 @@ impl LightHandles {
 }
 
 /// Notes a light for [`ExtensionLights`]: the first index with the key stays.
-pub(crate) fn note_first(noted: &mut HashMap<u32, (u32, bool)>, key: u32, index: u32, relative: bool) {
+pub(crate) fn note_first(noted: &mut FxHashMap<u32, (u32, bool)>, key: u32, index: u32, relative: bool) {
     noted.entry(key).or_insert((index, relative));
 }
 
 /// The noted lights of [`ExtensionLights`] in the order of the extension's lights: by their
 /// index in the light buffer of the frame.
-pub(crate) fn noted_in_order(noted: HashMap<u32, (u32, bool)>) -> Vec<(u32, bool)> {
+pub(crate) fn noted_in_order(noted: FxHashMap<u32, (u32, bool)>) -> Vec<(u32, bool)> {
     let mut first: Vec<(u32, bool)> = noted.into_values().collect();
     first.sort_unstable();
     first
@@ -730,7 +730,7 @@ impl ExtensionLights {
     pub(crate) fn new(device: &wgpu::Device) -> ExtensionLights {
         let cells = (CLUSTER_GRID[0] * CLUSTER_GRID[1] * CLUSTER_GRID[2]) as usize;
         ExtensionLights {
-            noted: HashMap::new(),
+            noted: FxHashMap::default(),
             lights: storage_buffer(device, "extension lights", 64, core::mem::size_of::<LightData>()),
             light_capacity: 64,
             uniform: device.counted_buffer(&wgpu::BufferDescriptor {
@@ -947,7 +947,7 @@ impl DrawSpace {
 pub(crate) struct VertexWorld {
     pub(crate) lights: Vec<PlacedLight>,
     /// The entry in `lights` of each key.
-    pub(crate) by_key: HashMap<u32, usize>,
+    pub(crate) by_key: FxHashMap<u32, usize>,
     /// The frame they were made in, plus 1 (0: never).
     pub(crate) made_in: u64,
     pub(crate) in_reach: Vec<usize>,

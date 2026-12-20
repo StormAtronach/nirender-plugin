@@ -13,7 +13,7 @@
 //! as `RenderLines` packs them, and a screen polygon as `PackScreenPolyVB` packs it, at each
 //! draw.
 
-use std::collections::HashMap;
+use crate::ptr_hash::HashMap;
 
 use crate::checked::Open;
 use crate::d3d::{D3DFVF_DIFFUSE, D3DFVF_NORMAL, D3DFVF_TEX1, D3DFVF_XYZ};
@@ -100,7 +100,7 @@ static NEXT_SERIAL: MainCell<u32> = MainCell::new(1);
 
 #[track_caller]
 fn serials<'a>(t: &'a MainThread) -> Open<'a, HashMap<(u32, u32), u32>> {
-    SERIALS.get(t).map(|serials| serials.get_or_insert_with(HashMap::new))
+    SERIALS.get(t).map(|serials| serials.get_or_insert_with(HashMap::default))
 }
 
 /// The handle of a geometry data in the stream: its serial (`SERIALS`), made now for a data
@@ -127,7 +127,7 @@ pub fn serial_of(t: &MainThread, address: u32, unique: u32) -> Option<u32> {
 
 #[track_caller]
 fn versions<'a>(t: &'a MainThread) -> Open<'a, HashMap<u32, Sent>> {
-    VERSIONS.get(t).map(|versions| versions.get_or_insert_with(HashMap::new))
+    VERSIONS.get(t).map(|versions| versions.get_or_insert_with(HashMap::default))
 }
 
 /// The geometries sent, for the state summary: what the helper has of each, and the targets of
@@ -1280,7 +1280,9 @@ struct CensusEntry {
     controllers: String,
 }
 
-static CENSUS: MainCell<Option<HashMap<(u32, u32), CensusEntry>>> = MainCell::new(None);
+/// Diagnostic-only (`NIRENDER_GEOMETRY_CENSUS`), never a hot per-frame table: std's hasher is
+/// fine here, unlike the tables below it in this file.
+static CENSUS: MainCell<Option<std::collections::HashMap<(u32, u32), CensusEntry>>> = MainCell::new(None);
 
 fn census_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

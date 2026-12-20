@@ -993,7 +993,7 @@ impl Renderer {
             light_buffer: first_lights,
             instance_buffer: instance_buffer(&device, RETAINED_AT_FIRST + INSTANCES_AT_FIRST),
             instance_capacity: RETAINED_AT_FIRST + INSTANCES_AT_FIRST,
-            lights_known: HashMap::new(),
+            lights_known: FxHashMap::default(),
             timing,
             stamps: stamps.clone(),
             bone_buffer: first_bones,

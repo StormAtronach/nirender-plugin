@@ -10,9 +10,8 @@
 //! the state packet has.
 
 use core::mem::transmute;
-use std::collections::HashMap;
 
-use crate::ptr_hash::HashSet;
+use crate::ptr_hash::{HashMap, HashSet};
 
 use crate::checked::Open;
 use crate::engine;
@@ -135,7 +134,7 @@ static SENT_GROUPS: MainCell<Option<HashMap<u32, [u32; GROUPS]>>> = MainCell::ne
 
 #[track_caller]
 fn sent_groups<'a>(t: &'a MainThread) -> Open<'a, HashMap<u32, [u32; GROUPS]>> {
-    SENT_GROUPS.get(t).map(|groups| groups.get_or_insert_with(HashMap::new))
+    SENT_GROUPS.get(t).map(|groups| groups.get_or_insert_with(HashMap::default))
 }
 
 /// The groups of the words of a record, for the count of what a note of an instance finds
@@ -264,7 +263,7 @@ pub unsafe fn last_modelled(t: &MainThread) -> bool {
 
 #[track_caller]
 fn handles<'a>(t: &'a MainThread) -> Open<'a, HashMap<u32, Handle>> {
-    HANDLES.get(t).map(|handles| handles.get_or_insert_with(HashMap::new))
+    HANDLES.get(t).map(|handles| handles.get_or_insert_with(HashMap::default))
 }
 
 /// The material handles, for the state summary: each content, whether the helper has its
@@ -371,7 +370,7 @@ fn handle_of(t: &MainThread, first: u32, check: u32) -> (u32, bool) {
 fn by_texture<'a>(t: &'a MainThread) -> Open<'a, HashMap<u32, Vec<u32>>> {
     BY_TEXTURE
         .get(t)
-        .map(|by_texture| by_texture.get_or_insert_with(HashMap::new))
+        .map(|by_texture| by_texture.get_or_insert_with(HashMap::default))
 }
 
 /// The records that name a device texture that was freed go: each gets a `MATERIAL_GONE`

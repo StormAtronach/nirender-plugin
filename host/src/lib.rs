@@ -948,7 +948,7 @@ struct Renderer {
     land_grid_buffer: wgpu::Buffer,
     retained_bone_capacity: usize,
     /// The lights that came as records, by key: a `D3DLIGHT8`.
-    lights_known: HashMap<u32, [u8; 104]>,
+    lights_known: FxHashMap<u32, [u8; 104]>,
     /// The GPU time stamps, when the adapter has them.
     timing: Option<Timing>,
     /// The named GPU stamps of the frame (`MGE_XE_GPU_TIME=1`), for the helper and the
