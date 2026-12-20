@@ -968,10 +968,10 @@ struct Renderer {
     /// The textures that the game draws into, by the handle of the texture, and the texture of
     /// each surface that the game got from a texture.
     targets: FxHashMap<u32, RenderTexture>,
-    surfaces: HashMap<u32, u32>,
+    surfaces: FxHashMap<u32, u32>,
     /// The textures with a block format that this program made the pixels of: their size is
     /// not a multiple of 4.
-    decoded: std::collections::HashSet<u32>,
+    decoded: FxHashSet<u32>,
     /// The textures themselves, for a write of a level later.
     texture_objects: FxHashMap<u32, (wgpu::Texture, u32)>,
     /// The jobs that make the levels of one-level block textures, and their counts.

@@ -4169,7 +4169,7 @@ impl Player {
         // Risk 34: the engine's queue takes every blend the engine displays and the plugin
         // writes its place, so a kept blend without one was not displayed by the engine in
         // this frame: the main view does not draw it. The count of them stays for the report.
-        let placed: std::collections::HashSet<u32> = deferred
+        let placed: FxHashSet<u32> = deferred
             .iter()
             .filter_map(|e| if let crate::Waiting::Table(id) = e.0 { Some(id) } else { None })
             .collect();

@@ -52,7 +52,8 @@
 //! view never takes a module of normal play, or the reverse. The pipelines of
 //! a variant do not go to the list, and a change of the variant drops them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -683,17 +684,17 @@ pub(crate) struct StageShaders {
     /// shader's text of that variant; None when the variant's text cannot be made.
     variant: u32,
     variant_source: Option<String>,
-    ids: HashMap<StageKey, u32>,
+    ids: FxHashMap<StageKey, u32>,
     /// The keys by id; id 0 is the uber-shader.
     keys: Vec<StageKey>,
     /// The fragment modules of a replay; None for a module that failed.
-    modules: HashMap<ModuleId, Option<wgpu::ShaderModule>>,
+    modules: FxHashMap<ModuleId, Option<wgpu::ShaderModule>>,
     /// The modules that the thread has.
-    sent_modules: HashSet<ModuleId>,
+    sent_modules: FxHashSet<ModuleId>,
     /// The modules whose text the rewrite cannot make.
-    failed_sources: HashSet<ModuleId>,
-    pending: HashSet<PipelineKey>,
-    failed: HashSet<PipelineKey>,
+    failed_sources: FxHashSet<ModuleId>,
+    pending: FxHashSet<PipelineKey>,
+    failed: FxHashSet<PipelineKey>,
     jobs: Option<mpsc::Sender<Job>>,
     done: Option<mpsc::Receiver<Done>>,
     /// The install's folder that names the list ([`install_text`]), for the list's log lines.
@@ -702,9 +703,9 @@ pub(crate) struct StageShaders {
     /// The pipelines of the list not yet sent to the thread (`stages` 0), with their stage keys.
     queued: VecDeque<(PipelineKey, StageKey)>,
     /// The pipelines that the list sent to the thread and that it has not given back yet.
-    list_pending: HashSet<PipelineKey>,
+    list_pending: FxHashSet<PipelineKey>,
     /// The pipelines made in this session, with their stage keys, for the list.
-    made: HashSet<(PipelineKey, StageKey)>,
+    made: FxHashSet<(PipelineKey, StageKey)>,
     changed: bool,
     frames_since_save: u32,
     // Counts for the report.
@@ -732,9 +733,9 @@ pub(crate) struct StageShaders {
     /// comes only at the first draw of a key of the uber-shader.
     uber_set: Vec<PipelineKey>,
     /// The pipelines of the set that the thread made, until their first draw.
-    uber_ready: HashMap<PipelineKey, wgpu::RenderPipeline>,
+    uber_ready: FxHashMap<PipelineKey, wgpu::RenderPipeline>,
     /// The keys of the set that have drawn.
-    uber_drawn: HashSet<PipelineKey>,
+    uber_drawn: FxHashSet<PipelineKey>,
     /// The keys of the set whose pipeline the thread made before their first draw.
     uber_ahead: u32,
     /// The keys of the set that drew first with a pipeline of the frame thread: the sign that the set is late or stale.
@@ -748,7 +749,7 @@ pub(crate) struct StageShaders {
     /// the keys that no draw asked for (the key without a plane of a draw that is drawn only as its copies with a
     /// plane): each costs its place under the cap and no module. In a session with a list, a key whose pipeline the
     /// list made first is not in it either.
-    not_ready: HashSet<u32>,
+    not_ready: FxHashSet<u32>,
 }
 
 impl StageShaders {
@@ -761,20 +762,20 @@ impl StageShaders {
             world_hash: text_hash(world_source),
             variant: 0,
             variant_source: None,
-            ids: HashMap::new(),
+            ids: FxHashMap::default(),
             keys: vec![StageKey::default()],
-            modules: HashMap::new(),
-            sent_modules: HashSet::new(),
-            failed_sources: HashSet::new(),
-            pending: HashSet::new(),
-            failed: HashSet::new(),
+            modules: FxHashMap::default(),
+            sent_modules: FxHashSet::default(),
+            failed_sources: FxHashSet::default(),
+            pending: FxHashSet::default(),
+            failed: FxHashSet::default(),
             jobs: None,
             done: None,
             install: None,
             list: None,
             queued: VecDeque::new(),
-            list_pending: HashSet::new(),
-            made: HashSet::new(),
+            list_pending: FxHashSet::default(),
+            made: FxHashSet::default(),
             changed: false,
             frames_since_save: 0,
             made_count: 0,
@@ -790,13 +791,13 @@ impl StageShaders {
             past_cap: 0,
             no_key: 0,
             uber_set: Vec::new(),
-            uber_ready: HashMap::new(),
-            uber_drawn: HashSet::new(),
+            uber_ready: FxHashMap::default(),
+            uber_drawn: FxHashSet::default(),
             uber_ahead: 0,
             uber_late: 0,
             again_split: 0,
             again_view: 0,
-            not_ready: HashSet::new(),
+            not_ready: FxHashSet::default(),
         }
     }
 
@@ -954,7 +955,7 @@ impl StageShaders {
         let (jobs, job_receiver) = mpsc::channel::<Job>();
         let (done_sender, done) = mpsc::channel::<Done>();
         let spawned = std::thread::Builder::new().name(THREAD_NAME.into()).spawn(move || {
-            let mut modules: HashMap<ModuleId, Option<wgpu::ShaderModule>> = HashMap::new();
+            let mut modules: FxHashMap<ModuleId, Option<wgpu::ShaderModule>> = FxHashMap::default();
             while let Ok(job) = job_receiver.recv() {
                 let id = job.module;
                 if let Some(source) = job.source {

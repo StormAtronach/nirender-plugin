@@ -16,7 +16,7 @@
 
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::collections::HashMap;
+use crate::ptr_hash::HashMap;
 use std::sync::Mutex;
 
 use crate::gen::layouts::NiLight as L;
@@ -81,7 +81,7 @@ static MOST: AtomicU64 = AtomicU64::new(0);
 fn with_set<R>(f: impl FnOnce(&mut WorldSet) -> R) -> Option<R> {
     let mut guard = SET.lock().ok()?;
     Some(f(guard.get_or_insert_with(|| WorldSet {
-        lights: HashMap::new(),
+        lights: HashMap::default(),
         changed: true,
     })))
 }

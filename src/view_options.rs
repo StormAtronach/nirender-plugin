@@ -12,7 +12,7 @@
 //! that the helper has for the slot, so at the change only.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::collections::HashMap;
+use crate::ptr_hash::HashMap;
 use std::sync::Mutex;
 
 use crate::hook::{self, Cleanup};

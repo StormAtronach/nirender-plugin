@@ -16,7 +16,7 @@
 //! [`TableOrder::Engine`] is the engine's order with no group: the option of D528, and the
 //! measure of the grouping in the merge step's stage "table order".
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 /// The values of the setting `render.table_order` of the extension ([`crate::Extension::table_order`])
 /// and of the switch `MGE_XE_TABLE_ORDER` (W563).
@@ -275,7 +275,7 @@ pub(crate) struct Buffers {
     /// The new key and `within` of each entry.
     pub(crate) keys: Vec<(u64, u32)>,
     /// The sequence of the first entry of a pass number and a bucket in the open group.
-    pub(crate) first_of_bucket: HashMap<u64, u32>,
+    pub(crate) first_of_bucket: FxHashMap<u64, u32>,
 }
 
 /// Writes into `keys` the key and `within` of each entry. `entries` are the entries of the
@@ -297,7 +297,7 @@ pub(crate) fn keys(
     order: TableOrder,
     entries: &[(u32, u32)],
     keys: &mut Vec<(u64, u32)>,
-    first_of_bucket: &mut HashMap<u64, u32>,
+    first_of_bucket: &mut FxHashMap<u64, u32>,
     mut facts: impl FnMut(u32) -> Instance,
     pass_of: impl Fn(usize) -> u32,
 ) -> FrameOrder {
@@ -506,7 +506,7 @@ mod tests {
         passes: &[u32],
         instance: impl Fn(u32) -> Instance,
     ) -> (Vec<u32>, FrameOrder) {
-        let (mut keys, mut first) = (Vec::new(), HashMap::new());
+        let (mut keys, mut first) = (Vec::new(), FxHashMap::default());
         let frame = super::keys(order, entries, &mut keys, &mut first, &instance, |index| {
             passes.get(index).copied().unwrap_or(0)
         });
@@ -878,7 +878,7 @@ mod tests {
     #[test]
     fn a_second_call_makes_the_lists_anew() {
         let entries: Vec<(u32, u32)> = (0..40).map(|id| (id, id % 3)).collect();
-        let (mut keys, mut first) = (Vec::new(), HashMap::new());
+        let (mut keys, mut first) = (Vec::new(), FxHashMap::default());
         for order in [TableOrder::Grouped, TableOrder::Engine] {
             super::keys(
                 order,

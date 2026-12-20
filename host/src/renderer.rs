@@ -1074,7 +1074,7 @@ impl Renderer {
             bump_textures: FxHashSet::default(),
             decoded: Default::default(),
             targets: FxHashMap::default(),
-            surfaces: HashMap::new(),
+            surfaces: FxHashMap::default(),
             white,
             samplers: FxHashMap::default(),
             array_layout,
