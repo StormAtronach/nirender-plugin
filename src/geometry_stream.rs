@@ -369,36 +369,118 @@ pub unsafe fn skin_data_dying(skin_data: usize) -> bool {
     })
 }
 
+/// The weights of the bones of every vertex of a skin, flat: the pairs (the bone and its
+/// weight) of vertex `v` are `entries[offsets[v]..offsets[v + 1]]`, so `offsets` has one more
+/// entry than the skin has vertices. Two allocations for a whole skin, in place of one `Vec`
+/// for each of its vertices: a 2,000-vertex actor cost about that many small allocations on
+/// the game's main thread, at the load of every skinned mesh.
+struct VertexWeights {
+    offsets: Vec<u32>,
+    entries: Vec<(u8, f32)>,
+}
+
+impl VertexWeights {
+    fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    /// The weights of vertex `v`, or [`None`] past the last vertex.
+    fn get(&self, v: usize) -> Option<&[(u8, f32)]> {
+        let (first, end) = (*self.offsets.get(v)? as usize, *self.offsets.get(v + 1)? as usize);
+        Some(&self.entries[first..end])
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &[(u8, f32)]> {
+        (0..self.len()).map(|v| {
+            let (first, end) = (self.offsets[v] as usize, self.offsets[v + 1] as usize);
+            &self.entries[first..end]
+        })
+    }
+
+    /// Each vertex's weights to write, one after the other: `entries` is split in place, so
+    /// each call walks the whole list once.
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut [(u8, f32)]> {
+        let offsets = &self.offsets;
+        let mut rest = self.entries.as_mut_slice();
+        (0..offsets.len() - 1).map(move |v| {
+            let n = (offsets[v + 1] - offsets[v]) as usize;
+            let (list, tail) = core::mem::take(&mut rest).split_at_mut(n);
+            rest = tail;
+            list
+        })
+    }
+
+    /// For a test: the flat form of a list for each vertex.
+    #[cfg(test)]
+    fn of_lists(lists: &[Vec<(u8, f32)>]) -> VertexWeights {
+        let mut offsets = Vec::with_capacity(lists.len() + 1);
+        let mut entries = Vec::new();
+        offsets.push(0);
+        for list in lists {
+            entries.extend_from_slice(list);
+            offsets.push(entries.len() as u32);
+        }
+        VertexWeights { offsets, entries }
+    }
+}
+
 /// The weights of the bones of each vertex from the skin data, as the skin partition code of
 /// the engine collects them (`NiSkinPartition::CreateVertexInteractions` 0x6C6B60): the sum
 /// of the weights of a vertex is made 1. [`None`] when the data is not complete.
-unsafe fn skin_data_weights(skin_data: usize, vertices: usize) -> Option<Vec<Vec<(u8, f32)>>> {
-    let mut lists = skin_data_raw_weights(skin_data, vertices)?;
-    for list in &mut lists {
+unsafe fn skin_data_weights(skin_data: usize, vertices: usize) -> Option<VertexWeights> {
+    let mut weights = skin_data_raw_weights(skin_data, vertices)?;
+    for list in weights.iter_mut() {
         unitize(list);
     }
-    Some(lists)
+    Some(weights)
 }
 
 /// The weights of the bones of each vertex from the skin data, as the data has them.
 /// [`None`] when the data is not complete.
-unsafe fn skin_data_raw_weights(skin_data: usize, vertices: usize) -> Option<Vec<Vec<(u8, f32)>>> {
+///
+/// Two passes over the bones' vertex data: the first counts the weights of each vertex and
+/// makes the offsets of the flat list, the second writes the pairs into it. A vertex number
+/// the skin does not have gives [`None`] in either pass, as a list for each vertex did before
+/// the flat form (the second pass tests it again: the passes read the engine's memory twice).
+unsafe fn skin_data_raw_weights(skin_data: usize, vertices: usize) -> Option<VertexWeights> {
     if !has_bone_weights(skin_data) {
         return None;
     }
     let count: u32 = rd(skin_data, DATA_BONE_COUNT);
     let bones: usize = rd(skin_data, DATA_BONES);
-    let mut lists: Vec<Vec<(u8, f32)>> = vec![Vec::new(); vertices];
-    for b in 0..count as usize {
+    let bone_data = |b: usize| {
         let record = bones + b * BONE_DATA_SIZE;
-        let data: usize = rd(record, BONE_VERT_DATA);
-        for j in 0..rd::<u16>(record, BONE_VERT_COUNT) as usize {
+        (rd::<usize>(record, BONE_VERT_DATA), rd::<u16>(record, BONE_VERT_COUNT) as usize)
+    };
+
+    // The number of weights of each vertex, in the place of its own offset: the prefix sums
+    // below then make `offsets[v]` the first entry of vertex `v`.
+    let mut offsets = vec![0u32; vertices + 1];
+    for b in 0..count as usize {
+        let (data, verts) = bone_data(b);
+        for j in 0..verts {
             let vertex = rd::<u16>(data, j * 8) as usize;
-            let weight: f32 = rd(data, j * 8 + 4);
-            lists.get_mut(vertex)?.push((b as u8, weight));
+            *offsets.get_mut(vertex + 1)? += 1;
         }
     }
-    Some(lists)
+    for v in 0..vertices {
+        offsets[v + 1] += offsets[v];
+    }
+
+    let mut entries = vec![(0u8, 0.0f32); offsets[vertices] as usize];
+    // The next free entry of each vertex, which the writes below raise to its end.
+    let mut at = offsets.clone();
+    for b in 0..count as usize {
+        let (data, verts) = bone_data(b);
+        for j in 0..verts {
+            let vertex = rd::<u16>(data, j * 8) as usize;
+            let weight: f32 = rd(data, j * 8 + 4);
+            let cursor = at.get_mut(vertex)?;
+            *entries.get_mut(*cursor as usize)? = (b as u8, weight);
+            *cursor += 1;
+        }
+    }
+    Some(VertexWeights { offsets, entries })
 }
 
 /// The bit of the vertex format of a geometry with the list of [`all_influences`]. It is the
@@ -420,11 +502,11 @@ type InfluenceList = (Vec<(u32, u32)>, Vec<u8>);
 /// shape, so the world place of the shape counts once. A bone of the palette holds that place,
 /// so a vertex whose weights do not sum to 1 gets one more entry: the rest of the weight, for
 /// the bone after the last, which has only the place of the shape (`camera_space::skin_palette`).
-fn all_influences(lists: &[Vec<(u8, f32)>], bone_count: u32) -> InfluenceList {
+fn all_influences(lists: &VertexWeights, bone_count: u32) -> InfluenceList {
     let mut vertices = Vec::with_capacity(lists.len());
     let mut entries = vec![0u8; 4];
     let mut total = 0u32;
-    for list in lists {
+    for list in lists.iter() {
         let first = total;
         let mut put = |bone: u32, weight: f32| {
             entries.extend_from_slice(&bone.to_le_bytes());
@@ -449,17 +531,17 @@ fn all_influences(lists: &[Vec<(u8, f32)>], bone_count: u32) -> InfluenceList {
 /// draw has one vertex format, so the whole geometry takes the list. A vertex with 4 or fewer gets
 /// what [`pack_weights`] gives it, and a vertex with none the first bone. [`None`] when no vertex
 /// has more than 4: the packed form is the fast path.
-fn every_influence(lists: &[Vec<(u8, f32)>]) -> Option<InfluenceList> {
+fn every_influence(lists: &VertexWeights) -> Option<InfluenceList> {
     if lists.iter().all(|list| list.len() <= 4) {
         return None;
     }
     let mut vertices = Vec::with_capacity(lists.len());
     let mut entries = vec![0u8; 4];
     let mut total = 0u32;
-    for list in lists {
+    for list in lists.iter() {
         let first = total;
         let none = [(0u8, 1.0f32)];
-        for &(bone, weight) in if list.is_empty() { &none[..] } else { &list[..] } {
+        for &(bone, weight) in if list.is_empty() { &none[..] } else { list } {
             entries.extend_from_slice(&(bone as u32).to_le_bytes());
             entries.extend_from_slice(&weight.to_le_bytes());
             total += 1;
@@ -546,12 +628,12 @@ unsafe fn skin_data_influences(
     triangles: &[[usize; 3]],
 ) -> Option<Vec<([f32; 3], [u8; 4])>> {
     let lists = skin_data_weights(skin_data, vertices)?;
-    let packed: Vec<([f32; 3], [u8; 4])> = lists.iter().map(|list| pack_weights(list)).collect();
+    let packed: Vec<([f32; 3], [u8; 4])> = lists.iter().map(pack_weights).collect();
     let s = &mut *SKIN_COUNTS.get(t);
     s.from_data += 1;
     s.vertices += vertices as u64;
     s.over_four += lists.iter().filter(|list| list.len() > 4).count() as u64;
-    s.most = s.most.max(lists.iter().map(Vec::len).max().unwrap_or(0));
+    s.most = s.most.max(lists.iter().map(<[(u8, f32)]>::len).max().unwrap_or(0));
     s.triangles += triangles.len() as u64;
     for triangle in triangles {
         let mut bones: Vec<u8> = triangle
@@ -1757,7 +1839,7 @@ mod tests {
             .enumerate()
             .map(|(bone, &weight)| (bone as u8, weight))
             .collect::<Vec<_>>()];
-        let (vertices, entries) = super::all_influences(&list, 6);
+        let (vertices, entries) = super::all_influences(&super::VertexWeights::of_lists(&list), 6);
         assert_eq!(vertices, vec![(0, 7)]);
         let word = |at: usize| u32::from_le_bytes(entries[at..at + 4].try_into().unwrap());
         let vertex = [3.0f32, 5.0, 7.0];
@@ -1802,7 +1884,7 @@ mod tests {
     #[test]
     fn the_list_keeps_every_influence() {
         let list = vec![vec![(0u8, 0.2f32), (1, 0.2), (2, 0.2), (3, 0.2), (4, 0.1), (5, 0.1)]];
-        let (vertices, entries) = super::all_influences(&list, 6);
+        let (vertices, entries) = super::all_influences(&super::VertexWeights::of_lists(&list), 6);
         assert_eq!(vertices, vec![(0, 6)]);
         assert_eq!(entries.len(), 4 + 6 * super::LIST_ENTRY_BYTES);
         assert_eq!(u32::from_le_bytes(entries[..4].try_into().unwrap()), 6);
@@ -1819,8 +1901,8 @@ mod tests {
     fn a_vertex_with_more_than_4_influences_puts_the_geometry_on_the_list() {
         let four = vec![(0u8, 0.4f32), (1, 0.3), (2, 0.2), (3, 0.1)];
         let six = vec![(0u8, 0.2f32), (1, 0.2), (2, 0.2), (3, 0.2), (4, 0.1), (5, 0.1)];
-        assert!(super::every_influence(&[four.clone(), Vec::new()]).is_none());
-        let lists = vec![six, four.clone(), Vec::new()];
+        assert!(super::every_influence(&super::VertexWeights::of_lists(&[four.clone(), Vec::new()])).is_none());
+        let lists = super::VertexWeights::of_lists(&[six, four.clone(), Vec::new()]);
         let (vertices, entries) = super::every_influence(&lists).expect("a list");
         assert_eq!(vertices, vec![(0, 6), (6, 4), (10, 1)]);
         assert_eq!(entries.len(), 4 + 11 * super::LIST_ENTRY_BYTES);
@@ -1854,7 +1936,7 @@ mod tests {
     #[test]
     fn the_rest_of_the_weights_takes_the_place_of_the_shape() {
         let list = vec![vec![(0u8, 0.25f32), (1, 0.25)], Vec::new(), vec![(0, 1.0)]];
-        let (vertices, entries) = super::all_influences(&list, 2);
+        let (vertices, entries) = super::all_influences(&super::VertexWeights::of_lists(&list), 2);
         assert_eq!(vertices, vec![(0, 3), (3, 1), (4, 1)]);
         // The shape at 1000, a bone 150 from it, the vertex 60 from the shape: the palette has
         // 1150 for the bone, and the engine gives 1000 + 0.5 * (150 + 60).
@@ -1864,6 +1946,73 @@ mod tests {
         assert!((summed(&places, &vertices, &entries, 1, 60.0) - 1000.0).abs() < 1e-2);
         // A sum of 1 has no entry more.
         assert!((summed(&places, &vertices, &entries, 2, 60.0) - 1210.0).abs() < 1e-2);
+    }
+
+    /// A skin data in memory for [`a_flat_build_keeps_the_weights_of_each_vertex`]: `bones` is
+    /// the (vertex, weight) pairs of each bone, as `NiBoneData::vertexWeights` has them. Returns
+    /// the blocks to keep alive and the address of the `NiSkinData`.
+    fn skin_data_of(bones: &[Vec<(u16, f32)>]) -> (Vec<Vec<u8>>, Vec<u8>) {
+        use crate::gen::layouts::{NiBoneData as BD, NiSkinData as SD};
+        // One `NiBoneData::Weight` is a vertex (u16), a padding (u16) and a weight (f32).
+        let weights: Vec<Vec<u8>> = bones
+            .iter()
+            .map(|pairs| {
+                let mut block = Vec::with_capacity(pairs.len() * 8);
+                for &(vertex, weight) in pairs {
+                    block.extend_from_slice(&vertex.to_le_bytes());
+                    block.extend_from_slice(&0u16.to_le_bytes());
+                    block.extend_from_slice(&weight.to_le_bytes());
+                }
+                block
+            })
+            .collect();
+        let mut records = vec![0u8; bones.len() * BD::SIZE];
+        for (b, (pairs, block)) in bones.iter().zip(&weights).enumerate() {
+            let at = b * BD::SIZE;
+            let array = if pairs.is_empty() { 0 } else { block.as_ptr() as u32 };
+            records[at + BD::vertexWeights..at + BD::vertexWeights + 4].copy_from_slice(&array.to_le_bytes());
+            records[at + BD::numVertexWeights..at + BD::numVertexWeights + 2]
+                .copy_from_slice(&(pairs.len() as u16).to_le_bytes());
+        }
+        let mut data = vec![0u8; SD::SIZE];
+        data[SD::numBones..SD::numBones + 4].copy_from_slice(&(bones.len() as u32).to_le_bytes());
+        data[SD::boneData..SD::boneData + 4].copy_from_slice(&(records.as_ptr() as u32).to_le_bytes());
+        let mut keep = weights;
+        keep.push(records);
+        (keep, data)
+    }
+
+    /// The flat build of the weights (`VertexWeights`) gives each vertex the pairs its own `Vec`
+    /// gave before it: the bones in the order the skin data has them, whatever the order the
+    /// vertices come in inside a bone, and nothing for a vertex that no bone names. A vertex
+    /// number the skin does not have gives `None`, as the per-vertex lists did.
+    #[test]
+    fn a_flat_build_keeps_the_weights_of_each_vertex() {
+        // 4 vertices, 3 bones. Vertex 1 has 3 influences (over the packed form's 4-bone limit
+        // in neighbours' tests), vertex 3 none, and bone 2 names its vertices out of order.
+        let bones = vec![
+            vec![(0u16, 0.5f32), (1, 0.25)],
+            vec![(1u16, 0.5f32), (2, 1.0)],
+            vec![(2u16, 0.25f32), (1, 0.25)],
+        ];
+        let (_keep, data) = skin_data_of(&bones);
+        // SAFETY: `data` is a NiSkinData whose boneData points at live NiBoneData records,
+        // each with a live weight array; `_keep` holds them for the call.
+        let weights = unsafe { super::skin_data_raw_weights(data.as_ptr() as usize, 4) }.expect("the weights");
+        assert_eq!(weights.len(), 4);
+        // Bone order inside a vertex, as the per-vertex `Vec::push` built it.
+        assert_eq!(weights.get(0), Some(&[(0u8, 0.5f32)][..]));
+        assert_eq!(weights.get(1), Some(&[(0u8, 0.25f32), (1, 0.5), (2, 0.25)][..]));
+        assert_eq!(weights.get(2), Some(&[(1u8, 1.0f32), (2, 0.25)][..]));
+        assert_eq!(weights.get(3), Some(&[][..]), "no bone names vertex 3");
+        assert_eq!(weights.get(4), None, "past the last vertex");
+        // The offsets run over the whole list with no hole and no overlap.
+        assert_eq!(weights.offsets, vec![0, 1, 4, 6, 6]);
+        assert_eq!(weights.iter().map(<[(u8, f32)]>::len).sum::<usize>(), weights.entries.len());
+        // A vertex the skin does not have stops the build, as `lists.get_mut(vertex)?` did.
+        let (_keep, short) = skin_data_of(&[vec![(7u16, 1.0f32)]]);
+        // SAFETY: as above.
+        assert!(unsafe { super::skin_data_raw_weights(short.as_ptr() as usize, 4) }.is_none());
     }
 
     use super::{has_bone_weights, pack_weights, same_influences, scaled_time, skin_data_dying, unitize, unpacked};

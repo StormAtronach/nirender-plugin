@@ -978,7 +978,7 @@ mod tests {
         let g = CONTAINS_GEOMETRY;
         // 0: the shape, under node 1, under the root 2. Node 1 is app-culled to start.
         let mut nodes = nodes(&[(g, Some(1)), (g | APP_CULLED, Some(2)), (g, None)]);
-        let [shape, parent, root] = [0, 1, 2].map(|i| nodes[i].as_ptr() as usize);
+        let [shape, root] = [0, 2].map(|i| nodes[i].as_ptr() as usize);
         let none = |_: usize| false;
         let unread = |_: usize| -> usize { unreachable!("no switch") };
         let mut above: crate::ptr_hash::HashMap<usize, Option<CastWithheld>> = Default::default();
