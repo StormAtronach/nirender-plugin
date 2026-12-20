@@ -6268,6 +6268,32 @@ mod list_tests {
         assert!(set.light_runs.is_empty());
     }
 
+    /// [`Slot::takes_world_run`] reads the slot's own kind, not the record's copy behind the
+    /// box. The two are written from one value when the record is made; the assertion in it
+    /// catches a writer that ever changes one alone, and this names what it watches.
+    #[test]
+    fn the_world_run_of_a_slot_goes_by_the_kind_beside_it() {
+        let mut made = slot(1);
+        made.kind = 3;
+        made.data.light_range[2] = 3;
+        assert!(made.takes_world_run(1 << 3), "its kind is lit for each vertex");
+        assert!(!made.takes_world_run(1 << 2), "another kind is");
+        made.no_lights = true;
+        assert!(!made.takes_world_run(1 << 3), "a slot that takes no light takes no run");
+    }
+
+    /// The assertion of the kind: a record whose kind drifted from its slot's is caught where
+    /// the scans read it, in a build with the debug assertions on.
+    #[test]
+    #[should_panic(expected = "the slot's kind and its record's")]
+    #[cfg(debug_assertions)]
+    fn a_record_whose_kind_drifted_from_its_slots_is_caught() {
+        let mut made = slot(1);
+        made.kind = 3;
+        made.data.light_range[2] = 2;
+        let _ = made.takes_world_run(1 << 3);
+    }
+
     /// The keys that `retained_insert` carries over are those of an instance whose lights
     /// record came: an entry has an empty list of keys until then, and an empty list is not the
     /// same as no list. The run of the entry tells the two apart, so the carry-over reads it.
