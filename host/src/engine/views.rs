@@ -34,6 +34,19 @@ pub(crate) struct ViewFacts {
     pub(crate) values: Option<(u32, Option<[u32; 4]>)>,
 }
 
+impl ViewFacts {
+    /// The facts of the world camera's main view.
+    pub(crate) fn of(facts: &crate::WorldFacts) -> ViewFacts {
+        ViewFacts {
+            view: facts.view,
+            projection: facts.projection,
+            origin: facts.origin,
+            target_size: facts.target_size,
+            values: facts.values,
+        }
+    }
+}
+
 /// A place of a shape in a view of its own, with the transform and the pose that the view
 /// shows (W592). The view draws later in the frame, when another view can have changed them.
 #[derive(Clone, Debug, Default, PartialEq)]

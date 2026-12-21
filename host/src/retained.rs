@@ -2478,6 +2478,31 @@ pub struct SplitSlot {
     pub only: bool,
 }
 
+/// The slots of an instance that a run of the table's entries draws ([`RetainedSet::entries_of`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EntryFilter {
+    /// The slots that the extension holds draw too: a view of its own whose kind draws them
+    /// ([`ViewKind::draws_held`]).
+    pub(crate) held: bool,
+    /// Only the slots that the table sorts: the places of the sorted blends in the engine's
+    /// queue, the slots as they are. Else every slot that a view of its own draws: the passes of
+    /// a land shape, not its variant ([`Slot::in_view`]).
+    pub(crate) sorted: bool,
+}
+
+impl EntryFilter {
+    /// The sorted blends of a place in the engine's queue.
+    pub(crate) const PLACED: EntryFilter = EntryFilter {
+        held: false,
+        sorted: true,
+    };
+
+    /// The slots of a place of a view of its own; with `held`, those the extension holds too.
+    pub(crate) const fn view(held: bool) -> EntryFilter {
+        EntryFilter { held, sorted: false }
+    }
+}
+
 /// Entries of the table drawn on the far side before the class's call, with their view: the
 /// camera's side draws them again after it (`Player::split_table_behind`).
 pub(crate) type SplitRun = (RetainedView, Vec<(u64, u32, u32, u32)>);
@@ -3207,45 +3232,30 @@ impl RetainedSet {
             .is_some_and(|bucket| bucket.key.translucent())
     }
 
-    /// Puts the entries of the sorted slots of an instance into `entries` (a run of the sorted
-    /// blends), in the order of its slots. Returns the number of its slots that the
-    /// table does not sort: those drew with the other draws of the table.
-    fn placed_entries(&self, id: u32, entries: &mut Vec<(u64, u32, u32, u32)>) -> u32 {
+    /// Puts the entries of the slots of an instance that `filter` takes into `entries`, in the
+    /// order of its slots. A skinned slot without its bones is always left out. Returns the
+    /// number of its slots that a run of the sorted blends leaves out because the table does not
+    /// sort them: those drew with the other draws of the table.
+    fn entries_of(&self, id: u32, filter: EntryFilter, entries: &mut Vec<(u64, u32, u32, u32)>) -> u32 {
         let mut not_sorted = 0;
         for &slot in self.slots_of(id).map(Vec::as_slice).unwrap_or(&[]) {
             let Some(s) = self.slots[slot as usize].as_ref() else {
                 continue;
             };
-            if s.held {
+            if s.held && !filter.held {
                 continue;
             }
-            if !s.sorted {
+            if filter.sorted && !s.sorted {
                 not_sorted += 1;
                 continue;
             }
-            if s.flags & INSTANCE_SKINNED != 0 && s.bones_first == NO_BONES {
+            let without_bones = s.flags & INSTANCE_SKINNED != 0 && s.bones_first == NO_BONES;
+            if without_bones || (!filter.sorted && !s.in_view(false)) {
                 continue;
             }
             entries.push((0, s.bucket, 0, slot));
         }
         not_sorted
-    }
-
-    /// Puts the entries of every slot of an instance into `entries` (a run for a view of its
-    /// own), in the order of its slots. The slots the extension holds are left
-    /// out unless the view draws them (`draws_held`, [`ViewKind::draws_held`]). A skinned slot
-    /// without its bones is always left out, and so is a land variant: a view of its own draws
-    /// the passes of a land shape ([`Slot::in_view`]).
-    fn view_entries(&self, id: u32, draws_held: bool, entries: &mut Vec<(u64, u32, u32, u32)>) {
-        for &slot in self.slots_of(id).map(Vec::as_slice).unwrap_or(&[]) {
-            let Some(s) = self.slots[slot as usize].as_ref() else {
-                continue;
-            };
-            let without_bones = s.flags & INSTANCE_SKINNED != 0 && s.bones_first == NO_BONES;
-            if (!s.held || draws_held) && !without_bones && s.in_view(false) {
-                entries.push((0, s.bucket, 0, slot));
-            }
-        }
     }
 
     /// The draws of the main view in the order they go to the GPU, into `order`. The view draws
@@ -3261,7 +3271,7 @@ impl RetainedSet {
     ///    engine's queue, in the engine's order (it sorts screen-space boxes, `$2::Sort`
     ///    0x6FE830, engine-rules R21). There a blend with a place in the engine's queue
     ///    ([`tag::INSTANCE_QUEUED`]) draws at its place, with its slots in their order
-    ///    (`placed_entries`). The view keeps their slots (`sorted_slots`) only so that a blend
+    ///    (`entries_of`). The view keeps their slots (`sorted_slots`) only so that a blend
     ///    without a place, which is not drawn, is counted (`sorted_without_place`, risk 34;
     ///    `draw_retained_sorted`).
     /// Engine-rules R2, R3, R4, R20 (the skill wgpu-renderer-dev).
@@ -3901,21 +3911,6 @@ impl Player {
         }
     }
 
-    /// The values of the world of the frame for the retained draws, at its start: the
-    /// ambient light and the fog from the `RETAINED_SCENE` record of its scene (the plugin
-    /// computes them for a retained shape as the engine would), else those of the stream.
-    pub(super) fn retained_scene_main(&self, facts: &WorldFacts) -> SceneData {
-        let fog_range = self.world_fog_range();
-        self.retained_scene_of(
-            &facts.view,
-            &facts.projection,
-            facts.origin,
-            facts.target_size,
-            facts.values,
-            fog_range,
-        )
-    }
-
     /// The fog range of the extension for the world at this moment.
     fn world_fog_range(&self) -> Option<(f32, f32)> {
         self.parameters.as_ref().and_then(|p| p.fog_range)
@@ -3928,19 +3923,18 @@ impl Player {
         self.views.group_mut(group)?.choose_fog_range(now)
     }
 
-    /// The values of a view of the table: the ambient light and the fog of its scene's record
-    /// (`values`, see `retained_scene_main`) with this view, projection, origin and target size,
-    /// and the fog range of the extension (`fog_range`), which replaces the record's.
-    fn retained_scene_of(
+    /// The values of a view of the table, the main view's or a view's of its own: the ambient
+    /// light and the fog from the `RETAINED_SCENE` record of the scene of `facts` (the plugin
+    /// computes them for a retained shape as the engine would), else those of the stream, with
+    /// the view, projection, origin and target size of `facts`; the fog range of the extension
+    /// (`fog_range`), which replaces the record's; and the table's shade of the frame (`shade`).
+    fn view_scene(
         &self,
-        view: &[f32; 16],
-        projection: &[f32; 16],
-        origin: Option<[f64; 3]>,
-        target_size: (u32, u32),
-        values: Option<(u32, Option<[u32; 4]>)>,
+        facts: &engine::views::ViewFacts,
         fog_range: Option<(f32, f32)>,
+        shade: Option<&TableShade>,
     ) -> SceneData {
-        let (ambient, fog) = match values {
+        let (ambient, fog) = match facts.values {
             Some((ambient, fog)) => (color(known(ambient, 0)), fog.unwrap_or([0; 4])),
             None => (
                 [self.world_ambient[0], self.world_ambient[1], self.world_ambient[2], 1.0],
@@ -3948,8 +3942,8 @@ impl Player {
             ),
         };
         let mut data = SceneData {
-            view: self.retained.scene_view(view, origin),
-            projection: crate::depth::gpu_projection(projection),
+            view: self.retained.scene_view(&facts.view, facts.origin),
+            projection: crate::depth::gpu_projection(&facts.projection),
             fog_color: color(fog[0]),
             fog: [
                 f32::from_bits(fog[1]),
@@ -3959,8 +3953,8 @@ impl Player {
             ],
             scene_ambient: ambient,
             pixel: [
-                1.0 / target_size.0.max(1) as f32,
-                -1.0 / target_size.1.max(1) as f32,
+                1.0 / facts.target_size.0.max(1) as f32,
+                -1.0 / facts.target_size.1.max(1) as f32,
                 0.0,
                 0.0,
             ],
@@ -3982,6 +3976,9 @@ impl Player {
             data.fog[0] = start;
             data.fog[1] = end;
             data.fog[3] = 1.0;
+        }
+        if let Some(shade) = shade {
+            apply_shade(&mut data, shade);
         }
         data
     }
@@ -4090,6 +4087,16 @@ impl Player {
         (lights, shade)
     }
 
+    /// Makes the table's shade for the world camera's `view` ([`Self::shade_table_main`]): its
+    /// lights go to the table's buffer, and the shade is the frame's (`shade_frame`, which the
+    /// views of their own take, [`engine::views::shade_choice`]). The caller keeps the lights.
+    pub(super) fn make_table_shade(&mut self, view: &[f32; 16]) -> (Vec<LightData>, Option<TableShade>) {
+        let shaded = self.shade_table_main(view);
+        self.renderer.upload_retained_lights(&shaded.0);
+        self.shade_frame = Some(shaded.1);
+        shaded
+    }
+
     /// Draws the retained instances in the world of the frame: after the extension drew
     /// before the world, before the draws of the game. The extension shades the lights of
     /// the instances and the values of the scene as it shades a draw of the world that
@@ -4099,23 +4106,16 @@ impl Player {
         if self.retained.instances.is_empty() {
             return;
         }
-        let mut scene = self.retained_scene_main(facts);
         // The shade made earlier in the frame (the clusters of the world's lights, or a view
         // of the world camera into a save's picture) is the one of this view.
         let (lights, shade) = match self.table_shaded.take() {
             Some(shaded) => shaded,
-            None => {
-                let shaded = self.shade_table_main(&facts.view);
-                self.renderer.upload_retained_lights(&shaded.0);
-                self.shade_frame = Some(shaded.1);
-                shaded
-            }
+            None => self.make_table_shade(&facts.view),
         };
+        let view_facts = engine::views::ViewFacts::of(facts);
+        let mut scene = self.view_scene(&view_facts, self.world_fog_range(), shade.as_ref());
         // The view takes the point lights of the world when the frame binned them.
         scene.world_lights[0] = (self.renderer.clusters.world && self.renderer.clusters.world_built) as u32;
-        if let Some(shade) = shade {
-            apply_shade(&mut scene, &shade);
-        }
         self.lights_drawn = Some(lights);
         self.renderer.scene_main = scene;
         self.renderer.write_scene(0, &scene);
@@ -4269,7 +4269,9 @@ impl Player {
             })
             .collect();
         let waits: Vec<u32> = self.held_sorted_wait.iter().map(|waiting| waiting.0).collect();
-        let plan = SortedPlan::build(&kinds, &waits, |id, placed| self.retained.placed_entries(id, placed));
+        let plan = SortedPlan::build(&kinds, &waits, |id, placed| {
+            self.retained.entries_of(id, EntryFilter::PLACED, placed)
+        });
         self.renderer.counts.queued_places += plan.queued_places;
         self.renderer.counts.queued_not_sorted += plan.queued_not_sorted;
         for step in plan.steps {
@@ -4339,8 +4341,9 @@ impl SortedPlan {
     /// Plans the flush of a queue of the kinds `queue`, in its order. `held_waits` are the ids of the
     /// table places whose held draw waits for its place; a place takes the first one with its id.
     /// `placed_entries` puts the sorted entries of an instance into the list and returns the number
-    /// of its slots that the table does not sort. A run or a held group ends at a draw of the
-    /// engine's path, and a run ends at a held shape. A place with entries ends a held group.
+    /// of its slots that the table does not sort ([`RetainedSet::entries_of`]). A run or a held
+    /// group ends at a draw of the engine's path, and a run ends at a held shape. A place with
+    /// entries ends a held group.
     pub(crate) fn build(
         queue: &[QueuedKind],
         held_waits: &[u32],
@@ -4555,7 +4558,7 @@ impl Player {
         for (waiting, _) in &self.frame_sorted {
             if let crate::Waiting::Table(id) = *waiting {
                 if !self.held_sorted_wait.iter().any(|held| held.0 == id) {
-                    self.retained.placed_entries(id, &mut entries);
+                    self.retained.entries_of(id, EntryFilter::PLACED, &mut entries);
                 }
             }
         }
@@ -4586,7 +4589,8 @@ impl Player {
         let mut entries = Vec::new();
         for place in places {
             let before = entries.len();
-            self.retained.view_entries(place.id, draws_held, &mut entries);
+            self.retained
+                .entries_of(place.id, EntryFilter::view(draws_held), &mut entries);
             if entries.len() == before {
                 self.renderer.counts.view_places_empty += 1;
             }
@@ -4649,9 +4653,7 @@ impl Player {
         // The shade is the world camera's, made once in the frame ([`engine::views::shade_choice`]).
         let shade = match engine::views::shade_choice(world_camera, self.shade_frame.is_some(), self.shade_last.is_some()) {
             engine::views::ShadeChoice::Make => {
-                let shaded = self.shade_table_main(&facts.view);
-                self.renderer.upload_retained_lights(&shaded.0);
-                self.shade_frame = Some(shaded.1);
+                let shaded = self.make_table_shade(&facts.view);
                 let shade = shaded.1;
                 self.table_shaded = Some(shaded);
                 shade
@@ -4664,23 +4666,23 @@ impl Player {
             engine::views::ShadeChoice::None => None,
         };
         let fog_range = self.view_fog_range(group);
-        let mut scene = self.retained_scene_of(
-            &facts.view,
-            &facts.projection,
-            facts.origin,
-            facts.target_size,
-            facts.values,
-            fog_range,
-        );
-        if let Some(shade) = shade {
-            apply_shade(&mut scene, &shade);
-        }
+        let scene = self.view_scene(&facts, fog_range, shade.as_ref());
         self.renderer.write_scene(slot, &scene);
         let g = self.views.group_mut(group)?;
         g.slot = Some(slot);
         self.renderer.counts.views += 1;
         Some(slot)
     }
+}
+
+/// The table's lights as the extension shaded them in this frame: before `draw_retained_main`
+/// takes them (`Player::table_shaded`), or after (`Player::lights_drawn`).
+pub(crate) fn shaded_lights<'a>(
+    table_shaded: &'a Option<(Vec<LightData>, Option<TableShade>)>,
+    lights_drawn: &'a Option<Vec<LightData>>,
+) -> Option<&'a [LightData]> {
+    let kept = table_shaded.as_ref().map(|(lights, _)| lights);
+    kept.or(lights_drawn.as_ref()).map(Vec::as_slice)
 }
 
 /// The values a shade of the table gives a view's scene ([`Extension::shade_table`]).
@@ -5843,7 +5845,7 @@ mod list_tests {
         // The list does not decide for a view of its own: its places do.
         set.set_shown([8]);
         let mut entries = Vec::new();
-        set.view_entries(7, false, &mut entries);
+        set.entries_of(7, EntryFilter::view(false), &mut entries);
         assert_eq!(entries.iter().map(|entry| entry.3).collect::<Vec<_>>(), [0, 1]);
     }
 
@@ -5863,7 +5865,7 @@ mod list_tests {
         held_without_bones.flags = INSTANCE_SKINNED;
         let slots = |kind: ViewKind| {
             let mut entries = Vec::new();
-            set.view_entries(7, kind.draws_held(), &mut entries);
+            set.entries_of(7, EntryFilter::view(kind.draws_held()), &mut entries);
             entries.iter().map(|entry| entry.3).collect::<Vec<_>>()
         };
         assert_eq!(slots(ViewKind::Main), [0]);

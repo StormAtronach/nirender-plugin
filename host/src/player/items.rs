@@ -225,10 +225,7 @@ impl Player {
                 if slots.is_empty() {
                     None
                 } else {
-                    let shaded = self.shade_table_main(&facts.view);
-                    self.renderer.upload_retained_lights(&shaded.0);
-                    self.shade_frame = Some(shaded.1);
-                    self.table_shaded = Some(shaded);
+                    self.table_shaded = Some(self.make_table_shade(&facts.view));
                     Some((
                         slots,
                         self.retained.set_to_scene(facts.origin),
@@ -1267,9 +1264,8 @@ impl Player {
             return;
         }
         let world = self.retained.has_world_lights().then(|| {
-            let kept = (self.table_shaded.as_ref().map(|(lights, _)| lights)).or(self.lights_drawn.as_ref());
             let made;
-            let shaded = match kept {
+            let shaded = match crate::retained::shaded_lights(&self.table_shaded, &self.lights_drawn) {
                 Some(lights) => lights,
                 None => {
                     made = self.shade_table_by(extension, &facts.view).0;
@@ -1590,9 +1586,7 @@ impl Player {
                 list.clear();
                 self.renderer.light_lines = if line_sources.contains(debug_lines::LineSources::LIGHTS) {
                     // Before `draw_retained_main` takes them (a frame with no instance), or after.
-                    let shaded = (self.table_shaded.as_ref().map(|(lights, _)| lights))
-                        .or(self.lights_drawn.as_ref())
-                        .map(Vec::as_slice);
+                    let shaded = crate::retained::shaded_lights(&self.table_shaded, &self.lights_drawn);
                     self.retained.world_light_lines(&self.renderer.lights_known, shaded, list)
                 } else {
                     [0; 2]
