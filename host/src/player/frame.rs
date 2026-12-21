@@ -1146,7 +1146,6 @@ mod tests {
             flip_cull: false,
             force_depth_test: false,
             target: None,
-            sorted: crate::retained::Sorted::Only,
             samples: 1,
             split: None,
             land: false,

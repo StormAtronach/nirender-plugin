@@ -236,7 +236,7 @@ struct CastGroup {
 /// use when it is made (`retained_insert`) and gives it back when it goes
 /// ([`RetainedSet::remove`]). An index whose last use went keeps its key until the next frame
 /// starts ([`BucketTable::frame_start`]), and only then can a new key take it: an entry of a
-/// view's order (`order`, `kept_sorted`) holds a bucket index until the end of its frame. A key
+/// view's order (`order`, a run's entries) holds a bucket index until the end of its frame. A key
 /// that comes again in the frame keeps its index.
 struct BucketTable<K> {
     index_of: HashMap<K, u32>,
@@ -924,10 +924,10 @@ pub struct RetainedSet {
     /// A replay asks for the digest of the order of the frame in progress
     /// ([`RetainedSet::digest_frame`]): the main view adds its unsorted draws.
     frame_digest: Option<table_order::Digest>,
-    /// The sorted blends of the view in progress, back to front; and those of the main view
-    /// kept for the flush of the engine's queue ([`Sorted::Keep`]), with the view.
-    sorted_order: Vec<(u64, u32, u32, u32)>,
-    kept_sorted: Vec<(u64, u32, u32, u32)>,
+    /// The slots of the main view's sorted blends, in the order of the list, kept for the count
+    /// at the flush of the engine's queue (risk 34, `draw_retained_sorted`); and the main view,
+    /// for the runs of the flush.
+    sorted_slots: Vec<u32>,
     pub sorted_view: Option<RetainedView>,
     /// The origin of the space of the instances: the translation of a slot and the
     /// position of a light are relative to it. With a relative scene (the packet has the
@@ -1011,8 +1011,7 @@ impl RetainedSet {
             order_buffers: Default::default(),
             table_order: Default::default(),
             frame_digest: None,
-            sorted_order: Vec::new(),
-            kept_sorted: Vec::new(),
+            sorted_slots: Vec::new(),
             sorted_view: None,
             origin: [0.0; 3],
             relative: false,
@@ -2321,12 +2320,6 @@ fn in_view(bound: &[f32; 4], planes: &[[f32; 4]; 6]) -> bool {
         .all(|p| p[0] * bound[0] + p[1] * bound[1] + p[2] * bound[2] + p[3] >= -bound[3])
 }
 
-/// The view tests its planes: every view of the main view's instances but the main view itself
-/// (the extension's reflection, for one). The engine culled the listed shapes in the main view.
-fn tests_planes(view: &RetainedView) -> bool {
-    view.sorted != Sorted::Keep
-}
-
 /// What a view does with a listed slot, in the order of the tests ([`RetainedSet::collect_order`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Verdict {
@@ -2415,15 +2408,6 @@ pub fn light_data(l: &[u8], origin: Option<[f64; 3]>) -> LightData {
     }
 }
 
-/// What a view does with the sorted blends of the table.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Sorted {
-    /// Draws the rest and keeps them for `Only`: the main view at the start of the world.
-    Keep,
-    /// Draws the kept blends: at the point where the engine flushes its sorted queue.
-    Only,
-}
-
 /// A draw begins the world of a view of its own ([`Player::view_world_items`]), by the main
 /// view's rule (`plan::world_draw`): a draw that is not the sky, after a draw of the sky or with
 /// the sky hidden. A scene whose walk the stream marks (`walk_marked`) begins it at the event
@@ -2472,7 +2456,6 @@ pub struct RetainedView {
     pub flip_cull: bool,
     pub force_depth_test: bool,
     pub target: Option<u32>,
-    pub sorted: Sorted,
     /// The samples for each pixel of the targets of the pass ([`PipelineKey::samples`]).
     pub samples: u32,
     /// The water-plane split of the main view (`Player::split_slots`), or [`None`].
@@ -2953,15 +2936,17 @@ pub(crate) type SceneHook<'a> = dyn FnMut(
 
 /// Draws the instances of the set in view, one indirect call for each run of draws of one
 /// bucket, into the pass in `pass_slot`. The pass state is not known after it: the caller
-/// forgets its bound groups. With [`Sorted::Only`] the view draws the sorted blends kept by the
-/// main view and nothing else. With `scene_hook` (a view of the scene), the hook runs before each
-/// bucket ([`SceneHook`]).
+/// forgets its bound groups. With `entries` the view draws those entries (a run of the sorted
+/// blends, or the places of a view of its own) and nothing else; with [`None`] it is the main
+/// view, which draws its listed slots but the sorted blends ([`RetainedSet::collect_order`]).
+/// With `scene_hook` (a view of the scene), the hook runs before each bucket ([`SceneHook`]).
 pub(crate) fn draw_retained(
     pass_slot: &mut Option<wgpu::RenderPass<'static>>,
     renderer: &mut Renderer,
     set: &mut RetainedSet,
     args: &mut Vec<IndirectArgs>,
     view: &RetainedView,
+    entries: Option<&[(u64, u32, u32, u32)]>,
     mut scene_hook: Option<&mut SceneHook>,
 ) {
     if set.instances.is_empty() || pass_slot.is_none() {
@@ -2975,13 +2960,14 @@ pub(crate) fn draw_retained(
     let mut arrays_bound = false;
     let mut stages_bound: Option<Rc<wgpu::BindGroup>> = None;
     let mut shared_bound = false;
-    let order = match view.sorted {
-        Sorted::Only => core::mem::take(&mut set.kept_sorted),
-        Sorted::Keep => {
+    let main_order = match entries {
+        Some(_) => Vec::new(),
+        None => {
             set.collect_order(view);
             core::mem::take(&mut set.order)
         }
     };
+    let order = entries.unwrap_or(&main_order);
     let mut at = 0;
     while at < order.len() {
         let b = order[at].1 as usize;
@@ -3009,8 +2995,8 @@ pub(crate) fn draw_retained(
             let Some(s) = set.slots[slot as usize].as_ref() else {
                 continue;
             };
-            // An entry kept from an earlier frame (`kept_sorted`) can name a slot or a bucket
-            // index that a new draw took since: the slot would draw with another bucket's state.
+            // An entry kept from earlier (a run's entries) can name a slot or a bucket index that a
+            // new draw took since: the slot would draw with another bucket's state.
             if s.bucket as usize != b {
                 set.counts.stale_bucket_entries += 1;
                 continue;
@@ -3199,10 +3185,8 @@ pub(crate) fn draw_retained(
         renderer.draw_run(pass, call);
     }
     probe.end(&mut set.counts.joins);
-    if view.sorted == Sorted::Only {
-        set.kept_sorted = order;
-    } else {
-        set.order = order;
+    if entries.is_none() {
+        set.order = main_order;
     }
     set.counts.joins.ticks += clock.elapsed();
 }
@@ -3223,8 +3207,8 @@ impl RetainedSet {
             .is_some_and(|bucket| bucket.key.translucent())
     }
 
-    /// Puts the entries of the sorted slots of an instance into `entries` (a run of
-    /// [`Sorted::Only`]), in the order of its slots. Returns the number of its slots that the
+    /// Puts the entries of the sorted slots of an instance into `entries` (a run of the sorted
+    /// blends), in the order of its slots. Returns the number of its slots that the
     /// table does not sort: those drew with the other draws of the table.
     fn placed_entries(&self, id: u32, entries: &mut Vec<(u64, u32, u32, u32)>) -> u32 {
         let mut not_sorted = 0;
@@ -3247,8 +3231,8 @@ impl RetainedSet {
         not_sorted
     }
 
-    /// Puts the entries of every slot of an instance into `entries` (a run of [`Sorted::Only`]
-    /// for a view of its own), in the order of its slots. The slots the extension holds are left
+    /// Puts the entries of every slot of an instance into `entries` (a run for a view of its
+    /// own), in the order of its slots. The slots the extension holds are left
     /// out unless the view draws them (`draws_held`, [`ViewKind::draws_held`]). A skinned slot
     /// without its bones is always left out, and so is a land variant: a view of its own draws
     /// the passes of a land shape ([`Slot::in_view`]).
@@ -3264,33 +3248,27 @@ impl RetainedSet {
         }
     }
 
-    /// The draws of a view of the main view's instances in the order they go to the GPU, into
-    /// `order`. The view draws the slots of the instances that the engine displayed in the main
-    /// view (`INSTANCE_SHOWN`, form D):
+    /// The draws of the main view in the order they go to the GPU, into `order`. The view draws
+    /// the slots of the instances that the engine displayed in it (`INSTANCE_SHOWN`, form D),
+    /// culled by the engine:
     /// 1. The draws that the engine does not sort, in the engine's order: the order of the
     ///    list, which holds each instance at its first display. The draws whose order cannot
     ///    show are grouped, and a shape with more than one pass draws its passes in their
     ///    order ([`table_order`]: the setting `render.table_order` or the switch
     ///    `MGE_XE_TABLE_ORDER`, in `table_order` of this set). A blend that the engine
     ///    does not sort draws at its place in the list, among the other draws.
-    /// 2. The blends the engine would sort, into `sorted_order`: back to front by the depth
-    ///    of the bound centre along the view, ties by the order of the slots. This is not
-    ///    the engine's order: the engine sorts screen-space boxes (`$2::Sort` 0x6FE830,
-    ///    engine-rules R21). The main view keeps them for the flush of the engine's queue
-    ///    ([`Sorted::Keep`]). There a kept blend with a place in the engine's queue
-    ///    ([`tag::INSTANCE_QUEUED`]) draws at its place, in the engine's order, with its slots
-    ///    in their order (`placed_entries`). A kept blend without a place is not drawn: it is
-    ///    only counted (`sorted_without_place`, risk 34; `draw_retained_sorted`). So no draw
-    ///    reads this order now. A change that draws it needs the pass in the key: the sort
-    ///    compares the bucket before the sequence, and the passes of one instance have one key.
+    /// 2. The blends the engine would sort are not in `order`: they draw at the flush of the
+    ///    engine's queue, in the engine's order (it sorts screen-space boxes, `$2::Sort`
+    ///    0x6FE830, engine-rules R21). There a blend with a place in the engine's queue
+    ///    ([`tag::INSTANCE_QUEUED`]) draws at its place, with its slots in their order
+    ///    (`placed_entries`). The view keeps their slots (`sorted_slots`) only so that a blend
+    ///    without a place, which is not drawn, is counted (`sorted_without_place`, risk 34;
+    ///    `draw_retained_sorted`).
     /// Engine-rules R2, R3, R4, R20 (the skill wgpu-renderer-dev).
     fn collect_order(&mut self, view: &RetainedView) {
         self.order.clear();
-        self.sorted_order.clear();
-        let near = view.planes[4];
-        let tests_planes = tests_planes(view);
-        let mut sequence = 0u32;
-        let keep_drawn = self.keep_main_drawn && view.sorted == Sorted::Keep;
+        self.sorted_slots.clear();
+        let keep_drawn = self.keep_main_drawn;
         if keep_drawn {
             self.main_drawn.clear();
         }
@@ -3300,7 +3278,8 @@ impl RetainedSet {
             .filter_map(|(pass, slot)| Some((slots[slot as usize].as_ref()?.bucket as usize, pass, slot)))
             .filter(|&(b, _, _)| view.classes & (1 << buckets[b].class.min(31)) != 0);
         for (b, pass, slot) in listed {
-            match slot_verdict(&self.cull[slot as usize], tests_planes, &view.planes) {
+            // The engine culled the listed shapes in the main view: no test of the planes.
+            match slot_verdict(&self.cull[slot as usize], false, &view.planes) {
                 Verdict::Gone | Verdict::Held => continue,
                 Verdict::WithoutBones => {
                     self.counts.without_bones += 1;
@@ -3321,44 +3300,31 @@ impl RetainedSet {
                 self.counts.land_variants_drawn += 1;
                 self.counts.land_passes_left += self.slots_of(s.id).map_or(0, |all| all.len() as u64 - 1);
             }
-            sequence += 1;
             if keep_drawn {
                 self.main_drawn.push(slot);
             }
             if s.sorted {
-                let centre = near[0] * s.bound[0] + near[1] * s.bound[1] + near[2] * s.bound[2] + near[3];
                 self.counts.sorted += 1;
-                self.sorted_order.push((sorted_key(centre, s.id), b as u32, sequence, slot));
+                self.sorted_slots.push(slot);
                 continue;
             }
             // The entry stands at its place in the list, with the number of its pass until
             // `order_keys` writes its key.
             self.order.push((0, b as u32, pass, slot));
         }
-        let main_view = view.sorted == Sorted::Keep;
-        self.order_keys(main_view, view.land);
+        self.order_keys(view.land);
         self.order.sort_unstable();
-        self.sorted_order.sort_unstable();
-        if main_view {
-            self.add_to_digest(view.land);
-        }
-        match view.sorted {
-            Sorted::Keep => {
-                self.kept_sorted.clear();
-                self.kept_sorted.append(&mut self.sorted_order);
-                self.sorted_view = Some(*view);
-            }
-            Sorted::Only => {}
-        }
+        self.add_to_digest(view.land);
+        self.sorted_view = Some(*view);
     }
 
     /// Writes the key of each entry of `order` for the order of the switch
     /// ([`table_order::keys`]). The entries stand in the order of the shown list, the entries
     /// of one instance as neighbours, each with the number of its pass in the place of
     /// `within`. An instance is judged on ALL the slots that the view draws ([`Slot::in_view`],
-    /// `land_view`: [`RetainedView::land`]), in the frustum or not. `main_view`: the counts of the
-    /// order go to the report.
-    fn order_keys(&mut self, main_view: bool, land_view: bool) {
+    /// `land_view`: [`RetainedView::land`]), in the frustum or not. The counts of the order go to
+    /// the report.
+    fn order_keys(&mut self, land_view: bool) {
         let order = self.table_order;
         let (slots, buckets, instances, entries) = (&self.slots, &self.buckets, &self.instances, &self.order);
         let buffers = &mut self.order_buffers;
@@ -3393,9 +3359,7 @@ impl RetainedSet {
             entry.0 = key;
             entry.2 = within;
         }
-        if main_view {
-            self.counts.order.add(drawn, &frame);
-        }
+        self.counts.order.add(drawn, &frame);
     }
 
     /// A replay asks for the digest of the order of the frame that begins (`on`), or for none.
@@ -4173,12 +4137,11 @@ impl Player {
             flip_cull: false,
             force_depth_test: false,
             target: self.pass_target,
-            sorted: Sorted::Keep,
             samples: self.pass_samples,
             split: split.map(|(_, split)| split),
             land: self.land_grid.active(),
         };
-        self.draw_retained_view(&view, "retained instances");
+        self.draw_retained_view(&view, None, "retained instances");
         self.forget_bound();
         if let Some((SPLIT_FAR, _)) = split {
             let drawn = core::mem::take(&mut self.retained.order);
@@ -4232,7 +4195,7 @@ impl Player {
             self.retained.sorted_view
         };
         let all_kept = if generation == 0 && view.is_some() {
-            core::mem::take(&mut self.retained.kept_sorted)
+            core::mem::take(&mut self.retained.sorted_slots)
         } else {
             Vec::new()
         };
@@ -4245,9 +4208,9 @@ impl Player {
             .collect();
         let without_place = all_kept
             .iter()
-            .filter(|entry| {
+            .filter(|&&slot| {
                 placed.is_empty()
-                    || !self.retained.slots[entry.3 as usize]
+                    || !self.retained.slots[slot as usize]
                         .as_ref()
                         .is_some_and(|s| placed.contains(&s.id))
             })
@@ -4258,7 +4221,7 @@ impl Player {
         if without_place > 0 {
             let first: Vec<u32> = all_kept
                 .iter()
-                .filter_map(|entry| self.retained.slots[entry.3 as usize].as_ref().map(|s| s.id))
+                .filter_map(|&slot| self.retained.slots[slot as usize].as_ref().map(|s| s.id))
                 .filter(|id| placed.is_empty() || !placed.contains(id))
                 .take(4)
                 .collect();
@@ -4321,7 +4284,7 @@ impl Player {
                 SortedStep::Held(sources) => self.give_held_sources(&deferred, sources),
             }
         }
-        self.retained.kept_sorted = all_kept;
+        self.retained.sorted_slots = all_kept;
         if late {
             self.merge_late_depth();
         }
@@ -4474,18 +4437,17 @@ impl Player {
         }
     }
 
-    /// Draws a run of the table's sorted entries into the pass ([`Sorted::Only`]), with the
-    /// view of the main pass. Nothing without entries or without that view.
+    /// Draws a run of the table's entries into the pass, with `view`: the view of the main pass
+    /// for the sorted blends, or that of a view of its own. Nothing without entries or without
+    /// a view.
     fn draw_sorted_run(&mut self, view: Option<RetainedView>, entries: Vec<(u64, u32, u32, u32)>) {
         if entries.is_empty() {
             return;
         }
         let Some(mut v) = view else { return };
-        v.sorted = Sorted::Only;
         v.target = self.pass_target;
         self.end_run();
-        self.retained.kept_sorted = entries;
-        self.draw_retained_view(&v, "retained sorted blends");
+        self.draw_retained_view(&v, Some(&entries), "retained sorted blends");
         self.forget_bound();
     }
 
@@ -4567,14 +4529,13 @@ impl Player {
     }
 
     /// Draws a run of the table's entries with the split slot of `side`, only the draws that blend
-    /// and write no depth. The entries that the main view keeps for the flush stay.
+    /// and write no depth.
     fn draw_split_only(&mut self, view: RetainedView, entries: Vec<(u64, u32, u32, u32)>, side: usize) {
         let Some(slots) = self.split_slots() else { return };
         let split = SplitSlot {
             slot: slots[side],
             only: true,
         };
-        let kept = core::mem::take(&mut self.retained.kept_sorted);
         self.draw_sorted_run(
             Some(RetainedView {
                 split: Some(split),
@@ -4582,7 +4543,6 @@ impl Player {
             }),
             entries,
         );
-        self.retained.kept_sorted = kept;
     }
 
     /// The table's part of the water-plane split at the class's call, before it: the blends of the
@@ -4617,8 +4577,7 @@ impl Player {
     /// every slot of each instance, in the places' order, with the view of the group's scene in
     /// its own scene slot. A slot with an extra instance draws from it ([`SavedPlace::copies`]).
     /// The kind of the view decides about the slots that the extension holds
-    /// ([`ViewKind::draws_held`]). The engine displayed each place: no cull. The main view's kept
-    /// blends stay for their item.
+    /// ([`ViewKind::draws_held`]). The engine displayed each place: no cull.
     pub(super) fn draw_view_run(&mut self, group: usize, places: &[SavedPlace]) {
         if places.is_empty() {
             return;
@@ -4653,16 +4612,13 @@ impl Player {
             flip_cull: false,
             force_depth_test: false,
             target: self.pass_target,
-            sorted: Sorted::Only,
             samples: self.pass_samples,
             split: None,
             land: false,
         };
         self.retained
             .draw_from_copies(places, self.renderer.retained_instances as u32);
-        let kept = core::mem::take(&mut self.retained.kept_sorted);
         self.draw_sorted_run(Some(view), entries);
-        self.retained.kept_sorted = kept;
         // Also when nothing was drawn: the next draws of the table take their own instances.
         self.retained.place_copies.clear();
     }
@@ -4759,13 +4715,6 @@ fn apply_shade(scene: &mut SceneData, shade: &TableShade) {
 
 /// The line of [`apply_shade`] for a sky bit of a table's kind is said once.
 static TABLE_SKY_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The key of a sorted blend of the table: the far draw first (the bits of the depth of the
-/// bound centre inverted; a depth below 0 counts as 0), ties by the id of the instance, the
-/// order in which the engine's accumulator registered them.
-fn sorted_key(centre: f32, id: u32) -> u64 {
-    (!centre.max(0.0).to_bits() as u64) << 32 | id as u64
-}
 
 #[cfg(test)]
 mod bone_tests {
@@ -5698,7 +5647,6 @@ mod list_tests {
             flip_cull: false,
             force_depth_test: false,
             target: None,
-            sorted: Sorted::Keep,
             samples: 1,
             split: None,
             land: false,
@@ -5710,7 +5658,7 @@ mod list_tests {
     fn drawn(set: &RetainedSet, view: &RetainedView) -> Vec<u32> {
         listed_passes(&set.shown, &set.instances, &set.slots, view.land)
             .map(|(_, slot)| slot)
-            .filter(|&slot| slot_verdict(&set.cull[slot as usize], tests_planes(view), &view.planes) == Verdict::Drawn)
+            .filter(|&slot| slot_verdict(&set.cull[slot as usize], false, &view.planes) == Verdict::Drawn)
             .collect()
     }
 
@@ -6439,20 +6387,6 @@ mod list_tests {
 #[cfg(test)]
 mod order_tests {
     use super::*;
-
-    #[test]
-    fn a_farther_sorted_blend_has_the_smaller_key() {
-        assert!(sorted_key(100.0, 1) < sorted_key(10.0, 1));
-        assert!(sorted_key(10.0, 1) < sorted_key(0.0, 1));
-        // A depth below 0 counts as 0.
-        assert_eq!(sorted_key(-5.0, 1), sorted_key(0.0, 1));
-    }
-
-    #[test]
-    fn sorted_blends_at_one_depth_keep_the_order_of_their_ids() {
-        assert!(sorted_key(10.0, 1) < sorted_key(10.0, 2));
-        assert!(sorted_key(10.0, 2) < sorted_key(10.0, 300));
-    }
 
     const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 

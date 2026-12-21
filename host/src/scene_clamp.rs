@@ -567,8 +567,14 @@ impl crate::Player {
     }
 
     /// Draws the table's instances of `view` into the pass on the game's targets, in the debug
-    /// group `group`. In the scene, each bucket goes through the hook of the scene: the clamp.
-    pub(crate) fn draw_retained_view(&mut self, view: &crate::retained::RetainedView, group: &str) {
+    /// group `group`: `entries`, else the main view's ([`crate::retained::draw_retained`]). In the
+    /// scene, each bucket goes through the hook of the scene: the clamp.
+    pub(crate) fn draw_retained_view(
+        &mut self,
+        view: &crate::retained::RetainedView,
+        entries: Option<&[(u64, u32, u32, u32)]>,
+        group: &str,
+    ) {
         self.begin_pass();
         if self.pass.is_none() {
             return;
@@ -583,6 +589,7 @@ impl crate::Player {
                 &mut self.retained,
                 &mut self.frame_args,
                 view,
+                entries,
                 None,
             );
             if let Some(pass) = self.pass.as_mut() {
@@ -623,6 +630,7 @@ impl crate::Player {
             &mut self.retained,
             &mut self.frame_args,
             view,
+            entries,
             Some(&mut hook),
         );
         if let Some(pass) = self.pass.as_mut() {
