@@ -5,6 +5,7 @@ use crate::objects::Create;
 use crate::stream_format::{
     HEADER_ABILITIES_AT, HEADER_ENVMAP_LIT, HEADER_HEIGHT_AT, HEADER_QUEUE_FLUSH, HEADER_WIDTH_AT, HEADER_WORLD_WALK,
 };
+use crate::stream_records::{retained_scene, shape, SCENE_INTERIOR};
 use crate::*;
 
 /// The draws of the calls' target go somewhere: the target is a texture that this program made
@@ -17,7 +18,7 @@ fn calls_target_draws(known_texture: bool, wants_texture: bool) -> bool {
 /// The cell of a scene from the flags of its record: (interior, like an exterior). The flag
 /// [`SCENE_LIKE_EXTERIOR`] is the one source of "like an exterior".
 fn cell_of_scene(flags: u32) -> (bool, bool) {
-    (flags & 2 != 0, flags & SCENE_LIKE_EXTERIOR != 0)
+    (flags & SCENE_INTERIOR != 0, flags & SCENE_LIKE_EXTERIOR != 0)
 }
 
 /// The generation of the reply memory that a `READ_PIXELS` record names.
@@ -34,14 +35,16 @@ struct SceneRecord {
     sun: Option<[u8; 104]>,
 }
 
-/// Reads a `RETAINED_SCENE` record of at least 8 bytes: the ambient light, the flags, and what
-/// the flags say follows. Flag 32: the fog, 4 words. Flag 128, with the fog off: the colour of the
-/// fog property, one word in the place of the fog. Flag 64: the sun of the frame after those, the
-/// 26 words of the weather's sky light as the engine gives them to the device.
+/// Reads a `RETAINED_SCENE` record of at least 8 bytes: the ambient light, the flags
+/// (`stream_records::retained_scene`), and what the flags say follows. `FOG`: the fog, 4 words.
+/// `FOG_COLOR`, with the fog off: the colour of the fog property, one word in the place of the
+/// fog. `SUN`: the sun of the frame after those, the 26 words of the weather's sky light as the
+/// engine gives them to the device.
 fn scene_record(data: &[u8]) -> SceneRecord {
     let flags = word(data, 4);
-    let fog = (flags & 32 != 0 && data.len() >= 24).then(|| core::array::from_fn(|i| word(data, 8 + i * 4)));
-    let fog_off_color = (fog.is_none() && flags & 128 != 0 && data.len() >= 12).then(|| word(data, 8));
+    let fog =
+        (flags & retained_scene::FOG != 0 && data.len() >= 24).then(|| core::array::from_fn(|i| word(data, 8 + i * 4)));
+    let fog_off_color = (fog.is_none() && flags & retained_scene::FOG_COLOR != 0 && data.len() >= 12).then(|| word(data, 8));
     let at = if fog.is_some() {
         24
     } else if fog_off_color.is_some() {
@@ -49,7 +52,7 @@ fn scene_record(data: &[u8]) -> SceneRecord {
     } else {
         8
     };
-    let sun = (flags & 64 != 0 && data.len() >= at + 104).then(|| data[at..at + 104].try_into().unwrap());
+    let sun = (flags & retained_scene::SUN != 0 && data.len() >= at + 104).then(|| data[at..at + 104].try_into().unwrap());
     SceneRecord {
         ambient: word(data, 0),
         fog,
@@ -723,12 +726,12 @@ impl Player {
         let colours: [f32; 14] = core::array::from_fn(|i| float(data, 84 + i * 4));
         let bone_count = word(data, 140) as usize;
         let lights_at = 20 + 64 + 56 + 4;
-        // The stages of the texture effects (flag 16): the environment map, the fog map.
+        // The stages of the texture effects: the environment map, the fog map.
         let effects_at = lights_at + light_count * 4;
-        let has_effects = flags & 16 != 0;
-        // The fog of the draw (flag 32): colour, start, end, range fog.
+        let has_effects = flags & shape::EFFECTS != 0;
+        // The fog of the draw: colour, start, end, range fog.
         let fog_at = effects_at + if has_effects { 2 * EFFECT_STAGE_WORDS * 4 } else { 0 };
-        let has_fog = flags & 32 != 0;
+        let has_fog = flags & shape::FOG != 0;
         let bones_at = fog_at + if has_fog { 16 } else { 0 };
         if data.len() < bones_at + bone_count * 64 {
             self.renderer.counts.shape_missing += 1;
@@ -765,7 +768,7 @@ impl Player {
             (first, bone_count as u32)
         });
         // A particle system: its geometry for the frame comes from the record itself.
-        if flags & 8 != 0 {
+        if flags & shape::PARTICLES != 0 {
             let tail = bones_at + bone_count * 64;
             let count = if data.len() >= tail + 32 {
                 word(data, tail) as usize
@@ -786,7 +789,7 @@ impl Player {
                 &data[at..at + count * 20],
             );
         }
-        self.stream.shape_queued = flags & 0x800 != 0;
+        self.stream.shape_queued = flags & shape::QUEUED != 0;
         self.draw_shape(
             geometry,
             material,
@@ -1276,11 +1279,11 @@ impl Player {
     /// shape record.
     pub(crate) fn instance_draw(&mut self, data: &[u8]) {
         let (id, ambient, flags) = (word(data, 0), word(data, 4), word(data, 8));
-        // The stages of the texture effects (flag 16), as the shape record has them: the
-        // engine's, for the camera of this draw.
-        let has_effects = flags & 16 != 0;
+        // The stages of the texture effects, as the shape record has them: the engine's, for
+        // the camera of this draw.
+        let has_effects = flags & shape::EFFECTS != 0;
         let fog_at = if has_effects { 12 + 2 * EFFECT_STAGE_WORDS * 4 } else { 12 };
-        let has_fog = flags & 32 != 0;
+        let has_fog = flags & shape::FOG != 0;
         let count_at = if has_fog { fog_at + 16 } else { fog_at };
         if data.len() < count_at + 4 {
             self.renderer.counts.shape_missing += 1;
@@ -1298,8 +1301,8 @@ impl Player {
         };
         self.renderer.counts.instance_draws += 1;
         self.stream.object_class = retained.class;
-        // A draw of the flush of the engine's sorted queue (0x800), as the shape record has it.
-        self.stream.shape_queued = flags & 0x800 != 0;
+        // A draw of the flush of the engine's sorted queue, as the shape record has it.
+        self.stream.shape_queued = flags & shape::QUEUED != 0;
         let mut effects: Option<[[u32; EFFECT_STAGE_WORDS]; 2]> = has_effects
             .then(|| core::array::from_fn(|e| core::array::from_fn(|i| word(data, 12 + (e * EFFECT_STAGE_WORDS + i) * 4))));
         // An effect that moves in the play takes its chain's value, as in the table.
@@ -1325,9 +1328,9 @@ impl Player {
             }
         }
         self.stream.shape.ambient = ambient;
-        // A skinned instance (flag 4): the palette of its bones follows the lights, and its
-        // world is the identity, as the shape record of a skinned draw has it.
-        let skinned = flags & 4 != 0;
+        // A skinned instance: the palette of its bones follows the lights, and its world is the
+        // identity, as the shape record of a skinned draw has it.
+        let skinned = flags & shape::SKINNED != 0;
         if skinned {
             let bones_at = lights_at + light_count * 4;
             let bone_count = if data.len() >= bones_at + 4 {
@@ -1352,7 +1355,7 @@ impl Player {
             // The translation as the shape record of the draw would have it: the exact one
             // less the origin of the scene for a relative draw, the stored one of the engine
             // else.
-            let relative = retained.flags & 1 != 0;
+            let relative = retained.flags & shape::RELATIVE != 0;
             for i in 0..3 {
                 world[12 + i] = match (relative, self.stream.origin) {
                     (true, Some(origin)) => (retained.exact[i] - origin[i]) as f32,
@@ -1365,7 +1368,7 @@ impl Player {
         self.draw_shape(
             retained.geometry,
             retained.material,
-            retained.flags | (flags & 32),
+            retained.flags | (flags & shape::FOG),
             world,
             &retained.colours,
             effects.as_ref(),
@@ -1375,7 +1378,7 @@ impl Player {
 
     /// The draws of a shape from its geometry and material records: one for each pass of
     /// the state derived from its material. `world` is the world matrix of the draw, with
-    /// the flag 1 when it is relative to the origin of the scene.
+    /// the flag `RELATIVE` when it is relative to the origin of the scene.
     pub(crate) fn draw_shape(
         &mut self,
         geometry: u32,
@@ -1412,7 +1415,7 @@ impl Player {
         shape.fvf = fvf;
         shape.stride = stride;
         shape.world = world;
-        shape.relative = flags & 1 != 0;
+        shape.relative = flags & crate::stream_records::shape::RELATIVE != 0;
         shape.material = material::d3d_material(colours);
         if self.hold_shape(&m, &derived, flags, effects, entries, &strips) {
             self.stream.shape_bones = None;
@@ -1443,17 +1446,17 @@ impl Player {
             if uses_levels {
                 self.renderer.note_uses(&state);
             }
-            // The flag 128: the draw goes into the picture of the character with the Code
-            // Patch, which draws a pass that blends in a way of its own. The alpha of the
-            // material is the last of its colours.
-            let (state, second) = if flags & 128 != 0 {
+            // The draw goes into the picture of the character with the Code Patch, which draws
+            // a pass that blends in a way of its own. The alpha of the material is the last of
+            // its colours.
+            let (state, second) = if flags & shape::CODE_PATCH_PICTURE != 0 {
                 state.code_patch_picture(colours[13])
             } else {
                 (state, None)
             };
             // The primitive type of Direct3D, the first index and the number of indexes.
-            // The flag 64: lines, as a line list of the index entries of the geometry.
-            if flags & 64 != 0 {
+            // Lines, as a line list of the index entries of the geometry.
+            if flags & shape::LINES != 0 {
                 for state in core::iter::once(&state).chain(&second) {
                     self.draw(&derived, state, 2, 0, entries / 2 * 2);
                 }

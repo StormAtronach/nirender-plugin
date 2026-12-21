@@ -1,132 +1,17 @@
-//! The tags of the records of the stream, as `src/capture.rs` of the plugin writes them, and
-//! the length that a record of each tag needs before the player reads it ([`needed`]).
+//! The tags of the records of the stream (`stream_records::tag`, shared with the plugin, whose
+//! `src/capture.rs` writes them), and the length that a record of each tag needs before the
+//! player reads it ([`needed`]).
 
 use crate::retained::BONE_BYTES;
+use crate::stream_records::shape::{EFFECTS, FOG};
 use crate::{
     word, CALL_CLEAR, CALL_COPY_PIXELS, CALL_CREATE_TEXTURE, CALL_RENDER_TARGET, CALL_TEXTURE_LEVEL, CALL_VIEWPORT,
     COMMAND_TRANSFORM, EFFECT_STAGE_WORDS,
 };
 
-pub const TEXTURE: u32 = 1;
-// Tags 2 and 7 are retired (step R7b): this build does not know them, and no other tag takes
-// their numbers.
-pub const SCENE_BEGIN: u32 = 3;
-pub const SCENE_END: u32 = 4;
-pub const FRAME_EVENT: u32 = 5;
-pub const OBJECT: u32 = 6;
-pub const COMMAND: u32 = 8;
-pub const CALL: u32 = 9;
-pub const FRAME_END: u32 = 10;
-pub const HEADER: u32 = 11;
-pub const TEXTURE_UPDATE: u32 = 12;
-pub const READ_PIXELS: u32 = 13;
-pub const SHOT: u32 = 14;
-pub const DRAW_UP: u32 = 15;
-pub const EXTENSION: u32 = 16;
-pub const MARK: u32 = 17;
-pub const GEOMETRY: u32 = 18;
-pub const MATERIAL: u32 = 19;
-pub const SHAPE: u32 = 20;
-pub const LIGHT: u32 = 21;
-pub const OVERLAY: u32 = 22;
-/// A retained instance of the plugin, a draw of one, and its end (`instance_stream`
-/// of the plugin).
-pub const INSTANCE: u32 = 23;
-pub const INSTANCE_DRAW: u32 = 24;
-pub const INSTANCE_DELETE: u32 = 25;
-/// The lights of a retained instance (id, count, keys).
-pub const INSTANCE_LIGHTS: u32 = 26;
-// Tag 27 (the visibility of an instance) is retired (form D): this build does not know it,
-// and no other tag takes its number.
-/// The ambient light and the fog of the frame for the retained draws.
-pub const RETAINED_SCENE: u32 = 28;
-/// The bones of a skinned retained instance: id, count, bound, then each bone (9 floats,
-/// 3 doubles: `retained::BONE_BYTES`).
-pub const INSTANCE_BONES: u32 = 29;
-/// A map tile: the ticket, the rendered texture, the texture of the tile
-/// (`player/tiles.rs`).
-pub const COPY_TILE: u32 = 30;
-/// The place of a sorted blend of the table in the flush of the engine's queue: id
-/// (`Player::instance_queued`).
-pub const INSTANCE_QUEUED: u32 = 31;
-/// The place of a shape of the table in the engine's walk: id. In a view of its own the
-/// helper draws the shape there (`Player::view_place`); a place of a blend of the main view is
-/// not used (the main view draws by the shown list).
-pub const INSTANCE_WALK: u32 = 32;
-/// A light of the game was destroyed: its key (`Player::light_gone`).
-pub const LIGHT_GONE: u32 = 33;
-/// The keys of the lights of the world that are on (`RetainedSet::set_world_lights`).
-pub const WORLD_LIGHTS: u32 = 34;
-/// The particles of a particle instance's draw, before its [`INSTANCE_DRAW`]: the key of its
-/// geometry, the count, the radius, the camera's right and up, then 20 bytes a particle
-/// (`Renderer::particles` makes the quads under the key).
-pub const INSTANCE_PARTICLES: u32 = 35;
-/// The gamma ramp of the device: 768 u16, red, green and blue (`gamma.rs`).
-pub const GAMMA_RAMP: u32 = 36;
-/// A texture or a level surface of the plugin's device was freed: its handle
-/// (`Renderer::texture_gone`). A later texture can get the same handle.
-pub const TEXTURE_GONE: u32 = 37;
-/// A geometry data of the game was destroyed: its handle and its unique id
-/// (`Renderer::geometry_gone`). A later data can get the same handle.
-pub const GEOMETRY_GONE: u32 = 38;
-/// A material names a device texture that was freed: its handle
-/// (`Player::drop_gone_materials`). The plugin sends the record again for a later draw.
-pub const MATERIAL_GONE: u32 = 39;
-/// A move of a known instance (`Player::instance_move`): the id, the rows 0 to 2 of the world
-/// matrix (12 floats), the exact translation (3 doubles), the stored translation (3 floats)
-/// and the world bound (4 floats); the rest stays that of its last [`INSTANCE`].
-pub const INSTANCE_MOVE: u32 = 40;
-/// The state of the UV controller of a geometry (`Player::geometry_uv_record`): the handle,
-/// the unique id, the texture set in the low half and the flags in the high half (1: the
-/// state of the vertices the last `GEOMETRY` record of the handle had), then the U offset,
-/// the V offset, the U tiling and the V tiling (`uv_animation`).
-pub const GEOMETRY_UV: u32 = 41;
-/// The targets of the morph controller of a geometry (`Renderer::morph_targets`): the handle,
-/// the unique id, the number of targets, the vertices of a target, then the positions of each
-/// target (3 floats a vertex), one target after the other (`morph.rs`).
-pub const MORPH_TARGETS: u32 = 42;
-/// The weights of the targets for a new revision of a geometry (`Renderer::morph_weights`):
-/// the handle, the unique id, the number of weights, then the weights.
-pub const MORPH_WEIGHTS: u32 = 43;
-/// The game made its renderer again at a new size: the width and the height of the picture and
-/// the game's window, as the HEADER has them (`Player::size`; the live loop makes the back
-/// buffer again between two frames).
-pub const SIZE: u32 = 44;
-pub const INSTANCE_CENSUS: u32 = 45;
-/// What does not change with the camera of a texture effect under a turning billboard: the id,
-/// the coordinate mode, the number of links, the world of the node above the first turning
-/// billboard, each link (its kind and local transform), the model projection (`effect_turn`).
-pub const EFFECT_CHAIN: u32 = 46;
-/// The test switch `NIRENDER_EFFECT_TURN_CHECK`: the id of a chain, the engine's world
-/// projection of the effect after its billboard's display in this frame (12 floats), the
-/// place of the camera as the engine stores it (3 floats), and the texture matrix of the stage
-/// that the engine's callbacks make from them (16 floats).
-pub const EFFECT_TURN_CHECK: u32 = 47;
-/// The plugin forgot the chain of an effect that lit nothing for a while: its id. A later display
-/// sends the chain again.
-pub const EFFECT_CHAIN_GONE: u32 = 48;
-/// The instances that the engine displayed in the main view since the last such record
-/// (form D): a count, then the count's ids, each once.
-pub const INSTANCE_SHOWN: u32 = 49;
-/// The PBR maps of a texture (W755, only with the switch `MGE_XE_PBR` on): the handle of the
-/// texture, the handle of its normal map, the handle of its spec map (0 for none), and the flags
-/// (`FLAG_HEIGHT` 1, `FLAG_SPEC_PBR` 2). It follows the TEXTURE records of the three.
-pub const TEXTURE_COMPANIONS: u32 = 50;
-/// The land grid (W811): the word 1, the origin in squares of 512 units (2 i32), then
-/// [`LAND_GRID_SQUARES`] texture handles of the base maps, row by row from the origin, 0 for no
-/// land; or the word 0 alone, "none": the land draws as before the grid (`land_grid.rs`).
-pub const LAND_GRID: u32 = 51;
-/// The squares of the land grid: 48 x 48, the 3 x 3 loaded cells of 16 x 16 squares.
-pub const LAND_GRID_SQUARES: usize = 48 * 48;
-/// The marked cells of the map tiles (W437 (e'), `map_casts.rs` of the plugin): the origin cell
-/// of the grid (2 i32) and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. A marked
-/// cell had a map tile in this load of it, and the tile recorded every shape that casts in it. A
-/// mask of 0 is "none".
-pub const MAP_MARKS: u32 = 53;
-/// The cast of a retained instance into the sun's shadow map (W437 8.1, D1438): its id, then 1
-/// when the cast leaves it out (the engine does not draw its shape) or 0 when it casts again. An
-/// `INSTANCE` record of the id sets the cast on.
-pub const INSTANCE_CAST: u32 = 55;
+// The tags and the words of their heads: their one home is `stream_records::tag`, which the
+// plugin's `capture::tag` is too.
+pub use crate::stream_records::tag::*;
 
 /// The tags of the records that can need new GPU objects (a texture, morph targets, a new
 /// size, a new gamma ramp, a texture or a material that went from the arrays that groups
@@ -228,12 +113,12 @@ pub fn least_length(tag: u32) -> usize {
         OBJECT => 12,
         EXTENSION => 4,
         DRAW_UP => 20,
-        GEOMETRY => 32,
+        GEOMETRY => GEOMETRY_HEAD_WORDS * 4,
         MATERIAL => 4,
-        SHAPE => 144,
+        SHAPE => SHAPE_HEAD_WORDS * 4,
         // The key, the device values (104 bytes), the radius.
         LIGHT => 112,
-        INSTANCE => 176,
+        INSTANCE => INSTANCE_HEAD_WORDS * 4,
         INSTANCE_DRAW => 12,
         INSTANCE_DELETE => 4,
         // The id, the count, then the keys and the ambient.
@@ -251,20 +136,20 @@ pub fn least_length(tag: u32) -> usize {
         TEXTURE_GONE => 4,
         GEOMETRY_GONE => 8,
         MATERIAL_GONE => 4,
-        INSTANCE_MOVE => 104,
-        GEOMETRY_UV => 28,
-        MORPH_TARGETS => 16,
-        MORPH_WEIGHTS => 12,
+        INSTANCE_MOVE => INSTANCE_MOVE_WORDS * 4,
+        GEOMETRY_UV => GEOMETRY_UV_WORDS * 4,
+        MORPH_TARGETS => MORPH_TARGETS_HEAD_WORDS * 4,
+        MORPH_WEIGHTS => MORPH_WEIGHTS_HEAD_WORDS * 4,
         SIZE => 12,
         INSTANCE_CENSUS => 4,
         // A chain with no links: the head and the model projection.
         EFFECT_CHAIN => (crate::effect_turn::HEAD_WORDS + crate::effect_turn::MODEL_WORDS) * 4,
-        EFFECT_TURN_CHECK => 32 * 4,
+        EFFECT_TURN_CHECK => EFFECT_TURN_CHECK_WORDS * 4,
         EFFECT_CHAIN_GONE => 4,
         // The count of the ids.
         INSTANCE_SHOWN => 4,
         // The texture, its normal map, its spec map and the flags.
-        TEXTURE_COMPANIONS => 16,
+        TEXTURE_COMPANIONS => TEXTURE_COMPANIONS_WORDS * 4,
         // The first word: 1 for a grid, 0 for none.
         LAND_GRID => 4,
         // The origin and the mask.
@@ -297,7 +182,12 @@ pub fn needed(tag: u32, data: &[u8]) -> usize {
         // The strip lengths (u16 each, rounded to words), the vertices, the index entries.
         GEOMETRY => {
             let lengths = (count(28).saturating_mul(2).saturating_add(3)) & !3;
-            let head = sum(&[32, lengths, count(20).saturating_mul(count(16)), count(24).saturating_mul(2)]);
+            let head = sum(&[
+                head,
+                lengths,
+                count(20).saturating_mul(count(16)),
+                count(24).saturating_mul(2),
+            ]);
             // A shape that the game skins in software: the bone influences after the indexes.
             if word(data, 12) & crate::influences::FVF_INFLUENCES == 0 {
                 return head;
@@ -307,27 +197,27 @@ pub fn needed(tag: u32, data: &[u8]) -> usize {
             }
             sum(&[head, 4, count(head).saturating_mul(crate::influences::ENTRY_BYTES as usize)])
         }
-        MORPH_TARGETS => sum(&[16, count(8).saturating_mul(count(12)).saturating_mul(12)]),
-        MORPH_WEIGHTS => sum(&[12, count(8).saturating_mul(4)]),
+        MORPH_TARGETS => sum(&[head, count(8).saturating_mul(count(12)).saturating_mul(12)]),
+        MORPH_WEIGHTS => sum(&[head, count(8).saturating_mul(4)]),
         INSTANCE_LIGHTS => sum(&[12, count(4).saturating_mul(4)]),
         INSTANCE_BONES => sum(&[24, count(4).saturating_mul(BONE_BYTES)]),
         EFFECT_CHAIN => sum(&[head, count(8).saturating_mul(crate::effect_turn::LINK_WORDS * 4)]),
         INSTANCE_SHOWN => sum(&[4, count(0).saturating_mul(4)]),
         // A grid: the origin and the handles after the first word.
         LAND_GRID if word(data, 0) == 1 => sum(&[4, 8, LAND_GRID_SQUARES * 4]),
-        // The keys of the lights, the texture effects (flag 16), the fog (flag 32), the bones.
+        // The keys of the lights, the texture effects, the fog, the bones.
         SHAPE => {
             let flags = word(data, 8);
-            let effects = if flags & 16 != 0 { 2 * EFFECT_STAGE_WORDS * 4 } else { 0 };
-            let fog = if flags & 32 != 0 { 16 } else { 0 };
-            sum(&[144, count(12).saturating_mul(4), effects, fog, count(140).saturating_mul(64)])
+            let effects = if flags & EFFECTS != 0 { 2 * EFFECT_STAGE_WORDS * 4 } else { 0 };
+            let fog = if flags & FOG != 0 { 16 } else { 0 };
+            sum(&[head, count(12).saturating_mul(4), effects, fog, count(140).saturating_mul(64)])
         }
         // The texture effects, the fog, then the count of the lights and the keys; the bones
         // of a skinned draw after them are checked by the reader.
         INSTANCE_DRAW => {
             let flags = word(data, 8);
-            let effects = if flags & 16 != 0 { 2 * EFFECT_STAGE_WORDS * 4 } else { 0 };
-            let fog = if flags & 32 != 0 { 16 } else { 0 };
+            let effects = if flags & EFFECTS != 0 { 2 * EFFECT_STAGE_WORDS * 4 } else { 0 };
+            let fog = if flags & FOG != 0 { 16 } else { 0 };
             let count_at = sum(&[12, effects, fog]);
             if data.len() < count_at.saturating_add(4) {
                 return count_at.saturating_add(4);
@@ -539,13 +429,13 @@ mod tests {
                 record.resize(4 + 8 + LAND_GRID_SQUARES * 4, 0);
             }
             SHAPE => {
-                put(&mut record, 8, 16 | 32);
+                put(&mut record, 8, EFFECTS | FOG);
                 put(&mut record, 12, 1);
                 put(&mut record, 140, 1);
                 record.resize(144 + 4 + 2 * EFFECT_STAGE_WORDS * 4 + 16 + 64, 0);
             }
             INSTANCE_DRAW => {
-                put(&mut record, 8, 16 | 32);
+                put(&mut record, 8, EFFECTS | FOG);
                 let count_at = 12 + 2 * EFFECT_STAGE_WORDS * 4 + 16;
                 record.resize(count_at + 8, 0);
                 put(&mut record, count_at, 1);
@@ -677,8 +567,6 @@ mod tests {
         }
     }
 
-    /// Each `pub const` tag of this file is in [`KNOWN`], so that a new tag the player does
-    /// not read is not counted as a record of another build.
     #[test]
     fn a_geometry_with_bone_influences_needs_its_list() {
         let mut record = vec![0u8; 32];
@@ -691,15 +579,19 @@ mod tests {
         assert_eq!(needed(GEOMETRY, &record), 32);
     }
 
+    /// Each tag of `stream_records::tag` is in [`KNOWN`], so that a new tag the player does not
+    /// read is not counted as a record of another build.
     #[test]
     fn every_tag_constant_is_known() {
-        let source = include_str!("tag.rs");
-        let constants: Vec<u32> = source
+        let source = include_str!("../../src/stream_records.rs");
+        let at = source.find("pub mod tag {").expect("the module tag");
+        let module = &source[at..at + source[at..].find("\n}\n").expect("the end of the module tag")];
+        let constants: Vec<u32> = module
             .lines()
-            .filter_map(|line| line.strip_prefix("pub const ")?.split_once(": u32 = "))
+            .filter_map(|line| line.trim_start().strip_prefix("pub const ")?.split_once(": u32 = "))
             .filter_map(|(_, value)| value.trim_end_matches(';').parse().ok())
             .collect();
-        assert!(constants.len() >= 41, "the tag constants were not found");
+        assert_eq!(constants.len(), KNOWN.len(), "the tag constants were not found");
         for tag in constants {
             assert!(is_known(tag), "tag {tag} is a constant but not in KNOWN");
         }

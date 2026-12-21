@@ -413,10 +413,8 @@ pub(crate) enum Role {
     Bump,
 }
 
-/// The role bits of the flags word of a texture record (the plugin's `link.rs`).
-pub(crate) const TEXTURE_DYNAMIC: u32 = 0x1;
-pub(crate) const TEXTURE_NORMAL_MAP: u32 = 0x2;
-pub(crate) const TEXTURE_SPEC_MAP: u32 = 0x4;
+/// The role bits of the flags word of a texture record.
+pub(crate) use crate::stream_records::{TEXTURE_DYNAMIC, TEXTURE_NORMAL_MAP, TEXTURE_SPEC_MAP};
 
 impl Role {
     pub(crate) fn of_flags(flags: u32) -> Role {

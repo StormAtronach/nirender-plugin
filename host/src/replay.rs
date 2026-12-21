@@ -39,8 +39,9 @@ pub struct ReplayView {
 
 impl ReplayView {
     /// All classes but the sky (1 to 7) and the glare of the sun (8).
-    pub const WORLD: u32 = !0x1FE;
-    pub const SKY: u32 = 0xFE;
+    pub const WORLD: u32 = !(Self::SKY | 1 << stream_records::CLASS_SUN_GLARE);
+    /// The sky's classes but the glare of the sun: 1 to 7 (`CLASS_SKY_FIRST` to `CLASS_SKY_OTHER`).
+    pub const SKY: u32 = (2 << stream_records::CLASS_SKY_OTHER) - (1 << stream_records::CLASS_SKY_FIRST);
 }
 
 /// Draws the world draws of the frame again: those of the game in its world scene, its

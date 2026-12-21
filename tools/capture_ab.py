@@ -77,11 +77,12 @@ def frames_of(found):
     return sum(1 for tag, _ in found if tag == FRAME_END)
 
 
-def fixed_lengths(writer, link):
+def fixed_lengths(writer, link, records=""):
     """{tag number: (name, the set of the whole lengths that capture.rs writes)} of the
-    fixed-length tags of a capture.rs text and its link.rs text."""
-    numbers = check_stream_tags.writer_tags(writer)
-    source = check_stream_tags.Source(writer, link, strict=True)
+    fixed-length tags of a capture.rs text, its link.rs text and its stream_records.rs text (the
+    home of the tags; "" for a commit before it, whose capture.rs has them)."""
+    numbers = check_stream_tags.record_tags(records, writer)
+    source = check_stream_tags.Source(writer, link, strict=True, records=records)
     tags = {}
     for name, _, function, parts in source.records():
         whole = [length for _, length in parts]
@@ -91,13 +92,16 @@ def fixed_lengths(writer, link):
 
 
 def sources_at(rev):
-    """(capture.rs, link.rs) of the plugin at the commit `rev`."""
-    def show(path):
+    """(capture.rs, link.rs, stream_records.rs) of the plugin at the commit `rev`; "" for the third
+    at a commit before it."""
+    def show(path, needed=True):
         done = subprocess.run(["git", "-C", REPO, "show", "%s:%s" % (rev, path)], capture_output=True, text=True, encoding="utf-8", env=git_env())
         if done.returncode != 0:
+            if not needed:
+                return ""
             raise SystemExit("capture_ab: git show %s:%s: %s" % (rev, path, done.stderr.strip()))
         return done.stdout
-    return show("src/capture.rs"), show("src/link.rs")
+    return show("src/capture.rs"), show("src/link.rs"), show("src/stream_records.rs", needed=False)
 
 
 def compare(fixed_base, fixed_change, base, changed, names=None):
@@ -199,10 +203,10 @@ def main():
     if not args.base or not args.changed or not args.base_rev:
         ap.error("give the base capture, the changed capture and --base-rev")
     read = lambda path: open(path, encoding="utf-8").read()  # noqa: E731
-    writer = read(check_stream_tags.WRITER)
-    fixed_change = fixed_lengths(writer, read(check_stream_tags.LINK))
+    writer, records = read(check_stream_tags.WRITER), read(check_stream_tags.RECORDS)
+    fixed_change = fixed_lengths(writer, read(check_stream_tags.LINK), records)
     fixed_base = fixed_lengths(*sources_at(args.base_rev))
-    names = {number: name for name, number in check_stream_tags.writer_tags(writer).items()}
+    names = {number: name for name, number in check_stream_tags.record_tags(records).items()}
     sides = (("base", args.base), ("change", args.changed))
     found, problems = {}, []
     for side, path in sides:
@@ -277,11 +281,11 @@ def self_test():
 
     # A tag that the change makes variable: a fail with its name, from real sources.
     read = lambda path: open(path, encoding="utf-8").read()  # noqa: E731
-    writer, link = read(check_stream_tags.WRITER), read(check_stream_tags.LINK)
+    writer, link, shared = read(check_stream_tags.WRITER), read(check_stream_tags.LINK), read(check_stream_tags.RECORDS)
     record = "words(&[radius.to_bits()])]);"
     assert writer.count(record) == 1
-    made_variable = fixed_lengths(writer.replace(record, "words(&[radius.to_bits()]), extra]);"), link)
-    problems = compare(fixed_lengths(writer, link), made_variable, base, base)[0]
+    made_variable = fixed_lengths(writer.replace(record, "words(&[radius.to_bits()]), extra]);"), link, shared)
+    problems = compare(fixed_lengths(writer, link, shared), made_variable, base, base)[0]
     assert problems == ["LIGHT (tag 21) is fixed-length in the base's capture.rs ([112]) and not in the change's"], problems
 
     # The report of a replay: a clean one, and the nulls of each line.
@@ -309,7 +313,7 @@ def self_test():
         assert want in report_problems(output, code, frames), (want, report_problems(output, code, frames))
 
     # This tree: the tags that the strict source fixes.
-    tree = fixed_lengths(writer, link)
+    tree = fixed_lengths(writer, link, shared)
     assert tree[21] == ("LIGHT", {112}) and tree[10] == ("FRAME_END", {16}), tree
     for variable in (1, 18, 20, 23, 42, 43, 45, 49):
         assert variable not in tree, (variable, tree.get(variable))

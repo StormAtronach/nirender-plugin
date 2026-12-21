@@ -12,12 +12,13 @@ The checks of each list:
   name is read; every path they name exists; each relative link of the player docs goes to a
   player doc and a heading there. With `--mge` (the MGE XE list): MGE XE's switches against its
   RENDERER.md.
-- `check_contract.py`: `contract/mge_render_link.h` against `src/link.rs`; with `--mge` (the MGE XE
+- `check_contract.py`: `contract/mge_render_link.h` against `src/link.rs` (with the top-level
+  constants of `src/stream_records.rs`, which it re-exports); with `--mge` (the MGE XE
   list): also each export of the plugin that d3d8.dll looks up by name against the plugin's
   export of that name.
-- `check_stream_tags.py`: the tag numbers of the plugin's writer (`src/capture.rs`) against the
-  helper's reader (`host/src/tag.rs`), the fixed length of each record against the reader's
-  `least_length`, and the number of each new tag against the other local branches (W862).
+- `check_stream_tags.py`: the fixed length of each record of the plugin's writer
+  (`src/capture.rs`) against the helper's reader's `least_length` (`host/src/tag.rs`), and the
+  number of each new tag of `src/stream_records.rs` against the other local branches (W862).
 - `capture_ab.py --self-test`: the compare of two captures by their fixed-length tags and the
   check of a replay's report (the tool itself needs two captures and replays).
 - `replay.py --self-test`: the run folder of a replay (D530): its name, the copy of mgeXE.toml, the
@@ -27,10 +28,11 @@ The checks of each list:
   header; numbers and lines that only MWSE added pass (W780).
 - `check_mwse_vtable_fills.py`: each vtable slot that MWSE fills from a member function gets the
   member of its own name (W93).
-- `check_handshake.py`: the host crate reads the plugin's `src/stream_format.rs`, and no
-  constant of it has a second definition in the two crates; with `--mge` (the MGE XE list):
-  MGE_EXTENSION_FORMAT of mgeversion.h equals the helper's EXTENSION_FORMAT, and mgeHost64 has
-  no copy of a constant of `src/stream_format.rs`.
+- `check_handshake.py`: the host crate reads the plugin's `src/stream_format.rs` and
+  `src/stream_records.rs`, and no constant of the first or top-level constant of the second has
+  a second definition in the two crates; with `--mge` (the MGE XE list): MGE_EXTENSION_FORMAT of
+  mgeversion.h equals the helper's EXTENSION_FORMAT, and mgeHost64 has no copy of such a
+  constant.
 - `check_clip_products.py` (the MGE XE list): the helper's WGSL has no new product of a matrix
   with a world position (`matrix * vec4f(world, 1.0)`); the known products are on an allow-list.
   Use `clip_with` (W49). Also: each vertex stage ends in `clip_of` or `clip_with`, and none reads
@@ -96,7 +98,7 @@ CHECKS = {
     "mge readme": (PLUGIN / "tools" / "check_readme.py", REPOS / "MGE-XE-G7-render-link", ["--mge"]),
     "contract": (PLUGIN / "tools" / "check_contract.py", PLUGIN),
     "contract parsing": (PLUGIN / "tools" / "check_contract.py", PLUGIN, ["--self-test"]),
-    # The tags and the fixed record lengths of the plugin's writer against the helper's reader.
+    # The fixed record lengths of the plugin's writer against the helper's reader, and the tag numbers.
     "stream tags": (PLUGIN / "tools" / "check_stream_tags.py", PLUGIN),
     "stream tags parsing": (PLUGIN / "tools" / "check_stream_tags.py", PLUGIN, ["--self-test"]),
     "capture A/B parsing": (PLUGIN / "tools" / "capture_ab.py", PLUGIN, ["--self-test"]),

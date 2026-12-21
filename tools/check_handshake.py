@@ -8,7 +8,11 @@ plugin and the host crate compare one STREAM_FORMAT. The file is also the one ho
 layout of the HEADER record and of the shared memories (the ring head words, the reply, tile
 and message memories), of the suffixes of the names of a stream's events and memories, and of
 the exit codes: no constant of it may have a second definition in the two crates, or with
---mge in mgeHost64, and no name suffix may come back as a literal. MGE XE:
+--mge in mgeHost64, and no name suffix may come back as a literal. The same holds for
+`src/stream_records.rs`, read the same way: the one home of the records' tags and flags (in its
+modules, not checked here: their names are short words such as SHAPE or FOG) and of its
+top-level constants, the numbers of the render link that the records carry (the calls, the
+scene kinds and flags, the classes, the events). MGE XE:
 MGE_EXTENSION_FORMAT in
 `d3d8/cpp/mge/mgeversion.h` equals EXTENSION_FORMAT in `mgeHost64/src/renderer.rs` (a unit
 test of mgeHost64 compares them too; this check needs no compile). And a record's version in
@@ -48,11 +52,24 @@ def number(text, pattern, what):
 
 
 HOME = os.path.join(REPO, "src", "stream_format.rs")
+# The other file that both crates read as a #[path] module: its top-level constants have their one
+# home there too.
+RECORDS = os.path.join(REPO, "src", "stream_records.rs")
+HOMES = (HOME, RECORDS)
 
 
 def home_names():
-    """The constants of src/stream_format.rs: each has its one home there."""
-    return set(re.findall(r"^pub const ([A-Z][A-Z0-9_]*)\s*:", read(HOME), re.MULTILINE))
+    """The top-level constants of src/stream_format.rs and src/stream_records.rs: each has its one
+    home there."""
+    return {name for home in HOMES for name in re.findall(r"^pub const ([A-Z][A-Z0-9_]*)\s*:", read(home), re.MULTILINE)}
+
+
+def home_of(name):
+    """The home of the constant `name`, as a path of the repository."""
+    for home in HOMES:
+        if re.search(r"^pub const %s\s*:" % re.escape(name), read(home), re.MULTILINE):
+            return os.path.relpath(home, REPO).replace("\\", "/")
+    return "src/stream_format.rs"
 
 
 def home_strings():
@@ -91,12 +108,12 @@ def check_folders(base, folders, names):
                 continue
             for name in files:
                 path = os.path.join(root, name)
-                if not name.endswith(".rs") or os.path.samefile(path, HOME):
+                if not name.endswith(".rs") or any(os.path.samefile(path, home) for home in HOMES):
                     continue
                 text = read(path)
                 where = os.path.relpath(path, base).replace("\\", "/")
                 for constant in second_definitions(text, names):
-                    problems.append("%s defines %s of its own: its one home is src/stream_format.rs" % (where, constant))
+                    problems.append("%s defines %s of its own: its one home is %s" % (where, constant, home_of(constant)))
                 for constant in literal_copies(text, strings):
                     problems.append("%s writes the value of %s as a literal: use the constant of src/stream_format.rs" % (where, constant))
     return problems
@@ -106,9 +123,12 @@ def check_plugin():
     problems = []
     if not os.path.isfile(HOME):
         return ["src/stream_format.rs, the home of STREAM_FORMAT, is missing"]
+    if not os.path.isfile(RECORDS):
+        return ["src/stream_records.rs, the home of the records' tags and of the link's numbers, is missing"]
     host = read(os.path.join(REPO, "host", "src", "lib.rs"))
-    if '#[path = "../../src/stream_format.rs"]' not in host:
-        problems.append("host/src/lib.rs does not read src/stream_format.rs as a #[path] module")
+    for home in ("stream_format.rs", "stream_records.rs"):
+        if '#[path = "../../src/%s"]' % home not in host:
+            problems.append("host/src/lib.rs does not read src/%s as a #[path] module" % home)
     names = home_names()
     if "STREAM_FORMAT" not in names:
         problems.append("src/stream_format.rs has no STREAM_FORMAT")
@@ -127,6 +147,10 @@ def self_test():
     # A use is no definition, nor a longer name.
     assert second_definitions("let at = RING_READ; const RING_READ_BEFORE: usize = 0;", names) == []
     assert {"RING_READ", "RING_ENDING", "HEADER_ABILITIES_AT", "MESSAGES_MAGIC", "STREAM_FORMAT"} <= home_names()
+    # The top-level constants of stream_records.rs, not those of its modules (the tags, the flags).
+    assert {"CLASS_LANDSCAPE", "SCENE_WORLD", "EVENT_WORLD_WALK", "SCENE_WALK_DUE", "CALL_CLEAR"} <= home_names()
+    assert not {"SHAPE", "FOG", "RELATIVE", "BLOCK", "WORDS"} & home_names()
+    assert home_of("CLASS_OBJECT") == "src/stream_records.rs" and home_of("RING_READ") == "src/stream_format.rs"
     strings = {"-read": "READ_EVENT", ".reply": "REPLY_MEMORY"}
     assert literal_copies('format!("{name}-read")', strings) == ["READ_EVENT"]
     assert literal_copies('format!("{ring}.reply{generation}")', strings) == ["REPLY_MEMORY"]

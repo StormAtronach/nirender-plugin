@@ -3,8 +3,15 @@
 //!
 //! `contract/mge_render_link.h` is the source of the contract. This module has the same
 //! structs and constants. `tools/check_contract.py` compares the sizes and the constants.
+//!
+//! The numbers of the contract that the stream's records carry (the calls, the commands, the
+//! scene kinds and flags, the texture flags, the classes and the frame events) have their one
+//! home in `stream_records`, which the helper's crate shares: this module re-exports them, and
+//! `check_contract.py` reads them there.
 
 use core::mem::size_of;
+
+pub use crate::stream_records::*;
 
 pub const VERSION: u32 = 1;
 
@@ -22,106 +29,11 @@ pub const KIND_BUFFERS: u32 = 0x2;
 pub const KIND_OBJECTS: u32 = 0x4;
 pub const KIND_TARGETS: u32 = 0x8;
 
-pub const CALL_TEST_DEVICE: u32 = 1;
-pub const CALL_BEGIN_SCENE: u32 = 2;
-pub const CALL_END_SCENE: u32 = 3;
-pub const CALL_CLEAR: u32 = 4;
-pub const CALL_VIEWPORT: u32 = 5;
-pub const CALL_PRESENT: u32 = 6;
-pub const CALL_RENDER_TARGET: u32 = 7;
-pub const CALL_CREATE_VERTEX_BUFFER: u32 = 8;
-pub const CALL_CREATE_INDEX_BUFFER: u32 = 9;
-pub const CALL_ADD_REF: u32 = 10;
-pub const CALL_RELEASE: u32 = 11;
-pub const CALL_BUFFER_LOCK: u32 = 12;
-pub const CALL_BUFFER_UNLOCK: u32 = 13;
-pub const CALL_BUFFER_DESCRIPTION: u32 = 14;
-pub const CALL_TEXTURE_LEVEL: u32 = 15;
-pub const CALL_CUBE_FACE: u32 = 16;
-pub const CALL_SURFACE_DESCRIPTION: u32 = 17;
-pub const CALL_SURFACE_LOCK: u32 = 18;
-pub const CALL_SURFACE_UNLOCK: u32 = 19;
-pub const CALL_CREATE_TEXTURE: u32 = 20;
-pub const CALL_CREATE_DEPTH_BUFFER: u32 = 21;
-pub const CALL_CREATE_IMAGE_SURFACE: u32 = 22;
-pub const CALL_COPY_PIXELS: u32 = 23;
-pub const CALL_GET_RENDER_TARGET: u32 = 24;
-pub const CALL_GET_DEPTH_BUFFER: u32 = 25;
-pub const CALL_DISCARD_BYTES: u32 = 26;
-
-pub const COMMAND_RENDER_STATE: u32 = 1;
-pub const COMMAND_STAGE_STATE: u32 = 2;
-pub const COMMAND_TRANSFORM: u32 = 3;
-pub const COMMAND_DRAW_INDEXED: u32 = 4;
-pub const COMMAND_DRAW: u32 = 5;
-
-pub const SCENE_HAS_CAMERA_ORIGIN: u32 = 0x1;
-pub const SCENE_INTERIOR: u32 = 0x2;
-pub const SCENE_SKY_HIDDEN: u32 = 0x4;
-/// The renderer's target at `BeginPaint` is the back buffer (`currentRenderTarget`, the target
-/// that the device has, not the one that `SetRenderTarget` asked for).
-pub const SCENE_BACK_BUFFER: u32 = 0x8;
-/// The game draws the world in wireframe: the shared wireframe property of `TES3Game`, which
-/// the console command ToggleWireframe turns on (`link_client::game_wireframe`).
-pub const SCENE_WIREFRAME: u32 = 0x10;
-/// The scene's cell is like an exterior: an exterior, or an interior cell with the game's
-/// flag "behaves like an exterior" (`Cell::cellFlags` 0x80; `link_client::cell_of_scene`).
-/// With no cell (the main menu) the scene is like an exterior too.
-pub const SCENE_LIKE_EXTERIOR: u32 = 0x20;
-/// The scene's camera is the world camera (`Click::world_camera`): the helper takes it from
-/// here, not from the camera of an earlier scene. Stream format 10.
-pub const SCENE_WORLD_CAMERA: u32 = 0x40;
-
-/// The engine's sorted queue stays open after the scene: a later scene of the same camera
-/// flushes it (`ports::base::main_queue_open`).
-pub const SCENE_END_QUEUE_OPEN: u32 = 0x1;
-
-pub const TEXTURE_DYNAMIC: u32 = 0x1;
-/// The texture is a normal map of a PBR pack (`_nh` or `_n`): the helper makes its missing mip
-/// levels with the normals normalized again (W755).
-pub const TEXTURE_NORMAL_MAP: u32 = 0x2;
-/// The texture is a spec map of a PBR pack (`_spec`): the helper makes its missing mip levels
-/// from the stored values of each channel (W755).
-pub const TEXTURE_SPEC_MAP: u32 = 0x4;
-
-pub const SCENE_OTHER: u32 = 0;
-pub const SCENE_WORLD: u32 = 1;
-pub const SCENE_SORTED_ALPHA: u32 = 2;
-pub const SCENE_WATER: u32 = 3;
-pub const SCENE_SHADOW_VOLUME: u32 = 4;
-pub const SCENE_SHADOW_CASTERS: u32 = 5;
-pub const SCENE_FIRST_PERSON: u32 = 6;
-pub const SCENE_UI: u32 = 7;
-pub const SCENE_RACE_MENU_HEAD: u32 = 8;
-pub const SCENE_SPLASH: u32 = 9;
-pub const SCENE_CHARACTER_PREVIEW: u32 = 10;
-pub const SCENE_LOCAL_MAP: u32 = 11;
-pub const SCENE_WATER_REFLECTION: u32 = 12;
-
 pub const DRAW_SHAPE: u32 = 1;
 pub const DRAW_STRIPS: u32 = 2;
 pub const DRAW_POINTS: u32 = 3;
 pub const DRAW_LINES: u32 = 4;
 pub const DRAW_SCREEN_POLYGON: u32 = 5;
-
-pub const CLASS_UNKNOWN: u32 = 0;
-pub const CLASS_SKY_DOME: u32 = 1;
-pub const CLASS_SKY_NIGHT: u32 = 2;
-pub const CLASS_SKY_CLOUDS: u32 = 3;
-pub const CLASS_SKY_SUN: u32 = 4;
-pub const CLASS_SKY_MOON: u32 = 5;
-pub const CLASS_SKY_MOON_SHADOW: u32 = 6;
-pub const CLASS_SKY_OTHER: u32 = 7;
-pub const CLASS_SUN_GLARE: u32 = 8;
-pub const CLASS_WEATHER_PARTICLES: u32 = 9;
-pub const CLASS_WATER_PLANE: u32 = 10;
-pub const CLASS_LANDSCAPE: u32 = 11;
-pub const CLASS_OBJECT: u32 = 12;
-pub const CLASS_SHADOW_VOLUME: u32 = 13;
-pub const CLASS_SHADOW_OVERLAY: u32 = 14;
-pub const CLASS_FIRST_PERSON: u32 = 15;
-pub const CLASS_UI: u32 = 16;
-pub const CLASS_WATER_RIPPLE: u32 = 17;
 
 pub const STATE_SKINNED: u32 = 0x1;
 pub const STATE_LATER_PASS: u32 = 0x2;
@@ -134,28 +46,6 @@ pub const LIGHT_DIRECTIONAL: u32 = 1;
 pub const LIGHT_POINT: u32 = 2;
 pub const LIGHT_SPOT: u32 = 3;
 pub const LIGHT_SUN: u32 = 4;
-
-pub const EVENT_CLEAR: u32 = 1;
-pub const EVENT_SET_TARGET: u32 = 2;
-pub const EVENT_SWAP: u32 = 3;
-/// The walk of the world camera's root left the sky root: the world of the frame starts here
-/// (`world_walk`).
-pub const EVENT_WORLD_WALK: u32 = 4;
-/// The engine drew the main sorted queue of the Click (`queue_flush`): the end of its flush.
-pub const EVENT_QUEUE_FLUSHED: u32 = 5;
-/// A view slot is free again (`view_slots`): its bit goes from every instance. a: the slot. It
-/// comes after the record at which the slot's last items run (a flush's record or `FRAME_END`)
-/// and before the slot's reuse: after `FRAME_END` (60 frames with no scene, a second slot, a
-/// destroyed target), after a flush's record (a second slot, a destroyed target), before the
-/// scene of a key that takes the slot back, and in a target's destructor for a slot whose items
-/// ran.
-pub const EVENT_VIEW_RETIRE: u32 = 6;
-/// Every view slot is open or used since the last flush (`view_slots`): the helper runs the
-/// frame's work so far, as for a read of pixels. a: 0.
-pub const EVENT_FLUSH: u32 = 7;
-/// The mod's options of a view changed (`view_options`), as a scene of the view in slot a opens.
-/// b: the parts, a bit set (`MGEApi.h`, `ViewPart`). A retired slot has none.
-pub const EVENT_VIEW_OPTIONS: u32 = 8;
 
 pub const FACT_LIGHT_RADIUS: u32 = 0;
 pub const FACT_SUN_LIGHT: u32 = 1;
@@ -285,16 +175,6 @@ pub struct SceneV2 {
     pub mge_fog_color: u32,
     pub mge_flags: u32,
 }
-
-/// The bit of `SceneV2::mge_flags`: MGE XE gives the scene's draws the fog colour
-/// `SceneV2::mge_fog_color`.
-pub const SCENE_MGE_FOG_COLOR: u32 = 0x1;
-
-/// The bits of `SceneV1::repeat_walk` that hold the first slot of a repeat plus 1.
-pub const SCENE_REPEAT_MASK: u32 = 0xFF;
-/// The bit of `SceneV1::repeat_walk` that says the plugin walks this scene's root with the
-/// world walk (`world_walk::walk_due`), so that an `EVENT_WORLD_WALK` follows in the scene.
-pub const SCENE_WALK_DUE: u32 = 0x100;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

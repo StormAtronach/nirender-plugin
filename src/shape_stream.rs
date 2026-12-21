@@ -14,39 +14,10 @@ use crate::capture;
 use crate::main_thread::{MainCell, MainThread};
 use crate::mem::rd;
 
-/// The flags of a record. [`RELATIVE`]: the world matrix is relative to the camera. Do not use
-/// the flags 2 and 0x200 again: old capture files have them.
-pub const RELATIVE: u32 = 1;
-/// The shape is skinned: the record has the palette of its bones after the lights.
-pub const SKINNED: u32 = 4;
-/// The record is a particle system: the particles follow the lights, and the geometry
-/// handle is the key of the particle data. See `tag::SHAPE`.
-pub const PARTICLES: u32 = 8;
+/// The flags of a record: their one home is `stream_records::shape`, which the helper shares.
+pub use crate::stream_records::shape::{CODE_PATCH_PICTURE, EFFECTS, FOG, LINES, PARTICLES, QUEUED, RELATIVE, SKINNED};
 /// Bytes of one particle in the record: the position, the size, the colour.
 pub const PARTICLE_BYTES: usize = 20;
-/// The record has the stages of the texture effects of the draw after the lights: for the
-/// environment map and then for the fog map, `EFFECT_STAGE_WORDS` each (zeros for an
-/// effect the draw does not have). See `effect_words`.
-pub const EFFECTS: u32 = 16;
-/// The record has the fog of the draw after the effects: the colour, the start and the
-/// end as `NiDX8RenderState::updateFogStates` computes them, and the range fog flag (4
-/// words). The density and the colour of a fog property change with the weather, so they
-/// come with each draw and not in the material record. See `fog_values`.
-pub const FOG: u32 = 32;
-/// The record is the draw of lines (`RenderLines`): its geometry has the vertices
-/// and the index list of the segments, and the helper draws it as a line list.
-pub const LINES: u32 = 64;
-/// The draw goes into the picture of the character of the inventory, and the Morrowind Code
-/// Patch has its draw function there: with the blend on it draws the shape in a way of its
-/// own. See `code_patch_picture`.
-pub const CODE_PATCH_PICTURE: u32 = 128;
-// The flag 0x400 (the world bound at the end of the record) is retired (stream format 9): no
-// other flag takes its number.
-/// The draw is a draw of the flush of the engine's main sorted queue (`ports::base::
-/// in_main_flush`): the engine sorted it among its blends. A blend without the flag draws
-/// in place. The head of the stream says that the records carry the flag
-/// ([`crate::stream_format::HEADER_QUEUE_MARKED`]).
-pub const QUEUED: u32 = 0x800;
 
 /// The address of the flags of the Code Patch for the picture of the character, 1 when the
 /// game has no such patch, 0 before the first look.

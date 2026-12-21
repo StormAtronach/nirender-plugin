@@ -98,6 +98,7 @@ pub mod shape_stream;
 pub mod site;
 pub mod state_summary;
 pub mod stream_format;
+pub mod stream_records;
 pub mod switches;
 pub mod sync;
 pub mod texture_paths;

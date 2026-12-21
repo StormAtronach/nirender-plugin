@@ -173,7 +173,7 @@ mod tests {
         for class in 1..=7 {
             assert_eq!(of_class(SkyMapFilter::Area, class), Some(SkyMapFilter::Area), "class {class}");
         }
-        assert!(of_class(SkyMapFilter::Area, crate::engine::scene::CLASS_SUN_GLARE).is_some());
+        assert!(of_class(SkyMapFilter::Area, crate::stream_records::CLASS_SUN_GLARE).is_some());
         for class in [0, 9, 10, 11] {
             assert_eq!(of_class(SkyMapFilter::Area, class), None, "class {class}");
         }

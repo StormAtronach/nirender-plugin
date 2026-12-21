@@ -13,38 +13,22 @@
 //! Code Patch, which the plugin finds in the game (`derive`). One rule is \[I\]: the short
 //! path's test (`derive`).
 
-/// The words of a record. See `material_stream` of the plugin for the layout.
-pub const WORDS: usize = 91;
-/// The words of a record that has the static values of its texture effects after the 91
-/// (13 for each: the environment map at 91, the fog map at 104). A shorter record has none.
-pub const WORDS_WITH_EFFECTS: usize = 117;
+pub use crate::stream_records::material::{
+    ALPHA_TEST, BLEND, DEPTH_TEST, DEPTH_WRITE, ENVIRONMENT_MAP, FOG, FOG_MAP, NO_SORTER, OWN_FOG, PROJECTED_LIGHTS,
+    PROJECTED_SHADOWS, SMOOTH, SPECULAR, STENCIL, WIREFRAME,
+};
+/// The words of a record (`stream_records::material`, the one home of the layout's numbers and
+/// of the bits of word 1, which the plugin's `material_stream` shares): [`WORDS`] for the
+/// properties, then a record that has the static values of its texture effects after them (13
+/// words for each: the environment map at 91, the fog map at 104) has [`WORDS_WITH_EFFECTS`]. A
+/// shorter record has none.
+pub use crate::stream_records::material::{PROPERTY_WORDS as WORDS, WORDS as WORDS_WITH_EFFECTS};
 /// The words of a map in a record. The maps past the 8 at word 8 (the third decal and on, as many
 /// as the texturing property has) come after [`WORDS_WITH_EFFECTS`].
 const MAP_WORDS: usize = 5;
 /// The `source` of a stage of the first map past the 8. The sources 8, 9 and 10 are the environment
 /// map, the fog map and the stage with no texture.
 const SOURCE_PAST_THE_MAPS: u32 = 11;
-
-pub const BLEND: u32 = 1;
-pub const ALPHA_TEST: u32 = 2;
-pub const DEPTH_TEST: u32 = 4;
-pub const DEPTH_WRITE: u32 = 8;
-pub const WIREFRAME: u32 = 16;
-pub const SMOOTH: u32 = 32;
-pub const SPECULAR: u32 = 128;
-pub const FOG: u32 = 256;
-pub const STENCIL: u32 = 512;
-pub const ENVIRONMENT_MAP: u32 = 1024;
-pub const FOG_MAP: u32 = 2048;
-pub const PROJECTED_LIGHTS: u32 = 4096;
-pub const PROJECTED_SHADOWS: u32 = 8192;
-/// The shape has a fog property of its own (not the cell's): words 78 and 79 are its colour
-/// and density, 54 and 55 its start and end.
-/// Engine-rules R11 (the skill wgpu-renderer-dev).
-pub const OWN_FOG: u32 = 16384;
-/// The alpha property has the no-sorter bit: the blend draws at once in the order of the
-/// scene, out of the engine's sort.
-pub const NO_SORTER: u32 = 32768;
 
 /// The maps of a texturing property, in the order of its array.
 pub const BASE: usize = 0;

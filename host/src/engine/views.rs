@@ -176,12 +176,9 @@ const SCENE_VIEW_AT: usize = 48;
 /// The offset of the word of a scene record with the first slot of a repeat and the walk bit
 /// (the plugin's `SceneV1::repeat_walk`, stream format 7).
 const SCENE_REPEAT_WALK_AT: usize = 52;
-/// The bits of that word that hold the first slot of a repeat plus 1 (the plugin's
-/// `link::SCENE_REPEAT_MASK`).
-const SCENE_REPEAT_MASK: u32 = 0xFF;
-/// The bit of that word that says the plugin walks the scene's root, so that the event
-/// `EVENT_WORLD_WALK` follows (the plugin's `link::SCENE_WALK_DUE`).
-const SCENE_WALK_DUE: u32 = 0x100;
+// The bits of that word: the first slot of a repeat plus 1, and the walk of the scene's root, so
+// that the event `EVENT_WORLD_WALK` follows.
+use crate::stream_records::{SCENE_REPEAT_MASK, SCENE_WALK_DUE};
 /// The bits of [`Views::camera_set`]: the scene in progress set the view of its camera, and
 /// its projection.
 const CAMERA_VIEW: u8 = 1;

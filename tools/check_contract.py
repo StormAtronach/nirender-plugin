@@ -4,7 +4,10 @@
     python tools/check_contract.py --mge DIR  # also against MGE XE's d3d8.dll in DIR
     python tools/check_contract.py --self-test
 
-1. Each `#define` number of the header has the same value in `src/link.rs`.
+1. Each `#define` number of the header has the same value in `src/link.rs`, or in the top-level
+   constants of `src/stream_records.rs` (the numbers that the stream's records carry: their one
+   home, which the helper's crate shares), which link.rs re-exports (`pub use
+   crate::stream_records::*`).
 2. Each struct size of the header has the same value in `src/link.rs`.
 3. Each function of MGE XE's d3d8.dll that the header declares (all but the host's own
    MGE_RenderLinkConnect) is looked up by its name in the plugin's `src` (GetProcAddress with
@@ -38,6 +41,14 @@ from common import REPO  # noqa: E402
 
 HEADER = os.path.join(REPO, "contract", "mge_render_link.h")
 RUST = os.path.join(REPO, "src", "link.rs")
+RECORDS = os.path.join(REPO, "src", "stream_records.rs")
+# The line of link.rs that makes the constants of RECORDS constants of the link.
+RECORDS_USE = "pub use crate::stream_records::*;"
+
+
+def link_text():
+    """The text of link.rs and of stream_records.rs, whose top-level constants link.rs re-exports."""
+    return open(RUST, encoding="utf-8").read() + "\n" + open(RECORDS, encoding="utf-8").read()
 
 # Header prefixes, longest first. The Rust name is the header name without its prefix.
 PREFIXES = ("MGE_RENDER_LINK_", "MGE_LINK_")
@@ -307,12 +318,18 @@ def self_test():
     # W527 (W524 F-G-20 C22): a header in which the patterns find nothing fails. The null: before W527 the check printed
     # "contract ok: 0 constants, 0 structs, 0 functions" and passed. The real header passes with a count of each.
     sources = rust_sources()
-    real, rust = open(HEADER, "rb").read().decode("ascii"), open(RUST, encoding="utf-8").read()
+    real, rust = open(HEADER, "rb").read().decode("ascii"), link_text()
     problems, defines, sizes, functions = header_problems(real, rust, sources)
     assert problems == [] and defines and sizes and functions, problems
     problems = header_problems(real.replace("#define MGE_", "#define  MGE_").replace("static_assert", "static_check"), rust, sources)[0]
     assert len(problems) == 2 and "no constant" in problems[0] and "no struct size" in problems[1], problems
     assert len(header_problems("", rust, sources)[0]) == 3
+    # The constants of stream_records.rs count only while link.rs re-exports them; a constant of a
+    # module of it (indented, a tag or a flag of a record) is no constant of the link.
+    problems = header_problems(real, rust.replace(RECORDS_USE, ""), sources)[0]
+    assert problems and "does not re-export" in problems[0], problems
+    nested = RECORDS_USE + "\npub mod tag {\n    pub const SHAPE: u32 = 20;\n}\n"
+    assert header_problems("#define MGE_LINK_SHAPE 20u\n", nested, [])[0][0] == "MGE_LINK_SHAPE has no constant SHAPE in link.rs"
     print("check_contract self-test: ok")
 
 
@@ -326,7 +343,7 @@ def main():
         return 0
     text = open(HEADER, "rb").read().decode("ascii")
     sources = rust_sources()
-    problems, defines, header_sizes, functions = header_problems(text, open(RUST, encoding="utf-8").read(), sources)
+    problems, defines, header_sizes, functions = header_problems(text, link_text(), sources)
     if args.mge:
         definition = os.path.join(args.mge, "d3d8", "cpp", "exports.def")
         exported = exported_names(open(definition, encoding="utf-8").read())
@@ -347,11 +364,14 @@ def main():
 
 
 def header_problems(text, rust, sources):
-    """(problems, defines, header sizes, functions) of the header text `text` against link.rs (`rust`) and the plugin's
-    sources. A kind of which the header gives none is a problem: a pattern that finds nothing judges nothing (W527, W524
-    F-G-20 C22)."""
+    """(problems, defines, header sizes, functions) of the header text `text` against link.rs with stream_records.rs
+    (`rust`, `link_text`) and the plugin's sources. A kind of which the header gives none is a problem: a pattern that
+    finds nothing judges nothing (W527, W524 F-G-20 C22). Only the top-level constants count: those of a module of
+    stream_records.rs (a tag, a flag of a record) are indented."""
     problems = []
-    rust_consts = {m.group(1): int(m.group(2), 0) for m in re.finditer(r"pub const (\w+): u32 = (\w+);", rust)}
+    if "pub mod tag {" in rust and RECORDS_USE not in rust:
+        problems.append("link.rs does not re-export src/stream_records.rs (%s): its constants are no constants of the link" % RECORDS_USE)
+    rust_consts = {m.group(1): int(m.group(2), 0) for m in re.finditer(r"^pub const (\w+): u32 = (0x[0-9A-Fa-f_]+|[0-9_]+);", rust, re.M)}
     defines = re.findall(r"^#define (MGE_\w+) (0x[0-9A-Fa-f]+|\d+)u$", text, re.M)
     for name, value in defines:
         short = rust_name(name)

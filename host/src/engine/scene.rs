@@ -1,52 +1,12 @@
-//! The kinds of a scene and the classes of a draw, as the plugin's records carry them.
-//! The values are the contract of the stream (`src/link.rs` of the plugin, `SCENE_*` and
-//! `CLASS_*`); this crate does not depend on the plugin crate, so they are repeated here.
+//! The kinds of a scene and the classes of a draw, as the plugin's records carry them. Their one
+//! home is `stream_records` (`SCENE_*` and `CLASS_*`), which the plugin crate shares; this module
+//! has the rules of the helper over them.
 
-/// A scene of a camera the plugin does not name, or of the world camera on another root
-/// (a mod's subject).
-pub(crate) const SCENE_OTHER: u32 = 0;
-/// The world scene of the game: the sky at its start, then the world (one Click of the
-/// world camera).
-pub(crate) const SCENE_WORLD: u32 = 1;
-/// The sorted blends of the engine's queue in a scene of their own (MGE XE's second Click
-/// of the world camera, when the frame has no water and no shadows).
-pub(crate) const SCENE_SORTED_ALPHA: u32 = 2;
-/// The water scene: the water plane and the flush of the engine's queue, after the plane
-/// with the camera above the water, before it below.
-pub(crate) const SCENE_WATER: u32 = 3;
-/// The shadow casters' scene: the engine draws the actors that cast a stencil shadow, in
-/// colour, after the world scene and its shadow volumes, into the depth of the world.
-pub(crate) const SCENE_SHADOW_CASTERS: u32 = 5;
-/// The first-person scene: the arms and the weapon, after the world views and a clear of
-/// the depth, with the depth test on.
-pub(crate) const SCENE_FIRST_PERSON: u32 = 6;
-/// The user interface scene: the world views are done.
-pub(crate) const SCENE_UI: u32 = 7;
-
-/// The sky's classes, 1 to 8: the dome, the night, the clouds, the sun, the moons, their
-/// shadows, the rest of the sky, and the sun glare.
-pub(crate) const CLASS_SKY_FIRST: u32 = 1;
-pub(crate) const CLASS_SKY_LAST: u32 = 8;
-/// The sky dome: the shapes under the weather's sky dome node.
-pub(crate) const CLASS_SKY_DOME: u32 = 1;
-/// The clouds: the shapes under the weather's clouds node (`WeatherController::sgSkyClouds`).
-pub(crate) const CLASS_SKY_CLOUDS: u32 = 3;
-/// The moon shadow: the one shape "Moon Shadow" under the "Shadow Node" of each moon
-/// (`Moon::ctor` 0x4443B0), the disc that keeps the stars out of the moon.
-pub(crate) const CLASS_SKY_MOON_SHADOW: u32 = 6;
-/// The sun's glare: the shapes under the weather's sun glare node, not under the sky root. It is the
-/// last class of the sky.
-pub(crate) const CLASS_SUN_GLARE: u32 = 8;
-const _: () = assert!(CLASS_SUN_GLARE == CLASS_SKY_LAST);
-/// The water plane of the game: not a thing of the world (the extension draws its water).
-pub(crate) const CLASS_WATER_PLANE: u32 = 10;
-/// The land: the shapes under the engine's WorldLandscape root (the plugin's `CLASS_LANDSCAPE`).
-pub(crate) const CLASS_LANDSCAPE: u32 = 11;
-/// A shape of the world scene under no root that the classes know: the actors, their parts,
-/// and objects hung elsewhere (the plugin's `CLASS_UNKNOWN`).
-pub(crate) const CLASS_UNKNOWN: u32 = 0;
-/// A shape under the engine's root of the objects of the cells (the plugin's `CLASS_OBJECT`).
-pub(crate) const CLASS_OBJECT: u32 = 12;
+pub(crate) use crate::stream_records::{
+    CLASS_LANDSCAPE, CLASS_OBJECT, CLASS_SKY_CLOUDS, CLASS_SKY_DOME, CLASS_SKY_FIRST, CLASS_SKY_LAST, CLASS_SKY_MOON_SHADOW,
+    CLASS_UNKNOWN, CLASS_WATER_PLANE, SCENE_FIRST_PERSON, SCENE_OTHER, SCENE_SHADOW_CASTERS, SCENE_SORTED_ALPHA, SCENE_UI,
+    SCENE_WATER, SCENE_WORLD,
+};
 
 /// A scene of the world camera: the world, the sorted blends, the water.
 pub(crate) fn world_camera(kind: u32) -> bool {

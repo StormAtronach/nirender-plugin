@@ -72,6 +72,11 @@ mod tag;
 mod extension;
 #[path = "../../src/stream_format.rs"]
 pub mod stream_format;
+// The one home of the records' tags, head words and flags, and of the numbers of the render link
+// that the records carry (the scene kinds, the classes, the events), shared with the plugin crate
+// (see the file). Public: the extension of mgeHost64 names the classes and the kinds from here.
+#[path = "../../src/stream_records.rs"]
+pub mod stream_records;
 // The one home of the record of the Lua shapes of the debug views, shared with the plugin
 // crate (see the file). Public: the extension of mgeHost64 reads the record.
 #[path = "../../src/debug_shapes_format.rs"]
@@ -1059,7 +1064,7 @@ struct Player {
     land_grid: land_grid::LandGrid,
     retained_values: Option<(u32, Option<[u32; 4]>)>,
     /// The colour of the game's fog property in a scene record with the fog off; 0 when the
-    /// record has no colour (no flag `SCENE_FOG_COLOR`).
+    /// record has no colour (no flag `retained_scene::FOG_COLOR`).
     fog_off_color: u32,
     /// The table's lights as the extension shaded them for the main view of this frame, and
     /// what the shade gives the scene: made before the clusters of the lights of the world

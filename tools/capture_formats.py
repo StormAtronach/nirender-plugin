@@ -16,7 +16,8 @@ each capture with no replay and no build, so merge_step.py runs it before the se
 
 It reads the head of each record (8 bytes) and the first words of the HEADER and EXTENSION records only, skips every
 other body, and stops at the hello record: it never reads a capture whole (verdict 751 5.1). Its line gives the bytes
-read and the time. The numbers come from their one home in the trees (stream_format.rs, capture.rs, renderer.rs).
+read and the time. The numbers come from their one home in the trees (stream_format.rs, stream_records.rs, renderer.rs;
+capture.rs held the tags in a tree before stream_records.rs).
 
 A capture of another format, or with no hello record (a capture from before the handshake), FAILs (exit 1), with one
 line for each pair of formats: the count and the first three files. The captures of the instance A/B
@@ -43,6 +44,8 @@ from common import NOT_RUN_EXIT, sibling  # noqa: E402
 
 MAGIC = b"NIRCAP01"
 STREAM_FORMAT_FILE = os.path.join("src", "stream_format.rs")
+# The home of the tags, and the file that held them in a tree before it.
+RECORDS_FILE = os.path.join("src", "stream_records.rs")
 CAPTURE_FILE = os.path.join("src", "capture.rs")
 RENDERER = os.path.join("mgeHost64", "src", "renderer.rs")
 # The words of an extension record that the tool reads: the id, then the hello's version and its format.
@@ -66,13 +69,14 @@ def layout(plugin, mge):
     """The numbers of the trees: {stream_format, extension_format, header_format_at, tag_header, tag_extension,
     hello_id}."""
     stream = read_text(os.path.join(plugin, STREAM_FORMAT_FILE))
-    capture = read_text(os.path.join(plugin, CAPTURE_FILE))
+    tags_file = RECORDS_FILE if os.path.isfile(os.path.join(plugin, RECORDS_FILE)) else CAPTURE_FILE
+    capture = read_text(os.path.join(plugin, tags_file))
     renderer = read_text(os.path.join(mge, RENDERER))
     return {
         "stream_format": constant(stream, "STREAM_FORMAT", STREAM_FORMAT_FILE),
         "header_format_at": constant(stream, "HEADER_FORMAT_AT", STREAM_FORMAT_FILE),
-        "tag_header": constant(capture, "HEADER", CAPTURE_FILE),
-        "tag_extension": constant(capture, "EXTENSION", CAPTURE_FILE),
+        "tag_header": constant(capture, "HEADER", tags_file),
+        "tag_extension": constant(capture, "EXTENSION", tags_file),
         "extension_format": constant(renderer, "EXTENSION_FORMAT", RENDERER),
         "hello_id": constant(renderer, "HELLO_ID", RENDERER),
     }

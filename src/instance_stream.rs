@@ -69,11 +69,9 @@ const WORLD: usize = NiAVObject::worldTransform;
 const WORLD_TRANSLATION: usize = NiAVObject::worldTransform_translation;
 /// The centre and the radius.
 const WORLD_BOUND: usize = NiAVObject::worldBound;
-/// The flag of an instance record of the mode gpu: the helper draws it from its table.
-const BLOCK: u32 = 0x100;
-/// The flag of an instance record: the engine's sorter takes the shape ([`alpha_sorts`]), so
-/// its places come at the flush of the queue (stream format 10).
-const SORTED_BLEND: u32 = 0x1000;
+// The flags of an instance record (`stream_records::instance`): the mode gpu, and the
+// engine's sorter takes the shape (`alpha_sorts`).
+use crate::stream_records::instance::{BLOCK, SORTED_BLEND};
 /// `NiAVObject::flags` bit 12: the plugin's mark on a shape the helper draws from its table.
 pub const RETAINED_BIT: u16 = 0x1000;
 const FLAGS: usize = NiAVObject::flags;

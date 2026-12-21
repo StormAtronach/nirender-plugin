@@ -38,14 +38,13 @@ pub const SCENE_SLOTS: usize = 32;
 pub const RETAINED_AT_FIRST: usize = 2048;
 pub const LIGHT_INDEXES_AT_FIRST: usize = 8192;
 pub const RETAINED_LIGHTS_AT_FIRST: usize = 1024;
-/// The flag of an instance record: the helper draws the instance from its table.
-pub const INSTANCE_BLOCK: u32 = 0x100;
-/// The flag of a skinned instance (the shape record's `SKINNED`): its world is the identity,
-/// and its bones come in `INSTANCE_BONES` records ([`RetainedSet::set_bones`]).
-const INSTANCE_SKINNED: u32 = 4;
-/// The flag of an instance record: the engine's sorter takes the shape, from its alpha
-/// property's blend and no-sorter bits (the plugin's `instance_stream::SORTED_BLEND`).
-const INSTANCE_SORTED_BLEND: u32 = 0x1000;
+/// The flags of an instance record (`stream_records::instance` and `shape`): the helper draws
+/// the instance from its table; the instance is skinned (its world is the identity, and its
+/// bones come in `INSTANCE_BONES` records, [`RetainedSet::set_bones`]); the engine's sorter
+/// takes the shape.
+pub use crate::stream_records::instance::BLOCK as INSTANCE_BLOCK;
+use crate::stream_records::instance::SORTED_BLEND as INSTANCE_SORTED_BLEND;
+use crate::stream_records::shape::SKINNED as INSTANCE_SKINNED;
 /// The bytes of one bone of an `INSTANCE_BONES` record: the matrix of the rotation and the
 /// scale (9 floats, by columns) and the exact translation in the world (3 doubles).
 pub const BONE_BYTES: usize = 9 * 4 + 3 * 8;
@@ -6839,10 +6838,10 @@ mod order_tests {
 }
 
 impl Retained {
-    /// The exact translation of the record: its own for a relative record (flag 1), the
-    /// stored one of the engine as f64 for the others.
+    /// The exact translation of the record: its own for a relative record (flag `RELATIVE`),
+    /// the stored one of the engine as f64 for the others.
     pub fn exact_translation(&self) -> [f64; 3] {
-        if self.flags & 1 != 0 {
+        if self.flags & crate::stream_records::shape::RELATIVE != 0 {
             self.exact
         } else {
             self.stored.map(f64::from)

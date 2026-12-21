@@ -43,7 +43,7 @@ Records outside a scene are not counted in a scene.
 The record layouts are those of the stream formats in READS_FORMATS. A capture of another
 format, or with no HEADER record first, is refused with a line and the exit code 2: a guess of
 a layout would give numbers that look right. A file that cannot be read gets the same. The names of the scene kinds and of the classes
-come from src/link.rs (`SCENE_*` and `CLASS_*`); without the file the lines give the numbers.
+come from src/stream_records.rs (`SCENE_*` and `CLASS_*`, which src/link.rs re-exports); without the file the lines give the numbers.
 """
 import argparse
 import collections
@@ -70,7 +70,7 @@ HEADER_FORMAT_AT, HEADER_BUILD_ID_AT, HEADER_BUILD_ID_BYTES = 16, 20, 64
 # The words of SceneV2 (src/link.rs) that the lines show, as byte offsets.
 SCENE_KIND_AT, SCENE_TARGET_AT, SCENE_FLAGS_AT, SCENE_VIEW_AT = 4, 16, 20, 48
 SCENE_BACK_BUFFER = 0x8
-# The words of an INSTANCE record before its name (src/capture.rs, INSTANCE_HEAD_WORDS).
+# The words of an INSTANCE record before its name (src/stream_records.rs, tag::INSTANCE_HEAD_WORDS).
 INSTANCE_HEAD_WORDS = 44
 # The COMMAND records that draw (capture_dump.COMMANDS), and the CALL records of the swap
 # and of a read (capture_dump.CALLS).
@@ -87,7 +87,10 @@ SHADOW_KINDS = (4, 5)
 # The names shown for each scene and each kind without --names.
 TOP_NAMES = 10
 NO_OBJECT, UNKNOWN_INSTANCE = "no object", "unknown instance"
-LINK_RS = os.path.join(REPO, "src", "link.rs")
+# The home of the scene kinds and the classes (link.rs re-exports them); link.rs held them before it.
+LINK_RS = os.path.join(REPO, "src", "stream_records.rs")
+if not os.path.isfile(LINK_RS):
+    LINK_RS = os.path.join(REPO, "src", "link.rs")
 
 
 class Refused(Exception):
@@ -96,14 +99,16 @@ class Refused(Exception):
 
 def link_names(path=LINK_RS):
     """The names of the scene kinds and of the classes, {number: name}, from the decimal
-    `SCENE_*` and `CLASS_*` constants of src/link.rs; empty when the file is missing. The flag
-    constants of the same prefix are written in hex and are not read."""
+    `SCENE_*` and `CLASS_*` constants of src/stream_records.rs (src/link.rs before it); empty when
+    the file is missing. The flag constants of the same prefix are written in hex and are not
+    read, nor a constant named by another (`CLASS_SKY_FIRST`)."""
     kinds, classes = {}, {}
     try:
         text = open(path, encoding="utf-8").read()
     except OSError:
         return kinds, classes
-    for prefix, name, value in re.findall(r"pub const (SCENE|CLASS)_(\w+): u32 = (\d+);", text):
+    # Only the top-level constants: the tags of the module `tag` (SCENE_BEGIN) are indented.
+    for prefix, name, value in re.findall(r"^pub const (SCENE|CLASS)_(\w+): u32 = (\d+);", text, re.M):
         (kinds if prefix == "SCENE" else classes).setdefault(int(value), name.lower())
     return kinds, classes
 
@@ -450,7 +455,7 @@ def self_test():
             f.write(b"not a capture")
         assert "no NIRCAP01" in refused_with(text, names)
         assert "cannot be read" in refused_with(os.path.join(folder, "missing.nircap"), names)
-    # The names of src/link.rs: the kinds 4 and 5 and the classes 0 and 13.
+    # The names of src/stream_records.rs: the kinds 4 and 5 and the classes 0 and 13.
     kinds, classes = link_names()
     if kinds:
         assert kinds[4] == "shadow_volume" and kinds[5] == "shadow_casters", kinds

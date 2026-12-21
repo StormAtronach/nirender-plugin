@@ -1,12 +1,16 @@
-"""Checks the stream's tags and record sizes: the plugin's writer (`src/capture.rs`) against the
-helper's reader (`host/src/tag.rs`).
+"""Checks the stream's record sizes and tag numbers: the plugin's writer (`src/capture.rs`) against
+the helper's reader (`host/src/tag.rs`), and the tags of `src/stream_records.rs` against the other
+branches.
 
     python tools/check_stream_tags.py              # the check
     python tools/check_stream_tags.py --list       # also each record's parts and their lengths
     python tools/check_stream_tags.py --self-test  # the tests of the parsing, with the nulls
 
-1. The tags: each `pub const NAME: u32 = N;` of the module `tag` of capture.rs is a constant of
-   the same name and number in tag.rs, and the reverse; tag.rs `KNOWN` holds each.
+1. The tags (retired, batch 2 of the renderer simplification audit, A2/E3): the tags and the words
+   of the records' heads have one home, the module `tag` of `src/stream_records.rs`, which both
+   crates read (`capture::tag` of the plugin is it, and the helper's `tag.rs` takes its names), so
+   the two sides cannot differ. The helper's test `every_tag_constant_is_known` holds `KNOWN` to
+   the module.
 2. The sizes: for each tag that tag.rs `least_length` gives a length other than 0, the fixed part
    of each record that capture.rs writes with that tag (`write`, `write_record`, and the
    `records.push` of the frame end) has that length. The fixed part is the sum of the parts
@@ -14,7 +18,8 @@ helper's reader (`host/src/tag.rs`).
    - `words(&[a, b, c])`: 4 bytes for each item;
    - `words(x)`, `words(&x)` or `&x`, where `x` is an array: a parameter or a local with an array
      type, an array literal, a field of a struct, or the result of a function of capture.rs with
-     an array type; the length may be a constant of capture.rs (the heads of `tag`);
+     an array type; the length may be a constant of capture.rs or of stream_records.rs (the heads
+     of `tag`);
    - `words(&x.map(..))` of such an array; `bytes_of(x)` of a struct of `src/link.rs` with a size
      assertion; `x.to_le_bytes()` of an integer; `[a, b].concat()` of such parts;
    - a part of a local list of parts (`tables[i]`, `vec![..]`, `[..]`).
@@ -24,9 +29,12 @@ helper's reader (`host/src/tag.rs`).
    cannot read (for example a call `&crate::link::four()`) in the record of a fixed-length tag:
    that record still passes.
    A tag that capture.rs writes and least_length does not name is not compared: the reader
-   takes the whole record with its own check.
+   takes the whole record with its own check. An arm of least_length may name the head
+   constants of `tag` (`SHAPE_HEAD_WORDS * 4`): the check reads them from stream_records.rs.
+   This part stays: most fixed parts (a scene, a light, a texture) have no head constant that
+   both sides share, so a writer's part and the reader's length can still differ.
 
-3. The numbers (W862): no two tags of tag.rs have one number. A new tag of this tree (one that
+3. The numbers (W862): no two tags of the module `tag` have one number. A new tag of this tree (one that
    MAIN_BRANCH does not have with that number) takes a number that no other local branch uses
    under another name. The other branches are those that HEAD does not hold (`git for-each-ref
    --no-merged=HEAD`), each read from git at its tip: a merged or removed branch drops out by
@@ -51,9 +59,12 @@ from common import REPO, git_env  # noqa: E402
 WRITER = os.path.join(REPO, "src", "capture.rs")
 LINK = os.path.join(REPO, "src", "link.rs")
 READER = os.path.join(REPO, "host", "src", "tag.rs")
-# The branch whose tags are not new, and the files of each branch that hold tags (W862).
+# The one home of the tags and of the words of the records' heads (the module `tag`).
+RECORDS = os.path.join(REPO, "src", "stream_records.rs")
+# The branch whose tags are not new, and the files of each branch that hold tags (W862): the tags
+# were in tag.rs and in capture.rs before their one home in stream_records.rs.
 MAIN_BRANCH = "master"
-BRANCH_FILES = ("host/src/tag.rs", "src/capture.rs")
+BRANCH_FILES = ("host/src/tag.rs", "src/capture.rs", "src/stream_records.rs")
 # The constants that least_length names by path, and their files.
 READER_MODULES = {"crate::effect_turn": os.path.join(REPO, "host", "src", "effect_turn.rs")}
 
@@ -159,15 +170,15 @@ def constants(text, kind="usize|u32"):
 # The reader.
 
 def reader_tags(text):
-    """{name: number} of the top-level tag constants of tag.rs, and the names of `KNOWN`."""
-    tags = {name: int(value) for name, value in re.findall(r"^pub const (\w+): u32 = (\d+);", text, re.M)}
-    known = re.search(r"pub const KNOWN: \[u32; \d+\] = \[([^\]]*)\]", text)
-    return tags, [name.strip() for name in known.group(1).split(",") if name.strip()] if known else []
+    """{name: number} of the top-level tag constants of a tag.rs of a branch older than the one
+    home of the tags (W862)."""
+    return {name: int(value) for name, value in re.findall(r"^pub const (\w+): u32 = (\d+);", text, re.M)}
 
 
-def least_lengths(text, modules):
+def least_lengths(text, modules, bare=None):
     """{tag name: length} of the arms of tag.rs `least_length`; `modules` maps a module path to
-    the text of its file, for the constants an arm names by path."""
+    the text of its file, for the constants an arm names by path; `bare` ({name: value}) are the
+    constants an arm names alone (the heads of `tag`)."""
     body_at = text.index("pub fn least_length")
     open_at = text.index("match tag {", body_at) + len("match tag ")
     body = without_comments(text[open_at + 1:closing(text, open_at)])
@@ -182,17 +193,28 @@ def least_lengths(text, modules):
             continue
         for path in sorted(names, key=len, reverse=True):
             expression = expression.replace(path, str(names[path]))
-        lengths[tag] = evaluate(expression, {})
+        lengths[tag] = evaluate(expression, bare or {})
     return lengths
 
 
 # The writer.
 
-def writer_tags(text):
-    """{name: number} of the constants of the module `tag` of capture.rs."""
+def tag_module(text):
+    """The text of the module `tag` of `text` (stream_records.rs, or the capture.rs of an older
+    branch)."""
     at = text.index("pub mod tag {") + len("pub mod tag ")
-    module = text[at:closing(text, at) + 1]
-    return {name: int(value) for name, value in re.findall(r"pub const (\w+): u32 = (\d+);", module)}
+    return text[at:closing(text, at) + 1]
+
+
+def writer_tags(text):
+    """{name: number} of the tags of the module `tag` of `text`."""
+    return {name: int(value) for name, value in re.findall(r"pub const (\w+): u32 = (\d+);", tag_module(text))}
+
+
+def record_tags(records, writer=""):
+    """{name: number} of the tags of stream_records.rs, or of capture.rs before their one home (an
+    older commit, tools/capture_ab.py)."""
+    return writer_tags(records if "pub mod tag {" in records else writer)
 
 
 class Source:
@@ -205,10 +227,12 @@ class Source:
     function pushes to or extends (tools/capture_ab.py, for the tags whose records have a fixed
     length)."""
 
-    def __init__(self, text, link, strict=False):
+    def __init__(self, text, link, strict=False, records=""):
         self.strict = strict
         self.text = without_comments(text)
-        self.constants = constants(self.text)
+        # The constants of stream_records.rs (the heads of `tag`), then those of capture.rs.
+        self.constants = constants(without_comments(records))
+        self.constants.update(constants(self.text))
         self.structs = {}
         for name, body in re.findall(r"struct (\w+)(?:<[^>]*>)? \{([^}]*)\}", self.text):
             self.structs[name] = dict(re.findall(r"(\w+): ([^,]+),", body + ","))
@@ -239,7 +263,7 @@ class Source:
 
     def array_length(self, text):
         """The bytes of an array type `[T; N]` (with `&`), or None. N may name a constant of
-        capture.rs by a path (`tag::SHAPE_HEAD_WORDS`)."""
+        capture.rs or stream_records.rs by a path (`tag::SHAPE_HEAD_WORDS`)."""
         match = re.fullmatch(r"&?(?:'\w+ )?\[(\w+); ([^\]]+)\]", text.strip())
         if not match or match.group(1) not in INTEGER_BYTES:
             return None
@@ -393,12 +417,14 @@ def names_by_number(tags):
     return by_number
 
 
-def tags_of(reader_text, writer_text):
-    """{name: number} of the tag constants of tag.rs and of the module `tag` of capture.rs (an
-    old branch may lack the module)."""
-    tags = reader_tags(reader_text)[0] if reader_text else {}
-    if writer_text and "pub mod tag {" in writer_text:
-        tags.update(writer_tags(writer_text))
+def tags_of(reader_text, writer_text, records_text=""):
+    """{name: number} of the tag constants of tag.rs, of the module `tag` of capture.rs and of the
+    module `tag` of stream_records.rs: a branch has the tags in one or two of them (before their
+    one home: in tag.rs and capture.rs; an old branch may lack the module)."""
+    tags = reader_tags(reader_text) if reader_text else {}
+    for text in (writer_text, records_text):
+        if text and "pub mod tag {" in text:
+            tags.update(writer_tags(text))
     return tags
 
 
@@ -439,8 +465,7 @@ def branch_tags(repo):
         at = end + 1 + size + 1
 
     def tags(ref):
-        reader, writer = (text_of.get(blob_of.get((ref, path)), "") for path in BRANCH_FILES)
-        return tags_of(reader, writer)
+        return tags_of(*(text_of.get(blob_of.get((ref, path)), "") for path in BRANCH_FILES))
     return {branch: tags(branch) for branch in refs[2:]}, tags(MAIN_BRANCH), tags(base)
 
 
@@ -467,32 +492,21 @@ def clashes(here, main, branches, base):
     return problems
 
 
-def problems_of(writer_text, link_text, reader_text, modules, listing=False, run_time=None, longer=None):
+def problems_of(writer_text, link_text, reader_text, records_text, modules, listing=False, run_time=None, longer=None):
     """The problems of the tags and the sizes, and the lines of `--list`; `run_time` and `longer`
     in place of RUN_TIME and LONGER (the self-test)."""
     run_time = RUN_TIME if run_time is None else run_time
     longer = LONGER if longer is None else longer
     problems, lines = [], []
-    written, read = writer_tags(writer_text), None
-    read, known = reader_tags(reader_text)
-    for name in sorted(set(written) | set(read)):
-        if name not in read:
-            problems.append("tag %s (%d) of capture.rs is not in tag.rs" % (name, written[name]))
-        elif name not in written:
-            problems.append("tag %s (%d) of tag.rs is not in capture.rs" % (name, read[name]))
-        elif written[name] != read[name]:
-            problems.append("tag %s is %d in capture.rs and %d in tag.rs" % (name, written[name], read[name]))
-    for name in read:
-        if name not in known:
-            problems.append("tag %s of tag.rs is not in KNOWN" % name)
-    for number, names in sorted(names_by_number(read).items()):
+    written = writer_tags(records_text)
+    for number, names in sorted(names_by_number(written).items()):
         if len(names) > 1:
-            problems.append("tag number %d has the names %s in tag.rs" % (number, " and ".join(names)))
-    least = least_lengths(reader_text, modules)
+            problems.append("tag number %d has the names %s in stream_records.rs" % (number, " and ".join(names)))
+    least = least_lengths(reader_text, modules, constants(without_comments(tag_module(records_text))))
     for name in least:
-        if name not in read:
-            problems.append("least_length names %s, which is no tag of tag.rs" % name)
-    source = Source(writer_text, link_text)
+        if name not in written:
+            problems.append("least_length names %s, which is no tag of stream_records.rs" % name)
+    source = Source(writer_text, link_text, records=records_text)
     records = source.records()
     for tag, line, function, parts in records:
         fixed = sum(length for _, length in parts if length is not None)
@@ -518,10 +532,11 @@ def problems_of(writer_text, link_text, reader_text, modules, listing=False, run
 
 
 def self_test():
-    writer = """
+    records = """
 pub mod tag {
     /// two words
     pub const PAIR: u32 = 1;
+    pub const PAIR_WORDS: usize = 2;
     pub const HEAD: u32 = 2;
     pub const HEAD_WORDS: usize = 3;
     pub const SCENE: u32 = 3;
@@ -530,6 +545,12 @@ pub mod tag {
     pub const CALL: u32 = 9;
     pub const HEADER: u32 = 11;
 }
+pub mod shape {
+    pub const FOG: u32 = 32;
+}
+"""
+    writer = """
+pub use crate::stream_records::tag;
 struct Parts<'a> {
     head: [u32; 2],
     rest: &'a [u8],
@@ -579,18 +600,12 @@ pub unsafe fn end(start: u32, end: u32) {
 """
     link = "const _: () = assert!(size_of::<SceneV2>() == 88);\n"
     reader = """
-pub const PAIR: u32 = 1;
-pub const HEAD: u32 = 2;
-pub const SCENE: u32 = 3;
-pub const LIST: u32 = 4;
-pub const END: u32 = 5;
-pub const CALL: u32 = 9;
-pub const HEADER: u32 = 11;
+pub use crate::stream_records::tag::*;
 pub const KNOWN: [u32; 7] = [PAIR, HEAD, SCENE, LIST, END, CALL, HEADER];
 pub fn least_length(tag: u32) -> usize {
     match tag {
         // the words
-        PAIR => 8,
+        PAIR => PAIR_WORDS * 4,
         HEAD => (crate::m::WORDS + 1) * 4,
         SCENE => 88,
         LIST => 20,
@@ -605,11 +620,11 @@ pub fn least_length(tag: u32) -> usize {
     run_time = {("HEADER", "tee"): "the kept header"}
     longer = {"CALL": "the arguments", "HEADER": "the format"}
 
-    def check(writer_text=writer, link_text=link, reader_text=reader, run=run_time, more=longer):
-        return problems_of(writer_text, link_text, reader_text, modules, True, run, more)
-    problems, lines, tags, records = check()
+    def check(writer_text=writer, link_text=link, reader_text=reader, records_text=records, run=run_time, more=longer):
+        return problems_of(writer_text, link_text, reader_text, records_text, modules, True, run, more)
+    problems, lines, tags, written = check()
     assert problems == [], problems
-    assert (tags, records) == (7, 9), (tags, records)
+    assert (tags, written) == (7, 9), (tags, written)
     assert len([line for line in lines if line.startswith("HEADER of tee (") and line.endswith("not compared: the kept header")]) == 1, lines
     # HEADER of start: 20 (header_record's last value, the words before .to_vec(); the build id
     # is not counted); CALL: 16 of vec![..], then 8.
@@ -618,7 +633,7 @@ pub fn least_length(tag: u32) -> usize {
     # The strict mode (tools/capture_ab.py): the default keeps the least lengths above; strict
     # makes a grown list and the concat of a variable part variable, and keeps the whole lengths.
     def lengths(strict):
-        return {(tag, function): [length for _, length in parts] for tag, _, function, parts in Source(writer, link, strict).records()}
+        return {(tag, function): [length for _, length in parts] for tag, _, function, parts in Source(writer, link, strict, records).records()}
     least, whole = lengths(False), lengths(True)
     assert least[("HEADER", "start")] == [20] and whole[("HEADER", "start")] == [None], (least, whole)
     assert least[("CALL", "call")] == [16, 8] and whole[("CALL", "call")] == [None, 8], (least, whole)
@@ -626,17 +641,18 @@ pub fn least_length(tag: u32) -> usize {
         assert least[record] == whole[record] and None not in whole[record], (record, least, whole)
     shown = "[words(&[ids.len() as u32]), words(ids)].concat()"
     for strict, want in ((False, 4), (True, None)):
-        source = Source(writer, link, strict)
+        source = Source(writer, link, strict, records)
         assert source.part_length(shown, source.text.index("write(tag::LIST")) == want, (strict, want)
 
     # The nulls: each must fail with its line.
     def fails(want, **changes):
         found = check(**changes)[0]
         assert found and want in found[0], (want, found)
-    fails("tag LIST is 4 in capture.rs and 6 in tag.rs", reader_text=reader.replace("LIST: u32 = 4", "LIST: u32 = 6"))
-    fails("tag END (5) of capture.rs is not in tag.rs", reader_text=reader.replace("pub const END: u32 = 5;\n", "").replace(", END,", ","))
-    fails("tag HEAD of tag.rs is not in KNOWN", reader_text=reader.replace("[PAIR, HEAD,", "[PAIR,"))
-    fails("(head) writes HEAD with a fixed part of 16 bytes", writer_text=writer.replace("HEAD_WORDS: usize = 3", "HEAD_WORDS: usize = 4"))
+    # The head words of stream_records.rs: the writer's array of HEAD_WORDS, and the reader's arm
+    # PAIR_WORDS * 4.
+    fails("(head) writes HEAD with a fixed part of 16 bytes", records_text=records.replace("HEAD_WORDS: usize = 3", "HEAD_WORDS: usize = 4"))
+    fails("(pair) writes PAIR with a fixed part of 8 bytes, and least_length of tag.rs is 12", records_text=records.replace("PAIR_WORDS: usize = 2", "PAIR_WORDS: usize = 3"))
+    fails("least_length names GONE, which is no tag of stream_records.rs", reader_text=reader.replace("        END => 8,\n", "        END => 8,\n        GONE => 4,\n"))
     fails("(pair) writes PAIR with a fixed part of 12 bytes", writer_text=writer.replace("words(&[a, b])", "words(&[a, b, a])"))
     fails("(scene) writes SCENE with a fixed part of 92 bytes", link_text=link.replace("88", "92"))
     fails("(list) writes LIST with a fixed part of 19 bytes", writer_text=writer.replace("let size = [0u8; 12];", "let size = [0u8; 11];"))
@@ -648,8 +664,14 @@ pub fn least_length(tag: u32) -> usize {
     fails("(start) writes HEADER with a fixed part of 12 bytes", writer_text=writer.replace("[width, 1, 2, 3, 4]", "[width, 1, 2]"))
     fails("(tee) writes HEADER with a fixed part of 0 bytes", run={})
     fails("RUN_TIME names HEADER of gone", run={("HEADER", "tee"): "kept", ("HEADER", "gone"): "no such writer"})
-    twin = check(reader_text=reader.replace("pub const HEADER", "pub const TWIN: u32 = 5;\npub const HEADER"))[0]
-    assert "tag number 5 has the names END and TWIN in tag.rs" in twin, twin
+    twin = check(records_text=records.replace("    pub const HEADER", "    pub const TWIN: u32 = 5;\n    pub const HEADER"))[0]
+    assert "tag number 5 has the names END and TWIN in stream_records.rs" in twin, twin
+    # The tags of a branch: tag.rs and capture.rs before the one home, stream_records.rs after it;
+    # a module of another name (the flags) has no tags.
+    old_reader, old_writer = "pub const A: u32 = 1;\n", "pub mod tag {\n    pub const B: u32 = 2;\n}\n"
+    assert tags_of(old_reader, old_writer) == {"A": 1, "B": 2}
+    assert tags_of(reader, writer, records) == writer_tags(records) and "FOG" not in tags_of("", "", records)
+    assert record_tags(records, writer) == record_tags("", records) == writer_tags(records)
 
     # The numbers of the other branches (W862). A new tag whose number another branch has under
     # another name fails; the same name, a tag that main already has, and no branch pass.
@@ -699,16 +721,20 @@ def scratch_branches(repo, no_hooks):
         git_in(repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=" + no_hooks,
                "-c", "commit.gpgsign=false", *args)
 
-    def commit(tags, message):
-        os.makedirs(os.path.join(repo, "host", "src"), exist_ok=True)
-        with open(os.path.join(repo, "host", "src", "tag.rs"), "w", encoding="ascii", newline="\n") as file:
-            file.write(tag_rs(tags))
-        git("add", "host/src/tag.rs")
+    def commit(tags, message, records=False):
+        """A commit of the tags in tag.rs, as a branch before their one home had them, or with
+        `records` in the module `tag` of src/stream_records.rs."""
+        path = "src/stream_records.rs" if records else "host/src/tag.rs"
+        text = "pub mod tag {\n%s}\n" % tag_rs(tags).replace("pub", "    pub") if records else tag_rs(tags)
+        os.makedirs(os.path.dirname(os.path.join(repo, path)), exist_ok=True)
+        with open(os.path.join(repo, path), "w", encoding="ascii", newline="\n") as file:
+            file.write(text)
+        git("add", path)
         git("commit", "-q", "-m", message)
     git("init", "-q", "-b", MAIN_BRANCH)
     commit({"A": 1}, "main")
     git("switch", "-q", "-c", "marks")
-    commit({"A": 1, "MARKS": 3}, "marks")
+    commit({"A": 1, "MARKS": 3}, "marks", records=True)
     git("switch", "-q", "-c", "merged", MAIN_BRANCH)
     commit({"A": 1, "B": 2}, "merged")
     git("switch", "-q", "-c", "forget")
@@ -719,7 +745,7 @@ def scratch_branches(repo, no_hooks):
     assert len(found) == 1 and found[0].startswith("tag FORGET takes 3, and the local branch marks has MARKS = 3"), found
     # The null: with MARKS on 4, the same reader finds no clash.
     git("switch", "-q", "marks")
-    commit({"A": 1, "MARKS": 4}, "marks on 4")
+    commit({"A": 1, "MARKS": 4}, "marks on 4", records=True)
     git("switch", "-q", "forget")
     branches, main_tags, base_tags = branch_tags(repo)
     assert clashes({"A": 1, "B": 2, "FORGET": 3}, main_tags, branches, base_tags) == [], branches
@@ -743,11 +769,11 @@ def main():
         return 0
     read = lambda path: open(path, encoding="utf-8").read()  # noqa: E731
     modules = {path: read(file) for path, file in READER_MODULES.items()}
-    writer, reader = read(WRITER), read(READER)
-    problems, lines, tags, records = problems_of(writer, read(LINK), reader, modules, args.list)
+    writer, reader, shared = read(WRITER), read(READER), read(RECORDS)
+    problems, lines, tags, records = problems_of(writer, read(LINK), reader, shared, modules, args.list)
     try:
         branches, main_tags, base_tags = branch_tags(REPO)
-        problems += clashes(tags_of(reader, writer), main_tags, branches, base_tags)
+        problems += clashes(tags_of(reader, writer, shared), main_tags, branches, base_tags)
         lines.append("numbers: %d tags against %s and %d local branches that HEAD does not hold" % (
             tags, MAIN_BRANCH, len(branches)))
     except (subprocess.CalledProcessError, OSError, ValueError, IndexError) as error:
@@ -757,7 +783,7 @@ def main():
     for problem in problems:
         print("FAIL: " + problem)
     if not problems:
-        print("stream tags ok: %d tags, %d records of capture.rs against tag.rs" % (tags, records))
+        print("stream tags ok: %d tags of stream_records.rs, %d records of capture.rs against tag.rs" % (tags, records))
     return 1 if problems else 0
 
 

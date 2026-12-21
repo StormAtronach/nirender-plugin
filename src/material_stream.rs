@@ -24,12 +24,12 @@ use crate::gen::layouts::{
 use crate::main_thread::{MainCell, MainThread};
 use crate::mem::rd;
 
-/// The number of words of a record: 91 for the properties and the textures and modes of the
-/// effects, then 13 for each texture effect that do not change with the camera
-/// (`texture_pass_b::effect_static_words`: the environment map at 91, the fog map at 104),
-/// for the stages of the table of the helper. A property with maps past the first 8 (the third
-/// decal and on) has their 5 words each after these.
-pub const WORDS: usize = 117;
+/// The number of words of a record, and the bits of word 1: their one home is
+/// `stream_records::material`, which the helper shares.
+pub use crate::stream_records::material::{
+    ALPHA_TEST, BLEND, DEPTH_TEST, DEPTH_WRITE, DITHER, ENVIRONMENT_MAP, FOG, FOG_MAP, NO_SORTER, OWN_FOG, PROJECTED_LIGHTS,
+    PROJECTED_SHADOWS, SMOOTH, SPECULAR, STENCIL, WIREFRAME, WORDS,
+};
 const NI_TEXTURE_RENDERER_DATA: usize = layouts::NiTexture::rendererData;
 const SOURCE_DATA_D3D_TEXTURE: usize = layouts::NiDX8SourceTextureData::d3dTexture;
 const SOURCE_TEXTURE_IS_STATIC: usize = layouts::NiSourceTexture::isStatic;
@@ -43,28 +43,6 @@ const EFFECT_TEXTURE: usize = layouts::NiTextureEffect::sourceTexture;
 const EFFECT_FILTER_MODE: usize = layouts::NiTextureEffect::filterMode;
 const EFFECT_CLAMP_MODE: usize = layouts::NiTextureEffect::clampMode;
 const EFFECT_COORDINATE_MODE: usize = layouts::NiTextureEffect::coordMode;
-
-// The bits of word 1.
-pub const BLEND: u32 = 1;
-pub const ALPHA_TEST: u32 = 2;
-pub const DEPTH_TEST: u32 = 4;
-pub const DEPTH_WRITE: u32 = 8;
-pub const WIREFRAME: u32 = 16;
-pub const SMOOTH: u32 = 32;
-pub const DITHER: u32 = 64;
-pub const SPECULAR: u32 = 128;
-pub const FOG: u32 = 256;
-pub const STENCIL: u32 = 512;
-pub const ENVIRONMENT_MAP: u32 = 1024;
-pub const FOG_MAP: u32 = 2048;
-pub const PROJECTED_LIGHTS: u32 = 4096;
-pub const PROJECTED_SHADOWS: u32 = 8192;
-/// The fog property of the shape is its own, not the cell's: words 78 and 79 hold its
-/// colour and its density, 54 and 55 its start and end as the render state computes them.
-pub const OWN_FOG: u32 = 16384;
-/// The alpha property has the no-sorter bit (bit 13): the engine's accumulator draws the
-/// blend at once, in the order of the scene, and the table draws it with the opaque.
-pub const NO_SORTER: u32 = 32768;
 
 /// The handles given to a content, for the session: the check hash of the content
 /// ([`hash`]) and whether its record is sent now. A handle names one content for the whole

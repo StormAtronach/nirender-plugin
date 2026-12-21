@@ -74,49 +74,12 @@ impl Geometry {
     }
 }
 
-pub(crate) const COMMAND_TRANSFORM: u32 = 3;
-
-pub(crate) const CALL_CLEAR: u32 = 4;
-
-pub(crate) const CALL_VIEWPORT: u32 = 5;
-
-pub(crate) const CALL_RENDER_TARGET: u32 = 7;
-
-pub(crate) const CALL_TEXTURE_LEVEL: u32 = 15;
-
-pub(crate) const CALL_CREATE_TEXTURE: u32 = 20;
-
-pub(crate) const CALL_COPY_PIXELS: u32 = 23;
-
-pub(crate) const EVENT_SET_TARGET: u32 = 2;
-/// The walk of the world camera's root left the sky root: the world starts here (the
-/// plugin's `world_walk`; the header bit [`HEADER_WORLD_WALK`](crate::stream_format::HEADER_WORLD_WALK)).
-pub(crate) const EVENT_WORLD_WALK: u32 = 4;
-/// The engine drew the main sorted queue of the Click: the end of its flush (the plugin's
-/// `queue_flush`; the header bit [`HEADER_QUEUE_FLUSH`](crate::stream_format::HEADER_QUEUE_FLUSH)).
-pub(crate) const EVENT_QUEUE_FLUSHED: u32 = 5;
-/// A view slot is free again (the second word: the slot; the plugin's `view_slots`; the header
-/// bit [`HEADER_SCENE_VIEWS`](crate::stream_format::HEADER_SCENE_VIEWS)). It comes after the
-/// record at which the slot's last items run (a flush's record or `FRAME_END`) and before the
-/// slot's reuse.
-pub(crate) const EVENT_VIEW_RETIRE: u32 = 6;
-/// Every view slot of the plugin is open or used since the last flush: the frame's work so far
-/// runs, as for a read of pixels (the plugin's `view_slots`).
-pub(crate) const EVENT_FLUSH: u32 = 7;
-/// The mod's options of a view changed (the plugin's `view_options`; the second word: the slot;
-/// the third: the parts, a bit set of `MGEApi.h` `ViewPart`; with the header bit
-/// [`HEADER_SCENE_VIEWS`](crate::stream_format::HEADER_SCENE_VIEWS)).
-pub(crate) const EVENT_VIEW_OPTIONS: u32 = 8;
-/// A flag of the scene record: the renderer's target at `BeginPaint` is the back buffer.
-pub(crate) const SCENE_BACK_BUFFER: u32 = 0x8;
-/// A flag of the scene record: the game draws the world in wireframe (its shared wireframe
-/// property, the console command ToggleWireframe).
-pub(crate) const SCENE_WIREFRAME: u32 = 0x10;
-/// A flag of the scene record: the scene's cell is like an exterior (an exterior, an interior
-/// cell with the game's flag "behaves like an exterior", or no cell).
-pub(crate) const SCENE_LIKE_EXTERIOR: u32 = 0x20;
-/// A flag of the scene record: the scene's camera is the world camera (stream format 10).
-pub(crate) const SCENE_WORLD_CAMERA: u32 = 0x40;
+// The numbers of the render link that the records carry: their one home is `stream_records`.
+pub(crate) use crate::stream_records::{
+    CALL_CLEAR, CALL_COPY_PIXELS, CALL_CREATE_TEXTURE, CALL_RENDER_TARGET, CALL_TEXTURE_LEVEL, CALL_VIEWPORT,
+    COMMAND_TRANSFORM, EVENT_FLUSH, EVENT_QUEUE_FLUSHED, EVENT_SET_TARGET, EVENT_VIEW_OPTIONS, EVENT_VIEW_RETIRE,
+    EVENT_WORLD_WALK, SCENE_BACK_BUFFER, SCENE_LIKE_EXTERIOR, SCENE_WIREFRAME, SCENE_WORLD_CAMERA,
+};
 /// The offset of the camera's frustum in the scene record: left, right, top, bottom, near and
 /// far, as f32 (stream format 10).
 pub(crate) const SCENE_FRUSTUM_AT: usize = 56;
