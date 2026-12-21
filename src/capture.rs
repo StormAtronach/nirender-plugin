@@ -230,10 +230,10 @@ pub mod tag {
     /// (`instance_stream::queue_blend`); the host draws it at this place in the order of the
     /// queue's draws.
     pub const INSTANCE_QUEUED: u32 = 31;
-    /// A blend of the table at its place in the engine's walk: id. The engine draws the
-    /// instance at its display, because the main sorted queue did not take it (the no-sorter
-    /// bit, no accumulator) (`instance_stream::walk_place`); the host draws it at this place
-    /// in the order of the walk's draws.
+    /// A shape of the table at its place in the engine's walk, in a scene with a view of its
+    /// own (`instance_stream::Route::Places`): id. The host draws the view's shapes at their
+    /// places, in the order of the walk's draws (`instance_stream::walk_place`). The main view
+    /// writes none: the table draws its blends at their places in the shown list.
     pub const INSTANCE_WALK: u32 = 32;
     /// A light of the light manager was destroyed (`NiDX8LightManager::RemoveLight`): its
     /// key. The engine gives the key to the next light it makes. Sent for each destroyed light,

@@ -129,10 +129,10 @@ unsafe fn shape_display_start(this: usize, camera: usize, kind: u32) -> Option<u
 /// order. During the walk a sorted blend goes into the main queue, as the engine's display
 /// puts it there (`shape_display_start`: the state, then `RegisterObject`), so that the
 /// engine sorts it with its own blends. A blend that the queue does not take (the no-sorter
-/// bit, no accumulator) draws at its display in the engine: its place in the walk goes into
-/// the stream (`INSTANCE_WALK`). A shape under another accumulator keeps the helper's own
-/// order; in a scene with a view of its own (`instance_stream::Route::Places`) it draws at its
-/// display, as the helper has no order of that accumulator.
+/// bit, no accumulator) draws at its place in the main view's shown list. A shape under
+/// another accumulator keeps the helper's own order. In a scene with a view of its own
+/// (`instance_stream::Route::Places`) each shape draws at its display: its place in the walk
+/// goes into the stream (`INSTANCE_WALK`, `instance_stream::walk_place`).
 ///
 /// The count of the effect cache (`effect_cache_count`, off by default) takes the draw at each
 /// place where the engine would draw the shape: not where the engine only puts it in the queue.

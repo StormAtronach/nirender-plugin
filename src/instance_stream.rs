@@ -3527,36 +3527,21 @@ pub unsafe fn flush_place(mt: &MainThread, shape: usize, own: bool) {
     QUEUE_COUNTS.get(mt)[if own { 1 } else { 2 }] += 1;
 }
 
-/// The places of the table's blends in the engine's walk (`walk_place`).
-static WALK_PLACES: MainCell<u64> = MainCell::new(0);
-
-/// Writes the place of a retained shape in the engine's walk (`INSTANCE_WALK`) when its alpha
-/// property blends: the engine draws such a shape at its display when the main queue does
-/// not take it (the no-sorter bit, no accumulator), so the helper draws it at this place, in
-/// the walk's order. The caller calls it only for a shape the queue did not take. An opaque
-/// shape gets no place, except in a scene of [`Route::Places`]: there every displayed shape
-/// gets one, and the helper draws the scene's shapes only at their places.
-/// Engine-rules R2 (the skill wgpu-renderer-dev).
+/// Writes the place of a retained shape in the engine's walk (`INSTANCE_WALK`) in a scene of
+/// [`Route::Places`]: there every displayed shape gets one, and the helper draws the scene's
+/// shapes only at their places. In the main view the table draws a blend at its place in the
+/// shown list, and the helper has no view open to take a place (`feed.rs`, `INSTANCE_WALK`), so
+/// none is written (audit A9, 2026-12-21). The caller calls it only for a shape the queue did
+/// not take. Engine-rules R2 (the skill wgpu-renderer-dev).
 pub unsafe fn walk_place(mt: &MainThread, shape: usize) {
     let mut tables_open = tables(mt);
     let t = &mut *tables_open;
+    if t.scene_route != Route::Places {
+        return;
+    }
     let Some(instance) = t.instances.get(&shape) else { return };
-    if t.scene_route == Route::Places {
-        capture::instance_walk(instance.id);
-        *VIEW_PLACES.get(mt) += 1;
-        return;
-    }
-    let property_state: usize = rd(shape, GEOMETRY_PROPERTY_STATE);
-    let alpha: usize = if property_state != 0 {
-        rd(property_state, PS::propAlpha)
-    } else {
-        0
-    };
-    if alpha == 0 || rd::<u16>(alpha, PROPERTY_FLAGS) & 1 == 0 {
-        return;
-    }
     capture::instance_walk(instance.id);
-    *WALK_PLACES.get(mt) += 1;
+    *VIEW_PLACES.get(mt) += 1;
 }
 
 /// The display of a retained shape by the engine (mode gpu): what the draw of the stream
@@ -4170,12 +4155,7 @@ unsafe fn scene_sun(mt: &MainThread, t: &mut Tables) -> Option<[u32; 26]> {
 
 pub unsafe fn report(mt: &MainThread) -> String {
     // Copies of the counts: each table opens once here.
-    let (rechecks, change_notes, queue_counts, walk_places) = (
-        *RECHECKS.get(mt),
-        *CHANGE_NOTES.get(mt),
-        *QUEUE_COUNTS.get(mt),
-        *WALK_PLACES.get(mt),
-    );
+    let (rechecks, change_notes, queue_counts) = (*RECHECKS.get(mt), *CHANGE_NOTES.get(mt), *QUEUE_COUNTS.get(mt));
     let change_ms = (*CHANGE_TICKS.get(mt)).map(|ticks| ticks as f64 * 1000.0 / capture::ticks_per_second() as f64);
     let (notes, clears) = CHANGES.get(mt).as_ref().map_or((0, 0), |notes| (notes.count, notes.clears));
     let mut tables_open = tables(mt);
@@ -4241,8 +4221,8 @@ pub unsafe fn report(mt: &MainThread) -> String {
             crate::material_stream::GROUP_NAMES.iter().zip(t.periodic_changes).map(|(name, n)| format!("{name} {n}")).collect::<Vec<_>>().join(", ")
         )
         + &format!(
-            "sorted queue: {} blends of the table taken, {} places written at the flush, {} places of shapes under a queued node; {} places of blends in the walk\n",
-            queue_counts[0], queue_counts[1], queue_counts[2], walk_places
+            "sorted queue: {} blends of the table taken, {} places written at the flush, {} places of shapes under a queued node\n",
+            queue_counts[0], queue_counts[1], queue_counts[2]
         )
         + &crate::texture_paths::report_line(mt)
         + &crate::pbr_maps::report_line()
