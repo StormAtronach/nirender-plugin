@@ -555,6 +555,8 @@ struct App {
     by_tag: [(u64, u64); TAG_SLOTS],
     /// `by_tag` at the last mark, for the line of each mark.
     by_tag_at_mark: [(u64, u64); TAG_SLOTS],
+    /// The slow frames (a cell change): [`SlowFrames`].
+    slow: SlowFrames,
     shot_done: bool,
     finished: bool,
     /// The sum of the timed parts at the last frame shown, and the busy time of a frame as a
@@ -607,6 +609,100 @@ const SIGN_AFTER: Duration = Duration::from_millis(500);
 const SIGN_STEP: Duration = Duration::from_millis(125);
 /// The slots of `App::by_tag`.
 const TAG_SLOTS: usize = 64;
+
+/// A frame whose frame end comes this long or longer after the frame end before it is slow: it
+/// gets a line of where its time went ([`SlowFrames`]). `NIRENDER_SLOW_FRAME_MS` sets another.
+const SLOW_FRAME_MS: f64 = 20.0;
+
+/// The most lines of slow frames in one session.
+const SLOW_FRAME_LINES: u32 = 4000;
+
+/// The time of each frame, for a line of each slow one (a cell change): the time between two
+/// frame ends, the part of it in this program's timed parts ([`TIME_NAMES`](super::TIME_NAMES))
+/// and the rest, the wait for the game; the time of the records of each tag; the parts with the
+/// most time; the GPU objects made, by the line of code that made them (`objects`). A frame's
+/// span runs from the frame end before it to its own: the parts of the frame before it after
+/// its frame end (the wait for a picture, the copy into the window, the objects of its
+/// submit) fall in it.
+struct SlowFrames {
+    /// The time of the records of each tag, their feed with the work inside it, and their count.
+    by_tag: [(u64, u32); TAG_SLOTS],
+    /// The timed parts and the counter at the last frame end; 0 before the first.
+    times_at: [u64; super::TIME_COUNT],
+    at: u64,
+    limit_ms: f64,
+    lines: u32,
+}
+
+impl SlowFrames {
+    fn new() -> SlowFrames {
+        let limit_ms = std::env::var("NIRENDER_SLOW_FRAME_MS")
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(SLOW_FRAME_MS);
+        SlowFrames { by_tag: [(0, 0); TAG_SLOTS], times_at: [0; super::TIME_COUNT], at: 0, limit_ms, lines: 0 }
+    }
+
+    /// A record of the tag `tag` fed in `ticks`.
+    fn record(&mut self, tag: u32, ticks: u64) {
+        let slot = &mut self.by_tag[(tag as usize).min(TAG_SLOTS - 1)];
+        slot.0 += ticks;
+        slot.1 += 1;
+    }
+
+    /// The end of the frame `frame`: its line, when it is slow; the counts start again.
+    /// `upload_seconds`: the time of the changed slots' records in the frame
+    /// (`Counts::frame_write_seconds`, which the next frame's start sets to 0).
+    fn frame_end(&mut self, frame: u32, times: &[u64; super::TIME_COUNT], upload_seconds: f64) -> Option<String> {
+        let now = super::ticks::now();
+        let ms = |ticks: u64| super::ticks::duration(ticks).as_secs_f64() * 1000.0;
+        let line = (self.at != 0 && self.lines < SLOW_FRAME_LINES)
+            .then(|| ms(now.saturating_sub(self.at)))
+            .filter(|&wall| wall >= self.limit_ms)
+            .map(|wall| {
+                self.lines += 1;
+                let parts: Vec<(usize, u64)> = times
+                    .iter()
+                    .zip(self.times_at)
+                    .map(|(now, then)| now.saturating_sub(then))
+                    .enumerate()
+                    .collect();
+                let busy = ms(parts.iter().map(|part| part.1).sum());
+                let mut tags: Vec<usize> = (0..TAG_SLOTS).filter(|&tag| self.by_tag[tag].1 > 0).collect();
+                tags.sort_by_key(|&tag| std::cmp::Reverse(self.by_tag[tag].0));
+                let tags: Vec<String> = tags
+                    .iter()
+                    .take(6)
+                    .map(|&tag| {
+                        let (ticks, count) = self.by_tag[tag];
+                        let name = super::tag::name(tag as u32);
+                        let name = if name == "unknown" { format!("tag {tag}") } else { name.to_string() };
+                        format!("{name} {:.2} ms ({count})", ms(ticks))
+                    })
+                    .collect();
+                let mut parts = parts;
+                parts.sort_by_key(|part| std::cmp::Reverse(part.1));
+                let parts: Vec<String> = parts
+                    .iter()
+                    .take(5)
+                    .filter(|part| part.1 > 0)
+                    .map(|&(i, ticks)| format!("{} {:.2} ms", super::TIME_NAMES[i], ms(ticks)))
+                    .collect();
+                let (made, sites) = crate::objects::frame_sites(6);
+                format!(
+                    "slow frame {frame}: {wall:.1} ms from the frame end before, {busy:.1} ms in this program, {:.1} ms waiting for the game; the changed slots' upload {:.2} ms; records: {}; parts: {}; gpu objects made: {made}: {sites}",
+                    (wall - busy).max(0.0),
+                    upload_seconds * 1000.0,
+                    tags.join(", "),
+                    parts.join(", ")
+                )
+            });
+        self.by_tag = [(0, 0); TAG_SLOTS];
+        self.times_at = *times;
+        self.at = now;
+        line
+    }
+}
 
 /// The tags with records, the most bytes first: the tag, the records, the MB and the share.
 fn tag_line(counts: &[(u64, u64)]) -> String {
@@ -1400,8 +1496,15 @@ impl ApplicationHandler for App {
             self.ring.set_takes(player.takes, player.shadow_reach);
             let inside_after = super::sum_except(&player.renderer.counts.times, super::TIME_RECORDS);
             // The time of a record without the parts that are measured on their own.
-            player.renderer.counts.times[super::TIME_RECORDS] +=
-                clock.elapsed().saturating_sub(inside_after - inside_before);
+            let spent = clock.elapsed();
+            player.renderer.counts.times[super::TIME_RECORDS] += spent.saturating_sub(inside_after - inside_before);
+            self.slow.record(tag, spent);
+            if frame_end {
+                let counts = &player.renderer.counts;
+                if let Some(line) = self.slow.frame_end(counts.frames, &counts.times, counts.frame_write_seconds) {
+                    println!("{line}");
+                }
+            }
             if let (Some(overlay), Some(record)) = (self.overlay.as_mut(), player.overlay_record.take()) {
                 overlay.record(&record);
             }
@@ -1783,6 +1886,7 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         bytes: 0,
         by_tag: [(0, 0); TAG_SLOTS],
         by_tag_at_mark: [(0, 0); TAG_SLOTS],
+        slow: SlowFrames::new(),
         shot_done: false,
         finished: false,
         busy_before: 0,
@@ -1798,7 +1902,32 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
 
 #[cfg(test)]
 mod tests {
-    use super::{look_action, time_of_day, Duration, LookAction};
+    use super::{look_action, time_of_day, Duration, LookAction, SlowFrames};
+
+    #[test]
+    fn a_slow_frame_has_a_line_of_its_records_and_parts_and_the_counts_start_again() {
+        let mut slow = SlowFrames::new();
+        let mut times = [0u64; crate::TIME_COUNT];
+        // The first frame end has no frame end before it.
+        assert_eq!(slow.frame_end(0, &times, 0.0), None);
+        slow.limit_ms = 0.0;
+        slow.record(crate::tag::TEXTURE, 1000);
+        slow.record(crate::tag::TEXTURE, 500);
+        slow.record(crate::tag::FRAME_END, 10);
+        times[0] = 7;
+        let line = slow.frame_end(1, &times, 0.002).expect("a line");
+        assert!(line.starts_with("slow frame 1: "), "{line}");
+        assert!(line.contains("the changed slots' upload 2.00 ms"), "{line}");
+        assert!(line.contains("texture ") && line.contains("(2)"), "{line}");
+        assert!(line.contains(crate::TIME_NAMES[0]), "{line}");
+        assert!(line.contains("; gpu objects made: "), "{line}");
+        // The next frame has only its own records, and the parts since this frame end.
+        let line = slow.frame_end(2, &times, 0.0).expect("a line");
+        assert!(!line.contains("texture") && !line.contains(crate::TIME_NAMES[0]), "{line}");
+        // Over the limit: no line.
+        slow.limit_ms = f64::MAX;
+        assert_eq!(slow.frame_end(3, &times, 0.0), None);
+    }
 
     #[test]
     fn the_time_of_day_is_utc_hours_minutes_seconds_and_milliseconds() {

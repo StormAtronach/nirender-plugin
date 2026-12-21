@@ -200,6 +200,12 @@ impl Ledger {
         })
     }
 
+    /// The objects that the frame in progress made so far, the most first: their count and
+    /// the first `most` sites (for the line of a slow frame, `live::SlowFrames`).
+    pub fn frame_sites(&self, most: usize) -> (u64, String) {
+        (self.frame.iter().map(|(_, n)| n).sum(), site_list(&self.frame, most))
+    }
+
     /// The steady frames that made objects.
     pub fn steady_frames_made(&self) -> u64 {
         self.steady_frames_made
@@ -279,6 +285,11 @@ pub(crate) fn take_noted_change() -> Option<&'static str> {
 /// The end of a frame of the program ([`Ledger::end_frame`]).
 pub fn end_frame(change: Option<&'static str>) -> Option<String> {
     LEDGER.lock().ok().and_then(|mut ledger| ledger.end_frame(change))
+}
+
+/// The objects of the frame in progress of the program ([`Ledger::frame_sites`]).
+pub fn frame_sites(most: usize) -> (u64, String) {
+    LEDGER.lock().map(|ledger| ledger.frame_sites(most)).unwrap_or_default()
 }
 
 /// The report of the program ([`Ledger::report_lines`]).
