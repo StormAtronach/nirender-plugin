@@ -3564,19 +3564,7 @@ impl Player {
         self.stream.shape_bones = None;
         self.stream.sky = None;
         self.stream.object_class = r.class;
-        let ranges: Vec<(u32, u32)> = if strips.is_empty() {
-            vec![(first_index, entries / 3 * 3)]
-        } else {
-            let mut start = first_index;
-            strips
-                .iter()
-                .map(|&length| {
-                    let range = (start, (length as u32).max(2));
-                    start += length as u32;
-                    range
-                })
-                .collect()
-        };
+        let ranges: Vec<(u32, u32)> = Geometry::parts(&strips, entries, first_index).collect();
         let topology = if strips.is_empty() { 4 } else { 5 };
         let stencil = derived.stencil;
         let effects = effect_stages(&m);
@@ -3637,29 +3625,11 @@ impl Player {
             // The table draws the world: its slot is a use of the made levels that it reads.
             self.renderer.note_uses(&p);
             let key = PipelineKey {
-                fvf,
-                stride,
-                topology,
-                blend: p.blend,
-                depth: [
-                    (derived.depth[0] != 0) as u32,
-                    (derived.depth[1] != 0) as u32,
-                    derived.depth[2],
-                ],
-                cull: derived.cull,
-                fill: derived.fill,
                 color_write: p.color_write & 7,
-                stencil: if stencil[0] == 0 {
-                    [0; 7]
-                } else {
-                    [1, stencil[4], stencil[5], stencil[6], stencil[1], stencil[3], !0]
-                },
                 // A draw of the table goes into the pass of the game; a view in another pass
                 // sets the samples of that pass (`RetainedView::samples`).
                 samples: self.renderer.samples,
-                target: TARGET_SCENE,
-                stages: 0,
-                debug: 0,
+                ..PipelineKey::of(&derived, &p, fvf, stride, topology)
             };
             let mut dummy = Vec::new();
             let mut data = self.stream.draw_data(&derived, &p, &mut self.renderer.counts, &mut dummy);
@@ -3732,43 +3702,29 @@ impl Player {
                 }
                 data.stage_mut(stage).slots = [texture, sampler, 0, 0];
             }
-            // The PBR maps of stage 0's texture (W755), pinned as the stages' textures are. The
-            // table of the maps is empty without the switch `MGE_XE_PBR`.
-            data.pbr = [0; 4];
-            let mut pbr_slots = [0u32; 2];
-            let maps = (pin_stages != 0 && !self.renderer.companions.is_empty())
-                .then(|| self.renderer.pbr_maps(&data, handles[0]))
-                .flatten();
-            if let Some([normal, spec, flags]) = maps {
-                let mut frame_slots = [0u32; 2];
-                for (i, handle) in [normal, spec].into_iter().enumerate() {
-                    let slot = self.renderer.pin_texture(handle);
-                    if slot != 0 {
-                        pinned[STAGES + i] = handle;
+            // The PBR maps of stage 0's texture (W755), pinned as the stages' textures are (tier
+            // A): the pinned slots decide, and the record names those of the frame until the
+            // pinned ones are in its arrays. The normal map's use goes with the slot, as the
+            // other pinned textures' do.
+            let pbr_slots = self
+                .renderer
+                .set_pbr(&mut data, handles[0], pin_stages != 0, |renderer, maps| {
+                    let (mut slots, mut frame_slots) = ([0u32; 2], [0u32; 2]);
+                    for (i, handle) in maps.into_iter().enumerate() {
+                        let slot = renderer.pin_texture(handle);
+                        if slot != 0 {
+                            pinned[STAGES + i] = handle;
+                        }
+                        slots[i] = slot;
+                        frame_slots[i] = slot;
+                        if !renderer.texture_slot_in_frame(slot) {
+                            frame_slots[i] = renderer.frame_texture_slot(handle);
+                            late = true;
+                            renderer.counts.pinned_late += 1;
+                        }
                     }
-                    pbr_slots[i] = slot;
-                    frame_slots[i] = slot;
-                    if !self.renderer.texture_slot_in_frame(slot) {
-                        frame_slots[i] = self.renderer.frame_texture_slot(handle);
-                        late = true;
-                        self.renderer.counts.pinned_late += 1;
-                    }
-                }
-                // A full room gives no slot for the spec map: no PBR light. The normal map's
-                // use goes with the slot, as the other pinned textures' do.
-                if pbr_slots[1] != 0 {
-                    let flags = if pbr_slots[0] == 0 {
-                        flags & !crate::PBR_NORMAL
-                    } else {
-                        flags
-                    };
-                    data.pbr = [frame_slots[0], frame_slots[1], flags, 0];
-                    data.counts[3] |= crate::PBR_BIT;
-                    self.renderer.counts.pbr_draws += 1;
-                } else {
-                    pbr_slots = [0; 2];
-                }
-            }
+                    (slots, frame_slots)
+                });
             // The stages of the texture effects name their entries: one value for each effect.
             let mut effect_entries = Vec::new();
             for (stage, st) in derived.passes[pass].iter().enumerate().take(STAGES) {

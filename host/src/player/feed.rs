@@ -1460,18 +1460,13 @@ impl Player {
                 for state in core::iter::once(&state).chain(&second) {
                     self.draw(&derived, state, 2, 0, entries / 2 * 2);
                 }
-            } else if strips.is_empty() {
-                for state in core::iter::once(&state).chain(&second) {
-                    self.draw(&derived, state, 4, 0, entries / 3 * 3);
-                }
             } else {
                 // The Code Patch makes its draws at each draw call: for each strip.
-                let mut start = 0u32;
-                for &length in &strips {
+                let topology = if strips.is_empty() { 4 } else { 5 };
+                for (start, count) in Geometry::parts(&strips, entries, 0) {
                     for state in core::iter::once(&state).chain(&second) {
-                        self.draw(&derived, state, 5, start, (length as u32).max(2));
+                        self.draw(&derived, state, topology, start, count);
                     }
-                    start += length as u32;
                 }
             }
             self.renderer.counts.shape_draws += 1;
@@ -1556,20 +1551,12 @@ impl Player {
         if !self.extension.as_mut().is_some_and(|extension| extension.hold(&facts)) {
             return false;
         }
-        let (topology, parts) = if strips.is_empty() {
-            (wgpu::PrimitiveTopology::TriangleList, vec![(geometry_first, entries / 3 * 3)])
+        let topology = if strips.is_empty() {
+            wgpu::PrimitiveTopology::TriangleList
         } else {
-            let mut start = geometry_first;
-            let parts = strips
-                .iter()
-                .map(|&length| {
-                    let part = (start, (length as u32).max(2));
-                    start += length as u32;
-                    part
-                })
-                .collect();
-            (wgpu::PrimitiveTopology::TriangleStrip, parts)
+            wgpu::PrimitiveTopology::TriangleStrip
         };
+        let parts = Geometry::parts(strips, entries, geometry_first).collect();
         let maps = self.renderer.held_maps(m, layout.coordinates.len() as u32);
         self.stream.fog_range = fog_range;
         self.stream.sky = None;

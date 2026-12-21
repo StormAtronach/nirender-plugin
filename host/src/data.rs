@@ -72,6 +72,19 @@ impl Geometry {
             None => bound,
         })
     }
+
+    /// The draw calls of a geometry with the strips `strips` and `entries` index entries, from
+    /// the index entry `first`: one (first index, number of indexes) for each strip (at least 2
+    /// indexes), or one for the whole triangle list when it has no strips.
+    pub(crate) fn parts(strips: &[u16], entries: u32, first: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+        let list = strips.is_empty().then_some((first, entries / 3 * 3));
+        let mut start = first;
+        list.into_iter().chain(strips.iter().map(move |&length| {
+            let part = (start, (length as u32).max(2));
+            start += length as u32;
+            part
+        }))
+    }
 }
 
 // The numbers of the render link that the records carry: their one home is `stream_records`.
@@ -454,6 +467,38 @@ pub(crate) struct PipelineKey {
 }
 
 impl PipelineKey {
+    /// The key of a pass of a shape: the vertices (`fvf`, `stride`), the primitive type of
+    /// Direct3D (`topology`), the blend and the colour channels of `pass`, and the depth, cull,
+    /// fill and stencil of the material (`derived`). The caller sets what depends on where the
+    /// draw goes: the colour channels, the samples and the target (here those of the scene).
+    pub(crate) fn of(derived: &material::Derived, pass: &Pass, fvf: u32, stride: u32, topology: u32) -> PipelineKey {
+        let stencil = derived.stencil;
+        PipelineKey {
+            fvf,
+            stride,
+            topology,
+            blend: pass.blend,
+            depth: [
+                (derived.depth[0] != 0) as u32,
+                (derived.depth[1] != 0) as u32,
+                derived.depth[2],
+            ],
+            cull: derived.cull,
+            fill: derived.fill,
+            color_write: pass.color_write,
+            // On, fail, depth fail, pass, function, mask, write mask.
+            stencil: if stencil[0] == 0 {
+                [0; 7]
+            } else {
+                [1, stencil[4], stencil[5], stencil[6], stencil[1], stencil[3], !0]
+            },
+            samples: 1,
+            target: TARGET_SCENE,
+            stages: 0,
+            debug: 0,
+        }
+    }
+
     /// The draw blends and writes no depth: the water-plane split draws it on each side of the
     /// plane in its turn. A draw that writes depth needs no split: the depth test of the class's
     /// call keeps it in front where it is.

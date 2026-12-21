@@ -349,17 +349,6 @@ impl Player {
         let shape = &self.stream.shape;
         let stencil = derived.stencil;
         let key = PipelineKey {
-            fvf: shape.fvf,
-            stride: shape.stride,
-            topology,
-            blend: pass.blend,
-            depth: [
-                (derived.depth[0] != 0) as u32,
-                (derived.depth[1] != 0) as u32,
-                derived.depth[2],
-            ],
-            cull: derived.cull,
-            fill: derived.fill,
             // The back buffer of the game has no alpha (X8R8G8B8): a draw into it writes
             // none, and the alpha there stays 1, as a read of such a target gives.
             color_write: if in_back_buffer {
@@ -367,18 +356,11 @@ impl Player {
             } else {
                 pass.color_write
             },
-            // On, fail, depth fail, pass, function, mask, write mask.
-            stencil: if stencil[0] == 0 {
-                [0; 7]
-            } else {
-                [1, stencil[4], stencil[5], stencil[6], stencil[1], stencil[3], !0]
-            },
             // The samples of the targets that the draw goes into, known now: the pass that
             // draws it opens later, when the items run.
             samples: if in_back_buffer { renderer.samples } else { 1 },
             target: crate::pass_target(!in_back_buffer),
-            stages: 0,
-            debug: 0,
+            ..PipelineKey::of(derived, pass, shape.fvf, shape.stride, topology)
         };
         let stencil_reference = stencil[2];
         // The buffers of the geometry record of the shape.
@@ -723,22 +705,13 @@ impl Player {
         for stage in count..STAGES {
             draw_data.stage_mut(stage).slots = [0; 4];
         }
-        // The PBR maps of stage 0's texture (W755): the table of the maps is empty without the
-        // switch `MGE_XE_PBR`.
-        draw_data.pbr = [0; 4];
-        if !renderer.companions.is_empty() {
-            if let Some([normal, spec, flags]) = renderer.pbr_maps(&draw_data, handles[0]) {
-                let spec = renderer.frame_texture_slot(spec);
-                let normal = renderer.frame_texture_slot(normal);
-                // A full room gives slot 0, the white texture: no PBR light from it.
-                if spec != 0 {
-                    let flags = if normal == 0 { flags & !crate::PBR_NORMAL } else { flags };
-                    draw_data.pbr = [normal, spec, flags, 0];
-                    draw_data.counts[3] |= crate::PBR_BIT;
-                    renderer.counts.pbr_draws += 1;
-                }
-            }
-        }
+        // The PBR maps of stage 0's texture (W755), in the arrays of the frame: the spec map's
+        // slot first.
+        renderer.set_pbr(&mut draw_data, handles[0], true, |renderer, [normal, spec]| {
+            let spec = renderer.frame_texture_slot(spec);
+            let normal = renderer.frame_texture_slot(normal);
+            ([normal, spec], [normal, spec])
+        });
         renderer.counts.times[TIME_DRAW_GROUPS] += clock.elapsed();
         if self.target.is_some() {
             renderer.counts.target_draws += 1;

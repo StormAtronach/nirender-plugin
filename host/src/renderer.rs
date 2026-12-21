@@ -2590,6 +2590,38 @@ impl Renderer {
         Some([normal, spec, flags])
     }
 
+    /// Writes the PBR maps of stage 0's texture `base` (W755) into a draw's record `data`: none
+    /// without the table of the maps (the switch `MGE_XE_PBR`), with `on` false, or when the draw
+    /// has none ([`Renderer::pbr_maps`]). `slots` gives the slots of the handles of the normal
+    /// and the spec map: those that decide (0: none) and those that the record names. A spec map
+    /// without a slot (a full room gives slot 0, the white texture) gives no PBR light; a normal
+    /// map without one drops [`crate::PBR_NORMAL`]. Returns the deciding slots when the record
+    /// takes the PBR light ([`crate::PBR_BIT`]), else 0s.
+    pub(crate) fn set_pbr(
+        &mut self,
+        data: &mut DrawData,
+        base: u32,
+        on: bool,
+        slots: impl FnOnce(&mut Renderer, [u32; 2]) -> ([u32; 2], [u32; 2]),
+    ) -> [u32; 2] {
+        data.pbr = [0; 4];
+        let maps = (on && !self.companions.is_empty())
+            .then(|| self.pbr_maps(data, base))
+            .flatten();
+        let Some([normal, spec, flags]) = maps else {
+            return [0; 2];
+        };
+        let (decide, named) = slots(self, [normal, spec]);
+        if decide[1] == 0 {
+            return [0; 2];
+        }
+        let flags = if decide[0] == 0 { flags & !crate::PBR_NORMAL } else { flags };
+        data.pbr = [named[0], named[1], flags, 0];
+        data.counts[3] |= crate::PBR_BIT;
+        self.counts.pbr_draws += 1;
+        decide
+    }
+
     /// The draw is lit, its vertices have normals, and stage 0 multiplies its texture by the
     /// light (MODULATE of the texture and the diffuse colour, which is the current colour at
     /// stage 0). The PBR light keeps the stages and their exposure only for such a draw: the
