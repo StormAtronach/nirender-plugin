@@ -422,7 +422,7 @@ fn take_present_due() -> bool {
 /// The end of a Present, on the main thread: MGE XE runs its logic of the frame, then the
 /// capture runs a pending purge. Both stall the cell worker, and the worker takes the device
 /// lock for its device calls, so both run only with the lock free (the rule of
-/// `sync::device_lock`). The callers: `kind_call` after the Present's capture call, and the
+/// `sync::device_lock`). The callers: `link_call` after the Present's capture call, and the
 /// device's `Present` after its lock is free. Under a lock that a caller further out holds,
 /// the frame logic waits for the next Present.
 pub unsafe fn after_present() {
@@ -465,27 +465,28 @@ pub unsafe fn stream_message(id: u32, bytes: &[u8]) {
     }
 }
 
-/// Sends a state command to the stream. Returns false when the ports are not connected.
-#[inline]
-unsafe fn command(command: u32, a: u32, b: u32, c: u32) -> bool {
+/// Writes a view or projection matrix (`state` 2 or 3, `matrix` its address, or another
+/// transform) into the stream, as a transform command. Returns false when the ports are not
+/// connected.
+pub unsafe fn stream_transform(state: u32, matrix: u32) -> bool {
     if !connected() {
         return false;
     }
     // MGE XE can change the view and the projection of the game: its camera effects and its
     // zoom. The change is for the stream only; the matrix of the game stays.
     let function = STREAM_TRANSFORM.load(Ordering::Relaxed);
-    let changed = (function != 0 && command == COMMAND_TRANSFORM && (a == 2 || a == 3) && b != 0).then(|| {
-        let mut matrix = *(b as usize as *const [f32; 16]);
+    let changed = (function != 0 && (state == 2 || state == 3) && matrix != 0).then(|| {
+        let mut changed = *(matrix as usize as *const [f32; 16]);
         let back_buffer = crate::own_host::target_is_back_buffer() as u32;
         core::mem::transmute::<usize, unsafe extern "C" fn(u32, *mut f32, u32)>(function)(
-            a,
-            matrix.as_mut_ptr(),
+            state,
+            changed.as_mut_ptr(),
             back_buffer,
         );
-        matrix
+        changed
     });
-    let b = changed.as_ref().map_or(b, |matrix| matrix.as_ptr() as u32);
-    crate::capture::command(command, a, b, c);
+    let matrix = changed.as_ref().map_or(matrix, |changed| changed.as_ptr() as u32);
+    crate::capture::command(COMMAND_TRANSFORM, state, matrix, 0);
     true
 }
 
@@ -519,6 +520,19 @@ pub unsafe fn object_call(index: usize, args: &[u32]) -> Option<u32> {
 
 /// The frame and scene calls that went to the host and not to the device.
 static FRAME_CALLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Counts a call of the frame or of a scene that went to the host and not to the device.
+/// `present`: the call is a Present, which does not get to the frame timer of the rig at the
+/// device.
+pub unsafe fn note_frame_call(present: bool) {
+    FRAME_CALLS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(feature = "rig")]
+    if present {
+        crate::perf::on_present();
+    }
+    #[cfg(not(feature = "rig"))]
+    let _ = present;
+}
 
 /// Makes a frame or scene call on the host. Returns [`None`] when the caller must make the
 /// D3D8 call.
@@ -591,12 +605,7 @@ unsafe fn link_call(call: u32, args: &[u32], frame: bool) -> Option<u32> {
         return None;
     }
     if frame {
-        FRAME_CALLS.fetch_add(1, Ordering::Relaxed);
-        // This Present does not go through the device, where the frame timer of the rig is.
-        #[cfg(feature = "rig")]
-        if call == CALL_PRESENT {
-            crate::perf::on_present();
-        }
+        note_frame_call(call == CALL_PRESENT);
     }
     let result = crate::own_host::call(call, args);
     crate::capture::call(call, args, result);
@@ -695,90 +704,6 @@ pub unsafe fn draw_vtable(t: &MainThread, vtable: usize) -> usize {
     copy.as_ptr() as usize
 }
 
-/// A device call of code that is not a port of this plugin: game code outside the renderer,
-/// a game function that another mod changed, a patch. The hook of the device gives each
-/// call here first. `slot` is the number of the method and `args` are its arguments without
-/// the device. Returns the result when the call went to the host, and [`None`] when it must
-/// go to the device. A state call goes to the host at once, as a command: such code has no
-/// state packet.
-pub unsafe fn intercept(slot: usize, args: &[u32]) -> Option<u32> {
-    use crate::d3d::*;
-    if !link_on() {
-        return None;
-    }
-    let sent = |done: bool| if done { Some(0) } else { None };
-    let routed = match slot * 4 {
-        DEVICE_TEST_COOPERATIVE_LEVEL => frame_call(CALL_TEST_DEVICE, args),
-        DEVICE_PRESENT => frame_call(CALL_PRESENT, args),
-        DEVICE_BEGIN_SCENE => frame_call(CALL_BEGIN_SCENE, args),
-        DEVICE_END_SCENE => frame_call(CALL_END_SCENE, args),
-        DEVICE_CLEAR => frame_call(CALL_CLEAR, args),
-        DEVICE_SET_VIEWPORT => frame_call(CALL_VIEWPORT, args),
-        DEVICE_SET_RENDER_TARGET => frame_call(CALL_RENDER_TARGET, args),
-        DEVICE_CREATE_VERTEX_BUFFER => buffer_call(CALL_CREATE_VERTEX_BUFFER, args),
-        DEVICE_CREATE_INDEX_BUFFER => buffer_call(CALL_CREATE_INDEX_BUFFER, args),
-        DEVICE_CREATE_TEXTURE => target_call(CALL_CREATE_TEXTURE, args),
-        DEVICE_CREATE_DEPTH_STENCIL_SURFACE => target_call(CALL_CREATE_DEPTH_BUFFER, args),
-        DEVICE_CREATE_IMAGE_SURFACE => target_call(CALL_CREATE_IMAGE_SURFACE, args),
-        DEVICE_COPY_RECTS => target_call(CALL_COPY_PIXELS, args),
-        DEVICE_GET_RENDER_TARGET => target_call(CALL_GET_RENDER_TARGET, args),
-        DEVICE_GET_DEPTH_STENCIL_SURFACE => target_call(CALL_GET_DEPTH_BUFFER, args),
-        DEVICE_RESOURCE_MANAGER_DISCARD_BYTES => target_call(CALL_DISCARD_BYTES, args),
-        DEVICE_SET_RENDER_STATE if state_in_link() => sent(command(COMMAND_RENDER_STATE, args[0], args[1], 0)),
-        DEVICE_SET_TEXTURE_STAGE_STATE if state_in_link() => sent(command(COMMAND_STAGE_STATE, args[0], args[1], args[2])),
-        DEVICE_SET_TRANSFORM if state_in_link() => sent(command(COMMAND_TRANSFORM, args[0], args[1], 0)),
-        DEVICE_DRAW_INDEXED_PRIMITIVE if state_in_link() => sent(command(COMMAND_DRAW_INDEXED, args.as_ptr() as u32, 0, 0)),
-        DEVICE_DRAW_PRIMITIVE if state_in_link() => sent(command(COMMAND_DRAW, args.as_ptr() as u32, 0, 0)),
-        _ => None,
-    };
-    // `GetBackBuffer(index, type, address)`: with the own host, the back buffer is the
-    // surface that the host gives as the first render target.
-    let routed = if routed.is_none() && crate::own_host::active() && slot * 4 == DEVICE_GET_BACK_BUFFER && args.len() >= 3 {
-        target_call(CALL_GET_RENDER_TARGET, &args[2..3])
-    } else {
-        routed
-    };
-    if routed.is_none() && crate::own_host::active() {
-        // `GetRenderState(state, address)`: the Code Patch asks for the blend state before a
-        // draw into a rendered texture. The answer is the value in the record of the game.
-        if slot * 4 == DEVICE_GET_RENDER_STATE && args.len() >= 2 && args[1] != 0 {
-            let renderer = crate::engine::renderer();
-            if renderer != 0 && args[0] < RENDER_STATES_IN_RECORD {
-                let render_state: usize = rd(renderer, R::renderState);
-                let value: u32 = rd(render_state, RS::renderStateSettings + args[0] as usize * 8);
-                *(args[1] as usize as *mut u32) = if value == STATE_UNKNOWN { 0 } else { value };
-                return Some(0);
-            }
-        }
-        // `GetTextureStageState(stage, state, address)`: the Code Patch keeps the alpha
-        // operation of stage 0 and puts it back after its draws.
-        if slot * 4 == DEVICE_GET_TEXTURE_STAGE_STATE && args.len() >= 3 && args[2] != 0 && args[0] < 8 && args[1] < 32 {
-            let renderer = crate::engine::renderer();
-            if renderer != 0 {
-                let render_state: usize = rd(renderer, R::renderState);
-                let value: u32 = rd(
-                    render_state,
-                    RS::maybe_textureStageStateSettings + (args[1] + args[0] * 32) as usize * 8,
-                );
-                *(args[2] as usize as *mut u32) = if value == STATE_UNKNOWN { 0 } else { value };
-                return Some(0);
-            }
-        }
-        // The device of the plugin answers what it can.
-        if crate::own_device::present() {
-            if let Some(result) = crate::own_device::answer(slot, args) {
-                return Some(result);
-            }
-        }
-        // No device is behind the link. The call ends here.
-        if !crate::own_host::nothing_to_do(slot, args, crate::device::caller()) {
-            crate::own_host::take(slot);
-        }
-        return Some(0);
-    }
-    routed
-}
-
 /// True when the caller must not make the D3D8 call for a render state: the link is on. (The
 /// stream has no record of the render states: the helper takes a draw's state from its
 /// material record.)
@@ -820,7 +745,7 @@ pub unsafe fn skip_transform(state: u32, matrix: usize) -> bool {
             || (D3DTS_TEXTURE0..D3DTS_TEXTURE0 + STAGES).contains(&state),
     ) || ((state == D3DTS_VIEW || state == D3DTS_PROJECTION)
         && skip(Skipped::Transforms, true)
-        && command(COMMAND_TRANSFORM, state, matrix as u32, 0))
+        && stream_transform(state, matrix as u32))
 }
 
 /// True when the caller must not make the D3D8 call for a light: the link is on.
@@ -839,6 +764,44 @@ pub fn skip_buffers() -> bool {
 /// The number of render-state settings in the game's record (`NiDX8RenderState`, 0x1F8 to
 /// 0x9F8). The pixel and vertex shader settings follow them.
 const RENDER_STATES_IN_RECORD: u32 = 256;
+
+/// A setting of the game's record that the game has not set (`NiDX8RenderState`).
+const STATE_UNKNOWN: u32 = 0x7FFF_FFFF;
+
+/// A render state as the game's record has it, for `GetRenderState`: 0 for a state that is
+/// not in the record or not set, or with no renderer.
+pub unsafe fn game_render_state(state: u32) -> u32 {
+    let renderer = crate::engine::renderer();
+    if renderer == 0 || state >= RENDER_STATES_IN_RECORD {
+        return 0;
+    }
+    let render_state: usize = rd(renderer, R::renderState);
+    let value: u32 = rd(render_state, RS::renderStateSettings + state as usize * 8);
+    if value == STATE_UNKNOWN {
+        0
+    } else {
+        value
+    }
+}
+
+/// A texture stage state as the game's record has it, for `GetTextureStageState`: 0 as for
+/// [`game_render_state`].
+pub unsafe fn game_stage_state(stage: u32, state: u32) -> u32 {
+    let renderer = crate::engine::renderer();
+    if renderer == 0 || stage >= STAGES || state >= 32 {
+        return 0;
+    }
+    let render_state: usize = rd(renderer, R::renderState);
+    let value: u32 = rd(
+        render_state,
+        RS::maybe_textureStageStateSettings + (state + stage * 32) as usize * 8,
+    );
+    if value == STATE_UNKNOWN {
+        0
+    } else {
+        value
+    }
+}
 
 /// The number of `SetRenderState` and `SetTextureStageState` calls of the Rust code, for
 /// each state. It shows which states the game changes during a frame.

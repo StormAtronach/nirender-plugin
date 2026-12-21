@@ -13,9 +13,9 @@
 //! not come from a port does not reach the helper. Only `SetTransform` (the view and the
 //! projection) and `DrawPrimitiveUP` (the films) go into the stream.
 //!
-//! The device has the recorder of `device` on it, as a device of Direct3D has. A call comes
-//! here in two ways: from the recorder when the link does not take the call, and from
-//! `link_client::intercept` when the plugin is the host and the call has no call of the link.
+//! The device has the recorder of `device` on it, as a device of Direct3D has. Every call
+//! gets the one answer of [`answer`], in two ways: from the recorder through [`route`] while
+//! the link is on, and from the device's own methods ([`base_call`]) when the link is off.
 
 use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
@@ -233,17 +233,12 @@ struct State {
     parameters: [u32; 13],
     focus_window: u32,
     behavior: u32,
+    /// The viewport of `CreateDevice` or of the last `Reset`.
     viewport: [u32; 6],
-    render_states: [u32; 256],
-    stage_states: [[u32; 32]; 8],
     textures: [Kept; 8],
-    /// The transforms by their D3DTRANSFORMSTATETYPE: the view 2, the projection 3, the
-    /// textures 16 to 23, the worlds from 256.
-    transforms: Vec<(u32, [f32; 16])>,
     vertex_shader: u32,
     stream: (Kept, u32),
     indices: (Kept, u32),
-    render_target: Kept,
     /// The monitors as the adapters, the primary first (`monitors::read`), read once.
     monitors: Vec<Monitor>,
     /// The adapter of `CreateDevice`.
@@ -262,14 +257,10 @@ fn state<'a>(lock: &'a DeviceLock) -> Open<'a, State> {
             focus_window: 0,
             behavior: 0,
             viewport: [0, 0, 640, 480, 0, 1.0f32.to_bits()],
-            render_states: [0; 256],
-            stage_states: [[0; 32]; 8],
             textures: [Kept::default(); 8],
-            transforms: Vec::new(),
             vertex_shader: 0,
             stream: (Kept::default(), 0),
             indices: (Kept::default(), 0),
-            render_target: Kept::default(),
             monitors: Vec::new(),
             adapter: 0,
         })
@@ -1028,43 +1019,43 @@ unsafe fn resource_add_reference(object: u32) {
 
 const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
-/// Does a call of the device. Returns [`None`] for a method that needs nothing here.
+/// The device's answer to a call. Returns [`None`] for a method that needs nothing here.
 ///
-/// `a` are the arguments without the device. The numbers are the places of the methods in
-/// `IDirect3DDevice8`; `device::NAMES` has the names.
+/// The one router of the device calls: the methods of the device ([`base_call`]) and, while
+/// the link is on, the device hook ([`route`]) answer here. `a` are the arguments without the
+/// device; `slot` is the place of the method in `IDirect3DDevice8` (`d3d::DEVICE_*` / 4).
 pub unsafe fn answer(slot: usize, a: &[u32]) -> Option<u32> {
+    use crate::d3d::*;
     use crate::own_host::direct_call as call;
     let lock = crate::sync::device_lock();
     let mut s = state(&lock);
     let device = DEVICE.load(Ordering::Relaxed) as *mut Object;
-    Some(match slot {
-        0 => {
-            // QueryInterface
+    Some(match slot * 4 {
+        DEVICE_QUERY_INTERFACE => {
             if a[1] != 0 {
                 *(a[1] as usize as *mut usize) = 0;
             }
             NO_INTERFACE
         }
-        1 => d3d_add_reference(device),
-        2 => d3d_release(device),
-        // GetAvailableTextureMem: a number of bytes, not a result.
-        4 => 0x4000_0000,
-        6 => {
-            // GetDirect3D
+        DEVICE_ADD_REF => d3d_add_reference(device),
+        DEVICE_RELEASE => d3d_release(device),
+        DEVICE_TEST_COOPERATIVE_LEVEL => call(CALL_TEST_DEVICE, a),
+        // A number of bytes, not a result.
+        DEVICE_GET_AVAILABLE_TEXTURE_MEM => 0x4000_0000,
+        DEVICE_RESOURCE_MANAGER_DISCARD_BYTES => call(CALL_DISCARD_BYTES, a),
+        DEVICE_GET_DIRECT3D => {
             let direct3d = nirender_direct3d_create8(0);
             put(a[0], &[direct3d as u32])
         }
-        7 => put(a[0], &CAPS),
-        8 => {
+        DEVICE_GET_DEVICE_CAPS => put(a[0], &CAPS),
+        DEVICE_GET_DISPLAY_MODE => {
             let mode = current_mode(&s, s.adapter);
             put(a[0], &[mode[0], mode[1], mode[2], DISPLAY_FORMAT])
         }
-        // GetCreationParameters: adapter, device type, focus window, behavior.
-        9 => put(a[0], &[s.adapter, 1, s.focus_window, s.behavior]),
-        // CreateAdditionalSwapChain, CreateVolumeTexture, CreateCubeTexture
-        13 | 21 | 22 => INVALID_CALL,
-        14 => {
-            // Reset
+        // Adapter, device type, focus window, behavior.
+        DEVICE_GET_CREATION_PARAMETERS => put(a[0], &[s.adapter, 1, s.focus_window, s.behavior]),
+        DEVICE_CREATE_ADDITIONAL_SWAP_CHAIN | DEVICE_CREATE_VOLUME_TEXTURE | DEVICE_CREATE_CUBE_TEXTURE => INVALID_CALL,
+        DEVICE_RESET => {
             if a[0] == 0 {
                 return Some(INVALID_CALL);
             }
@@ -1078,118 +1069,91 @@ pub unsafe fn answer(slot: usize, a: &[u32]) -> Option<u32> {
             crate::capture::resize(width, height, window);
             OK
         }
-        15 => call(CALL_PRESENT, a),
-        // GetBackBuffer(index, type, address). The state closes first: the first call makes
-        // the surface, and its size comes from `size`, which opens the state.
-        16 => {
+        DEVICE_PRESENT => call(CALL_PRESENT, a),
+        // GetBackBuffer(index, type, address): the surface that the host gives as the first
+        // render target. The state closes first: the first call makes the surface, and its
+        // size comes from `size`, which opens the state.
+        DEVICE_GET_BACK_BUFFER => {
             drop(s);
             call(CALL_GET_RENDER_TARGET, &a[2..3])
         }
-        // GetRasterStatus: not in a vertical blank, line 0.
-        17 => put(a[0], &[0, 0]),
-        18 => {
+        // Not in a vertical blank, line 0.
+        DEVICE_GET_RASTER_STATUS => put(a[0], &[0, 0]),
+        DEVICE_SET_GAMMA_RAMP => {
             // SetGammaRamp(flags, ramp): the helper applies it to the picture of the window.
             if a[1] != 0 {
                 crate::capture::gamma_ramp(&*(a[1] as usize as *const [u8; crate::capture::GAMMA_RAMP_BYTES]));
             }
             OK
         }
-        19 => {
-            // GetGammaRamp(address)
+        DEVICE_GET_GAMMA_RAMP => {
             if a[0] != 0 {
                 let ramp = crate::capture::gamma_ramp_now();
                 core::ptr::copy_nonoverlapping(ramp.as_ptr(), a[0] as usize as *mut u8, ramp.len());
             }
             OK
         }
-        20 => call(CALL_CREATE_TEXTURE, a),
-        23 => call(CALL_CREATE_VERTEX_BUFFER, a),
-        24 => call(CALL_CREATE_INDEX_BUFFER, a),
+        DEVICE_CREATE_TEXTURE => call(CALL_CREATE_TEXTURE, a),
+        DEVICE_CREATE_VERTEX_BUFFER => call(CALL_CREATE_VERTEX_BUFFER, a),
+        DEVICE_CREATE_INDEX_BUFFER => call(CALL_CREATE_INDEX_BUFFER, a),
         // CreateRenderTarget(width, height, format, multisample, lockable, address)
-        25 => call(CALL_CREATE_IMAGE_SURFACE, &[a[0], a[1], a[2], a[5]]),
-        26 => call(CALL_CREATE_DEPTH_BUFFER, a),
-        27 => call(CALL_CREATE_IMAGE_SURFACE, a),
-        28 => call(CALL_COPY_PIXELS, a),
-        31 => {
-            s.render_target = Kept::of(a[0]);
-            call(CALL_RENDER_TARGET, a)
+        DEVICE_CREATE_RENDER_TARGET => call(CALL_CREATE_IMAGE_SURFACE, &[a[0], a[1], a[2], a[5]]),
+        DEVICE_CREATE_DEPTH_STENCIL_SURFACE => call(CALL_CREATE_DEPTH_BUFFER, a),
+        DEVICE_CREATE_IMAGE_SURFACE => call(CALL_CREATE_IMAGE_SURFACE, a),
+        DEVICE_COPY_RECTS => call(CALL_COPY_PIXELS, a),
+        // The host keeps the target (`own_host`, `CURRENT_TARGET`).
+        DEVICE_SET_RENDER_TARGET => call(CALL_RENDER_TARGET, a),
+        // The surface of the back buffer, whatever the target is: the host's answer, as in play
+        // since the link took the calls of the frame. (The device kept the last target before.)
+        // As for GetBackBuffer, the state closes before the surface can be made.
+        DEVICE_GET_RENDER_TARGET => {
+            drop(s);
+            call(CALL_GET_RENDER_TARGET, a)
         }
-        32 => {
-            // GetRenderTarget
-            let target = s.render_target.live();
-            if target != 0 {
-                resource_add_reference(target);
-                put(a[0], &[target])
-            } else {
-                // As for GetBackBuffer: the state closes before the surface can be made.
-                drop(s);
-                call(CALL_GET_RENDER_TARGET, a)
-            }
-        }
-        33 => {
+        DEVICE_GET_DEPTH_STENCIL_SURFACE => {
             drop(s);
             call(CALL_GET_DEPTH_BUFFER, a)
         }
-        34 => call(CALL_BEGIN_SCENE, a),
-        35 => call(CALL_END_SCENE, a),
-        36 => call(CALL_CLEAR, a),
-        37 => {
-            // SetTransform(state, matrix)
+        DEVICE_BEGIN_SCENE => call(CALL_BEGIN_SCENE, a),
+        DEVICE_END_SCENE => call(CALL_END_SCENE, a),
+        DEVICE_CLEAR => call(CALL_CLEAR, a),
+        // SetTransform(state, matrix): the view and the projection go into the stream, with
+        // the change of MGE XE (`link_client::stream_transform`). The device keeps none.
+        DEVICE_SET_TRANSFORM => {
+            drop(s);
+            crate::link_client::stream_transform(a[0], a[1]);
+            OK
+        }
+        // GetTransform(state, matrix): the identity. The device keeps no transform: the game
+        // reads its own copies.
+        DEVICE_GET_TRANSFORM => {
             if a[1] == 0 {
                 return Some(INVALID_CALL);
             }
-            let matrix: [f32; 16] = *(a[1] as usize as *const [f32; 16]);
-            match s.transforms.iter_mut().find(|(state, _)| *state == a[0]) {
-                Some(entry) => entry.1 = matrix,
-                None => s.transforms.push((a[0], matrix)),
-            }
-            crate::capture::command(COMMAND_TRANSFORM, a[0], a[1], 0);
+            *(a[1] as usize as *mut [f32; 16]) = IDENTITY;
             OK
         }
-        38 => {
-            // GetTransform
-            let matrix = s
-                .transforms
-                .iter()
-                .find(|(state, _)| *state == a[0])
-                .map_or(IDENTITY, |entry| entry.1);
-            if a[1] == 0 {
-                return Some(INVALID_CALL);
-            }
-            *(a[1] as usize as *mut [f32; 16]) = matrix;
-            OK
-        }
-        40 => {
-            // SetViewport
-            if a[0] == 0 {
-                return Some(INVALID_CALL);
-            }
-            s.viewport = *(a[0] as usize as *const [u32; 6]);
-            call(CALL_VIEWPORT, a)
-        }
-        41 => put(a[0], &s.viewport),
-        // GetMaterial: 17 floats.
-        43 => put(a[0], &[0; 17]),
-        // GetLight: a D3DLIGHT8 has 26 words.
-        45 => put(a[1], &[0; 26]),
-        // GetLightEnable
-        47 => put(a[1], &[0]),
-        // GetClipPlane
-        49 => put(a[1], &[0; 4]),
-        50 => {
-            // SetRenderState
-            if let Some(value) = s.render_states.get_mut(a[0] as usize) {
-                *value = a[1];
-            }
-            crate::capture::command(COMMAND_RENDER_STATE, a[0], a[1], 0);
-            OK
-        }
-        51 => put(a[1], &[s.render_states.get(a[0] as usize).copied().unwrap_or(0)]),
+        // The stream has the viewport. The device keeps the one of `CreateDevice` or `Reset`,
+        // for `GetViewport`.
+        DEVICE_SET_VIEWPORT => call(CALL_VIEWPORT, a),
+        DEVICE_GET_VIEWPORT => put(a[0], &s.viewport),
+        // 17 floats.
+        DEVICE_GET_MATERIAL => put(a[0], &[0; 17]),
+        // A D3DLIGHT8 has 26 words.
+        DEVICE_GET_LIGHT => put(a[1], &[0; 26]),
+        DEVICE_GET_LIGHT_ENABLE => put(a[1], &[0]),
+        DEVICE_GET_CLIP_PLANE => put(a[1], &[0; 4]),
+        // The stream has no render state and no texture stage state: the helper takes a draw's
+        // state from its material record.
+        DEVICE_SET_RENDER_STATE | DEVICE_SET_TEXTURE_STAGE_STATE => OK,
+        // GetRenderState(state, address): the value in the game's record
+        // (`link_client::game_render_state`). The Code Patch asks for the blend state before a
+        // draw into a rendered texture.
+        DEVICE_GET_RENDER_STATE => put(a[1], &[crate::link_client::game_render_state(a[0])]),
         // CreateStateBlock(type, address of the token)
-        57 => put(a[1], &[1]),
-        // GetClipStatus
-        59 => put(a[0], &[0, 0]),
-        60 => {
+        DEVICE_CREATE_STATE_BLOCK => put(a[1], &[1]),
+        DEVICE_GET_CLIP_STATUS => put(a[0], &[0, 0]),
+        DEVICE_GET_TEXTURE => {
             // GetTexture(stage, address)
             // A handle this device kept, as a getter returns it: the handle while its object
             // lives (`Kept::live`). The device holds no count on what it keeps (unlike Direct3D
@@ -1199,45 +1163,22 @@ pub unsafe fn answer(slot: usize, a: &[u32]) -> Option<u32> {
             resource_add_reference(texture);
             put(a[1], &[texture])
         }
-        61 => {
+        DEVICE_SET_TEXTURE => {
             if let Some(texture) = s.textures.get_mut(a[0] as usize) {
                 *texture = Kept::of(a[1]);
             }
             OK
         }
-        62 => put(
-            a[2],
-            &[s.stage_states
-                .get(a[0] as usize)
-                .and_then(|stage| stage.get(a[1] as usize))
-                .copied()
-                .unwrap_or(0)],
-        ),
-        63 => {
-            // SetTextureStageState(stage, state, value)
-            if let Some(value) = s
-                .stage_states
-                .get_mut(a[0] as usize)
-                .and_then(|stage| stage.get_mut(a[1] as usize))
-            {
-                *value = a[2];
-            }
-            crate::capture::command(COMMAND_STAGE_STATE, a[0], a[1], a[2]);
-            OK
-        }
-        // ValidateDevice: one pass.
-        64 => put(a[0], &[1]),
-        // GetInfo, GetPaletteEntries, GetCurrentTexturePalette: not in this device.
-        65 | 67 | 69 => INVALID_CALL,
-        70 => {
-            crate::capture::command(COMMAND_DRAW, a.as_ptr() as u32, 0, 0);
-            OK
-        }
-        71 => {
-            crate::capture::command(COMMAND_DRAW_INDEXED, a.as_ptr() as u32, 0, 0);
-            OK
-        }
-        72 => {
+        // GetTextureStageState(stage, state, address): the value in the game's record. The
+        // Code Patch keeps the alpha operation of stage 0 and puts it back after its draws.
+        DEVICE_GET_TEXTURE_STAGE_STATE => put(a[2], &[crate::link_client::game_stage_state(a[0], a[1])]),
+        // One pass.
+        DEVICE_VALIDATE_DEVICE => put(a[0], &[1]),
+        // Not in this device.
+        DEVICE_GET_INFO | DEVICE_GET_PALETTE_ENTRIES | DEVICE_GET_CURRENT_TEXTURE_PALETTE => INVALID_CALL,
+        // The helper draws from the records: a draw call goes nowhere.
+        DEVICE_DRAW_PRIMITIVE | DEVICE_DRAW_INDEXED_PRIMITIVE => OK,
+        DEVICE_DRAW_PRIMITIVE_UP => {
             // DrawPrimitiveUP(type, primitives, vertices, bytes of a vertex): the films of
             // the game.
             let length = crate::device::vertex_count(a[0], a[1]) * a[3];
@@ -1247,17 +1188,20 @@ pub unsafe fn answer(slot: usize, a: &[u32]) -> Option<u32> {
             }
             OK
         }
-        // ProcessVertices, CreateVertexShader, CreatePixelShader: no shaders and no software
-        // vertex work in this device.
-        74 | 75 | 87 => INVALID_CALL,
-        76 => {
+        // No shaders and no software vertex work in this device.
+        DEVICE_PROCESS_VERTICES | DEVICE_CREATE_VERTEX_SHADER | DEVICE_CREATE_PIXEL_SHADER => INVALID_CALL,
+        DEVICE_SET_VERTEX_SHADER => {
             s.vertex_shader = a[0];
             OK
         }
-        77 => put(a[0], &[s.vertex_shader]),
+        DEVICE_GET_VERTEX_SHADER => put(a[0], &[s.vertex_shader]),
         // The read of a shader constant, of a shader declaration or of a shader function.
-        80 | 81 | 82 | 92 | 93 => INVALID_CALL,
-        83 => {
+        DEVICE_GET_VERTEX_SHADER_CONSTANT
+        | DEVICE_GET_VERTEX_SHADER_DECLARATION
+        | DEVICE_GET_VERTEX_SHADER_FUNCTION
+        | DEVICE_GET_PIXEL_SHADER_CONSTANT
+        | DEVICE_GET_PIXEL_SHADER_FUNCTION => INVALID_CALL,
+        DEVICE_SET_STREAM_SOURCE => {
             // SetStreamSource(stream, buffer, stride)
             if a[0] == 0 {
                 s.stream = (Kept::of(a[1]), a[2]);
@@ -1266,30 +1210,63 @@ pub unsafe fn answer(slot: usize, a: &[u32]) -> Option<u32> {
             }
             OK
         }
-        84 => {
+        DEVICE_GET_STREAM_SOURCE => {
             let stream = s.stream.0.live();
             resource_add_reference(stream);
             put(a[1], &[stream]);
             put(a[2], &[s.stream.1])
         }
-        85 => {
+        DEVICE_SET_INDICES => {
             s.indices = (Kept::of(a[0]), a[1]);
             #[cfg(feature = "rig")]
             crate::resource::wrap(a[0] as usize);
             OK
         }
-        86 => {
+        DEVICE_GET_INDICES => {
             let indices = s.indices.0.live();
             resource_add_reference(indices);
             put(a[0], &[indices]);
             put(a[1], &[s.indices.1])
         }
-        89 => put(a[0], &[0]),
+        DEVICE_GET_PIXEL_SHADER => put(a[0], &[0]),
         _ => return None,
     })
 }
 
-/// A call that came to the device itself: the link did not take it.
+/// A device call through the device hook (`device::locked_device_call`) while the link is on:
+/// the call of a port or of other code (game code outside the renderer, a game function that
+/// another mod changed, a patch). The call gets [`answer`]; a method with no answer is taken
+/// and not done (`own_host::take`). Returns [`None`] when the link is off: the call goes on to
+/// the device's methods, which answer the same way ([`base_call`]).
+pub unsafe fn route(slot: usize, args: &[u32]) -> Option<u32> {
+    use crate::d3d::*;
+    if !crate::link_client::link_on() || !crate::own_host::active() || !present() {
+        return None;
+    }
+    if matches!(
+        slot * 4,
+        DEVICE_TEST_COOPERATIVE_LEVEL
+            | DEVICE_PRESENT
+            | DEVICE_BEGIN_SCENE
+            | DEVICE_END_SCENE
+            | DEVICE_CLEAR
+            | DEVICE_SET_VIEWPORT
+            | DEVICE_SET_RENDER_TARGET
+    ) {
+        crate::link_client::note_frame_call(slot * 4 == DEVICE_PRESENT);
+    }
+    if let Some(result) = answer(slot, args) {
+        return Some(result);
+    }
+    // No device is behind the link. The call ends here.
+    if !crate::own_host::nothing_to_do(slot, args, crate::device::caller()) {
+        crate::own_host::take(slot);
+    }
+    Some(0)
+}
+
+/// A call that came to the device's methods: the link is off, or the recorder is not on the
+/// device.
 unsafe fn base_call(slot: usize, _this: usize, args: &[u32]) -> u32 {
     answer(slot, args).unwrap_or(OK)
 }

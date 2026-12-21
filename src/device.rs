@@ -641,9 +641,10 @@ unsafe fn locked_device_call(slot: usize, this: usize, args: &[u32]) -> u32 {
         crate::log!("TestCooperativeLevel: D3DERR_DEVICENOTRESET on purpose");
         return crate::d3d::D3DERR_DEVICENOTRESET;
     }
-    // A call that the host of the render link takes does not go to the device.
+    // While the link is on, the device's answer comes here and the call goes no further
+    // (`own_device::route`).
     if !dry() {
-        if let Some(result) = crate::link_client::intercept(slot, args) {
+        if let Some(result) = crate::own_device::route(slot, args) {
             return result;
         }
     }

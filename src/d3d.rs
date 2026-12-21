@@ -40,28 +40,52 @@ pub const D3D_CHECK_DEPTH_STENCIL_MATCH: usize = 0x30;
 pub const D3D_GET_DEVICE_CAPS: usize = 0x34;
 /// The slot of `IDirect3D8::CreateDevice`.
 pub const D3D_CREATE_DEVICE: usize = 0x3C;
+/// The slot of `IDirect3DDevice8::QueryInterface`.
+pub const DEVICE_QUERY_INTERFACE: usize = 0x00;
 /// The slot of `IDirect3DDevice8::AddRef`.
 pub const DEVICE_ADD_REF: usize = 0x04;
 /// The slot of `IDirect3DDevice8::Release`.
 pub const DEVICE_RELEASE: usize = 0x08;
 /// The slot of `IDirect3DDevice8::TestCooperativeLevel`.
 pub const DEVICE_TEST_COOPERATIVE_LEVEL: usize = 0x0C;
+/// The slot of `IDirect3DDevice8::GetAvailableTextureMem`.
+pub const DEVICE_GET_AVAILABLE_TEXTURE_MEM: usize = 0x10;
 /// The slot of `IDirect3DDevice8::ResourceManagerDiscardBytes`.
 pub const DEVICE_RESOURCE_MANAGER_DISCARD_BYTES: usize = 0x14;
+/// The slot of `IDirect3DDevice8::GetDirect3D`.
+pub const DEVICE_GET_DIRECT3D: usize = 0x18;
+/// The slot of `IDirect3DDevice8::GetDeviceCaps`.
+pub const DEVICE_GET_DEVICE_CAPS: usize = 0x1C;
+/// The slot of `IDirect3DDevice8::GetDisplayMode`.
+pub const DEVICE_GET_DISPLAY_MODE: usize = 0x20;
+/// The slot of `IDirect3DDevice8::GetCreationParameters`.
+pub const DEVICE_GET_CREATION_PARAMETERS: usize = 0x24;
+/// The slot of `IDirect3DDevice8::CreateAdditionalSwapChain`.
+pub const DEVICE_CREATE_ADDITIONAL_SWAP_CHAIN: usize = 0x34;
 /// The slot of `IDirect3DDevice8::Reset`.
 pub const DEVICE_RESET: usize = 0x38;
 /// The slot of `IDirect3DDevice8::Present`.
 pub const DEVICE_PRESENT: usize = 0x3C;
 /// The slot of `IDirect3DDevice8::GetBackBuffer`.
 pub const DEVICE_GET_BACK_BUFFER: usize = 0x40;
+/// The slot of `IDirect3DDevice8::GetRasterStatus`.
+pub const DEVICE_GET_RASTER_STATUS: usize = 0x44;
+/// The slot of `IDirect3DDevice8::SetGammaRamp`.
+pub const DEVICE_SET_GAMMA_RAMP: usize = 0x48;
+/// The slot of `IDirect3DDevice8::GetGammaRamp`.
+pub const DEVICE_GET_GAMMA_RAMP: usize = 0x4C;
 /// The slot of `IDirect3DDevice8::CreateTexture`.
 pub const DEVICE_CREATE_TEXTURE: usize = 0x50;
+/// The slot of `IDirect3DDevice8::CreateVolumeTexture`.
+pub const DEVICE_CREATE_VOLUME_TEXTURE: usize = 0x54;
 /// The slot of `IDirect3DDevice8::CreateCubeTexture`.
 pub const DEVICE_CREATE_CUBE_TEXTURE: usize = 0x58;
 /// The slot of `IDirect3DDevice8::CreateVertexBuffer`.
 pub const DEVICE_CREATE_VERTEX_BUFFER: usize = 0x5C;
 /// The slot of `IDirect3DDevice8::CreateIndexBuffer`.
 pub const DEVICE_CREATE_INDEX_BUFFER: usize = 0x60;
+/// The slot of `IDirect3DDevice8::CreateRenderTarget`.
+pub const DEVICE_CREATE_RENDER_TARGET: usize = 0x64;
 /// The slot of `IDirect3DDevice8::CreateDepthStencilSurface`.
 pub const DEVICE_CREATE_DEPTH_STENCIL_SURFACE: usize = 0x68;
 /// The slot of `IDirect3DDevice8::CreateImageSurface`.
@@ -82,38 +106,88 @@ pub const DEVICE_END_SCENE: usize = 0x8C;
 pub const DEVICE_CLEAR: usize = 0x90;
 /// The slot of `IDirect3DDevice8::SetTransform`.
 pub const DEVICE_SET_TRANSFORM: usize = 0x94;
+/// The slot of `IDirect3DDevice8::GetTransform`.
+pub const DEVICE_GET_TRANSFORM: usize = 0x98;
 /// The slot of `IDirect3DDevice8::SetViewport`.
 pub const DEVICE_SET_VIEWPORT: usize = 0xA0;
+/// The slot of `IDirect3DDevice8::GetViewport`.
+pub const DEVICE_GET_VIEWPORT: usize = 0xA4;
 /// The slot of `IDirect3DDevice8::SetMaterial`.
 pub const DEVICE_SET_MATERIAL: usize = 0xA8;
+/// The slot of `IDirect3DDevice8::GetMaterial`.
+pub const DEVICE_GET_MATERIAL: usize = 0xAC;
 /// The slot of `IDirect3DDevice8::SetLight`.
 pub const DEVICE_SET_LIGHT: usize = 0xB0;
+/// The slot of `IDirect3DDevice8::GetLight`.
+pub const DEVICE_GET_LIGHT: usize = 0xB4;
 /// The slot of `IDirect3DDevice8::LightEnable`.
 pub const DEVICE_LIGHT_ENABLE: usize = 0xB8;
+/// The slot of `IDirect3DDevice8::GetLightEnable`.
+pub const DEVICE_GET_LIGHT_ENABLE: usize = 0xBC;
+/// The slot of `IDirect3DDevice8::GetClipPlane`.
+pub const DEVICE_GET_CLIP_PLANE: usize = 0xC4;
 /// The slot of `IDirect3DDevice8::SetRenderState`.
 pub const DEVICE_SET_RENDER_STATE: usize = 0xC8;
 /// The slot of `IDirect3DDevice8::GetRenderState`.
 pub const DEVICE_GET_RENDER_STATE: usize = 0xCC;
+/// The slot of `IDirect3DDevice8::CreateStateBlock`.
+pub const DEVICE_CREATE_STATE_BLOCK: usize = 0xE4;
+/// The slot of `IDirect3DDevice8::GetClipStatus`.
+pub const DEVICE_GET_CLIP_STATUS: usize = 0xEC;
+/// The slot of `IDirect3DDevice8::GetTexture`.
+pub const DEVICE_GET_TEXTURE: usize = 0xF0;
 /// The slot of `IDirect3DDevice8::SetTexture`.
 pub const DEVICE_SET_TEXTURE: usize = 0xF4;
 /// The slot of `IDirect3DDevice8::GetTextureStageState`.
 pub const DEVICE_GET_TEXTURE_STAGE_STATE: usize = 0xF8;
 /// The slot of `IDirect3DDevice8::SetTextureStageState`.
 pub const DEVICE_SET_TEXTURE_STAGE_STATE: usize = 0xFC;
+/// The slot of `IDirect3DDevice8::ValidateDevice`.
+pub const DEVICE_VALIDATE_DEVICE: usize = 0x100;
+/// The slot of `IDirect3DDevice8::GetInfo`.
+pub const DEVICE_GET_INFO: usize = 0x104;
+/// The slot of `IDirect3DDevice8::GetPaletteEntries`.
+pub const DEVICE_GET_PALETTE_ENTRIES: usize = 0x10C;
+/// The slot of `IDirect3DDevice8::GetCurrentTexturePalette`.
+pub const DEVICE_GET_CURRENT_TEXTURE_PALETTE: usize = 0x114;
 /// The slot of `IDirect3DDevice8::DrawPrimitive`.
 pub const DEVICE_DRAW_PRIMITIVE: usize = 0x118;
 /// The slot of `IDirect3DDevice8::DrawIndexedPrimitive`.
 pub const DEVICE_DRAW_INDEXED_PRIMITIVE: usize = 0x11C;
+/// The slot of `IDirect3DDevice8::DrawPrimitiveUP`.
+pub const DEVICE_DRAW_PRIMITIVE_UP: usize = 0x120;
+/// The slot of `IDirect3DDevice8::ProcessVertices`.
+pub const DEVICE_PROCESS_VERTICES: usize = 0x128;
 /// The slot of `IDirect3DDevice8::CreateVertexShader` (75).
 pub const DEVICE_CREATE_VERTEX_SHADER: usize = 0x12C;
 /// The slot of `IDirect3DDevice8::SetVertexShader`.
 pub const DEVICE_SET_VERTEX_SHADER: usize = 0x130;
+/// The slot of `IDirect3DDevice8::GetVertexShader`.
+pub const DEVICE_GET_VERTEX_SHADER: usize = 0x134;
+/// The slot of `IDirect3DDevice8::GetVertexShaderConstant`.
+pub const DEVICE_GET_VERTEX_SHADER_CONSTANT: usize = 0x140;
+/// The slot of `IDirect3DDevice8::GetVertexShaderDeclaration`.
+pub const DEVICE_GET_VERTEX_SHADER_DECLARATION: usize = 0x144;
+/// The slot of `IDirect3DDevice8::GetVertexShaderFunction`.
+pub const DEVICE_GET_VERTEX_SHADER_FUNCTION: usize = 0x148;
 /// The slot of `IDirect3DDevice8::SetStreamSource`.
 pub const DEVICE_SET_STREAM_SOURCE: usize = 0x14C;
+/// The slot of `IDirect3DDevice8::GetStreamSource`.
+pub const DEVICE_GET_STREAM_SOURCE: usize = 0x150;
 /// The slot of `IDirect3DDevice8::SetIndices`.
 pub const DEVICE_SET_INDICES: usize = 0x154;
+/// The slot of `IDirect3DDevice8::GetIndices`.
+pub const DEVICE_GET_INDICES: usize = 0x158;
+/// The slot of `IDirect3DDevice8::CreatePixelShader`.
+pub const DEVICE_CREATE_PIXEL_SHADER: usize = 0x15C;
 /// The slot of `IDirect3DDevice8::SetPixelShader`.
 pub const DEVICE_SET_PIXEL_SHADER: usize = 0x160;
+/// The slot of `IDirect3DDevice8::GetPixelShader`.
+pub const DEVICE_GET_PIXEL_SHADER: usize = 0x164;
+/// The slot of `IDirect3DDevice8::GetPixelShaderConstant`.
+pub const DEVICE_GET_PIXEL_SHADER_CONSTANT: usize = 0x170;
+/// The slot of `IDirect3DDevice8::GetPixelShaderFunction`.
+pub const DEVICE_GET_PIXEL_SHADER_FUNCTION: usize = 0x174;
 /// The slot of `IDirect3DVertexBuffer8::Lock`.
 pub const BUFFER_LOCK: usize = 0x2C;
 /// The slot of `IDirect3DVertexBuffer8::Unlock`.
@@ -1293,23 +1367,33 @@ mod tests {
 
     #[test]
     fn device_slots_agree_with_the_method_table_of_the_recorder() {
+        assert_eq!(NAMES[DEVICE_QUERY_INTERFACE / 4], "QueryInterface");
         assert_eq!(NAMES[DEVICE_ADD_REF / 4], "AddRef");
         assert_eq!(NAMES[DEVICE_RELEASE / 4], "Release");
         assert_eq!(NAMES[DEVICE_TEST_COOPERATIVE_LEVEL / 4], "TestCooperativeLevel");
+        assert_eq!(NAMES[DEVICE_GET_AVAILABLE_TEXTURE_MEM / 4], "GetAvailableTextureMem");
         assert_eq!(
             NAMES[DEVICE_RESOURCE_MANAGER_DISCARD_BYTES / 4],
             "ResourceManagerDiscardBytes"
         );
+        assert_eq!(NAMES[DEVICE_GET_DIRECT3D / 4], "GetDirect3D");
+        assert_eq!(NAMES[DEVICE_GET_DEVICE_CAPS / 4], "GetDeviceCaps");
+        assert_eq!(NAMES[DEVICE_GET_DISPLAY_MODE / 4], "GetDisplayMode");
+        assert_eq!(NAMES[DEVICE_GET_CREATION_PARAMETERS / 4], "GetCreationParameters");
+        assert_eq!(NAMES[DEVICE_CREATE_ADDITIONAL_SWAP_CHAIN / 4], "CreateAdditionalSwapChain");
         assert_eq!(NAMES[DEVICE_RESET / 4], "Reset");
         assert_eq!(NAMES[DEVICE_PRESENT / 4], "Present");
         assert_eq!(NAMES[DEVICE_GET_BACK_BUFFER / 4], "GetBackBuffer");
-        assert_eq!(NAMES[DEVICE_CREATE_VERTEX_SHADER / 4], "CreateVertexShader");
-        assert_eq!(NAMES[DEVICE_CREATE_DEPTH_STENCIL_SURFACE / 4], "CreateDepthStencilSurface");
-        assert_eq!(NAMES[DEVICE_GET_TEXTURE_STAGE_STATE / 4], "GetTextureStageState");
+        assert_eq!(NAMES[DEVICE_GET_RASTER_STATUS / 4], "GetRasterStatus");
+        assert_eq!(NAMES[DEVICE_SET_GAMMA_RAMP / 4], "SetGammaRamp");
+        assert_eq!(NAMES[DEVICE_GET_GAMMA_RAMP / 4], "GetGammaRamp");
         assert_eq!(NAMES[DEVICE_CREATE_TEXTURE / 4], "CreateTexture");
+        assert_eq!(NAMES[DEVICE_CREATE_VOLUME_TEXTURE / 4], "CreateVolumeTexture");
         assert_eq!(NAMES[DEVICE_CREATE_CUBE_TEXTURE / 4], "CreateCubeTexture");
         assert_eq!(NAMES[DEVICE_CREATE_VERTEX_BUFFER / 4], "CreateVertexBuffer");
         assert_eq!(NAMES[DEVICE_CREATE_INDEX_BUFFER / 4], "CreateIndexBuffer");
+        assert_eq!(NAMES[DEVICE_CREATE_RENDER_TARGET / 4], "CreateRenderTarget");
+        assert_eq!(NAMES[DEVICE_CREATE_DEPTH_STENCIL_SURFACE / 4], "CreateDepthStencilSurface");
         assert_eq!(NAMES[DEVICE_CREATE_IMAGE_SURFACE / 4], "CreateImageSurface");
         assert_eq!(NAMES[DEVICE_COPY_RECTS / 4], "CopyRects");
         assert_eq!(NAMES[DEVICE_SET_RENDER_TARGET / 4], "SetRenderTarget");
@@ -1319,18 +1403,47 @@ mod tests {
         assert_eq!(NAMES[DEVICE_END_SCENE / 4], "EndScene");
         assert_eq!(NAMES[DEVICE_CLEAR / 4], "Clear");
         assert_eq!(NAMES[DEVICE_SET_TRANSFORM / 4], "SetTransform");
+        assert_eq!(NAMES[DEVICE_GET_TRANSFORM / 4], "GetTransform");
         assert_eq!(NAMES[DEVICE_SET_VIEWPORT / 4], "SetViewport");
+        assert_eq!(NAMES[DEVICE_GET_VIEWPORT / 4], "GetViewport");
+        assert_eq!(NAMES[DEVICE_SET_MATERIAL / 4], "SetMaterial");
+        assert_eq!(NAMES[DEVICE_GET_MATERIAL / 4], "GetMaterial");
         assert_eq!(NAMES[DEVICE_SET_LIGHT / 4], "SetLight");
+        assert_eq!(NAMES[DEVICE_GET_LIGHT / 4], "GetLight");
         assert_eq!(NAMES[DEVICE_LIGHT_ENABLE / 4], "LightEnable");
+        assert_eq!(NAMES[DEVICE_GET_LIGHT_ENABLE / 4], "GetLightEnable");
+        assert_eq!(NAMES[DEVICE_GET_CLIP_PLANE / 4], "GetClipPlane");
         assert_eq!(NAMES[DEVICE_SET_RENDER_STATE / 4], "SetRenderState");
+        assert_eq!(NAMES[DEVICE_GET_RENDER_STATE / 4], "GetRenderState");
+        assert_eq!(NAMES[DEVICE_CREATE_STATE_BLOCK / 4], "CreateStateBlock");
+        assert_eq!(NAMES[DEVICE_GET_CLIP_STATUS / 4], "GetClipStatus");
+        assert_eq!(NAMES[DEVICE_GET_TEXTURE / 4], "GetTexture");
         assert_eq!(NAMES[DEVICE_SET_TEXTURE / 4], "SetTexture");
+        assert_eq!(NAMES[DEVICE_GET_TEXTURE_STAGE_STATE / 4], "GetTextureStageState");
         assert_eq!(NAMES[DEVICE_SET_TEXTURE_STAGE_STATE / 4], "SetTextureStageState");
+        assert_eq!(NAMES[DEVICE_VALIDATE_DEVICE / 4], "ValidateDevice");
+        assert_eq!(NAMES[DEVICE_GET_INFO / 4], "GetInfo");
+        assert_eq!(NAMES[DEVICE_GET_PALETTE_ENTRIES / 4], "GetPaletteEntries");
+        assert_eq!(NAMES[DEVICE_GET_CURRENT_TEXTURE_PALETTE / 4], "GetCurrentTexturePalette");
         assert_eq!(NAMES[DEVICE_DRAW_PRIMITIVE / 4], "DrawPrimitive");
         assert_eq!(NAMES[DEVICE_DRAW_INDEXED_PRIMITIVE / 4], "DrawIndexedPrimitive");
+        assert_eq!(NAMES[DEVICE_DRAW_PRIMITIVE_UP / 4], "DrawPrimitiveUP");
+        assert_eq!(NAMES[DEVICE_PROCESS_VERTICES / 4], "ProcessVertices");
+        assert_eq!(NAMES[DEVICE_CREATE_VERTEX_SHADER / 4], "CreateVertexShader");
         assert_eq!(NAMES[DEVICE_SET_VERTEX_SHADER / 4], "SetVertexShader");
+        assert_eq!(NAMES[DEVICE_GET_VERTEX_SHADER / 4], "GetVertexShader");
+        assert_eq!(NAMES[DEVICE_GET_VERTEX_SHADER_CONSTANT / 4], "GetVertexShaderConstant");
+        assert_eq!(NAMES[DEVICE_GET_VERTEX_SHADER_DECLARATION / 4], "GetVertexShaderDeclaration");
+        assert_eq!(NAMES[DEVICE_GET_VERTEX_SHADER_FUNCTION / 4], "GetVertexShaderFunction");
         assert_eq!(NAMES[DEVICE_SET_STREAM_SOURCE / 4], "SetStreamSource");
+        assert_eq!(NAMES[DEVICE_GET_STREAM_SOURCE / 4], "GetStreamSource");
         assert_eq!(NAMES[DEVICE_SET_INDICES / 4], "SetIndices");
+        assert_eq!(NAMES[DEVICE_GET_INDICES / 4], "GetIndices");
+        assert_eq!(NAMES[DEVICE_CREATE_PIXEL_SHADER / 4], "CreatePixelShader");
         assert_eq!(NAMES[DEVICE_SET_PIXEL_SHADER / 4], "SetPixelShader");
+        assert_eq!(NAMES[DEVICE_GET_PIXEL_SHADER / 4], "GetPixelShader");
+        assert_eq!(NAMES[DEVICE_GET_PIXEL_SHADER_CONSTANT / 4], "GetPixelShaderConstant");
+        assert_eq!(NAMES[DEVICE_GET_PIXEL_SHADER_FUNCTION / 4], "GetPixelShaderFunction");
     }
 
     #[test]
