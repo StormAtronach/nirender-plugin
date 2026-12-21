@@ -8,8 +8,8 @@
 //! each resource.
 //!
 //! The plugin gives the game the same. Each call that comes into the plugin from the game
-//! holds `device_lock`: a call of the device, a method of a resource of `own_host`, a
-//! function of the host table, the recorder on a buffer, and each write into the stream. A
+//! holds `device_lock`: a call of the device, a method of a resource of `own_host`, a call
+//! of the link, the recorder on a buffer, and each write into the stream. A
 //! thread can take the lock again when it has it.
 //!
 //! A port runs its Rust code only on the main thread (`shadow::dispatch`). On another thread

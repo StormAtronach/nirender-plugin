@@ -1,10 +1,14 @@
 #pragma once
 
-// The render link: the contract between the ports of nirender.dll (the client) and its own
-// host (`src/own_host.rs`). The d3d8.dll of MGE XE was the host on Direct3D 9 before.
+// The render link: the packets and the numbers of the ports of nirender.dll (the client). The
+// plugin is its own host (`src/own_host.rs`) and gives the packets to it and to the stream
+// directly, with no table of functions between them. (The d3d8.dll of MGE XE was the host on
+// Direct3D 9 before, through a table `MgeRenderLinkHostV1` that MGE_RenderLinkConnect gave.)
+// MGE XE's d3d8.dll reads the scene packet MgeLinkSceneV2 (MGE_StreamSceneBegin) and the
+// numbers it names; the stream's records carry the others.
 //
-// The client knows what the game draws. It tells the host the scene and the object of the
-// D3D8 calls that follow. The host does not have to infer these facts from the calls.
+// The client knows what the game draws: the scene and the object of the D3D8 calls that
+// follow. The host does not have to infer these facts from the calls.
 //
 // `src/link.rs` has the same structs for Rust; `tools/check_contract.py` compares the two.
 //
@@ -17,42 +21,9 @@
 
 #include <stdint.h>
 
-#define MGE_RENDER_LINK_VERSION 1u
-
-// Capability bits of the host.
-// The host compares each fact of the packets with the fact that it infers, and counts.
-#define MGE_RENDER_LINK_CAP_COMPARE 0x00000001u
-// The host can use the facts of the packets as its source.
-#define MGE_RENDER_LINK_CAP_USE_FACTS 0x00000002u
-// The host takes a state packet for each D3D8 draw call (`drawState`).
-#define MGE_RENDER_LINK_CAP_DRAW_STATE 0x00000004u
-// The host makes textures from pixel data of the client: MgeRenderLinkHostV1::textureCreate.
-#define MGE_RENDER_LINK_CAP_TEXTURES 0x00000008u
-// The host tells the space of a world matrix: MgeRenderLinkHostV1::worldSpace.
-#define MGE_RENDER_LINK_CAP_WORLD_SPACE 0x00000010u
-// The host tells if the scene is in camera space: MgeRenderLinkHostV1::cameraSpace.
-#define MGE_RENDER_LINK_CAP_CAMERA_SPACE 0x00000020u
-// The host takes state commands: MgeRenderLinkHostV1::command.
-#define MGE_RENDER_LINK_CAP_COMMANDS 0x00000040u
-
-// The host takes calls that give a result, and has more device kinds:
-// MgeRenderLinkHostV1::call and MgeRenderLinkHostV1::useKinds.
-#define MGE_RENDER_LINK_CAP_CALLS 0x00000080u
-
-// More device kinds, for useKinds. They are as the device kinds of the fact mask: the host
-// does the work and the client makes no D3D8 call.
-// The calls of a frame and of a scene: MGE_LINK_CALL_*.
-#define MGE_LINK_KIND_FRAME 0x00000001u
-// The creation of vertex buffers and index buffers.
-#define MGE_LINK_KIND_BUFFERS 0x00000002u
-// The work on a resource through its handle: the reference count, the lock of a buffer,
-// the levels and the pixels of a texture.
-#define MGE_LINK_KIND_OBJECTS 0x00000004u
-// The creation of textures that are render targets, of depth buffers and of surfaces in
-// memory, the questions for the current target and depth buffer, and the copy of pixels.
-#define MGE_LINK_KIND_TARGETS 0x00000008u
-
-// The calls. `args` is an array of words. The result is the HRESULT of D3D8.
+// The calls of the link (stream records CALL). `args` is an array of words. The result is the
+// HRESULT of D3D8. The calls of a frame and of a scene, of buffers, of resources and of
+// targets go to the host while the link is on (nirender src/link_client.rs, `linkOn`).
 // The device is lost or not: no arguments. The result is the answer of the device.
 #define MGE_LINK_CALL_TEST_DEVICE 1u
 // No arguments.
@@ -91,8 +62,8 @@
 // A surface: address of the D3DLOCKED_RECT, address of the rectangle, flags.
 #define MGE_LINK_CALL_SURFACE_LOCK 18u
 #define MGE_LINK_CALL_SURFACE_UNLOCK 19u
-// The calls of the target kind. Each has the arguments of the D3D8 method of the same name,
-// without the device.
+// The calls of targets. Each has the arguments of the D3D8 method of the same name, without
+// the device.
 // Width, height, levels, usage, format, pool, address for the handle.
 #define MGE_LINK_CALL_CREATE_TEXTURE 20u
 // Width, height, format, multisample type, address for the handle.
@@ -109,11 +80,9 @@
 // The number of bytes of managed resources to drop.
 #define MGE_LINK_CALL_DISCARD_BYTES 26u
 
-// The commands. A command is device state that is not a part of the state packet of a
-// draw. The host takes it at once, in the order of the client. The values are those of D3D8.
-// The client sends a command in place of the D3D8 call when the host has the device kind:
-// MGE_LINK_FACT_DEVICE_RENDER_STATES for a render state, MGE_LINK_FACT_DEVICE_STAGE_STATES
-// for a stage state, MGE_LINK_FACT_DEVICE_TRANSFORMS for a transform.
+// The commands (stream records COMMAND). A command is device state, taken at once, in the
+// order of the client. The values are those of D3D8. Only MGE_LINK_COMMAND_TRANSFORM goes into
+// the stream; the others name device calls that go nowhere while the link is on.
 // A render state: a is the state, b the value.
 #define MGE_LINK_COMMAND_RENDER_STATE 1u
 // A texture stage state: a is the stage, b the state, c the value.
@@ -122,9 +91,7 @@
 // client send the view and the projection so; other code can send each transform so.
 #define MGE_LINK_COMMAND_TRANSFORM 3u
 // A draw with the index buffer: a is the address of 5 words: primitive type, least index,
-// number of vertices, first index, number of primitives. The host draws with the state
-// that it has. The client sends it in place of the D3D8 call when the host has
-// MGE_LINK_FACT_DEVICE_BUFFERS.
+// number of vertices, first index, number of primitives.
 #define MGE_LINK_COMMAND_DRAW_INDEXED 4u
 // A draw without an index buffer: a is the address of 3 words: primitive type, first
 // vertex, number of primitives.
@@ -181,15 +148,6 @@
 // A ripple shape of the game. The ripple node is below the water plane node.
 #define MGE_LINK_CLASS_WATER_RIPPLE 17u
 
-// Flags of a state packet.
-// The draw is a partition of a skinned mesh. `world` is the matrix of the first bone and
-// `blendWorlds` has the matrices of the other bones.
-#define MGE_LINK_STATE_SKINNED 0x00000001u
-// The draw is a later pass: the object drew the same geometry before, in the same render
-// call, with other textures or another blend. A later partition of a skinned mesh and a
-// later strip of a shape are not later passes: they are other geometry.
-#define MGE_LINK_STATE_LATER_PASS 0x00000002u
-
 // Flags of a scene packet.
 // `cameraOrigin` is valid: the camera is the world camera or the first-person camera.
 #define MGE_LINK_SCENE_HAS_CAMERA_ORIGIN 0x00000001u
@@ -244,7 +202,7 @@
 // of a mesh has the type MGE_LINK_LIGHT_DIRECTIONAL.
 #define MGE_LINK_LIGHT_SUN 4u
 
-// Frame events. `a` and `b` are the arguments of `frameEvent`.
+// Frame events (stream records EVENT), with two words `a` and `b`.
 // ClearBuffer. a: flags (1 colour, 2 stencil, 4 depth). b: 0.
 #define MGE_LINK_EVENT_CLEAR 1u
 // SetRenderTarget. a: the NiRenderedTexture, or 0 for the back buffer. b: 0.
@@ -273,83 +231,8 @@
 // has none. (nirender src/view_options.rs)
 #define MGE_LINK_EVENT_VIEW_OPTIONS 8u
 
-// Facts that the host can compare. They are the indexes of `MgeLinkCountersV1::facts`.
-#define MGE_LINK_FACT_LIGHT_RADIUS 0u
-#define MGE_LINK_FACT_SUN_LIGHT 1u
-// The draw is a shape of a moon: its face or the shape that hides the dark part.
-#define MGE_LINK_FACT_MOON_SHADOW 2u
-#define MGE_LINK_FACT_WATER_PLANE 3u
-#define MGE_LINK_FACT_UI_SCENE 4u
-#define MGE_LINK_FACT_SCENE_KIND 5u
-#define MGE_LINK_FACT_SKY_DRAW 6u
-// With a state packet, the packet side is: the draw is a later pass
-// (MGE_LINK_STATE_LATER_PASS), for an object of each class.
-#define MGE_LINK_FACT_LAND_SPLAT 7u
-// A view transform that is not the first one of its scene is a UI view. The packet side is
-// the kind of the scene. The host compares this fact and does not use it.
-#define MGE_LINK_FACT_LATER_VIEW 8u
-// The groups of the state packet. For these, "both yes" is the number of D3D8 draws where
-// the group of the packet was equal to the state that the host has from the D3D8 calls,
-// "host only" the number where it was different, and "both no" the number of draws without
-// a state packet.
-#define MGE_LINK_FACT_STATE_DRAW 9u
-#define MGE_LINK_FACT_STATE_BUFFERS 10u
-#define MGE_LINK_FACT_STATE_TRANSFORM 11u
-#define MGE_LINK_FACT_STATE_BLEND 12u
-#define MGE_LINK_FACT_STATE_DEPTH 13u
-#define MGE_LINK_FACT_STATE_LIGHTING 14u
-#define MGE_LINK_FACT_STATE_MATERIAL 15u
-#define MGE_LINK_FACT_STATE_STAGES 16u
-#define MGE_LINK_FACT_STATE_LIGHTS 17u
-// The textures of the stages that are on.
-#define MGE_LINK_FACT_STATE_TEXTURES 18u
-// The texture transforms of the stages that are on and use a transform.
-#define MGE_LINK_FACT_STATE_TEXTURE_TRANSFORMS 19u
-// The world matrices of the bones of a skinned draw. Draws that are not skinned are not
-// counted.
-#define MGE_LINK_FACT_STATE_BONES 20u
-// The ambient colour of the scene.
-#define MGE_LINK_FACT_STATE_AMBIENT 21u
-// The textures that the host made from pixel data of the client. "Both yes" is the number
-// that it made, "host only" the number that failed.
-#define MGE_LINK_FACT_TEXTURE_CREATE 22u
-// Two more groups of the state packet: the depth and stencil states, and the sampler states
-// of the stages that are on.
-#define MGE_LINK_FACT_STATE_DEPTH_STENCIL 23u
-#define MGE_LINK_FACT_STATE_SAMPLERS 24u
-// The device kinds. When the client asks for one in useFacts, the host puts that part of
-// each state packet on the device when the packet comes, and the client does not make the
-// D3D8 calls for it. The host does not count comparisons for these.
-// The render states of the packet, and the material.
-#define MGE_LINK_FACT_DEVICE_RENDER_STATES 25u
-// The texture stage states and the sampler states of the packet.
-#define MGE_LINK_FACT_DEVICE_STAGE_STATES 26u
-// The textures of the stages.
-#define MGE_LINK_FACT_DEVICE_TEXTURES 27u
-// The vertex buffer, the index buffer and the vertex format, and the draw call.
-#define MGE_LINK_FACT_DEVICE_BUFFERS 28u
-// The world matrices, and the texture transforms of the stages that use one.
-#define MGE_LINK_FACT_DEVICE_TRANSFORMS 29u
-// The lights: their values, which ones are on, and their order.
-#define MGE_LINK_FACT_DEVICE_LIGHTS 30u
-// The client makes the world matrices that are relative to the camera, and the scene packet
-// has the origin. The hooks of the host in the game make no matrix. The host uses this only
-// together with MGE_LINK_FACT_DEVICE_TRANSFORMS.
-#define MGE_LINK_FACT_CLIENT_CAMERA_SPACE 31u
-
-// The texture stages of a state packet, and the states of each stage. The order of the
-// states is: COLOROP, COLORARG1, COLORARG2, ALPHAOP, ALPHAARG1, ALPHAARG2, COLORARG0,
-// ALPHAARG0, RESULTARG, TEXCOORDINDEX, TEXTURETRANSFORMFLAGS, BUMPENVMAT00, BUMPENVMAT01,
-// BUMPENVMAT10, BUMPENVMAT11, BUMPENVLSCALE, BUMPENVLOFFSET.
-#define MGE_LINK_STATE_STAGES 8u
-#define MGE_LINK_STATE_STAGE_STATES 17u
-// The sampler states of a stage in a state packet. The order is: ADDRESSU, ADDRESSV,
-// MAGFILTER, MINFILTER, MIPFILTER.
-#define MGE_LINK_STATE_SAMPLER_STATES 5u
-// The value of a state that the game did not set.
-#define MGE_LINK_STATE_UNKNOWN 0x7FFFFFFFu
-#define MGE_LINK_FACT_COUNT 32u
-
+// The scene packet of the first contract, kept as it was: MgeLinkSceneV2 has its fields at the
+// same places.
 typedef struct MgeLinkSceneV1 {
     uint32_t structSize;
     // MGE_LINK_SCENE_*
@@ -426,80 +309,6 @@ typedef struct MgeLinkDrawV1 {
     uint32_t skinInstance;
 } MgeLinkDrawV1;
 
-// The comparisons of one fact. The fact is a yes or no answer for a draw or a scene.
-// The state of one D3D8 draw call. The client sends it before the call. A handle is the
-// value that identifies the resource for the host. In this version it is the D3D8 interface
-// pointer that the game holds.
-// A light that is on for a draw.
-typedef struct MgeLinkStateLightV1 {
-    // The index of the light on the device.
-    uint32_t deviceIndex;
-    // The D3DLIGHT8 of the light, as 26 words.
-    uint32_t d3dLight[26];
-} MgeLinkStateLightV1;
-
-typedef struct MgeLinkDrawStateV1 {
-    uint32_t structSize;
-    // MGE_LINK_STATE_*
-    uint32_t flags;
-    // The arguments of the draw call.
-    uint32_t primitiveType;
-    uint32_t baseVertexIndex;
-    uint32_t minIndex;
-    uint32_t vertexCount;
-    uint32_t startIndex;
-    uint32_t primitiveCount;
-    // The buffers.
-    uint32_t vertexBuffer;
-    uint32_t vertexStride;
-    uint32_t vertexFormat;
-    uint32_t indexBuffer;
-    // The world matrix, as the renderer of the game has it.
-    float world[16];
-    // Render states, with the values of D3D8.
-    uint32_t depthWrite;
-    uint32_t cullMode;
-    uint32_t vertexBlend;
-    uint32_t blendEnable;
-    uint32_t sourceBlend;
-    uint32_t destinationBlend;
-    uint32_t alphaTestEnable;
-    uint32_t alphaFunction;
-    uint32_t alphaReference;
-    uint32_t lighting;
-    uint32_t fogEnable;
-    uint32_t diffuseMaterialSource;
-    uint32_t emissiveMaterialSource;
-    uint32_t ambient;
-    // The material, in the order of D3DMATERIAL8: diffuse, ambient, specular and emissive
-    // (4 floats each), then the power.
-    float material[17];
-    // The lights that are on.
-    uint32_t lightCount;
-    const MgeLinkStateLightV1* lights;
-    // The texture stage states, with the values of D3D8. See MGE_LINK_STATE_STAGES.
-    uint32_t stages[MGE_LINK_STATE_STAGES][MGE_LINK_STATE_STAGE_STATES];
-    // The world matrices 1 to 3. A skinned draw with the vertex blend state n uses `world`
-    // and the first n of these.
-    float blendWorlds[3][16];
-    // The handle of the texture of each stage, or 0.
-    uint32_t textures[MGE_LINK_STATE_STAGES];
-    // The texture transform of each stage. It is valid only for a stage whose
-    // TEXTURETRANSFORMFLAGS state is not 0.
-    float textureTransforms[MGE_LINK_STATE_STAGES][16];
-    // More render states, with the values of D3D8. The stencil states are in the order:
-    // STENCILENABLE, STENCILFAIL, STENCILZFAIL, STENCILPASS, STENCILFUNC, STENCILREF,
-    // STENCILMASK, STENCILWRITEMASK.
-    uint32_t depthEnable;
-    uint32_t depthFunction;
-    uint32_t stencil[8];
-    // The sampler states of each stage. See MGE_LINK_STATE_SAMPLER_STATES.
-    uint32_t samplers[MGE_LINK_STATE_STAGES][MGE_LINK_STATE_SAMPLER_STATES];
-    // The space of the world matrices: bit n is 1 when world matrix n is relative to the
-    // camera of the scene, and 0 when it is in the world space of the game.
-    uint32_t worldRelativeMask;
-} MgeLinkDrawStateV1;
-
 // A texture to make. The pixel data belongs to the client and is valid only during the call.
 typedef struct MgeLinkTextureV1 {
     uint32_t structSize;
@@ -527,96 +336,15 @@ typedef struct MgeLinkTextureV1 {
     const uint32_t* levelHeights;
 } MgeLinkTextureV1;
 
-typedef struct MgeLinkFactCountV1 {
-    // The packet and the inference of the host said yes.
-    uint32_t bothYes;
-    // The two said no.
-    uint32_t bothNo;
-    // Only the inference of the host said yes.
-    uint32_t hostOnly;
-    // Only the packet said yes.
-    uint32_t packetOnly;
-} MgeLinkFactCountV1;
-
-typedef struct MgeLinkCountersV1 {
-    uint32_t structSize;
-    uint32_t scenes;
-    uint32_t draws;
-    // Draws of the host that had no packet.
-    uint32_t drawsWithoutPacket;
-    MgeLinkFactCountV1 facts[MGE_LINK_FACT_COUNT];
-} MgeLinkCountersV1;
-
-typedef struct MgeRenderLinkHostV1 {
-    uint32_t structSize;
-    // MGE_RENDER_LINK_VERSION of the host.
-    uint32_t version;
-    // MGE_RENDER_LINK_CAP_*
-    uint32_t capabilities;
-    uint32_t reserved;
-    // A scene starts. The call comes before the view transform of the scene goes to the
-    // device. The D3D8 calls that follow belong to this scene.
-    void (__cdecl* sceneBegin)(const MgeLinkSceneV2* scene);
-    // EndPaint starts.
-    void (__cdecl* sceneEnd)(void);
-    // MGE_LINK_EVENT_*. The call comes before the D3D8 calls of the event.
-    void (__cdecl* frameEvent)(uint32_t kind, uint32_t a, uint32_t b);
-    // The D3D8 calls that follow, until the next `draw` or `sceneEnd`, belong to this draw.
-    void (__cdecl* draw)(const MgeLinkDrawV1* draw);
-    // Copies the counters. `reset` not 0 sets them to 0 after the copy.
-    void (__cdecl* readCounters)(MgeLinkCountersV1* out, uint32_t reset);
-    // Tells the host which facts it must take from the packets and not from its inference.
-    // Bit n of `factMask` is the fact MGE_LINK_FACT_ n. Returns the mask that the host uses:
-    // a host does not use a fact that it cannot take from a packet.
-    // Only a host with MGE_RENDER_LINK_CAP_USE_FACTS has this member.
-    uint32_t (__cdecl* useFacts)(uint32_t factMask);
-    // The D3D8 draw call that follows has this state.
-    // Only a host with MGE_RENDER_LINK_CAP_DRAW_STATE has this member.
-    void (__cdecl* drawState)(const MgeLinkDrawStateV1* state);
-    // Makes a texture with these pixels. Returns its handle, or 0 when it failed. In this
-    // version the handle is a D3D8 texture pointer with one reference. The call can come
-    // from a thread that is not the render thread.
-    // Only a host with MGE_RENDER_LINK_CAP_TEXTURES has this member.
-    uint32_t (__cdecl* textureCreate)(const MgeLinkTextureV1* texture);
-    // Returns 1 when the world matrix that the game sends now is relative to the camera:
-    // a hook of the host in the game made it so. Returns 0 for a matrix in world space. The
-    // client calls it at the place of the SetTransform call and puts the answer in
-    // worldRelativeMask. This member goes away when the client makes these matrices itself.
-    // Only a host with MGE_RENDER_LINK_CAP_WORLD_SPACE has this member.
-    uint32_t (__cdecl* worldSpace)(void);
-    // Returns 1 when the scene in progress is in camera space, and then writes the origin
-    // that the host uses to `origin`. Returns 0 for a scene in world space.
-    // Only a host with MGE_RENDER_LINK_CAP_CAMERA_SPACE has this member.
-    uint32_t (__cdecl* cameraSpace)(double origin[3]);
-    // MGE_LINK_COMMAND_*
-    // Only a host with MGE_RENDER_LINK_CAP_COMMANDS has this member.
-    void (__cdecl* command)(uint32_t command, uint32_t a, uint32_t b, uint32_t c);
-    // MGE_LINK_CALL_*. Returns the HRESULT.
-    // Only a host with MGE_RENDER_LINK_CAP_CALLS has this member and the next one.
-    uint32_t (__cdecl* call)(uint32_t call, const uint32_t* args);
-    // Tells the host which of the kinds MGE_LINK_KIND_* it has. Returns the mask that it uses.
-    uint32_t (__cdecl* useKinds)(uint32_t kindMask);
-} MgeRenderLinkHostV1;
-
 #ifdef __cplusplus
 static_assert(sizeof(void*) == 4, "the render link is for 32-bit code");
 static_assert(sizeof(MgeLinkSceneV1) == 56, "MgeLinkSceneV1 size");
 static_assert(sizeof(MgeLinkSceneV2) == 88, "MgeLinkSceneV2 size");
 static_assert(sizeof(MgeLinkDrawV1) == 28, "MgeLinkDrawV1 size");
-static_assert(sizeof(MgeLinkStateLightV1) == 108, "MgeLinkStateLightV1 size");
-static_assert(sizeof(MgeLinkDrawStateV1) == 1728, "MgeLinkDrawStateV1 size");
-static_assert(sizeof(MgeLinkFactCountV1) == 16, "MgeLinkFactCountV1 size");
-static_assert(sizeof(MgeLinkCountersV1) == 528, "MgeLinkCountersV1 size");
 static_assert(sizeof(MgeLinkTextureV1) == 52, "MgeLinkTextureV1 size");
-static_assert(sizeof(MgeRenderLinkHostV1) == 68, "MgeRenderLinkHostV1 size");
 
 extern "C" {
 #endif
-
-// The one export of the host. The client calls it one time.
-// Returns the table of the host, or null when the host cannot work with `clientVersion`.
-// The table stays valid until the process ends.
-const MgeRenderLinkHostV1* __cdecl MGE_RenderLinkConnect(uint32_t clientVersion);
 
 // The calls of the wgpu path into MGE XE's d3d8.dll (a game without a Direct3D device).
 // The plugin finds them by name and calls them on the main thread, with the packets of this

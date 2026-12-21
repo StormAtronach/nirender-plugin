@@ -9,9 +9,10 @@
    home, which the helper's crate shares), which link.rs re-exports (`pub use
    crate::stream_records::*`).
 2. Each struct size of the header has the same value in `src/link.rs`.
-3. Each function of MGE XE's d3d8.dll that the header declares (all but the host's own
-   MGE_RenderLinkConnect) is looked up by its name in the plugin's `src` (GetProcAddress with
-   b"NAME\0" or c"NAME"): the plugin uses each call of the contract.
+3. Each function of MGE XE's d3d8.dll that the header declares is looked up by its name in
+   the plugin's `src` (GetProcAddress with b"NAME\0" or c"NAME"): the plugin uses each call of
+   the contract. (The header declares no function of the host since the plugin is its own host
+   with no table: MGE_RenderLinkConnect went in batch 3, A1 step 2.)
 4. With --mge: each of those functions is an export of `d3d8/cpp/exports.def` there, and
    each `extern "C"` declaration or definition of it in `d3d8/cpp` has the header's return
    type and parameter types (the names may differ). No `NAME(...)` of it there, in any form
@@ -62,19 +63,17 @@ def rust_name(name):
 
 
 def camel(name):
-    """`MgeLinkSceneV1` and `MgeRenderLinkHostV1` to `SceneV1` and `HostV1`."""
+    """`MgeLinkSceneV1` to `SceneV1`."""
     return re.sub(r"^Mge(Render)?Link", "", name)
 
 
 MGE = os.path.join(os.path.dirname(REPO), "MGE-XE-G7-render-link")
-# The one export of the host, which the plugin does not look up: it is the host.
-HOST_EXPORTS = {"MGE_RenderLinkConnect"}
 
 
 def declared_functions(text):
     """The functions of MGE XE's d3d8.dll that the header declares."""
     names = re.findall(r"^[^/#\n]*?\b__cdecl\s+(MGE_\w+)\s*\(", text, re.M)
-    return sorted(set(names) - HOST_EXPORTS)
+    return sorted(set(names))
 
 
 SIGNATURE = r"(?:^|\n)[ \t]*%s([\w \t\*]+?)\s*__cdecl\s+(%s)\s*\(([^)]*)\)\s*(noexcept|throw\s*\(\s*\))?"
@@ -261,7 +260,7 @@ def rust_sources():
 
 def self_test():
     header = "// void __cdecl MGE_Old(void);\n#define X 1u\nvoid __cdecl MGE_StreamSceneBegin(const MgeLinkSceneV1* scene);\n" \
-             "const MgeRenderLinkHostV1* __cdecl MGE_RenderLinkConnect(uint32_t clientVersion);\nvoid __cdecl MGE_LogLine(const char* text);\n" \
+             "void __cdecl MGE_LogLine(const char* text);\n" \
              "    void (__cdecl* sceneEnd)(void);\n"
     assert declared_functions(header) == ["MGE_LogLine", "MGE_StreamSceneBegin"], declared_functions(header)
     rust = ['let f = GetProcAddress(module, b"MGE_LogLine\\0".as_ptr());', 'GetProcAddress(m, c"MGE_StreamSceneBegin".as_ptr())']

@@ -12,7 +12,7 @@ use crate::mem::rd;
 /// `TListItem`: data, next.
 const ITEM_DATA: usize = 0;
 const ITEM_NEXT: usize = 4;
-/// The most lights of a draw, as the state packet has.
+/// The most lights of a draw, as the state packet of the first contract had.
 pub const MAX_LIGHTS: usize = 64;
 
 /// The lists of lights that stop at a cap of their packet (64 each): a light past the cap is not

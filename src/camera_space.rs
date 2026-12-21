@@ -5,8 +5,8 @@
 //!
 //! - Compare: the hooks of MGE XE make the matrices. This module makes them too and counts
 //!   the differences.
-//! - Own: this module makes the matrices and MGE XE does not. The fact
-//!   `FACT_CLIENT_CAMERA_SPACE` of the render link turns it on.
+//! - Own: this module makes the matrices and MGE XE does not. The link on
+//!   (`link_client::set_link_on`) turns it on.
 //!
 //! Only the render thread uses the state of this module.
 
