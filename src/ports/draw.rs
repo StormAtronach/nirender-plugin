@@ -1367,8 +1367,30 @@ unsafe fn end_batch_draw(this: usize, geom_buffer: usize) {
     }
 }
 
+/// The `EndBatch` calls with a list of batched objects, and the objects in those lists.
+///
+/// Morrowind never fills the list: its batch functions (`BatchRenderShape` 0x6AE600,
+/// `BatchRenderStrips` 0x6AE8C0) have no caller but the renderer's vtable. Only a mod can fill
+/// it. Such objects reach no record of the stream: `EndBatch` makes the device's draw calls
+/// itself (`end_batch_draw`), which go nowhere while the link is on, and it sends no draw of
+/// the link (`link_client::send_draw`). The helper draws nothing of them. These counts, in the
+/// log at the end of a stream (`end_batch_report`), say whether that ever happens.
+static BATCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static BATCHED_OBJECTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// One line for the log: the `EndBatch` calls that had batched objects ([`BATCHES`]).
+pub fn end_batch_report() -> String {
+    use core::sync::atomic::Ordering::Relaxed;
+    format!(
+        "EndBatch: {} calls with batched objects, {} objects, none of them in the stream",
+        BATCHES.load(Relaxed),
+        BATCHED_OBJECTS.load(Relaxed)
+    )
+}
+
 /// 0x6AE090 `NiDX8Renderer::EndBatch`: draws the batched objects with one set-up of the
-/// pass, then frees the list.
+/// pass, then frees the list. A list with objects is counted ([`BATCHES`]): none of its draws
+/// gets to the helper.
 ///
 /// # Safety
 ///
@@ -1380,6 +1402,12 @@ pub unsafe fn end_batch(t: &MainThread, this: usize) {
     let head: usize = rd(this, R::batchedObjectListHead);
     if head == 0 {
         return;
+    }
+    BATCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let mut object = head;
+    while object != 0 {
+        BATCHED_OBJECTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        object = rd(object, B::nextBatch);
     }
     let first_buffer: usize = rd(head, B::geomBuffer);
     let mut geom_data: usize = rd(head, B::geomData);

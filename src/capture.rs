@@ -1775,6 +1775,7 @@ pub unsafe fn stop() {
         if crate::own_host::active() {
             crate::log!("{}", crate::own_host::report());
         }
+        crate::log!("stream: {}", crate::ports::draw::end_batch_report());
     }
     crate::log!("threads: {}", crate::sync::census_text().replace('\n', "; "));
     if let Some(t) = proof.as_ref() {
