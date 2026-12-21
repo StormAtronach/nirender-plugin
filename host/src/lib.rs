@@ -757,11 +757,11 @@ struct Renderer {
     /// How the draws of the sky read their BILERP maps ([`Renderer::sky_filter`]; W632), from the
     /// extension's settings (`graphics.sky_map_filter`), in the game and in a replay.
     sky_map_filter: SkyMapFilter,
-    /// The extension tones the scene at the end of the frame ([`Extension::tone_at_end`], W766
+    /// The extension tones the scene at the end of the frame ([`ExtensionSettings::tone_at_end`], W766
     /// commit 6): a constant of the session, set once where the extension joins the player. Every
     /// [`SceneView`] carries it, and the clamp of the scene is off with it.
     tone_at_end: bool,
-    /// The samples for each pixel of the targets of the frame ([`Extension::samples`], cut to
+    /// The samples for each pixel of the targets of the frame ([`ExtensionSettings::samples`], cut to
     /// what the adapter has), and the pipelines of the resolves with more than one.
     samples: u32,
     /// The format of the depth of the frame: `Depth32FloatStencil8` when the adapter has it (the
@@ -1157,6 +1157,9 @@ struct Player {
     film_draws: u32,
     /// A program that draws more than the game does.
     extension: Option<Box<dyn Extension>>,
+    /// The ground blend of the extension's settings (W811), a value of the session
+    /// ([`Player::take_settings`]).
+    land_blend: LandBlendMode,
     /// The items of the frame that are not done yet, and the world draws of the frame for
     /// [`Replay`].
     items: Vec<Item>,

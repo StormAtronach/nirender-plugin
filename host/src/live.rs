@@ -936,7 +936,7 @@ fn spread_lines(counts: &SpreadCounts, ms: impl Fn(u64) -> f64 + Copy) -> [Strin
     ]
 }
 
-/// The present mode for the setting of the extension ([`crate::Extension::vsync`]): with
+/// The present mode for the setting of the extension ([`crate::ExtensionSettings::vsync`]): with
 /// vsync the window waits for the refresh of the screen (FIFO, the frame rate capped at the
 /// refresh rate); without it the window shows a frame when the game gives one
 /// (`AutoNoVsync`: immediate, mailbox or FIFO, the first that the surface has).
@@ -1184,15 +1184,18 @@ impl App {
             super::WindowTarget::Own(window) => Some(window.clone()),
             super::WindowTarget::Game(_) => None,
         };
+        // The extension's settings, taken one time: the device, the window and the player's.
+        let settings = self
+            .extension
+            .as_ref()
+            .map_or_else(crate::ExtensionSettings::default, |extension| extension.settings());
         let made = Renderer::new(
             self.backends,
             Some(target),
             wgpu::TextureFormat::Bgra8Unorm,
             crate::extension_shaders(self.extension.as_deref()),
-            self.extension.as_ref().map_or(0, |extension| extension.texture_slots()),
-            switches()
-                .samples
-                .unwrap_or_else(|| self.extension.as_ref().map_or(1, |extension| extension.samples())),
+            settings.texture_slots,
+            switches().samples.unwrap_or(settings.samples),
         );
         let (mut renderer, surface) = match made {
             Ok(made) => made,
@@ -1203,14 +1206,8 @@ impl App {
         // A live session makes the stage pipelines on a thread, from the list of the last one.
         renderer.start_stage_shaders();
         let surface = surface.expect("a surface");
-        let vsync = self.extension.as_ref().is_some_and(|extension| extension.vsync());
-        let present_mode = switches().present.unwrap_or_else(|| present_mode_of(vsync));
-        let frame_latency = switches().frame_latency.unwrap_or_else(|| {
-            self.extension
-                .as_ref()
-                .map_or(2, |extension| extension.frame_latency())
-                .clamp(1, 3)
-        });
+        let present_mode = switches().present.unwrap_or_else(|| present_mode_of(settings.vsync));
+        let frame_latency = switches().frame_latency.unwrap_or_else(|| settings.frame_latency.clamp(1, 3));
         println!(
             "window: present mode {:?} ({present_mode:?} asked), {frame_latency} frames may wait for the GPU",
             chosen_present_mode(present_mode, &renderer.present_modes)
@@ -1233,19 +1230,7 @@ impl App {
         // The abilities of the stream are in its head: the player reads them as a replay does.
         player.feed(super::tag::HEADER, &self.header);
         player.extension = self.extension.take();
-        player.renderer.anisotropy = player.extension.as_ref().map_or(1, |extension| extension.anisotropy());
-        player.renderer.sky_map_filter = player
-            .extension
-            .as_ref()
-            .map_or(crate::SkyMapFilter::Engine, |extension| extension.sky_map_filter());
-        player.renderer.tone_at_end = player.extension.as_ref().is_some_and(|extension| extension.tone_at_end());
-        let setting = player.extension.as_ref().and_then(|extension| extension.table_order());
-        player.take_table_order(setting);
-        if switches().made_levels_ms.is_none() {
-            if let Some(ms) = player.extension.as_ref().and_then(|extension| extension.made_levels_ms()) {
-                player.renderer.made_levels.take_setting(ms);
-            }
-        }
+        player.take_settings(settings);
         player.film_shot = self.shot_film.take();
         player.reply = self.reply.take().map(|mut reply| {
             Box::new(move |request, generation, width, height, pixels: &[u8]| {

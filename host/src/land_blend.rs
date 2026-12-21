@@ -71,7 +71,7 @@ fn land_blend_mix(samples: array<vec4<f32>, 4>, weights: vec4<f32>, linear: bool
 ";
 
 /// The ground blend of a session: off (the engine's base and decal), in the values of the
-/// scene, or in linear light. The extension gives it ([`crate::Extension::land_blend`]); the
+/// scene, or in linear light. The extension gives it ([`crate::ExtensionSettings::land_blend`]); the
 /// near land and the distant land take the one value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LandBlendMode {

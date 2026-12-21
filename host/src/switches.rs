@@ -70,11 +70,11 @@ pub(crate) struct Switches {
     pub(crate) samples: Option<u32>,
     /// `MGE_XE_TABLE_ORDER=grouped|engine`: the order of the table's unsorted draws
     /// ([`crate::table_order::TableOrder`]), over the setting of the extension
-    /// ([`crate::Extension::table_order`]); unset, or with a value that is not known, [`None`].
+    /// ([`crate::ExtensionSettings::table_order`]); unset, or with a value that is not known, [`None`].
     /// The player prints the route line when it takes the order (`Player::take_table_order`).
     pub(crate) table_order: Option<crate::table_order::TableOrder>,
     /// `MGE_XE_FRAME_LATENCY=<n>` (1 to 3): the frames that may wait for the GPU, over the
-    /// setting of the extension ([`crate::Extension::frame_latency`]): for an A/B of the
+    /// setting of the extension ([`crate::ExtensionSettings::frame_latency`]): for an A/B of the
     /// mouse's lag.
     pub(crate) frame_latency: Option<u32>,
     /// `MGE_XE_WAIT_YIELDS=<n>`: the looks with a yield before this program blocks on the
@@ -88,7 +88,7 @@ pub(crate) struct Switches {
     /// [`crate::stream_format::WAKE_BATCH_OFF`]: the wait of before W467.
     pub(crate) wake_batch: Option<u64>,
     /// `MGE_XE_PRESENT=immediate|mailbox|fifo|auto`: the present mode of the window, over
-    /// the setting of the extension ([`crate::Extension::vsync`]), for a test.
+    /// the setting of the extension ([`crate::ExtensionSettings::vsync`]), for a test.
     pub(crate) present: Option<wgpu::PresentMode>,
     /// `MGE_XE_WINDOW=game`: the surface goes on the window of the game itself, not on a
     /// child window of it: for an A/B of the mouse's lag.

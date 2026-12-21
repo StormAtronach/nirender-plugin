@@ -18,7 +18,7 @@
 
 use rustc_hash::FxHashMap;
 
-/// The values of the setting `render.table_order` of the extension ([`crate::Extension::table_order`])
+/// The values of the setting `render.table_order` of the extension ([`crate::ExtensionSettings::table_order`])
 /// and of the switch `MGE_XE_TABLE_ORDER` (W563).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TableOrder {

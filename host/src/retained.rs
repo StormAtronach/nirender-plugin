@@ -436,7 +436,7 @@ enum LandRole {
 
 impl LandRole {
     /// Whether the blend reaches a shape of `class`: a land shape, the blend on (`mode`, the
-    /// extension's [`crate::Extension::land_blend`]) and a device of tier A.
+    /// extension's [`crate::ExtensionSettings::land_blend`]) and a device of tier A.
     fn blend_reaches(tier: crate::request::TextureTier, mode: crate::LandBlendMode, class: u32) -> bool {
         tier == crate::request::TextureTier::A && mode != crate::LandBlendMode::Off && class == scene::CLASS_LANDSCAPE
     }
@@ -2495,6 +2495,24 @@ impl Player {
         println!("{}", order.route_line());
         println!("table order from: {source}");
     }
+
+    /// The extension's settings that the renderer keeps for the session, in the live mode and
+    /// in a replay: the filters, the tone mode, the table's order, the time of the made mip
+    /// levels (none in a replay) and the ground blend. The settings of the device and of the
+    /// window are taken where they are made; each mode puts its own overrides into `settings`
+    /// first.
+    pub(crate) fn take_settings(&mut self, settings: ExtensionSettings) {
+        self.renderer.anisotropy = settings.anisotropy;
+        self.renderer.sky_map_filter = settings.sky_map_filter;
+        self.renderer.tone_at_end = settings.tone_at_end;
+        self.land_blend = settings.land_blend;
+        self.take_table_order(settings.table_order);
+        if crate::switches::switches().made_levels_ms.is_none() {
+            if let Some(ms) = settings.made_levels_ms {
+                self.renderer.made_levels.take_setting(ms);
+            }
+        }
+    }
 }
 
 impl Renderer {
@@ -3565,11 +3583,7 @@ impl Player {
         let sky = self.renderer.sky_filter(r.class);
         // The land variant (W811): a land shape of the base pass and the decal layers gets its first
         // pass once more, with the blend of 4 land textures, while the blend is on (tier A only).
-        let mode = self
-            .extension
-            .as_deref()
-            .map_or(crate::LandBlendMode::Off, |extension| extension.land_blend());
-        let land_shape = LandRole::blend_reaches(self.renderer.tier, mode, r.class);
+        let land_shape = LandRole::blend_reaches(self.renderer.tier, self.land_blend, r.class);
         let variant = land_shape && derived.land_layers();
         if land_shape && !variant {
             self.retained.counts.land_other_forms += 1;

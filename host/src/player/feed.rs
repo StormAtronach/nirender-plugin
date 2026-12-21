@@ -411,11 +411,7 @@ impl Player {
                 // A changed grid takes its slots at once: the record comes at the start of the
                 // world scene, before the world's draws.
                 if self.land_grid.record(data) {
-                    let land_blend = self
-                        .extension
-                        .as_deref()
-                        .map_or(LandBlendMode::Off, |extension| extension.land_blend());
-                    self.land_grid.take_slots(&mut self.renderer, land_blend);
+                    self.land_grid.take_slots(&mut self.renderer, self.land_blend);
                 }
             }
             tag::MAP_MARKS if data.len() >= 12 => {

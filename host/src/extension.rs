@@ -71,11 +71,11 @@ pub struct SceneView<'a> {
     /// view needs for its own draws is keyed to the place, which a mirror keeps while it holds
     /// it), and one that does not ignores it.
     pub view_key: ViewKey,
-    /// The samples for each pixel of the targets of the frame ([`Extension::samples`], cut to
+    /// The samples for each pixel of the targets of the frame ([`ExtensionSettings::samples`], cut to
     /// what the adapter has): a pipeline that draws into the pass of the game takes
     /// `multisample`. A pass on a texture of the extension has 1.
     pub samples: u32,
-    /// [`Extension::tone_at_end`] of the session (W766 commit 6), the same in every view: a
+    /// [`ExtensionSettings::tone_at_end`] of the session (W766 commit 6), the same in every view: a
     /// pipeline whose store keeps its values above 1 in a global tone mode sets the override
     /// constant `mge_xe_keeps_above_1` of [`crate::request::store_keeping_wgsl`] from it when it
     /// is made.
@@ -610,6 +610,76 @@ pub struct HostReadiness {
     pub list_jobs: usize,
 }
 
+/// The settings of an extension that the helper takes one time, at the start of a session
+/// ([`Extension::settings`]): the window and the device of the live mode and of a replay are
+/// made with them, and `Player::take_settings` gives the rest to the renderer. Each mode keeps
+/// its own overrides: the switches of a test (`MGE_XE_SAMPLES`, `MGE_XE_PRESENT`, ...), the
+/// replay's `--anisotropy`; only the live window has a frame latency.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExtensionSettings {
+    /// The anisotropic filter for the textures that the game filters: 1 is no such filter.
+    pub anisotropy: u16,
+    /// How the draws of the sky read their BILERP maps (W632: the moons' faces and shadow
+    /// shapes, the sun's glare), from `graphics.sky_map_filter`: [`crate::SkyMapFilter::Engine`]
+    /// or [`crate::SkyMapFilter::Area`].
+    pub sky_map_filter: crate::SkyMapFilter,
+    /// The frames that may wait for the GPU before the window shows them (1 to 3; the window
+    /// clamps it). Fewer frames is less lag of the mouse when the GPU is behind; more frames keep
+    /// a slow GPU busier. The live window only.
+    pub frame_latency: u32,
+    /// The ground blend of W811 (`distant_land.land_blend` of MGE XE, with its test switches:
+    /// [`crate::LandBlendMode::of`]). [`crate::LandBlendMode::Off`] for an extension without
+    /// the setting: the land draws as the engine's. One value for the session.
+    pub land_blend: crate::LandBlendMode,
+    /// The order of the table's unsorted draws (`render.table_order`): the groups of the draws
+    /// whose order cannot show, or the engine's order with no group; [`None`] for an extension
+    /// without such a setting (the default order). `MGE_XE_TABLE_ORDER` overrides it for a test.
+    pub table_order: Option<crate::TableOrder>,
+    /// The GPU time in ms of a frame's made mip levels (W770): where the fill of a frame stops
+    /// (`made_levels::Limit::Time`); 0 for the fixed budget of blocks in each frame. [`None`]
+    /// for an extension without such a setting (the default time). `MGE_XE_MADE_LEVELS_MS`
+    /// overrides it for a test. The live mode only: a replay keeps the default time.
+    pub made_levels_ms: Option<f64>,
+    /// Whether the window waits for the refresh of the screen before it shows a frame: the
+    /// frame rate is then capped at the refresh rate. Without it, the window shows a frame when
+    /// the game gives one. `MGE_XE_PRESENT` overrides it for a test.
+    pub vsync: bool,
+    /// The room of the texture arrays: 0 is automatic (the adapter's room, at most
+    /// `AUTO_TEXTURE_SLOTS`), another number the most slots (at least `MIN_TEXTURE_SLOTS`, at
+    /// most the adapter's room). Taken when the device is made.
+    pub texture_slots: u32,
+    /// The samples for each pixel of the targets of the frame: 1, 2, 4 or 8. The renderer
+    /// takes the largest count that the adapter has for its formats, up to this one, when it
+    /// makes the device. With more than 1, the draws of the game and of the extension into the
+    /// pass of the game go into multisampled targets; the picture and the depth that the
+    /// extension reads are resolved (the colour as the average of the samples, the depth as
+    /// the nearest sample).
+    pub samples: u32,
+    /// True when the extension tones the scene at the end of the frame (a global tone mode of
+    /// W766): the draws lit for each pixel, the sky and the clouds keep their values above 1 in
+    /// the scene (their store keeps only the lower bound 0), and no clamp of the scene runs
+    /// before a draw that reads it. False ("mge"): every draw stores 0..1. The world shader's
+    /// text ([`ShaderText::tone_at_end`]) and the clamp of the scene take it.
+    pub tone_at_end: bool,
+}
+
+impl Default for ExtensionSettings {
+    fn default() -> Self {
+        ExtensionSettings {
+            anisotropy: 1,
+            sky_map_filter: crate::SkyMapFilter::Engine,
+            frame_latency: 2,
+            land_blend: crate::LandBlendMode::Off,
+            table_order: None,
+            made_levels_ms: None,
+            vsync: false,
+            texture_slots: 0,
+            samples: 1,
+            tone_at_end: false,
+        }
+    }
+}
+
 /// A program that draws more than the game does: for example the distant land of MGE XE.
 pub trait Extension {
     /// The name and the version of the extension, for the first line of the log.
@@ -617,86 +687,10 @@ pub trait Extension {
         String::new()
     }
 
-    /// The anisotropic filter for the textures that the game filters, from the settings of
-    /// the extension: 1 is no such filter.
-    fn anisotropy(&self) -> u16 {
-        1
-    }
-
-    /// How the draws of the sky read their BILERP maps (W632: the moons' faces and shadow shapes,
-    /// the sun's glare), from the settings of the extension (`graphics.sky_map_filter`):
-    /// [`crate::SkyMapFilter::Engine`] or [`crate::SkyMapFilter::Area`].
-    fn sky_map_filter(&self) -> crate::SkyMapFilter {
-        crate::SkyMapFilter::Engine
-    }
-
-    /// The frames that may wait for the GPU before the window shows them, from the settings of
-    /// the extension (1 to 3). Fewer frames is less lag of the mouse when the GPU is behind;
-    /// more frames keep a slow GPU busier. The window asks one time, when it is made.
-    fn frame_latency(&self) -> u32 {
-        2
-    }
-
-    /// The ground blend of W811, from the settings of the extension (`distant_land.land_blend`
-    /// of MGE XE, with its test switches: [`crate::LandBlendMode::of`]).
-    /// [`crate::LandBlendMode::Off`] for an extension without the setting: the land draws as
-    /// the engine's.
-    fn land_blend(&self) -> crate::LandBlendMode {
-        crate::LandBlendMode::Off
-    }
-
-    /// The order of the table's unsorted draws, from the settings of the extension
-    /// (`render.table_order`): the groups of the draws whose order cannot show, or the engine's
-    /// order with no group; [`None`] for an extension without such a setting (the default
-    /// order). The renderer asks one time, when it is made; `MGE_XE_TABLE_ORDER` overrides it
-    /// for a test.
-    fn table_order(&self) -> Option<crate::TableOrder> {
-        None
-    }
-
-    /// The GPU time in ms of a frame's made mip levels, from the settings of the extension
-    /// (W770): where the fill of a frame stops (`made_levels::Limit::Time`); 0 for the fixed
-    /// budget of blocks in each frame. [`None`] for an extension without such a setting (the
-    /// default time). The renderer asks one time, when it is made; `MGE_XE_MADE_LEVELS_MS`
-    /// overrides it for a test.
-    fn made_levels_ms(&self) -> Option<f64> {
-        None
-    }
-
-    /// Whether the window waits for the refresh of the screen before it shows a frame, from
-    /// the settings of the extension: the frame rate is then capped at the refresh rate.
-    /// Without it, the window shows a frame when the game gives one. The window asks one
-    /// time, when it is made; `MGE_XE_PRESENT` overrides it for a test.
-    fn vsync(&self) -> bool {
-        false
-    }
-
-    /// The room of the texture arrays from the settings of the extension: 0 is automatic
-    /// (the adapter's room, at most `AUTO_TEXTURE_SLOTS`), another number the most slots
-    /// (at least `MIN_TEXTURE_SLOTS`, at most the adapter's room). The renderer asks one time,
-    /// when it makes the device.
-    fn texture_slots(&self) -> u32 {
-        0
-    }
-
-    /// The samples for each pixel of the targets of the frame, from the settings of the
-    /// extension: 1, 2, 4 or 8. The renderer asks one time, when it makes the device, and
-    /// takes the largest count that the adapter has for its formats, up to this one. With
-    /// more than 1, the draws of the game and of the extension into the pass of the game
-    /// go into multisampled targets; the picture and the depth that the extension reads are
-    /// resolved (the colour as the average of the samples, the depth as the nearest sample).
-    fn samples(&self) -> u32 {
-        1
-    }
-
-    /// True when the extension tones the scene at the end of the frame (a global tone mode of
-    /// W766): the draws lit for each pixel, the sky and the clouds keep their values above 1 in
-    /// the scene (their store keeps only the lower bound 0), and no clamp of the scene runs
-    /// before a draw that reads it. False ("mge"): every draw stores 0..1. The renderer asks
-    /// one time, for the world shader's text ([`ShaderText::tone_at_end`]), and at each frame
-    /// for the clamp of the scene.
-    fn tone_at_end(&self) -> bool {
-        false
+    /// The settings of the extension that the renderer and the window take one time, when they
+    /// are made ([`ExtensionSettings`]). The default is those of an extension without settings.
+    fn settings(&self) -> ExtensionSettings {
+        ExtensionSettings::default()
     }
 
     /// Data that the part of this program in the game process put into the stream, with the
@@ -1134,7 +1128,7 @@ pub struct ShaderText {
     pub draw: Option<String>,
     /// Names the text in the log, for example "without XE Mod Sky.wgsl".
     pub label: String,
-    /// [`Extension::tone_at_end`] of the extension: the world shader's `MGE_XE_TONE_AT_END`.
+    /// [`ExtensionSettings::tone_at_end`] of the extension: the world shader's `MGE_XE_TONE_AT_END`.
     pub tone_at_end: bool,
 }
 
@@ -1155,7 +1149,7 @@ impl ShaderText {
 }
 
 /// The line of the world shader's `MGE_XE_TONE_AT_END` (W766 commit 6): see
-/// [`Extension::tone_at_end`].
+/// [`ExtensionSettings::tone_at_end`].
 pub(crate) fn tone_at_end_wgsl(tone_at_end: bool) -> String {
     format!("{TONE_AT_END_CONST}{tone_at_end};\n")
 }
@@ -1170,7 +1164,7 @@ pub(crate) fn extension_shaders(extension: Option<&dyn Extension>) -> String {
         sky: extension.and_then(|extension| extension.sky_shader()),
         draw: extension.and_then(|extension| extension.draw_shader()),
         label: String::new(),
-        tone_at_end: extension.is_some_and(|extension| extension.tone_at_end()),
+        tone_at_end: extension.is_some_and(|extension| extension.settings().tone_at_end),
     }
     .extension_text()
 }

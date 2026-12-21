@@ -151,11 +151,13 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
     if width == 0 || height == 0 {
         (width, height) = (1280, 720);
     }
-    // W632: how the draws of the sky read their BILERP maps, from the extension's settings (the
-    // mgeXE.toml of the replay). The header line names the choice.
-    let sky_map_filter = extension
+    // The extension's settings (the mgeXE.toml of the replay), taken one time, as in the live
+    // mode.
+    let settings = extension
         .as_ref()
-        .map_or(SkyMapFilter::Engine, |extension| extension.sky_map_filter());
+        .map_or_else(ExtensionSettings::default, |extension| extension.settings());
+    // W632: how the draws of the sky read their BILERP maps. The header line names the choice.
+    let sky_map_filter = settings.sky_map_filter;
     println!(
         "{} records, {frames} frames, frame {wanted} into {width} x {height}, sky map filter {}",
         records.len(),
@@ -163,16 +165,13 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
     );
 
     // The samples of the extension's settings, as in the live mode; `MGE_XE_SAMPLES` is for a test.
-    let samples = switches()
-        .samples
-        .or(extension.as_ref().map(|extension| extension.samples()))
-        .unwrap_or(1);
+    let samples = switches().samples.unwrap_or(settings.samples);
     let renderer = match Renderer::new(
         backends,
         None,
         wgpu::TextureFormat::Rgba8Unorm,
         extension_shaders(extension.as_deref()),
-        extension.as_ref().map_or(0, |extension| extension.texture_slots()),
+        settings.texture_slots,
         samples,
     ) {
         Ok((renderer, _)) => renderer,
@@ -191,16 +190,16 @@ pub fn run_with(args: Vec<String>, make_extension: impl FnOnce() -> Option<Box<d
     // A fixed cap of a frame's temporaries, not the device's free memory, which changes from run
     // to run (verdict 1032, addendum 2).
     player.renderer.made_levels.fixed_cap = Some(crate::made_levels::TEMPORARY_CAP);
-    // The filter of the extension's settings, as in the live mode; the argument is for a test.
-    player.renderer.anisotropy = option(&args, "--anisotropy")
-        .and_then(|text| text.parse().ok())
-        .or(extension.as_ref().map(|extension| extension.anisotropy()))
-        .unwrap_or(1);
-    player.renderer.sky_map_filter = sky_map_filter;
-    player.renderer.tone_at_end = extension.as_ref().is_some_and(|extension| extension.tone_at_end());
-    // The order of the extension's settings (the mgeXE.toml beside this program), as in the
-    // live mode; `MGE_XE_TABLE_ORDER` goes over it.
-    player.take_table_order(extension.as_ref().and_then(|extension| extension.table_order()));
+    // The extension's settings as in the live mode, with the replay's own: `--anisotropy` goes
+    // over the filter for a test, and the made mip levels keep the default time (a replay makes
+    // all of them in each frame, above). `MGE_XE_TABLE_ORDER` goes over the order.
+    player.take_settings(ExtensionSettings {
+        anisotropy: option(&args, "--anisotropy")
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(settings.anisotropy),
+        made_levels_ms: None,
+        ..settings
+    });
     if let Some(mut extension) = extension {
         extension.offline();
         player.extension = Some(extension);

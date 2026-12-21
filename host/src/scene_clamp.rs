@@ -299,7 +299,7 @@ pub(crate) struct SceneClamp {
     /// The view and the projection of the main view's table draws in this frame (the facts of the
     /// frame), for the boxes of the table's buckets.
     pub(crate) view: Option<([f32; 16], [f32; 16])>,
-    /// The extension tones the scene at the end of the frame ([`crate::Extension::tone_at_end`]):
+    /// The extension tones the scene at the end of the frame ([`crate::ExtensionSettings::tone_at_end`]):
     /// the scene keeps its values above 1, and only the readers of [`global_clamp_channels`] get
     /// the clamp, over their own box.
     pub(crate) global: bool,

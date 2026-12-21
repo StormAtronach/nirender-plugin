@@ -93,6 +93,7 @@ impl Player {
             film_shot: None,
             film_draws: 0,
             extension: None,
+            land_blend: LandBlendMode::Off,
             items: Vec::new(),
             world_draws: Vec::new(),
             held_draws: Vec::new(),
@@ -384,11 +385,7 @@ impl Player {
             self.renderer.pin_into_frame();
         }
         // The land grid's slots before the first draw (W811).
-        let land_blend = self
-            .extension
-            .as_deref()
-            .map_or(LandBlendMode::Off, |extension| extension.land_blend());
-        self.land_grid.take_slots(&mut self.renderer, land_blend);
+        self.land_grid.take_slots(&mut self.renderer, self.land_blend);
         self.retained_settle_late();
         self.renderer.scene_slots_used = 1;
         // The table's casts write their arguments from the start of their buffer again: the

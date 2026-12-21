@@ -930,7 +930,7 @@ impl MadeLevels {
     }
 
     /// The time of a frame's made levels from the extension's setting
-    /// (`Extension::made_levels_ms`): above 0 the target of the time budget; 0 (or less) the
+    /// (`ExtensionSettings::made_levels_ms`): above 0 the target of the time budget; 0 (or less) the
     /// fixed budget of blocks for the session.
     pub(crate) fn take_setting(&mut self, ms: f64) {
         if ms > 0.0 {
