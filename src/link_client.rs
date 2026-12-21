@@ -1,5 +1,6 @@
-//! The client of the render link. It tells the host (`own_host`) the scene and the object of the device
-//! calls that follow. `link.rs` has the contract.
+//! The client of the render link. It tells the stream (`capture`) the scene and the object of the
+//! device calls that follow, and gives the calls of the link to the plugin's own host (`own_host`),
+//! which makes the resources. `link.rs` has the packets.
 //!
 //! The packets come from `before` functions on the ports. They do not depend on the mode of
 //! a port: the game code and the Rust code send the same packets.
@@ -159,8 +160,8 @@ const NO_ROOTS: Roots = Roots {
     shadow_overlay: 0,
 };
 
-/// The table of the host. 0 until `connect` has a host.
-static HOST: AtomicUsize = AtomicUsize::new(0);
+/// The ports are connected to the link (`connect`): the plugin is the host of its calls.
+static CONNECTED: AtomicBool = AtomicBool::new(false);
 /// The camera of the scene packet that `set_camera_data` sent, until `begin_paint` sees it.
 static SCENE_SENT_FOR: AtomicUsize = AtomicUsize::new(0);
 /// The state of the link that the ports' Rust writes on the main thread: the roots of the
@@ -259,10 +260,9 @@ pub unsafe fn note_transform(state: u32, matrix: usize) {
     let mut s = self::state(&t);
     let to = if (D3DTS_WORLDMATRIX0..D3DTS_WORLDMATRIX0 + 4).contains(&state) {
         s.transforms_known |= 1 << (state - D3DTS_WORLDMATRIX0);
-        // The host knows the space of this matrix only now, during the call of the game.
+        // The space of this matrix is known only now, during the call of the game.
         let bit = 1 << (state - D3DTS_WORLDMATRIX0);
-        let relative = crate::camera_space::pending(&t)
-            || host().is_some_and(|host| host.capabilities & CAP_WORLD_SPACE != 0 && (host.world_space)() != 0);
+        let relative = crate::camera_space::pending(&t);
         s.world_relative = if relative {
             s.world_relative | bit
         } else {
@@ -294,15 +294,6 @@ static USED_FACTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32
 /// True when the host leaves the camera-relative world matrices to this plugin.
 pub fn client_camera_space() -> bool {
     USED_FACTS.load(Ordering::Relaxed) >> FACT_CLIENT_CAMERA_SPACE & 1 != 0
-}
-
-/// Asks the host if the scene in progress is in camera space. On true, `origin` has the
-/// origin that the host uses.
-pub unsafe fn host_camera_space(origin: &mut [f64; 3]) -> bool {
-    match host() {
-        Some(host) if host.capabilities & CAP_CAMERA_SPACE != 0 => (host.camera_space)(origin.as_mut_ptr()) != 0,
-        _ => false,
-    }
 }
 
 /// The renderer of the last state packet.
@@ -494,31 +485,28 @@ pub unsafe fn stream_message(id: u32, bytes: &[u8]) {
     }
 }
 
-/// Sends a state command to the host. Returns false when the host takes no commands.
+/// Sends a state command to the stream. Returns false when the ports are not connected.
 #[inline]
 unsafe fn command(command: u32, a: u32, b: u32, c: u32) -> bool {
-    match host() {
-        Some(host) if host.capabilities & CAP_COMMANDS != 0 => {
-            // MGE XE can change the view and the projection of the game: its camera effects
-            // and its zoom. The change is for the stream only; the matrix of the game stays.
-            let function = STREAM_TRANSFORM.load(Ordering::Relaxed);
-            let changed = (function != 0 && command == COMMAND_TRANSFORM && (a == 2 || a == 3) && b != 0).then(|| {
-                let mut matrix = *(b as usize as *const [f32; 16]);
-                let back_buffer = crate::own_host::target_is_back_buffer() as u32;
-                core::mem::transmute::<usize, unsafe extern "C" fn(u32, *mut f32, u32)>(function)(
-                    a,
-                    matrix.as_mut_ptr(),
-                    back_buffer,
-                );
-                matrix
-            });
-            let b = changed.as_ref().map_or(b, |matrix| matrix.as_ptr() as u32);
-            (host.command)(command, a, b, c);
-            crate::capture::command(command, a, b, c);
-            true
-        }
-        _ => false,
+    if !connected() {
+        return false;
     }
+    // MGE XE can change the view and the projection of the game: its camera effects and its
+    // zoom. The change is for the stream only; the matrix of the game stays.
+    let function = STREAM_TRANSFORM.load(Ordering::Relaxed);
+    let changed = (function != 0 && command == COMMAND_TRANSFORM && (a == 2 || a == 3) && b != 0).then(|| {
+        let mut matrix = *(b as usize as *const [f32; 16]);
+        let back_buffer = crate::own_host::target_is_back_buffer() as u32;
+        core::mem::transmute::<usize, unsafe extern "C" fn(u32, *mut f32, u32)>(function)(
+            a,
+            matrix.as_mut_ptr(),
+            back_buffer,
+        );
+        matrix
+    });
+    let b = changed.as_ref().map_or(b, |matrix| matrix.as_ptr() as u32);
+    crate::capture::command(command, a, b, c);
+    true
 }
 
 /// The calls of the Rust code on D3D8 objects that are not the device: reference counts,
@@ -557,13 +545,11 @@ static FRAME_CALLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU3
 /// Tells the host which kinds `KIND_*` it has. Returns the mask that it uses, or [`None`]
 /// when the host has no such kinds.
 pub unsafe fn use_kinds(mask: u32) -> Option<u32> {
-    let host = host()?;
-    if host.capabilities & CAP_CALLS == 0 {
+    if !connected() {
         return None;
     }
-    let used = (host.use_kinds)(mask);
-    KINDS.store(used, Ordering::Relaxed);
-    Some(used)
+    KINDS.store(mask, Ordering::Relaxed);
+    Some(mask)
 }
 
 /// Makes a frame or scene call on the host. Returns [`None`] when the caller must make the
@@ -577,18 +563,20 @@ pub unsafe fn frame_call(call: u32, args: &[u32]) -> Option<u32> {
 /// of `device.rs` then see none of them (the frame hook of the rig, the census of the
 /// callers, the forced reset).
 pub fn frame_calls_linked() -> bool {
-    // SAFETY: HOST is 0 or the address of the &'static table that set_host stored.
-    KINDS.load(Ordering::Relaxed) & KIND_FRAME != 0 && unsafe { host() }.is_some()
+    KINDS.load(Ordering::Relaxed) & KIND_FRAME != 0 && connected()
 }
 
 /// The pixels of a surface of the host with 4 bytes for each pixel: width, height, format and
 /// the rows without the bytes after each row. The capture uses it; the call is not in the
 /// stream.
 pub unsafe fn surface_pixels(surface: u32) -> Option<(u32, u32, u32, Vec<u8>)> {
-    let host = host()?;
+    use crate::own_host::call;
+    if !connected() {
+        return None;
+    }
     // D3DSURFACE_DESC: format, type, usage, pool, size, multisample type, width, height.
     let mut description = [0u32; 8];
-    if (host.call)(CALL_SURFACE_DESCRIPTION, [surface, description.as_mut_ptr() as u32].as_ptr()) as i32 != 0 {
+    if call(CALL_SURFACE_DESCRIPTION, &[surface, description.as_mut_ptr() as u32]) as i32 != 0 {
         return None;
     }
     let (format, width, height) = (description[0], description[6], description[7]);
@@ -598,7 +586,7 @@ pub unsafe fn surface_pixels(surface: u32) -> Option<(u32, u32, u32, Vec<u8>)> {
     }
     // D3DLOCKED_RECT: pitch, bits. D3DLOCK_READONLY is 0x10.
     let mut locked = [0u32; 2];
-    if (host.call)(CALL_SURFACE_LOCK, [surface, locked.as_mut_ptr() as u32, 0, 0x10].as_ptr()) as i32 != 0 {
+    if call(CALL_SURFACE_LOCK, &[surface, locked.as_mut_ptr() as u32, 0, 0x10]) as i32 != 0 {
         return None;
     }
     let row = width as usize * 4;
@@ -609,7 +597,7 @@ pub unsafe fn surface_pixels(surface: u32) -> Option<(u32, u32, u32, Vec<u8>)> {
             row,
         ));
     }
-    (host.call)(CALL_SURFACE_UNLOCK, [surface].as_ptr());
+    call(CALL_SURFACE_UNLOCK, &[surface]);
     Some((width, height, format, pixels))
 }
 
@@ -628,10 +616,9 @@ pub unsafe fn buffer_call(call: u32, args: &[u32]) -> Option<u32> {
 
 #[inline]
 unsafe fn kind_call(kind: u32, call: u32, args: &[u32]) -> Option<u32> {
-    if KINDS.load(Ordering::Relaxed) & kind == 0 || crate::shadow::leg() == crate::shadow::Leg::Rust {
+    if KINDS.load(Ordering::Relaxed) & kind == 0 || crate::shadow::leg() == crate::shadow::Leg::Rust || !connected() {
         return None;
     }
-    let host = host()?;
     if kind == KIND_FRAME {
         FRAME_CALLS.fetch_add(1, Ordering::Relaxed);
         // This Present does not go through the device, where the frame timer of the rig is.
@@ -640,7 +627,7 @@ unsafe fn kind_call(kind: u32, call: u32, args: &[u32]) -> Option<u32> {
             crate::perf::on_present();
         }
     }
-    let result = (host.call)(call, args.as_ptr());
+    let result = crate::own_host::call(call, args);
     crate::capture::call(call, args, result);
     if kind == KIND_FRAME && call == CALL_PRESENT {
         after_present();
@@ -651,7 +638,7 @@ unsafe fn kind_call(kind: u32, call: u32, args: &[u32]) -> Option<u32> {
 /// True when the host has this device kind and takes commands.
 #[inline]
 unsafe fn commands_for(fact: u32) -> bool {
-    SUPPRESS.load(Ordering::Relaxed) >> fact & 1 != 0 && host().is_some_and(|host| host.capabilities & CAP_COMMANDS != 0)
+    SUPPRESS.load(Ordering::Relaxed) >> fact & 1 != 0 && connected()
 }
 
 /// Sends a draw with the index buffer to the host. Returns false when the caller must make
@@ -1109,13 +1096,10 @@ const STAGE_STATES: [u32; STATE_STAGE_STATES as usize] = [1, 2, 3, 4, 5, 6, 26, 
 const ITEM_DATA: usize = crate::gen::layouts::TListItem::data;
 const ITEM_NEXT: usize = crate::gen::layouts::TListItem::next;
 
-/// Makes `table` the host of the link. `own_host` uses this: the plugin answers the calls.
-pub unsafe fn set_host(table: &'static HostV1) {
-    HOST.store(table as *const HostV1 as usize, Ordering::Relaxed);
-}
-
-unsafe fn host() -> Option<&'static HostV1> {
-    (HOST.load(Ordering::Relaxed) as *const HostV1).as_ref()
+/// True when the ports are connected to the link (`connect`).
+#[inline]
+fn connected() -> bool {
+    CONNECTED.load(Ordering::Relaxed)
 }
 
 /// Reads a pointer member. A null `base` gives 0.
@@ -1205,7 +1189,9 @@ unsafe fn begin_paint(args: &[usize]) {
 }
 
 unsafe fn send_scene(camera: usize, origin: Option<[f64; 3]>) {
-    let Some(host) = host() else { return };
+    if !connected() {
+        return;
+    }
     // The scene of a frame starts on the main thread: a call from another thread is a
     // fault of the game and is counted.
     let Some(t) = MainThread::here() else {
@@ -1302,7 +1288,6 @@ unsafe fn send_scene(camera: usize, origin: Option<[f64; 3]>) {
     scene.frustum = camera_frustum(camera);
     // Every read of the cell's fog colour in this scene takes MGE XE's colour.
     crate::shape_stream::scene_fog_color((scene.mge_flags & SCENE_MGE_FOG_COLOR != 0).then_some(scene.mge_fog_color));
-    (host.scene_begin)(&scene);
     crate::capture::scene_begin(&scene);
     crate::instance_stream::scene_begin(t, roots.scene_kind, camera, route, view);
     // The values of the scene's world go at its start, before any draw of it (W298 fix C).
@@ -1336,8 +1321,7 @@ unsafe fn renderer_on_back_buffer() -> bool {
 
 /// Runs after `EndPaint`.
 unsafe fn end_paint() {
-    if let Some(host) = host() {
-        (host.scene_end)();
+    if connected() {
         // An `after` function of a port: the main thread (`shadow::dispatch`).
         let t = &MainThread::claim();
         crate::instance_stream::scene_end(t);
@@ -1352,8 +1336,7 @@ unsafe fn end_paint() {
 
 /// `ClearBuffer(this, rect, flags)`
 unsafe fn clear_buffer(args: &[usize]) {
-    if let Some(host) = host() {
-        (host.frame_event)(EVENT_CLEAR, args[2] as u32, 0);
+    if connected() {
         crate::capture::frame_event(EVENT_CLEAR, args[2] as u32, 0);
     }
 }
@@ -1387,8 +1370,7 @@ unsafe fn set_render_target_after() {
         return;
     }
     state(t).roots.render_target = texture as u32;
-    if let Some(host) = host() {
-        (host.frame_event)(EVENT_SET_TARGET, texture as u32, 0);
+    if connected() {
         crate::capture::frame_event(EVENT_SET_TARGET, texture as u32, 0);
     }
 }
@@ -1406,8 +1388,7 @@ unsafe fn swap_buffers(_args: &[usize]) {
     // A swap closes the views into the device's target; the frame ends at Present.
     let target = (!renderer_on_back_buffer()).then(|| state(t).roots.render_target as usize);
     crate::instance_stream::view_swap(t, target);
-    if let Some(host) = host() {
-        (host.frame_event)(EVENT_SWAP, 0, 0);
+    if connected() {
         crate::capture::frame_event(EVENT_SWAP, 0, 0);
     }
 }
@@ -1575,7 +1556,7 @@ unsafe fn send_draw(kind: u32, this: usize, geometry: usize, geometry_data: usiz
         return;
     };
     let t = &t;
-    if host().is_none() {
+    if !connected() {
         return;
     }
     // The renderer of the game's draws, for `resync`.
@@ -1778,7 +1759,7 @@ pub unsafe fn own_d3d8() -> bool {
 /// Connects to the host and puts the packet functions on the ports. The ports must have
 /// their detours. Returns what happened, as text.
 pub unsafe fn connect() -> Result<String, String> {
-    if HOST.load(Ordering::Relaxed) != 0 {
+    if connected() {
         return Ok("connected before".to_string());
     }
     // The plugin is the host of the link when the device of the game is its own. With a
@@ -1786,10 +1767,6 @@ pub unsafe fn connect() -> Result<String, String> {
     if !(crate::own_device::present() || own_d3d8()) {
         return Err("the game has a Direct3D device of MGE XE: no host of the render link".to_string());
     }
-    let table: *const HostV1 = crate::own_host::table();
-    let Some(host) = table.as_ref() else {
-        return Err(format!("the host refused version {VERSION}"));
-    };
     crate::map_tiles::install();
     crate::map_fog::install();
     crate::world_walk::install();
@@ -1800,10 +1777,6 @@ pub unsafe fn connect() -> Result<String, String> {
     crate::map_casts::install();
     crate::pacing::install();
     crate::instance_stream::install_census();
-    // The members up to `read_counters` are in each version of the table.
-    if (host.struct_size as usize) < core::mem::offset_of!(HostV1, use_facts) {
-        return Err(format!("the table of the host has {} bytes", host.struct_size));
-    }
 
     let before: [(usize, BeforeFn); 10] = [
         (SET_CAMERA_DATA, set_camera_data),
@@ -1832,14 +1805,12 @@ pub unsafe fn connect() -> Result<String, String> {
         port.after
             .store(set_render_target_after as *const () as usize, Ordering::Relaxed);
     }
-    HOST.store(table as usize, Ordering::Relaxed);
+    CONNECTED.store(true, Ordering::Relaxed);
     if own_d3d8() {
         find_stream_functions();
     }
     Ok(format!(
-        "host version {}, capabilities {:#x}; functions without a detour: {}",
-        host.version,
-        host.capabilities,
+        "the plugin is the host; functions without a detour: {}",
         if missing.is_empty() {
             "none".to_string()
         } else {
@@ -1851,11 +1822,10 @@ pub unsafe fn connect() -> Result<String, String> {
 /// Tells the host which facts to take from the packets. Bit n of `mask` is the fact `FACT_`
 /// n. Returns the mask that the host uses, or [`None`] when the host cannot use facts.
 pub unsafe fn use_facts(t: &MainThread, mask: u32) -> Option<u32> {
-    let host = host()?;
-    if host.capabilities & CAP_USE_FACTS == 0 || (host.struct_size as usize) < size_of::<HostV1>() {
+    if !connected() {
         return None;
     }
-    let used = (host.use_facts)(mask);
+    let used = mask;
     USED_FACTS.store(used, Ordering::Relaxed);
     if used >> FACT_CLIENT_CAMERA_SPACE & 1 != 0 {
         if let Err(error) = crate::camera_space::install() {
@@ -1875,8 +1845,7 @@ static LINK_TEXTURES: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 /// Sets the use of the link for new source textures. Returns false when the host cannot
 /// make textures.
 pub unsafe fn set_link_textures(on: bool) -> bool {
-    let able =
-        host().is_some_and(|host| host.capabilities & CAP_TEXTURES != 0 && host.struct_size as usize >= size_of::<HostV1>());
+    let able = connected();
     LINK_TEXTURES.store(on && able, Ordering::Relaxed);
     able
 }
@@ -1889,49 +1858,23 @@ pub fn link_textures() -> bool {
 
 /// Asks the host for a texture with these pixels. Returns the handle, or 0.
 pub unsafe fn texture_create(texture: &TextureV1) -> usize {
-    match host() {
-        Some(host) => {
-            let handle = (host.texture_create)(texture) as usize;
-            crate::capture::texture(texture, handle);
-            handle
-        }
-        None => 0,
+    if !connected() {
+        return 0;
     }
+    let handle = crate::own_host::texture_create(texture) as usize;
+    crate::capture::texture(texture, handle);
+    handle
 }
 
-/// The counters of the host, or [`None`] without a host.
-pub unsafe fn counters(reset: bool) -> Option<CountersV1> {
-    let host = host()?;
-    let mut out = CountersV1 {
-        struct_size: size_of::<CountersV1>() as u32,
-        ..Default::default()
-    };
-    (host.read_counters)(&mut out, reset as u32);
-    Some(out)
-}
-
-/// The counters as text: one line for each fact that the host compared.
+/// The counters of the link as text: the draws of each class, the water plane, the calls on
+/// resources and of the frame, the calls that the Rust code did not make, the camera space, and
+/// the states that the Rust code set.
 pub unsafe fn counters_text(t: &MainThread, reset: bool) -> String {
-    let Some(c) = counters(reset) else {
+    if !connected() {
         return "no host".to_string();
-    };
-    let mut text = format!(
-        "scenes {} draws {} draws_without_packet {}\n",
-        c.scenes, c.draws, c.draws_without_packet
-    );
-    for (index, name) in FACT_NAMES.iter().enumerate() {
-        let fact = c.facts[index];
-        text.push_str(&format!(
-            "fact {}: both_yes {} both_no {} host_only {} packet_only {}\n",
-            name.replace(' ', "_"),
-            fact.both_yes,
-            fact.both_no,
-            fact.host_only,
-            fact.packet_only
-        ));
     }
     // The index is `CLASS_*` of the contract.
-    text.push_str("classes:");
+    let mut text = String::from("classes:");
     for count in CLASS_COUNTS.iter() {
         text.push_str(&format!(" {}", count.get()));
         if reset {
@@ -2168,33 +2111,6 @@ mod resync_tests {
         0
     }
 
-    // The host of the test: it takes the facts that it is asked for, and nothing else.
-    unsafe extern "C" fn use_facts_of_host(mask: u32) -> u32 {
-        mask
-    }
-    unsafe extern "C" fn scene_begin(_scene: *const SceneV2) {}
-    unsafe extern "C" fn no_arguments() {}
-    unsafe extern "C" fn frame_event(_kind: u32, _a: u32, _b: u32) {}
-    unsafe extern "C" fn draw(_draw: *const DrawV1) {}
-    unsafe extern "C" fn read_counters(_out: *mut CountersV1, _reset: u32) {}
-    unsafe extern "C" fn draw_state(_state: *const DrawStateV1) {}
-    unsafe extern "C" fn texture_create(_texture: *const TextureV1) -> u32 {
-        0
-    }
-    unsafe extern "C" fn none() -> u32 {
-        0
-    }
-    unsafe extern "C" fn camera_space(_origin: *mut f64) -> u32 {
-        0
-    }
-    unsafe extern "C" fn command(_command: u32, _a: u32, _b: u32, _c: u32) {}
-    unsafe extern "C" fn call(_call: u32, _args: *const u32) -> u32 {
-        0
-    }
-    unsafe extern "C" fn use_kinds(_mask: u32) -> u32 {
-        0
-    }
-
     /// The fakes of the test in the statics of the link, and the test's thread as the main
     /// thread. The drop puts all back, also when an assert of the test fails: else the fakes
     /// stay for the later tests of the process, and a later thread with the same id would
@@ -2209,7 +2125,7 @@ mod resync_tests {
         fn install(renderer: usize) -> Fakes {
             let turn = crate::main_thread::TestTurn::take();
             let main_thread_before = crate::shadow::main_thread_for_test();
-            HOST.store(&HOST_OF_TEST as *const HostV1 as usize, Ordering::Relaxed);
+            CONNECTED.store(true, Ordering::Relaxed);
             RENDERER.store(renderer, Ordering::Relaxed);
             Fakes {
                 main_thread_before,
@@ -2220,33 +2136,13 @@ mod resync_tests {
 
     impl Drop for Fakes {
         fn drop(&mut self) {
-            HOST.store(0, Ordering::Relaxed);
+            CONNECTED.store(false, Ordering::Relaxed);
             RENDERER.store(0, Ordering::Relaxed);
             SUPPRESS.store(0, Ordering::Relaxed);
             USED_FACTS.store(0, Ordering::Relaxed);
             crate::shadow::restore_main_thread(self.main_thread_before);
         }
     }
-
-    static HOST_OF_TEST: HostV1 = HostV1 {
-        struct_size: size_of::<HostV1>() as u32,
-        version: 1,
-        capabilities: CAP_USE_FACTS,
-        reserved: 0,
-        scene_begin,
-        scene_end: no_arguments,
-        frame_event,
-        draw,
-        read_counters,
-        use_facts: use_facts_of_host,
-        draw_state,
-        texture_create,
-        world_space: none,
-        camera_space,
-        command,
-        call,
-        use_kinds,
-    };
 
     /// The path of 662621d: a mask that clears a device fact that the host had makes
     /// `use_facts` call `resync`, whose `device_set_transform` notes the transform into the

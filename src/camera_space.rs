@@ -417,19 +417,17 @@ fn eye_place(eye: &EyePair, location: [f32; 3]) -> [f64; 3] {
 /// The module compares its matrices with the matrices of the hooks of the host.
 static COMPARE: AtomicBool = AtomicBool::new(false);
 static INSTALLED: crate::sync::InstallState = crate::sync::InstallState::new();
-/// The origin of the scene in progress: the exact position of its camera. [`None`] when the
-/// camera is not the world camera or the arm camera.
+/// The origin of the scene in progress: the exact position of its camera, which its scene record
+/// carries with `SCENE_HAS_CAMERA_ORIGIN`. [`None`] when the camera is not the world camera or the
+/// arm camera: the scene is then in world space.
 static ORIGIN: MainCell<Option<[f64; 3]>> = MainCell::new(None);
-/// The comparison of the origin of this scene is done.
-static ORIGIN_CHECKED: MainCell<bool> = MainCell::new(false);
 /// The transform of the geometry that is in `RenderShape` or `RenderTriStrips`.
 static GEOMETRY_TRANSFORM: MainCell<usize> = MainCell::new(0);
 /// The world matrix that goes to the device now is relative to the camera.
 static PENDING: MainCell<bool> = MainCell::new(false);
 
-/// origin equal, origin different, rigid equal, rigid different, skinned equal, skinned
-/// different, rigid made, skinned made.
-static COUNTS: MainCell<[u32; 8]> = MainCell::new([0; 8]);
+/// rigid equal, rigid different, skinned equal, skinned different, rigid made, skinned made.
+static COUNTS: MainCell<[u32; 6]> = MainCell::new([0; 6]);
 
 unsafe fn count(t: &MainThread, index: usize) {
     (*COUNTS.get(t))[index] += 1;
@@ -496,7 +494,6 @@ pub fn pending(t: &MainThread) -> bool {
 /// live.
 pub unsafe fn scene_begin(t: &MainThread, world_location: usize) -> Option<[f64; 3]> {
     *ORIGIN.get(t) = None;
-    *ORIGIN_CHECKED.get(t) = false;
     if !INSTALLED.is_installed() || world_location == 0 {
         return None;
     }
@@ -554,25 +551,11 @@ pub unsafe fn geometry_begin(t: &MainThread, transform: usize) {
     *GEOMETRY_TRANSFORM.get(t) = transform;
 }
 
-/// The origin of the scene, when the host has the scene in camera space.
-unsafe fn active_origin(t: &MainThread) -> Option<[f64; 3]> {
-    let origin = (*ORIGIN.get(t))?;
-    let mut host_origin = [0f64; 3];
-    if !crate::link_client::host_camera_space(&mut host_origin) {
-        return None;
-    }
-    if !*ORIGIN_CHECKED.get(t) {
-        *ORIGIN_CHECKED.get(t) = true;
-        count(
-            t,
-            if host_origin.map(f64::to_bits) == origin.map(f64::to_bits) {
-                0
-            } else {
-                1
-            },
-        );
-    }
-    Some(origin)
+/// The origin of the scene, when the scene is in camera space: the origin that its scene record
+/// carries (`link_client::send_scene`). The host kept it from the record and gave it back here
+/// before: the same value.
+fn active_origin(t: &MainThread) -> Option<[f64; 3]> {
+    *ORIGIN.get(t)
 }
 
 // ---- rigid draws
@@ -606,7 +589,7 @@ pub unsafe fn take_model_transform(t: &MainThread, this: usize, transform: usize
     *PENDING.get(t) = true;
     renderer_frame::set_model_transform(this, relative.as_ptr() as usize);
     *PENDING.get(t) = false;
-    count(t, 6);
+    count(t, 4);
     true
 }
 
@@ -636,7 +619,7 @@ pub unsafe fn check_model_transform(t: &MainThread, this: usize, transform: usiz
         }
         None => !host_relative,
     };
-    count(t, if equal { 2 } else { 3 });
+    count(t, if equal { 0 } else { 1 });
 }
 
 // ---- skinned draws
@@ -970,7 +953,7 @@ pub unsafe fn take_skinned_transforms(
     });
     if made {
         renderer_frame::update_model_camera(this, transform);
-        count(t, 7);
+        count(t, 5);
     }
     made
 }
@@ -1010,7 +993,7 @@ pub unsafe fn check_skinned_transforms(
         // The host must have used the matrices of the game.
         equal = !crate::link_client::world_relative(t, 0);
     }
-    count(t, if equal { 4 } else { 5 });
+    count(t, if equal { 2 } else { 3 });
 }
 
 /// The counters as one line of text.
@@ -1023,11 +1006,11 @@ pub unsafe fn report(t: &MainThread, reset: bool) -> String {
     let counts = &mut *COUNTS.get(t);
     let paths = &mut *EYE_PATHS.get(t);
     let text = format!(
-        "camera_space: origin_equal {} origin_different {} rigid_equal {} rigid_different {} skinned_equal {} skinned_different {} rigid_made {} skinned_made {} eye_frame {} eye_kept {} eye_chain {}",
-        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7], paths[0], paths[1], paths[2]
+        "camera_space: rigid_equal {} rigid_different {} skinned_equal {} skinned_different {} rigid_made {} skinned_made {} eye_frame {} eye_kept {} eye_chain {}",
+        counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], paths[0], paths[1], paths[2]
     );
     if reset {
-        *counts = [0; 8];
+        *counts = [0; 6];
         *paths = [0; 3];
     }
     text

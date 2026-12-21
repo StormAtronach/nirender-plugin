@@ -1192,69 +1192,15 @@ unsafe fn method(object: u32, index: usize) -> usize {
     *((table + index * 4) as *const usize)
 }
 
-// ---- the functions of the host table
+// ---- the calls of the render link
 
-/// The origin of the scene in progress, from its packet: the bits of three f64, and whether
-/// the scene has one. `camera_space` of `camera_space.rs` asks for it at each draw.
-static SCENE_ORIGIN: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
-static SCENE_RELATIVE: AtomicBool = AtomicBool::new(false);
-
-unsafe extern "C" fn scene_begin(scene: *const SceneV2) {
-    if scene.is_null() {
-        SCENE_RELATIVE.store(false, Ordering::Relaxed);
-        return;
-    }
-    let scene = &*scene;
-    for i in 0..3 {
-        SCENE_ORIGIN[i].store(scene.camera_origin[i].to_bits(), Ordering::Relaxed);
-    }
-    SCENE_RELATIVE.store(scene.flags & SCENE_HAS_CAMERA_ORIGIN != 0, Ordering::Relaxed);
-}
-unsafe extern "C" fn scene_end() {}
-unsafe extern "C" fn frame_event(_kind: u32, _a: u32, _b: u32) {}
-unsafe extern "C" fn draw(_draw: *const DrawV1) {}
-unsafe extern "C" fn draw_state(_state: *const DrawStateV1) {}
-unsafe extern "C" fn command(_command: u32, _a: u32, _b: u32, _c: u32) {}
-
-unsafe extern "C" fn read_counters(out: *mut CountersV1, _reset: u32) {
-    if !out.is_null() {
-        let size = (*out).struct_size as usize;
-        core::ptr::write_bytes(out as *mut u8, 0, size.min(core::mem::size_of::<CountersV1>()));
-        (*out).struct_size = size as u32;
-    }
-}
-
-unsafe extern "C" fn use_facts(mask: u32) -> u32 {
-    mask
-}
-
-unsafe extern "C" fn use_kinds(mask: u32) -> u32 {
-    mask
-}
-
-unsafe extern "C" fn world_space() -> u32 {
-    0
-}
-
-/// The scene in progress is in camera space when its packet had an origin. Then the draws
-/// of the game get world matrices relative to that origin (`camera_space::own`), and the
-/// records of the stream say so.
-unsafe extern "C" fn camera_space(origin: *mut f64) -> u32 {
-    if !SCENE_RELATIVE.load(Ordering::Relaxed) {
-        return 0;
-    }
-    if !origin.is_null() {
-        for i in 0..3 {
-            *origin.add(i) = f64::from_bits(SCENE_ORIGIN[i].load(Ordering::Relaxed));
-        }
-    }
-    1
-}
-
-unsafe extern "C" fn texture_create(texture: *const TextureV1) -> u32 {
+/// Makes a texture with these pixels (`ports/texture_link.rs`): an object of this host with
+/// the size, the levels and the format of the description. The pixels go into the stream with
+/// the texture's record (`capture::texture`), not into the object. The call can come from a
+/// thread that is not the render thread.
+pub unsafe fn texture_create(texture: &TextureV1) -> u32 {
     let lock = crate::sync::device_lock();
     crate::sync::off_thread("resource", "host texture_create");
-    let texture = &*texture;
     let object = new_object(&lock, Kind::Texture, &TEXTURE_TABLE);
     (*object).width = texture.width;
     (*object).height = texture.height;
@@ -1318,9 +1264,19 @@ unsafe fn put(out: u32, value: u32) -> u32 {
     OK
 }
 
-unsafe extern "C" fn call(index: u32, arguments: *const u32) -> u32 {
+/// Does a call of the render link (`CALL_*`) and returns its result, the HRESULT of D3D8.
+/// `arguments` are its words; the stream gets the call from the caller (`capture::call`).
+///
+/// # Safety
+///
+/// `arguments` has the words of the call (`stream_records::CALL_*`), and an address among them
+/// is 0 or points at memory of the size that the call writes or reads; a handle is an object
+/// of this host or of Direct3D 8 with its method table.
+pub unsafe fn call(index: u32, arguments: &[u32]) -> u32 {
     let lock = crate::sync::device_lock();
     crate::sync::off_thread("resource", "host call");
+    // The words as the callers have always given them: unchecked, as the C contract read them.
+    let arguments = arguments.as_ptr();
     let a = |i: usize| *arguments.add(i);
     match index {
         CALL_CREATE_VERTEX_BUFFER | CALL_CREATE_INDEX_BUFFER => {
@@ -1406,26 +1362,6 @@ unsafe extern "C" fn call(index: u32, arguments: *const u32) -> u32 {
         _ => OK,
     }
 }
-
-static TABLE: HostV1 = HostV1 {
-    struct_size: core::mem::size_of::<HostV1>() as u32,
-    version: VERSION,
-    capabilities: 0xFF,
-    reserved: 0,
-    scene_begin,
-    scene_end,
-    frame_event,
-    draw,
-    read_counters,
-    use_facts,
-    draw_state,
-    texture_create,
-    world_space,
-    camera_space,
-    command,
-    call,
-    use_kinds,
-};
 
 /// The device calls of other code that this host took and did not do, by the method.
 static TAKEN: LockCell<[u32; 100]> = LockCell::new([0; 100]);
@@ -1534,13 +1470,8 @@ pub fn target_is_known() -> bool {
     target_is_back_buffer() || unsafe { texture_of(CURRENT_TARGET.load(Ordering::Relaxed)) } != 0
 }
 
-/// The table of this host, for a link without MGE XE.
-pub fn table() -> &'static HostV1 {
-    &TABLE
-}
-
 /// The device of the game is the one of the plugin: this host is the only one, from the
-/// start. The link gets the table when the ports connect.
+/// start.
 pub unsafe fn activate() {
     ACTIVE.store(true, Ordering::Relaxed);
 }
@@ -1548,14 +1479,13 @@ pub unsafe fn activate() {
 /// A call of the link from the device of the plugin, before the ports use the link or for a
 /// call that no port made. The stream gets the call.
 pub unsafe fn direct_call(index: u32, arguments: &[u32]) -> u32 {
-    let result = call(index, arguments.as_ptr());
+    let result = call(index, arguments);
     crate::capture::call(index, arguments, result);
     result
 }
 
 /// The plugin is the host of the render link from now on.
 pub unsafe fn take_over() {
-    crate::link_client::set_host(&TABLE);
     ACTIVE.store(true, Ordering::Relaxed);
     crate::log!("own host: akulakhan.dll answers the calls of the render link from now on");
 }
