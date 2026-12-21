@@ -91,9 +91,9 @@ impl RecordWait {
 use super::stream_format::{
     HEADER_HEIGHT_AT, HEADER_WIDTH_AT, HEADER_WINDOW_AT, MESSAGES_CAPACITY, MESSAGES_HEAD, MESSAGES_MAGIC, MESSAGES_MEMORY,
     MESSAGES_READ, MESSAGES_WRITTEN, READ_EVENT, RECORDS_EVENT, REPLY_CAPACITY, REPLY_HEAD, REPLY_HEIGHT, REPLY_REQUEST,
-    REPLY_WIDTH, RING_BUSY, RING_CAPACITY, RING_CLOSED, RING_DONE_AT, RING_DONE_TIME, RING_GAME_WAITING, RING_HEAD,
-    RING_MAGIC, RING_NEXT_START, RING_READ, RING_SHADOW_REACH, RING_TAKES, RING_WAITING, RING_WRITTEN, SHOWN_EVENT,
-    TILES_MEMORY, TILE_BYTES, TILE_HEAD, TILE_HEIGHT, TILE_SLOTS, TILE_TICKET, TILE_WIDTH,
+    REPLY_WIDTH, RING_ACTOR_SHADOWS, RING_BUSY, RING_CAPACITY, RING_CLOSED, RING_DONE_AT, RING_DONE_TIME, RING_GAME_WAITING,
+    RING_HEAD, RING_MAGIC, RING_NEXT_START, RING_READ, RING_SHADOW_REACH, RING_SHADOW_SWEEP, RING_TAKES, RING_WAITING,
+    RING_WRITTEN, SHOWN_EVENT, TILES_MEMORY, TILE_BYTES, TILE_HEAD, TILE_HEIGHT, TILE_SLOTS, TILE_TICKET, TILE_WIDTH,
 };
 
 /// The word [`RING_ENDING`](super::stream_format::RING_ENDING) of the ring head, or null
@@ -224,13 +224,17 @@ impl Ring {
     }
 
     /// Tells the plugin the classes of the game that the helper draws itself, and the
-    /// reach of the shadow map.
-    fn set_takes(&self, classes: u32, shadow_reach: f32) {
-        unsafe {
-            (*(self.base.add(RING_TAKES) as *const std::sync::atomic::AtomicU32)).store(classes, Ordering::Release);
-            (*(self.base.add(RING_SHADOW_REACH) as *const std::sync::atomic::AtomicU32))
-                .store(shadow_reach.to_bits(), Ordering::Release);
+    /// reach of the shadow map, the way of its shadows and the distance of the actors' shadows.
+    fn set_takes(&self, classes: u32, shadow_reach: f32, sweep: [f32; 3], actor_shadows: f32) {
+        let word = |offset: usize, value: u32| unsafe {
+            (*(self.base.add(offset) as *const std::sync::atomic::AtomicU32)).store(value, Ordering::Release);
+        };
+        word(RING_TAKES, classes);
+        word(RING_SHADOW_REACH, shadow_reach.to_bits());
+        for (i, value) in sweep.iter().enumerate() {
+            word(RING_SHADOW_SWEEP + i * 4, value.to_bits());
         }
+        word(RING_ACTOR_SHADOWS, actor_shadows.to_bits());
     }
 
     fn counter(&self, offset: usize) -> &AtomicU64 {
@@ -1486,7 +1490,12 @@ impl ApplicationHandler for App {
             });
             let inside_before = super::sum_except(&player.renderer.counts.times, super::TIME_RECORDS);
             let frame_end = player.feed(tag, &self.data);
-            self.ring.set_takes(player.takes, player.shadow_reach);
+            self.ring.set_takes(
+                player.takes,
+                player.shadow_reach,
+                player.shadow_sweep,
+                player.actor_shadow_distance,
+            );
             let inside_after = super::sum_except(&player.renderer.counts.times, super::TIME_RECORDS);
             // The time of a record without the parts that are measured on their own.
             let spent = clock.elapsed();

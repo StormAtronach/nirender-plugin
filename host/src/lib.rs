@@ -1217,6 +1217,10 @@ struct Player {
     /// The reach of the extension's shadow map ([`FrameParameters::shadow_reach`]), for the
     /// plugin's animation policy, written into the head of the ring with `takes`.
     pub(crate) shadow_reach: f32,
+    /// [`FrameParameters::shadow_sweep`] and [`FrameParameters::actor_shadow_distance`], for the
+    /// same policy and in the same place.
+    pub(crate) shadow_sweep: [f32; 3],
+    pub(crate) actor_shadow_distance: f32,
     /// The plane of [`FrameParameters::class_plane`] when its call is in the items of the
     /// frame: before the call the world draws that blend and write no depth are drawn only
     /// on its far side, and after it (`split`) only on the side of the camera.

@@ -892,24 +892,33 @@ fn cast_change(instance: &Instance, off: bool) -> Option<bool> {
 }
 
 /// The work of [`reach_send`] for `instance` in `frame`, with the shape's world bound now.
-/// `transform` reads the shape's world transform now.
+/// `transform` reads the shape's world transform now. `shades` is the answer for a skinned one: its
+/// shadow from a bound can be in the view. The bound of the last bones counts too: the helper
+/// casts that pose until other bones come, and an actor that walked away from it would leave its
+/// old shadow for the camera to find.
 fn reach_work(
     instance: &Instance,
     frame: u32,
     bound: [f32; 4],
     eye: [f32; 3],
     reach: f32,
+    shades: impl Fn([f32; 4]) -> bool,
     transform: impl FnOnce() -> [u32; TRANSFORM_WORDS],
 ) -> Reach {
     if instance.displayed_frame == frame || !instance.filled || !instance.sent || instance.drawn_at_place() {
         return Reach::Out;
     }
+    if instance.skinned {
+        return if shades(bound) || shades(instance.posed_bound) {
+            Reach::Bones
+        } else {
+            Reach::Out
+        };
+    }
     if !within_reach(bound, eye, reach) {
         return Reach::Out;
     }
-    if instance.skinned {
-        Reach::Bones
-    } else if instance.transform != transform() {
+    if instance.transform != transform() {
         Reach::Move
     } else {
         Reach::Current
@@ -970,8 +979,8 @@ unsafe fn shape_triangles(shape: usize, kind: u32) -> u64 {
 ///   reaches it. Only a change goes (`INSTANCE_CAST`). The test runs here, after the map scenes:
 ///   `map_casts` changes app culls during a map scene;
 /// - the instances that no scene of the frame displayed, that cast, and that come within the
-///   reach of the helper's shadow map from `camera`, send their moves and their bones (W437 8.1,
-///   P1).
+///   reach of the helper's shadow map from `camera`, send their moves; those whose shadow can be
+///   in the view ([`crate::animation::ActorShadows`]) send their bones (W437 8.1, P1).
 ///
 /// The walk runs under the worker's hold (`worker_events::hold`): no shape of the table is freed
 /// during it.
@@ -1004,6 +1013,7 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
     let t = &mut *tables_open;
     let frame = t.frame;
     let main_send = t.shown.open.then_some(t.shown.send);
+    let shadows = capture::helper_actor_shadows();
     *REACH_WALKED.get(mt) += t.instances.len() as u64;
     let mut checked = 0;
     t.scratch_sends.clear();
@@ -1032,7 +1042,8 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
             continue;
         }
         let bound: [f32; 4] = rd(shape, WORLD_BOUND);
-        match reach_work(instance, frame, bound, eye, reach, || rd(shape, WORLD)) {
+        let shades = |bound| shadows.in_world_view(mt, bound);
+        match reach_work(instance, frame, bound, eye, reach, shades, || rd(shape, WORLD)) {
             Reach::Out => {}
             Reach::Current => checked += 1,
             work => {
@@ -4844,24 +4855,41 @@ mod tests {
         still.filled = true;
         still.sent = true;
         still.transform = at;
-        assert_eq!(reach_work(&still, frame, near, eye, reach, || at), Reach::Current);
-        assert_eq!(reach_work(&still, frame, near, eye, reach, || moved), Reach::Move);
-        assert_eq!(reach_work(&still, frame, far, eye, reach, || moved), Reach::Out);
+        assert_eq!(reach_work(&still, frame, near, eye, reach, |_| false, || at), Reach::Current);
+        assert_eq!(reach_work(&still, frame, near, eye, reach, |_| false, || moved), Reach::Move);
+        assert_eq!(reach_work(&still, frame, far, eye, reach, |_| false, || moved), Reach::Out);
         still.displayed_frame = frame;
-        assert_eq!(reach_work(&still, frame, near, eye, reach, || moved), Reach::Out, "displayed");
+        assert_eq!(
+            reach_work(&still, frame, near, eye, reach, |_| false, || moved),
+            Reach::Out,
+            "displayed"
+        );
         still.displayed_frame = frame - 1;
         still.sent = false;
-        assert_eq!(reach_work(&still, frame, near, eye, reach, || moved), Reach::Out, "no record");
+        assert_eq!(
+            reach_work(&still, frame, near, eye, reach, |_| false, || moved),
+            Reach::Out,
+            "no record"
+        );
         let mut skinned = Instance::new(2, CLASS_UNKNOWN, 1, 2, 0, true, false, false);
         skinned.filled = true;
         skinned.sent = true;
-        assert_eq!(reach_work(&skinned, frame, near, eye, reach, || at), Reach::Bones);
-        assert_eq!(reach_work(&skinned, frame, far, eye, reach, || at), Reach::Out);
+        assert_eq!(reach_work(&skinned, frame, near, eye, reach, |_| true, || at), Reach::Bones);
+        assert_eq!(reach_work(&skinned, frame, near, eye, reach, |_| false, || at), Reach::Out);
+        // It walked to where its shadow is not seen, from where the helper still has its pose.
+        let mut walked = Instance::new(5, CLASS_UNKNOWN, 1, 2, 0, true, false, false);
+        (walked.filled, walked.sent, walked.posed_bound) = (true, true, near);
+        assert_eq!(
+            reach_work(&walked, frame, far, eye, reach, |b| b == near, || at),
+            Reach::Bones
+        );
+        walked.posed_bound = far;
+        assert_eq!(reach_work(&walked, frame, far, eye, reach, |b| b == near, || at), Reach::Out);
         let mut particles = Instance::new(3, CLASS_UNKNOWN, 1, 2, 0, false, false, true);
         particles.filled = true;
         particles.sent = true;
         assert_eq!(
-            reach_work(&particles, frame, near, eye, reach, || moved),
+            reach_work(&particles, frame, near, eye, reach, |_| false, || moved),
             Reach::Out,
             "at its place"
         );

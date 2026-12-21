@@ -248,9 +248,17 @@ pub struct FrameParameters {
     /// this field.
     pub world_lights: bool,
     /// The reach of the extension's shadow map in units of the world, 0 without shadows:
-    /// the plugin animates what the map reaches, so that a shadow moves while its caster
-    /// is out of view.
+    /// the plugin sends the moves and the cast state of what the map reaches, so that a shadow
+    /// moves while its caster is out of view.
     pub shadow_reach: f32,
+    /// The way of the sun's light in the world times the length of the shadows that the
+    /// extension's culls keep; zero without shadows. The plugin animates an actor out of the view
+    /// when its bound, moved along this, meets the view. With zero and a `shadow_reach`, it
+    /// animates all within the reach.
+    pub shadow_sweep: [f32; 3],
+    /// How far from the camera the actors cast ([`crate::TableCast::actor_distance`]), 0 when
+    /// none casts: no actor out of the view animates past it.
+    pub actor_shadow_distance: f32,
     /// The number of views of a frame that get the parts a mod asks for (the player's
     /// `views.full_tier_max`, up to 32, the view slots): see `engine::full_tier`. [`None`] keeps the number the
     /// player has (1 at the start).

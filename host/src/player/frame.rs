@@ -113,6 +113,8 @@ impl Player {
             table_cast_ran: false,
             takes: 0,
             shadow_reach: 0.0,
+            shadow_sweep: [0.0; 3],
+            actor_shadow_distance: 0.0,
             plane_ahead: None,
             split_slots: None,
             split_kept: Vec::new(),

@@ -52,9 +52,9 @@ use crate::stream_format::{
     HEADER_ENVMAP_KNOWN, HEADER_ENVMAP_LIT, HEADER_QUEUE_FLUSH, HEADER_QUEUE_MARKED, HEADER_SCENE_TARGET,
     HEADER_SCENE_VIEWS, HEADER_SCENE_WIREFRAME, HEADER_VIEW_PLACES, HEADER_WALK_PLACES, HEADER_WORLD_WALK,
     MESSAGES_CAPACITY, MESSAGES_HEAD, MESSAGES_MAGIC, MESSAGES_MEMORY, MESSAGES_READ, MESSAGES_WRITTEN, READ_EVENT,
-    RECORDS_EVENT, REPLY_CAPACITY, REPLY_HEAD, REPLY_HEIGHT, REPLY_REQUEST, REPLY_WIDTH, RING_CAPACITY, RING_CLOSED,
-    RING_GAME_WAITING, RING_HEAD, RING_MAGIC, RING_READ, RING_SHADOW_REACH, RING_TAKES, RING_WAITING, RING_WRITTEN,
-    TILES_MEMORY, TILE_BYTES, TILE_HEAD, TILE_HEIGHT, TILE_SLOTS, TILE_TICKET, TILE_WIDTH,
+    RECORDS_EVENT, REPLY_CAPACITY, REPLY_HEAD, REPLY_HEIGHT, REPLY_REQUEST, REPLY_WIDTH, RING_ACTOR_SHADOWS, RING_CAPACITY,
+    RING_CLOSED, RING_GAME_WAITING, RING_HEAD, RING_MAGIC, RING_READ, RING_SHADOW_REACH, RING_SHADOW_SWEEP, RING_TAKES,
+    RING_WAITING, RING_WRITTEN, TILES_MEMORY, TILE_BYTES, TILE_HEAD, TILE_HEIGHT, TILE_SLOTS, TILE_TICKET, TILE_WIDTH,
 };
 
 pub const MAGIC: &[u8; 8] = b"NIRCAP01";
@@ -1917,6 +1917,24 @@ pub unsafe fn helper_shadow_reach() -> f32 {
             (*(ring.base.add(RING_SHADOW_REACH) as *const core::sync::atomic::AtomicU32)).load(Ordering::Relaxed),
         ),
         _ => 0.0,
+    }
+}
+
+/// What the helper's shadow map asks of the animation, as the helper wrote it into the head of the
+/// ring at its last frame; no shadows without a ring.
+pub unsafe fn helper_actor_shadows() -> crate::animation::ActorShadows {
+    let lock = crate::sync::device_lock();
+    let Some(s) = state(&lock) else { return Default::default() };
+    let Some(Sink::Ring(ring)) = s.out.as_ref() else {
+        return Default::default();
+    };
+    let word = |offset: usize| {
+        f32::from_bits((*(ring.base.add(offset) as *const core::sync::atomic::AtomicU32)).load(Ordering::Relaxed))
+    };
+    crate::animation::ActorShadows {
+        reach: word(RING_SHADOW_REACH),
+        sweep: core::array::from_fn(|i| word(RING_SHADOW_SWEEP + i * 4)),
+        distance: word(RING_ACTOR_SHADOWS),
     }
 }
 

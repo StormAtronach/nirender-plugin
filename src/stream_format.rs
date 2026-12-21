@@ -55,8 +55,10 @@
 //! | 72 | u32 | plugin | the game waits for the helper (Ryker's `fix/plugin-limits`) |
 //! | 76 | u32 | helper | [`RING_ALLOWANCE`]: the seconds a step of the helper's frame thread may take |
 //! | 80 | u32 | helper | [`RING_ENDING`]: the exit code that the helper announced, 0 for none |
+//! | 84 | 3 x f32 | helper | [`RING_SHADOW_SWEEP`]: how far and where a shadow falls |
+//! | 96 | f32 | helper | [`RING_ACTOR_SHADOWS`]: the distance of the actors' shadows |
 //!
-//! The free area of the ring head: 84 to 127.
+//! The free area of the ring head: 100 to 127.
 
 /// The format of the stream that this build writes and reads. 2: the SIZE record (the game
 /// made its renderer again at a new size, 2026-10-28). 3: the bone influences after the indexes
@@ -190,6 +192,14 @@ pub const RING_WAITING: usize = 36;
 /// The reach of the helper's shadow map in units of the world (the bits of an f32; 0
 /// without shadows), for the animation policy of the plugin (`animation`).
 pub const RING_SHADOW_REACH: usize = 40;
+/// The way of the sun's light in the world times the length of the shadows that the helper's
+/// culls keep (3 f32): a caster at `p` can shade the places from `p` to `p` + this. Zero without
+/// shadows, and from a helper that does not write it: then [`RING_SHADOW_REACH`] alone says what
+/// animates out of the view.
+pub const RING_SHADOW_SWEEP: usize = 84;
+/// How far from the camera the actors cast into the helper's shadow map, in units of the world
+/// (f32): out of the view, they animate only within it. Read only with a sweep that is not zero.
+pub const RING_ACTOR_SHADOWS: usize = 96;
 /// The helper's busy time for each frame, in microseconds (u32), written at each frame it
 /// shows, for the pacing of the game (`pacing` of the plugin).
 pub const RING_BUSY: usize = 44;
@@ -657,9 +667,13 @@ mod tests {
             (RING_GAME_WAITING, 4),
             (RING_ALLOWANCE, 4),
             (RING_ENDING, 4),
+            (RING_SHADOW_SWEEP, 4),
+            (RING_SHADOW_SWEEP + 4, 4),
+            (RING_SHADOW_SWEEP + 8, 4),
+            (RING_ACTOR_SHADOWS, 4),
         ];
         // The free area of the head (the doc of this file) starts after the last word.
-        assert_eq!(words_fit(&ring, RING_HEAD), 84);
+        assert_eq!(words_fit(&ring, RING_HEAD), 100);
         words_fit(
             &[(REPLY_REQUEST, 4), (REPLY_WIDTH, 4), (REPLY_HEIGHT, 4), (REPLY_CAPACITY, 4)],
             REPLY_HEAD,

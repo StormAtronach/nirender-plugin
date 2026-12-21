@@ -693,7 +693,9 @@ impl Player {
             .parameters
             .as_ref()
             .map_or(0, |p| p.watched & (1 << scene::CLASS_WATER_PLANE));
-        self.shadow_reach = self.parameters.as_ref().map_or(0.0, |p| p.shadow_reach);
+        let shadows = |p: &FrameParameters| (p.shadow_reach, p.shadow_sweep, p.actor_shadow_distance);
+        (self.shadow_reach, self.shadow_sweep, self.actor_shadow_distance) =
+            self.parameters.as_ref().map_or((0.0, [0.0; 3], 0.0), shadows);
         if let Some(max) = self.parameters.as_ref().and_then(|p| p.full_tier_max) {
             self.views.tier.set_max(max);
         }

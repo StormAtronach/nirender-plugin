@@ -4,8 +4,8 @@
 //! bit 8 of an animation node, and three readers consume them. The engine's walk sets these
 //! flags itself. In mode gpu the readers' ports (`ports/animation.rs`) also set the flag on
 //! the nodes that the policy selects here. The test is the node's world bound against the
-//! planes of the world camera and, by the policy, the reach of the shadow map that the
-//! helper reports (`capture::helper_shadow_reach`). A node that the engine's walk does not reach
+//! planes of the world camera and, by the policy, the same test of its shadow, with the way of the
+//! sun's light and the distance that the helper reports ([`ActorShadows`]). A node that the engine's walk does not reach
 //! is not selected: it, or a node above it, is app-culled; a switch or a level of detail above
 //! it has another child selected, or none; a plain node above it has no geometry.
 //!
@@ -26,8 +26,9 @@
 //! `Cell::simulate` 0x4E3490 passes the arm camera in the first person.
 //!
 //! The policy (`NIRENDER_ANIMATION`, `nirender.animationPolicy`): `view` animates what is
-//! in the camera's view; `shadows` (the default) also what the shadow map reaches, so that a
-//! shadow moves while its caster is out of view; `all` animates everything loaded.
+//! in the camera's view; `shadows` (the default) also what casts a shadow that can be in the view,
+//! so that a shadow moves while its caster is out of view (nothing more while there are no sun
+//! shadows); `all` animates everything loaded.
 
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
@@ -40,7 +41,6 @@ use crate::mem::rd;
 
 const SLOT_GET_WORLD_BOUND: usize = crate::gen::layouts::InterfaceNiAVObject::GetWorldBound;
 const WORLD_TRANSLATION: usize = crate::gen::layouts::NiAVObject::worldTransform_translation;
-const BOUND_RADIUS: usize = crate::gen::layouts::NiBound::radius;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
@@ -247,6 +247,58 @@ fn within(planes: &[[f64; 4]], [x, y, z, radius]: [f64; 4]) -> bool {
     !planes.is_empty() && planes.iter().all(|p| p[0] * x + p[1] * y + p[2] * z - p[3] > -radius)
 }
 
+/// What the helper's shadow map asks of the animation out of the view
+/// (`capture::helper_actor_shadows`). The default is no shadows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActorShadows {
+    /// `RING_SHADOW_REACH`: 0 without shadows.
+    pub reach: f32,
+    /// `RING_SHADOW_SWEEP`: the way and the length of the shadows, or zero for the reach alone.
+    pub sweep: [f32; 3],
+    /// `RING_ACTOR_SHADOWS`: how far from the camera the actors cast.
+    pub distance: f32,
+}
+
+/// What a bound gets in [`ActorShadows::in_view`] over its radius: a part of its distance and some
+/// units. The camera of the test is that of the frame before (the display flag), and the helper
+/// casts a pose of a caster out of the view one picture late: with the margin, a caster that a
+/// turn of the camera brings near is posed before its shadow is seen.
+const MARGIN_OF_DISTANCE: f64 = 0.1;
+const MARGIN: f64 = 64.0;
+
+impl ActorShadows {
+    /// Whether an actor with the world bound `bound` can cast a shadow into the view of `planes`
+    /// from the camera at `eye`. The shadow is the bound moved along the sweep. It is out of the
+    /// view when both of its ends are outside one plane: a shadow past a corner of the view counts
+    /// as in it, and no shadow in the view is missed.
+    fn in_view(&self, planes: &[[f64; 4]], eye: [f32; 3], bound: [f32; 4]) -> bool {
+        let to: [f64; 3] = core::array::from_fn(|i| f64::from(bound[i]) - f64::from(eye[i]));
+        let away = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
+        let radius = f64::from(bound[3]);
+        let near = |reach: f32| reach > 0.0 && away - radius <= f64::from(reach);
+        if self.sweep == [0.0; 3] {
+            return near(self.reach);
+        }
+        if !near(self.distance) {
+            return false;
+        }
+        let radius = radius + MARGIN + MARGIN_OF_DISTANCE * away;
+        let [x, y, z, _] = bound.map(f64::from);
+        let [sx, sy, sz] = self.sweep.map(f64::from);
+        planes.iter().all(|p| {
+            let caster = p[0] * x + p[1] * y + p[2] * z - p[3];
+            let end = caster + p[0] * sx + p[1] * sy + p[2] * sz;
+            caster.max(end) > -radius
+        })
+    }
+
+    /// [`ActorShadows::in_view`] for the world camera of the last world scene ([`note_camera`]).
+    pub fn in_world_view(&self, t: &MainThread, bound: [f32; 4]) -> bool {
+        let camera = &*CAMERA.get(t);
+        self.in_view(&camera.planes, camera.position, bound)
+    }
+}
+
 /// The setter of a miss from the cameras whose planes hold the bound: another camera first, as the
 /// world camera's planes made the policy's no.
 fn setter_among(bound: [f64; 4], cameras: &[(bool, &[[f64; 4]])]) -> Setter {
@@ -297,7 +349,7 @@ pub(crate) unsafe fn node_name(node: usize) -> String {
 }
 
 /// Whether the node animates this frame by the policy: its world bound within the planes of
-/// the world camera, or within the reach of the shadow map (policy `shadows`), or always
+/// the world camera, or its shadow there (policy `shadows`), or always
 /// (policy `all`). Not when the engine's walk would not reach the node (`withheld`). A chain
 /// that the walk cannot read to its end counts as reached: the node animates, as it did
 /// before this test. A node without a bound animates: none of the three readers can meet one
@@ -369,8 +421,8 @@ pub unsafe fn displayed_by_walk(t: &MainThread, node: usize, reader: Reader, wal
     answer
 }
 
-/// The count to raise when the policy selects the node by its bound: in the view, or in the
-/// reach of the shadow map. [`None`] when neither holds.
+/// The count to raise when the policy selects the node by its bound: in the view, or with its
+/// shadow there ([`ActorShadows::in_view`]). [`None`] when neither holds.
 ///
 /// A node without a bound answers `NO_BOUND`. The three readers' nodes are all
 /// `BSAnimationNode`, whose `GetWorldBound` is `NiAVObject::GetWorldBound` 0x4430B0 (vtable
@@ -387,14 +439,9 @@ unsafe fn reached(t: &MainThread, node: usize, policy: Policy) -> Option<&'stati
         return Some(&BY_VIEW);
     }
     if policy == Policy::ViewShadows {
-        let reach = crate::capture::helper_shadow_reach();
-        if reach > 0.0 {
-            let centre: [f32; 3] = rd(bound, 0);
-            let radius: f32 = rd(bound, BOUND_RADIUS);
-            let d: [f32; 3] = core::array::from_fn(|i| centre[i] - camera.position[i]);
-            if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - radius <= reach {
-                return Some(&BY_SHADOWS);
-            }
+        let shadows = crate::capture::helper_actor_shadows();
+        if shadows.in_view(&camera.planes, camera.position, rd(bound, 0)) {
+            return Some(&BY_SHADOWS);
         }
     }
     None
@@ -720,14 +767,93 @@ pub fn report() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        barred_by, cast_withheld_by, child_at, indexed_child, lod_index, setter_among, withheld_by, within, CastTest,
-        CastWithheld, Setter, Withheld, APP_CULLED, CONTAINS_GEOMETRY,
+        barred_by, cast_withheld_by, child_at, indexed_child, lod_index, setter_among, withheld_by, within, ActorShadows,
+        CastTest, CastWithheld, Setter, Withheld, APP_CULLED, CONTAINS_GEOMETRY,
     };
     use crate::gen::layouts::{NiAVObject as AV, NiCamera as C, NiNode as NODE, NiSwitchNode as SWITCH};
     use crate::main_thread::MainThread;
     use crate::mem::rd;
 
     const SQUARE: fn(f32) -> f32 = |value| value * value;
+
+    /// A view along +x from the origin, 45 degrees to each side, to 7000 units.
+    const VIEW: [[f64; 4]; 6] = [
+        [1.0, 0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0, -7000.0],
+        [0.70710678, 0.70710678, 0.0, 0.0],
+        [0.70710678, -0.70710678, 0.0, 0.0],
+        [0.70710678, 0.0, 0.70710678, 0.0],
+        [0.70710678, 0.0, -0.70710678, 0.0],
+    ];
+
+    fn shadows(sweep: [f32; 3]) -> ActorShadows {
+        ActorShadows {
+            reach: 4000.0,
+            sweep,
+            distance: 4000.0,
+        }
+    }
+
+    #[test]
+    fn an_actor_out_of_the_view_animates_when_its_shadow_falls_in_it() {
+        let seen = |s: ActorShadows, bound| s.in_view(&VIEW, [0.0; 3], bound);
+        let behind = [-1000.0, 0.0, 0.0, 70.0];
+        // The sun behind the camera throws the shadow into the view; the sun ahead, away from it.
+        assert!(seen(shadows([7600.0, 0.0, -3000.0]), behind));
+        assert!(!seen(shadows([-7600.0, 0.0, -3000.0]), behind));
+        // Far beside the view, with a shadow that goes along the view.
+        assert!(!seen(shadows([0.0, 7600.0, -3000.0]), [-3000.0, 1000.0, 0.0, 70.0]));
+        // Its own bound in the view is enough, and the distance limits both.
+        assert!(seen(shadows([-7600.0, 0.0, -3000.0]), [500.0, 0.0, 0.0, 70.0]));
+        assert!(!seen(shadows([7600.0, 0.0, -3000.0]), [-4100.0, 0.0, 0.0, 70.0]));
+    }
+
+    #[test]
+    fn the_distance_and_the_reach_of_the_shadows_hold() {
+        let seen = |s: ActorShadows, bound| s.in_view(&VIEW, [0.0; 3], bound);
+        let near = [-1000.0, 0.0, 0.0, 70.0];
+        let along = [7600.0, 0.0, -3000.0];
+        assert!(
+            !seen(
+                ActorShadows {
+                    distance: 0.0,
+                    ..shadows(along)
+                },
+                near
+            ),
+            "no actor casts"
+        );
+        assert!(!seen(
+            ActorShadows {
+                distance: 500.0,
+                ..shadows(along)
+            },
+            near
+        ));
+        assert!(
+            !seen(
+                ActorShadows {
+                    distance: 0.0,
+                    ..shadows(along)
+                },
+                [0.0, 0.0, 0.0, 70.0]
+            ),
+            "around the camera"
+        );
+        // No sweep: all within the reach, wherever its shadow falls.
+        assert!(seen(shadows([0.0; 3]), near));
+        assert!(!seen(shadows([0.0; 3]), [-4100.0, 0.0, 0.0, 70.0]));
+        assert!(!seen(ActorShadows::default(), near), "no sun shadows");
+    }
+
+    /// A caster just past the view's side is posed before a turn brings its shadow in.
+    #[test]
+    fn the_margin_grows_with_the_distance() {
+        let up = shadows([0.0, 0.0, -1.0]);
+        let beside = |x: f32, gap: f32| up.in_view(&VIEW, [0.0; 3], [x, x + gap * 1.4142135, 0.0, 0.0]);
+        assert!(beside(100.0, 60.0) && !beside(100.0, 120.0));
+        assert!(beside(2000.0, 300.0) && !beside(2000.0, 420.0));
+    }
 
     /// The stops of the test level: one level, 0 to 1000.
     #[test]
