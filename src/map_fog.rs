@@ -40,6 +40,7 @@ use crate::mem::rd;
 use crate::ports::{ni, textures};
 use crate::ptr_hash::HashMap;
 use crate::sync::LockCell;
+use crate::texture_formats::widen_16_bits;
 
 /// `worldController`, its `mapRenderTarget`, and the target's `screenPolygon`.
 const WORLD_CONTROLLER: usize = 0x7C67DC;
@@ -336,6 +337,7 @@ unsafe fn read_blob(lock: &crate::sync::DeviceLock) -> bool {
                     .flat_map(|p| [p[0], p[1], p[2], 255])
                     .collect(),
             ),
+            // Widened as the helper widens it (`texture_formats`).
             (23..=26, 2) => Some(widen_16_bits(d3d_format, &level[..(width * height * 2) as usize])),
             (DXT1, _) if width % 4 == 0 && height % 4 == 0 && level.len() >= (width / 4 * height / 4 * 8) as usize => {
                 Some(decode_dxt1(width, height, level))
@@ -358,28 +360,6 @@ unsafe fn read_blob(lock: &crate::sync::DeviceLock) -> bool {
     }
     ni::release(source);
     ok
-}
-
-/// The helper's widening of a 16-bit format (`host/src/d3d.rs` `expand_16_bits`): blue first.
-fn widen_16_bits(d3d_format: u32, source: &[u8]) -> Vec<u8> {
-    let wide = |value: u16, bits: u32| -> u8 { ((value as u32 * 255 + ((1 << bits) - 1) / 2) / ((1 << bits) - 1)) as u8 };
-    let mut pixels = Vec::with_capacity(source.len() * 2);
-    for pair in source.chunks_exact(2) {
-        let p = u16::from_le_bytes([pair[0], pair[1]]);
-        let (red, green, blue, alpha) = match d3d_format {
-            23 => (wide(p >> 11, 5), wide(p >> 5 & 63, 6), wide(p & 31, 5), 255),
-            24 => (wide(p >> 10 & 31, 5), wide(p >> 5 & 31, 5), wide(p & 31, 5), 255),
-            25 => (
-                wide(p >> 10 & 31, 5),
-                wide(p >> 5 & 31, 5),
-                wide(p & 31, 5),
-                if p >> 15 != 0 { 255 } else { 0 },
-            ),
-            _ => (wide(p >> 8 & 15, 4), wide(p >> 4 & 15, 4), wide(p & 15, 4), wide(p >> 12, 4)),
-        };
-        pixels.extend_from_slice(&[blue, green, red, alpha]);
-    }
-    pixels
 }
 
 /// The texels of DXT1 blocks: the end colours widened by repeating their high bits, the two

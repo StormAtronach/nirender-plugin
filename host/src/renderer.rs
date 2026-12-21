@@ -1735,7 +1735,7 @@ impl Renderer {
                 bytes.extend_from_slice(&pixels[from.min(to)..to.min(from + size)]);
                 bytes.resize(start + size, 0);
             }
-            if d3d_format == 22 {
+            if crate::d3d::opaque(d3d_format) {
                 // No alpha in this format.
                 for pixel in bytes[start..].chunks_exact_mut(4) {
                     pixel[3] = 255;
@@ -2248,7 +2248,7 @@ impl Renderer {
         let rows = if decode { height } else { rows };
         if expands(*d3d_format) {
             pixels = std::borrow::Cow::Owned(gpu_pixels(*d3d_format, &pixels));
-        } else if *d3d_format == 22 {
+        } else if crate::d3d::opaque(*d3d_format) {
             // No alpha in this format.
             for pixel in pixels.to_mut().chunks_exact_mut(4) {
                 pixel[3] = 255;

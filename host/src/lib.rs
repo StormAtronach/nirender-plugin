@@ -85,6 +85,11 @@ pub mod debug_shapes_format;
 // box names the file (see the file).
 #[path = "../../src/dump_name.rs"]
 mod dump_name;
+// The one home of the texture format table, shared with the plugin crate (see the file). The
+// columns of what the plugin's device accepts are read only there.
+#[path = "../../src/texture_formats.rs"]
+#[allow(dead_code)]
+mod texture_formats;
 pub use extension::*;
 mod view_kind;
 pub use view_kind::{Additions, ViewKey, ViewKind};

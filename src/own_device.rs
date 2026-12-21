@@ -211,14 +211,22 @@ const CAPS: [u32; 53] = [
 
 /// D3DFMT_X8R8G8B8, the format of the display and of the back buffer.
 const DISPLAY_FORMAT: u32 = 22;
-const DXT: [u32; 5] = [0x3154_5844, 0x3254_5844, 0x3354_5844, 0x3454_5844, 0x3554_5844];
-/// The formats that the Direct3D of the testing computer accepted for a texture that the
-/// game draws into, and the ones it accepted in addition for a texture. The game does not
-/// start with a shorter list.
-const TARGET_FORMATS: [u32; 13] = [0x15, 0x16, 0x17, 0x18, 0x19, 0x1c, 0x32, 0x33, 0x3c, 0x3d, 0x3e, 0x3f, 0x40];
-const TEXTURE_ONLY_FORMATS: [u32; 3] = [0x1a, 0x1e, 0x34];
-/// D3DFMT_D24S8, D3DFMT_D24X8 and D3DFMT_D16.
-const DEPTH_FORMATS: [u32; 3] = [75, 77, 80];
+
+/// The formats accepted for a depth buffer (usage 2), for a texture that the game draws into
+/// (usage 1) and for a texture: the columns of the shared table (`texture_formats`), which are
+/// what the Direct3D of the testing computer accepted. The game does not start with a shorter
+/// list, and the helper makes each of them.
+fn accepted(usage: u32, format: u32) -> bool {
+    crate::texture_formats::format(format).is_some_and(|row| {
+        if usage & 2 != 0 {
+            row.depth
+        } else if usage & 1 != 0 {
+            row.target
+        } else {
+            row.texture
+        }
+    })
+}
 
 struct State {
     /// The D3DPRESENT_PARAMETERS of `CreateDevice` or of the last `Reset`.
@@ -492,14 +500,7 @@ unsafe extern "system" fn d3d_check_device_format(
     _resource: u32,
     format: u32,
 ) -> u32 {
-    let accepted = if usage & 2 != 0 {
-        DEPTH_FORMATS.contains(&format)
-    } else if usage & 1 != 0 {
-        TARGET_FORMATS.contains(&format)
-    } else {
-        TARGET_FORMATS.contains(&format) || TEXTURE_ONLY_FORMATS.contains(&format) || DXT.contains(&format)
-    };
-    if accepted {
+    if accepted(usage, format) {
         OK
     } else {
         NOT_AVAILABLE
@@ -530,7 +531,7 @@ unsafe extern "system" fn d3d_check_depth_match(
     _target: u32,
     depth: u32,
 ) -> u32 {
-    if DEPTH_FORMATS.contains(&depth) {
+    if accepted(2, depth) {
         OK
     } else {
         NOT_AVAILABLE
@@ -1331,6 +1332,27 @@ methods! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The accepted formats are the lists of the testing computer, as before the shared table
+    /// (A3c), and the helper makes each texture and target of them.
+    #[test]
+    fn the_accepted_formats_are_the_testing_computers_and_the_helper_makes_them() {
+        const DXT: [u32; 5] = [0x3154_5844, 0x3254_5844, 0x3354_5844, 0x3454_5844, 0x3554_5844];
+        const TARGET: [u32; 13] = [0x15, 0x16, 0x17, 0x18, 0x19, 0x1c, 0x32, 0x33, 0x3c, 0x3d, 0x3e, 0x3f, 0x40];
+        const TEXTURE_ONLY: [u32; 3] = [0x1a, 0x1e, 0x34];
+        const DEPTH: [u32; 3] = [75, 77, 80];
+        let probed = (0..=0x100u32).chain(DXT).chain([crate::d3d::D3DFMT_BC7]);
+        for format in probed {
+            assert_eq!(accepted(2, format), DEPTH.contains(&format), "depth {format:#x}");
+            assert_eq!(accepted(1, format), TARGET.contains(&format), "target {format:#x}");
+            let texture = TARGET.contains(&format) || TEXTURE_ONLY.contains(&format) || DXT.contains(&format);
+            assert_eq!(accepted(0, format), texture, "texture {format:#x}");
+            if accepted(0, format) || accepted(1, format) {
+                let row = crate::texture_formats::format(format).unwrap();
+                assert_ne!(row.made, crate::texture_formats::Made::No, "{format:#x}");
+            }
+        }
+    }
 
     /// A restart has its own ring and its own log; the first start keeps the names of before.
     #[test]

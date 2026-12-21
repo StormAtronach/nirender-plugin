@@ -1,5 +1,6 @@
 //! Direct3D 8 values to wgpu: the blend factors, the compare functions, the stencil
-//! operations, the sampler modes, the texture formats and their decoders (DXT, 16-bit),
+//! operations, the sampler modes, the texture formats (from the table shared with the plugin,
+//! `texture_formats`, which also widens the formats the GPU has no match for) and the DXT decoder,
 //! the flexible vertex formats, and the D3DCOLOR. Pure functions of the values the
 //! stream carries; nothing here touches a device.
 
@@ -71,60 +72,54 @@ pub(crate) fn compare(value: u32) -> wgpu::CompareFunction {
     }
 }
 
-/// 'BC7 ', MGE XE's FourCC of a BC7 texture (`MGE_D3DFMT_BC7`); the plugin sends it for a
-/// texture that MGE XE's DDS reader patch marks as BC7.
-pub(crate) const D3DFMT_BC7: u32 = 0x2037_4342;
-
 /// True for a block format that [`decode_dxt`] can make pixels of: the DXT formats. A BC7
 /// texture of a size that the GPU cannot take as blocks has no such way.
 pub(crate) fn cpu_decodes(d3d_format: u32) -> bool {
-    matches!(
-        d3d_format,
-        0x3154_5844 | 0x3254_5844 | 0x3354_5844 | 0x3454_5844 | 0x3554_5844
-    )
+    use crate::texture_formats::{Gpu, Made};
+    crate::texture_formats::format(d3d_format)
+        .is_some_and(|row| matches!(row.made, Made::AsIs(Gpu::Bc1 | Gpu::Bc2 | Gpu::Bc3)))
 }
 
 /// How a texture update of a level lies in the stream, from [`texture_format`]: the bytes of a
-/// block (0 for no blocks), the bytes of a row for the GPU, the rows, and the bytes in the stream.
+/// block (0 for no blocks), the bytes of a row for the GPU, the rows, and the bytes in the stream
+/// (the plugin's lock gives the same, from the same table: `texture_formats::level_size`).
 pub(crate) fn level_layout(d3d_format: u32, width: u32, height: u32) -> (u32, u32, u32, usize) {
+    let (stream_bytes, stream_row) = crate::texture_formats::level_size(d3d_format, width, height);
     match texture_format(d3d_format) {
         Some((format, block, _)) if block != 0 => {
-            let block = block as u32;
-            let (block_width, block_height) = format.block_dimensions();
-            let (across, down) = (width.div_ceil(block_width), height.div_ceil(block_height));
-            (block, across * block, down, (across * down * block) as usize)
+            let (_, block_height) = format.block_dimensions();
+            (block as u32, stream_row, height.div_ceil(block_height), stream_bytes)
         }
         texture => {
             // A format without blocks: the bytes of its pixel on the GPU. A format that this
-            // program does not make counts as 4 bytes a pixel in the stream and on the GPU.
+            // program does not make counts as 4 bytes a pixel on the GPU.
             let gpu_bytes = texture.map_or(4, |(format, ..)| format.block_copy_size(None).unwrap_or(4));
-            let source_bytes = texture.map_or(4, |(.., source_bytes)| source_bytes as u32);
-            (0, width * gpu_bytes, height, (width * height * source_bytes) as usize)
+            (0, width * gpu_bytes, height, stream_bytes)
         }
     }
 }
 
 /// The format of the GPU for a D3DFORMAT, the bytes of one of its blocks (0 for a format
-/// without blocks), and the bytes of a pixel in the stream. [`None`] for a format that this
-/// program does not make.
+/// without blocks), and the bytes of a pixel in the stream, from the shared table
+/// (`texture_formats`). [`None`] for a format that this program does not make.
 pub(crate) fn texture_format(d3d_format: u32) -> Option<(wgpu::TextureFormat, usize, usize)> {
-    let (format, source_bytes) = match d3d_format {
-        0x3154_5844 => (wgpu::TextureFormat::Bc1RgbaUnorm, 0),
-        0x3354_5844 => (wgpu::TextureFormat::Bc2RgbaUnorm, 0),
-        0x3554_5844 => (wgpu::TextureFormat::Bc3RgbaUnorm, 0),
+    use crate::texture_formats::{Gpu, Made};
+    let row = crate::texture_formats::format(d3d_format)?;
+    let gpu = match row.made {
+        Made::No => return None,
+        Made::AsIs(gpu) | Made::Opaque(gpu) | Made::Widen(gpu) => gpu,
+    };
+    let format = match gpu {
+        Gpu::Bgra8 => wgpu::TextureFormat::Bgra8Unorm,
+        Gpu::Snorm8 => wgpu::TextureFormat::Rgba8Snorm,
+        Gpu::Bc1 => wgpu::TextureFormat::Bc1RgbaUnorm,
+        Gpu::Bc2 => wgpu::TextureFormat::Bc2RgbaUnorm,
+        Gpu::Bc3 => wgpu::TextureFormat::Bc3RgbaUnorm,
         // MGE XE's BC7 ('BC7 '): DXGI_FORMAT_BC7_UNORM and its sRGB form both, as MGE XE's
         // Direct3D 9 path shows them (the engine treats the texels as stored).
-        D3DFMT_BC7 => (wgpu::TextureFormat::Bc7RgbaUnorm, 0),
-        21 | 22 => (wgpu::TextureFormat::Bgra8Unorm, 4),
-        // D3DFMT_R5G6B5, X1R5G5B5, A1R5G5B5 and A4R4G4B4: this program makes 4 bytes of them.
-        23..=26 => (wgpu::TextureFormat::Bgra8Unorm, 2),
-        // D3DFMT_V8U8, L6V5U5 and X8L8V8U8, bump maps: this program makes 4 bytes of them
-        // (`bump_pixels`).
-        60 | 61 => (wgpu::TextureFormat::Rgba8Snorm, 2),
-        62 => (wgpu::TextureFormat::Rgba8Snorm, 4),
-        _ => return None,
+        Gpu::Bc7 => wgpu::TextureFormat::Bc7RgbaUnorm,
     };
-    Some((format, block_bytes(format), source_bytes))
+    Some((format, block_bytes(format), row.pixel_bytes as usize))
 }
 
 /// The bytes of one block of a block format, from wgpu; 0 for a format without blocks.
@@ -138,57 +133,17 @@ fn block_bytes(format: wgpu::TextureFormat) -> usize {
 
 /// True for a format whose pixels this program makes again ([`gpu_pixels`]).
 pub(crate) fn expands(d3d_format: u32) -> bool {
-    (23..=26).contains(&d3d_format) || is_bump(d3d_format)
+    crate::texture_formats::format(d3d_format).is_some_and(|row| matches!(row.made, crate::texture_formats::Made::Widen(_)))
 }
 
-fn is_bump(d3d_format: u32) -> bool {
-    (60..=62).contains(&d3d_format)
+/// True for a format whose fourth byte is not used: its pixels get an alpha of 255.
+pub(crate) fn opaque(d3d_format: u32) -> bool {
+    crate::texture_formats::format(d3d_format).is_some_and(|row| matches!(row.made, crate::texture_formats::Made::Opaque(_)))
 }
 
-/// The pixels for the GPU of a format that [`expands`] names.
+/// The pixels for the GPU of a format that [`expands`] names (`texture_formats::widen`).
 pub(crate) fn gpu_pixels(d3d_format: u32, source: &[u8]) -> Vec<u8> {
-    if is_bump(d3d_format) {
-        bump_pixels(d3d_format, source)
-    } else {
-        expand_16_bits(d3d_format, source)
-    }
-}
-
-/// Makes pixels with the bytes U, V, luminance, alpha for a GPU format with four signed numbers,
-/// from V8U8, L6V5U5 or X8L8V8U8. The GPU has no format with a sign on U and V only. So the
-/// luminance, from 0 to 1 in the source, is written as a number from 0 to 127, which the GPU reads
-/// as 0 to 1. Direct3D reads 1 for a channel that a format does not have: the byte 127, for the
-/// alpha of each format and for the luminance of V8U8.
-fn bump_pixels(d3d_format: u32, source: &[u8]) -> Vec<u8> {
-    // A number from 0 to `top` as a number from 0 to 127, rounded.
-    let luminance = |value: u32, top: u32| ((value * 127 + top / 2) / top) as u8;
-    if d3d_format == 60 {
-        return source
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[0], pixel[1], 127, 127])
-            .collect();
-    }
-    if d3d_format == 62 {
-        return source
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|pixel| [pixel[0], pixel[1], luminance(pixel[2] as u32, 255), 127])
-            .collect();
-    }
-    // A number with a sign and 5 bits as one with 8 bits: 15 is 127, and -16 reads as -1.
-    let signed = |value: u16| ((((value & 31) as i32 ^ 16) - 16) * 127 / 15).clamp(-128, 127) as i8 as u8;
-    source
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .flat_map(|pair| {
-            let p = u16::from_le_bytes(*pair);
-            [signed(p), signed(p >> 5), luminance((p >> 10) as u32, 63), 127]
-        })
-        .collect()
+    crate::texture_formats::widen(d3d_format, source)
 }
 
 /// Makes pixels with the bytes blue, green, red, alpha from a level of a DXT1, DXT3 or DXT5
@@ -272,28 +227,6 @@ pub(crate) fn decode_dxt(d3d_format: u32, width: usize, height: usize, source: &
             }
             pixels[(y * width + x) * 4..][..4].copy_from_slice(&pixel);
         }
-    }
-    pixels
-}
-
-/// Makes pixels with the bytes blue, green, red, alpha from pixels with 16 bits.
-pub(crate) fn expand_16_bits(d3d_format: u32, source: &[u8]) -> Vec<u8> {
-    let wide = |value: u16, bits: u32| -> u8 { ((value as u32 * 255 + ((1 << bits) - 1) / 2) / ((1 << bits) - 1)) as u8 };
-    let mut pixels = Vec::with_capacity(source.len() * 2);
-    for pair in source.chunks_exact(2) {
-        let p = u16::from_le_bytes([pair[0], pair[1]]);
-        let (red, green, blue, alpha) = match d3d_format {
-            23 => (wide(p >> 11, 5), wide(p >> 5 & 63, 6), wide(p & 31, 5), 255),
-            24 => (wide(p >> 10 & 31, 5), wide(p >> 5 & 31, 5), wide(p & 31, 5), 255),
-            25 => (
-                wide(p >> 10 & 31, 5),
-                wide(p >> 5 & 31, 5),
-                wide(p & 31, 5),
-                if p >> 15 != 0 { 255 } else { 0 },
-            ),
-            _ => (wide(p >> 8 & 15, 4), wide(p >> 4 & 15, 4), wide(p & 15, 4), wide(p >> 12, 4)),
-        };
-        pixels.extend_from_slice(&[blue, green, red, alpha]);
     }
     pixels
 }
@@ -438,6 +371,7 @@ pub(crate) const INPUT_FORMATS: [wgpu::VertexFormat; 9] = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::texture_formats::BC7 as D3DFMT_BC7;
 
     /// What the GPU reads from a byte of a signed format.
     fn read_signed(byte: u8) -> f32 {
@@ -502,7 +436,10 @@ mod tests {
 
     #[test]
     fn the_formats_of_16_bits_still_expand_as_before() {
-        assert_eq!(gpu_pixels(23, &[0xff, 0xff]), expand_16_bits(23, &[0xff, 0xff]));
+        assert_eq!(
+            gpu_pixels(23, &[0xff, 0xff]),
+            crate::texture_formats::widen_16_bits(23, &[0xff, 0xff])
+        );
         assert!(!expands(21));
     }
 
@@ -520,6 +457,51 @@ mod tests {
         }
         // A value between the DXT FourCCs is no DXT format.
         assert!(!cpu_decodes(0x3200_0000));
+    }
+
+    /// For each row of the shared table (A3c): a format that the plugin's device accepts for a
+    /// texture or a target is one that this program makes; the bytes that the plugin streams for
+    /// a level (`texture_formats::level_size`, which its lock gives) are the bytes that an update
+    /// reads; and the pixels for the GPU fill its rows, at sizes that are not multiples of 4 too.
+    #[test]
+    fn the_helper_reads_what_the_plugin_streams_for_each_row() {
+        use crate::texture_formats::{level_size, Made, FORMATS};
+        for row in &FORMATS {
+            let made = texture_format(row.d3d);
+            assert_eq!(made.is_some(), row.made != Made::No, "{}", row.name);
+            if row.texture || row.target {
+                assert!(made.is_some(), "{} is accepted and not made", row.name);
+            }
+            let Some((format, block, source_bytes)) = made else { continue };
+            assert_eq!(block as u32, row.block_bytes, "{}", row.name);
+            assert_eq!(source_bytes as u32, row.pixel_bytes, "{}", row.name);
+            assert_eq!(expands(row.d3d), matches!(row.made, Made::Widen(_)), "{}", row.name);
+            for (width, height) in [(1, 1), (2, 3), (4, 4), (5, 7), (6, 2), (64, 32), (127, 9)] {
+                let (streamed, stream_row) = level_size(row.d3d, width, height);
+                let (layout_block, gpu_row, rows, read) = level_layout(row.d3d, width, height);
+                let name = format!("{} {width} x {height}", row.name);
+                assert_eq!(read, streamed, "{name}");
+                assert_eq!(layout_block as usize, block, "{name}");
+                if block != 0 {
+                    // The blocks go to the GPU as they lie in the stream.
+                    assert_eq!((gpu_row, gpu_row * rows), (stream_row, streamed as u32), "{name}");
+                    continue;
+                }
+                let gpu = if expands(row.d3d) {
+                    gpu_pixels(row.d3d, &vec![0x5a; streamed])
+                } else {
+                    vec![0x5a; streamed]
+                };
+                let gpu_bytes = format.block_copy_size(None).unwrap();
+                assert_eq!((gpu_row, rows), (width * gpu_bytes, height), "{name}");
+                assert_eq!(gpu.len(), (gpu_row * rows) as usize, "{name}");
+            }
+        }
+        // DXT2 and DXT4 are made as DXT3 and DXT5.
+        assert_eq!(texture_format(0x3254_5844), texture_format(0x3354_5844));
+        assert_eq!(texture_format(0x3454_5844), texture_format(0x3554_5844));
+        // X8R8G8B8 is the format whose alpha this program sets.
+        assert!(opaque(22) && !opaque(21));
     }
 
     /// The sizes from wgpu's block size and block side are the sizes of the hand-written

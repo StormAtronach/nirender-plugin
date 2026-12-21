@@ -79,27 +79,9 @@ struct Object {
     companions: [u32; 2],
 }
 
-/// The bytes of a level with this width and height, and the bytes of one of its rows.
-fn level_size(format: u32, width: u32, height: u32) -> (usize, u32) {
-    let (width, height) = (width.max(1), height.max(1));
-    let block = match format {
-        0x3154_5844 => 8,
-        0x3254_5844..=0x3554_5844 | crate::d3d::D3DFMT_BC7 => 16,
-        _ => 0,
-    };
-    if block != 0 {
-        let across = width.div_ceil(4);
-        return ((across * height.div_ceil(4) * block) as usize, across * block);
-    }
-    // D3DFMT_R8G8B8 20, the 16-bit formats 23 to 26 and 30, D3DFMT_A8 28 and the 8-bit ones.
-    let bytes = match format {
-        20 => 3,
-        23..=26 | 30 | 40 | 51 | 80 => 2,
-        28 | 41 | 50 => 1,
-        _ => 4,
-    };
-    ((width * height * bytes) as usize, width * bytes)
-}
+// The bytes of a level with this width and height, and the bytes of one of its rows: from the
+// table that the helper reads too.
+use crate::texture_formats::level_size;
 
 /// The resources that are alive, for a snapshot. Under the device lock.
 static LIVE: LockCell<Vec<usize>> = LockCell::new(Vec::new());
