@@ -19,10 +19,7 @@ use crate::gen::layouts::{
     Cell, DataHandler, InterfaceNiLight, Moon, NVSkyRenderToTexture, ShadowManager, TES3Game, TES3WaterNVLake,
     WaterController, WeatherController, WorldController,
 };
-use crate::gen::layouts::{
-    NiAVObject as AV, NiCamera as CAM, NiDX8LightManager as LM, NiDX8LightManager_LightEntry as LE, NiDX8RenderState as RS,
-    NiDX8Renderer as R, NiLight as L,
-};
+use crate::gen::layouts::{NiAVObject as AV, NiCamera as CAM, NiDX8RenderState as RS, NiDX8Renderer as R, NiLight as L};
 use crate::link::*;
 use crate::main_thread::{MainCell, MainThread};
 use crate::mem::rd;
@@ -165,29 +162,16 @@ static CONNECTED: AtomicBool = AtomicBool::new(false);
 /// The camera of the scene packet that `set_camera_data` sent, until `begin_paint` sees it.
 static SCENE_SENT_FOR: AtomicUsize = AtomicUsize::new(0);
 /// The state of the link that the ports' Rust writes on the main thread: the roots of the
-/// scene, the lights of the packets, and the copies of what the Rust code sent to the device
-/// last (the renderer of the game keeps no record of them). It opens only for the proof of
-/// the main thread (`main_thread::MainThread`); a device call of another thread is counted
-/// and does not open it.
+/// scene, and the copies of the world matrices that the Rust code sent to the device last (the
+/// renderer of the game keeps no record of their space). It opens only for the proof of the
+/// main thread (`main_thread::MainThread`); a device call of another thread is counted and does
+/// not open it.
 struct LinkState {
     roots: Roots,
     worlds: [[f32; 16]; 4],
-    /// The transforms that the copies have: bit n is world matrix n, bit 8 + n is the
-    /// texture transform of stage n.
-    transforms_known: u32,
-    /// The texture of each stage, with the serial of its object (`own_host::Kept`).
-    textures: [crate::own_host::Kept; STATE_STAGES as usize],
-    texture_transforms: [[f32; 16]; STATE_STAGES as usize],
     /// The space of the world matrices in `worlds`: bit n is 1 when matrix n is relative
     /// to the camera.
     world_relative: u32,
-    /// The stages whose texture is in `textures`: bit n is stage n.
-    textures_known: u32,
-    /// The buffers that the Rust code sent to the device last: vertex buffer, stride,
-    /// vertex format, index buffer, base vertex index.
-    buffers: [u32; 5],
-    /// The vertex buffer and the index buffer of `buffers`, with the serials of their objects.
-    kept_buffers: [crate::own_host::Kept; 2],
     /// The copy of the device's vtable with the draw functions of the link (`draw_vtable`).
     draw_vtable: [usize; DEVICE_METHODS],
 }
@@ -195,13 +179,7 @@ struct LinkState {
 static STATE: MainCell<LinkState> = MainCell::new(LinkState {
     roots: NO_ROOTS,
     worlds: [[0.0; 16]; 4],
-    transforms_known: 0,
-    textures: [crate::own_host::Kept::NONE; STATE_STAGES as usize],
-    texture_transforms: [[0.0; 16]; STATE_STAGES as usize],
     world_relative: 0,
-    textures_known: 0,
-    buffers: [0; 5],
-    kept_buffers: [crate::own_host::Kept::NONE; 2],
     draw_vtable: [0; DEVICE_METHODS],
 });
 
@@ -246,9 +224,11 @@ impl Count {
 /// The number of draw packets of each class since the last read of the counters.
 static CLASS_COUNTS: [Count; CLASS_COUNT] = [const { Count::new() }; CLASS_COUNT];
 const CLASS_COUNT: usize = 18;
-const MAX_STATE_LIGHTS: usize = 64;
 
-/// Keeps a world matrix or a texture transform that goes to the device.
+/// The texture stages of the device that the Rust code sets.
+const STAGES: u32 = 8;
+
+/// Keeps a world matrix that goes to the device, with its space.
 #[inline]
 pub unsafe fn note_transform(state: u32, matrix: usize) {
     // The device wrapper of a port: the main thread, or a call of another thread that the
@@ -257,24 +237,19 @@ pub unsafe fn note_transform(state: u32, matrix: usize) {
         crate::sync::off_thread("link", "transform");
         return;
     };
-    let mut s = self::state(&t);
-    let to = if (D3DTS_WORLDMATRIX0..D3DTS_WORLDMATRIX0 + 4).contains(&state) {
-        s.transforms_known |= 1 << (state - D3DTS_WORLDMATRIX0);
-        // The space of this matrix is known only now, during the call of the game.
-        let bit = 1 << (state - D3DTS_WORLDMATRIX0);
-        let relative = crate::camera_space::pending(&t);
-        s.world_relative = if relative {
-            s.world_relative | bit
-        } else {
-            s.world_relative & !bit
-        };
-        &mut s.worlds[(state - D3DTS_WORLDMATRIX0) as usize]
-    } else if (D3DTS_TEXTURE0..D3DTS_TEXTURE0 + STATE_STAGES).contains(&state) {
-        s.transforms_known |= 0x100 << (state - D3DTS_TEXTURE0);
-        &mut s.texture_transforms[(state - D3DTS_TEXTURE0) as usize]
-    } else {
+    if !(D3DTS_WORLDMATRIX0..D3DTS_WORLDMATRIX0 + 4).contains(&state) {
         return;
+    }
+    let mut s = self::state(&t);
+    // The space of this matrix is known only now, during the call of the game.
+    let bit = 1 << (state - D3DTS_WORLDMATRIX0);
+    let relative = crate::camera_space::pending(&t);
+    s.world_relative = if relative {
+        s.world_relative | bit
+    } else {
+        s.world_relative & !bit
     };
+    let to = &mut s.worlds[(state - D3DTS_WORLDMATRIX0) as usize];
     core::ptr::copy_nonoverlapping(matrix as *const f32, to.as_mut_ptr(), 16);
 }
 
@@ -288,50 +263,55 @@ pub fn world_matrix(t: &MainThread, index: u32) -> [u32; 16] {
     state(t).worlds[index as usize].map(f32::to_bits)
 }
 
-/// The facts that the host takes from the packets: the answer of the last `use_facts`.
-static USED_FACTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The link is on (`set_link_on`, the Lua tools' lever `nirender.linkOn`): the calls of the
+/// frame, of the resources and of the targets go to the plugin's own host and into the stream,
+/// the Rust code makes no D3D8 call for the state of a draw (the render and stage states, the
+/// textures, the buffers, the world and texture transforms, the lights, the material), the view
+/// and the projection go into the stream as commands, and the Rust code makes the world matrices
+/// relative to the camera (`camera_space`). Off, the Rust code makes its D3D8 calls, and the
+/// device of the plugin (`own_device::answer`) takes them. The game sets it on at its start and
+/// never off; only the Lua tools turn it off, for a picture of the game's own code.
+static LINK_ON: AtomicBool = AtomicBool::new(false);
 
-/// True when the host leaves the camera-relative world matrices to this plugin.
-pub fn client_camera_space() -> bool {
-    USED_FACTS.load(Ordering::Relaxed) >> FACT_CLIENT_CAMERA_SPACE & 1 != 0
+/// True when the link is on ([`LINK_ON`]).
+#[inline]
+pub fn link_on() -> bool {
+    LINK_ON.load(Ordering::Relaxed)
 }
 
-/// The renderer of the last state packet.
-static RENDERER: AtomicUsize = AtomicUsize::new(0);
+/// True when the Rust code makes the camera-relative world matrices: the link is on.
+pub fn client_camera_space() -> bool {
+    link_on()
+}
+
 /// The displays of the water plane in the scene in progress, those seen in all, and those
 /// skipped in all.
 static WATER_PLANE_DISPLAYS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static WATER_PLANE_SEEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static WATER_PLANE_SKIPPED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-/// The device kinds that the host takes from the packets: bits of `FACT_DEVICE_*`. The Rust
-/// code makes no D3D8 call for them.
-static SUPPRESS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-const DEVICE_FACTS: u32 = 1 << FACT_DEVICE_RENDER_STATES
-    | 1 << FACT_DEVICE_STAGE_STATES
-    | 1 << FACT_DEVICE_TEXTURES
-    | 1 << FACT_DEVICE_BUFFERS
-    | 1 << FACT_DEVICE_TRANSFORMS
-    | 1 << FACT_DEVICE_LIGHTS;
-/// The render states that a state packet has, as `D3DRS_*`: ZENABLE, ZWRITEENABLE,
-/// ALPHATESTENABLE, SRCBLEND, DESTBLEND, CULLMODE, ZFUNC, ALPHAREF, ALPHAFUNC,
-/// ALPHABLENDENABLE, FOGENABLE, the eight stencil states, LIGHTING, AMBIENT,
-/// DIFFUSEMATERIALSOURCE, EMISSIVEMATERIALSOURCE, VERTEXBLEND.
-const PACKET_RENDER_STATES: [u32; 24] = [
-    7, 14, 15, 19, 20, 22, 23, 24, 25, 27, 28, 52, 53, 54, 55, 56, 57, 58, 59, 137, 139, 145, 148, 151,
-];
-/// The sampler states of a state packet, in the order of the contract: `D3DTSS_*`.
-const SAMPLER_STATES: [u32; STATE_SAMPLER_STATES as usize] = [13, 14, 16, 17, 18];
 
-/// The D3D8 calls that the Rust code did not make, for each device kind: render states,
-/// stage states, textures, buffers, transforms, lights.
+/// The D3D8 calls that the Rust code did not make while the link was on, by their kind: the
+/// index of [`SKIPPED`].
+#[derive(Clone, Copy)]
+enum Skipped {
+    RenderStates,
+    StageStates,
+    Textures,
+    Buffers,
+    Transforms,
+    Lights,
+}
+
+/// The counts of [`Skipped`], in its order.
 static SKIPPED: [Count; 6] = [const { Count::new() }; 6];
 
-/// True when the host has this device kind. It counts the call that the caller then skips.
+/// True when the link is on and the call is one that the Rust code does not make
+/// (`in_link`). It counts the call that the caller then skips.
 #[inline]
-fn skip(fact: u32, in_packet: bool) -> bool {
-    let skipped = in_packet && SUPPRESS.load(Ordering::Relaxed) >> fact & 1 != 0;
+fn skip(kind: Skipped, in_link: bool) -> bool {
+    let skipped = in_link && link_on();
     if skipped {
-        SKIPPED[(fact - FACT_DEVICE_RENDER_STATES) as usize].add();
+        SKIPPED[kind as usize].add();
     }
     skipped
 }
@@ -530,40 +510,28 @@ const OBJECT_CALL_NAMES: [&str; 10] = [
 /// [`None`] when the caller must make the D3D8 call. Only the D3D8 calls are counted.
 #[inline]
 pub unsafe fn object_call(index: usize, args: &[u32]) -> Option<u32> {
-    let result = kind_call(KIND_OBJECTS, CALL_ADD_REF + index as u32, args);
+    let result = link_call(CALL_ADD_REF + index as u32, args, false);
     if result.is_none() {
         OBJECT_CALLS[index].fetch_add(1, Ordering::Relaxed);
     }
     result
 }
 
-/// The kinds `KIND_*` that the host has: the answer of the last `use_kinds`.
-static KINDS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// The frame and scene calls that went to the host and not to the device.
 static FRAME_CALLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-
-/// Tells the host which kinds `KIND_*` it has. Returns the mask that it uses, or [`None`]
-/// when the host has no such kinds.
-pub unsafe fn use_kinds(mask: u32) -> Option<u32> {
-    if !connected() {
-        return None;
-    }
-    KINDS.store(mask, Ordering::Relaxed);
-    Some(mask)
-}
 
 /// Makes a frame or scene call on the host. Returns [`None`] when the caller must make the
 /// D3D8 call.
 #[inline]
 pub unsafe fn frame_call(call: u32, args: &[u32]) -> Option<u32> {
-    kind_call(KIND_FRAME, call, args)
+    link_call(call, args, true)
 }
 
 /// True when the frame and scene calls go to the host and not to the device: the wrappers
 /// of `device.rs` then see none of them (the frame hook of the rig, the census of the
 /// callers, the forced reset).
 pub fn frame_calls_linked() -> bool {
-    KINDS.load(Ordering::Relaxed) & KIND_FRAME != 0 && connected()
+    link_on() && connected()
 }
 
 /// The pixels of a surface of the host with 4 bytes for each pixel: width, height, format and
@@ -605,21 +573,24 @@ pub unsafe fn surface_pixels(surface: u32) -> Option<(u32, u32, u32, Vec<u8>)> {
 /// the D3D8 call.
 #[inline]
 pub unsafe fn target_call(call: u32, args: &[u32]) -> Option<u32> {
-    kind_call(KIND_TARGETS, call, args)
+    link_call(call, args, false)
 }
 
 /// Makes a buffer on the host. Returns [`None`] when the caller must make the D3D8 call.
 #[inline]
 pub unsafe fn buffer_call(call: u32, args: &[u32]) -> Option<u32> {
-    kind_call(KIND_BUFFERS, call, args)
+    link_call(call, args, false)
 }
 
+/// A call of the link (`CALL_*`) on the plugin's own host, into the stream, while the link is
+/// on; [`None`] when the caller must make the D3D8 call. `frame`: a call of the frame or of a
+/// scene. Not in the Rust half of a shadow test: that half must not make a device object.
 #[inline]
-unsafe fn kind_call(kind: u32, call: u32, args: &[u32]) -> Option<u32> {
-    if KINDS.load(Ordering::Relaxed) & kind == 0 || crate::shadow::leg() == crate::shadow::Leg::Rust || !connected() {
+unsafe fn link_call(call: u32, args: &[u32], frame: bool) -> Option<u32> {
+    if !link_on() || crate::shadow::leg() == crate::shadow::Leg::Rust || !connected() {
         return None;
     }
-    if kind == KIND_FRAME {
+    if frame {
         FRAME_CALLS.fetch_add(1, Ordering::Relaxed);
         // This Present does not go through the device, where the frame timer of the rig is.
         #[cfg(feature = "rig")]
@@ -629,47 +600,37 @@ unsafe fn kind_call(kind: u32, call: u32, args: &[u32]) -> Option<u32> {
     }
     let result = crate::own_host::call(call, args);
     crate::capture::call(call, args, result);
-    if kind == KIND_FRAME && call == CALL_PRESENT {
+    if call == CALL_PRESENT {
         after_present();
     }
     Some(result)
 }
 
-/// True when the host has this device kind and takes commands.
+/// True when the Rust code makes no D3D8 call for the state of a draw: the link is on and the
+/// ports are connected.
 #[inline]
-unsafe fn commands_for(fact: u32) -> bool {
-    SUPPRESS.load(Ordering::Relaxed) >> fact & 1 != 0 && connected()
+fn state_in_link() -> bool {
+    link_on() && connected()
 }
 
-/// Sends a draw with the index buffer to the host. Returns false when the caller must make
-/// the D3D8 call.
+/// A draw with the index buffer, while the link is on: the helper draws from the records, so
+/// the draw call goes nowhere. Returns false when the caller must make the D3D8 call.
 #[inline]
-pub unsafe fn draw_indexed(primitive_type: u32, min_index: u32, vertices: u32, start_index: u32, primitives: u32) -> bool {
-    if !commands_for(FACT_DEVICE_BUFFERS) {
-        return false;
-    }
-    let words = [primitive_type, min_index, vertices, start_index, primitives];
-    skip(FACT_DEVICE_BUFFERS, true);
-    command(COMMAND_DRAW_INDEXED, words.as_ptr() as u32, 0, 0)
+pub fn draw_indexed() -> bool {
+    state_in_link() && skip(Skipped::Buffers, true)
 }
 
-/// Sends a draw without an index buffer to the host. Returns false when the caller must
-/// make the D3D8 call.
+/// A draw without an index buffer, as [`draw_indexed`].
 #[inline]
-pub unsafe fn draw(primitive_type: u32, start_vertex: u32, primitives: u32) -> bool {
-    if !commands_for(FACT_DEVICE_BUFFERS) {
-        return false;
-    }
-    let words = [primitive_type, start_vertex, primitives];
-    skip(FACT_DEVICE_BUFFERS, true);
-    command(COMMAND_DRAW, words.as_ptr() as u32, 0, 0)
+pub fn draw() -> bool {
+    state_in_link() && skip(Skipped::Buffers, true)
 }
 
 // The draw functions of the Morrowind Code Patch get the device and its vtable in registers.
 // They call the device through that vtable: the draw, and for a draw with alpha also render
 // states and stage states. The four functions below are the entries of a vtable that the
-// plugin gives them when the host draws. Each one sends a command, and makes the D3D8 call
-// only when the host does not take that command.
+// plugin gives them while the link is on. Each one makes the D3D8 call only when the link is
+// off.
 
 unsafe extern "system" fn vtable_draw_indexed(
     device: usize,
@@ -679,7 +640,7 @@ unsafe extern "system" fn vtable_draw_indexed(
     start_index: u32,
     primitives: u32,
 ) -> u32 {
-    if draw_indexed(primitive_type, min_index, vertices, start_index, primitives) {
+    if draw_indexed() {
         return 0;
     }
     let f: unsafe extern "system" fn(usize, u32, u32, u32, u32, u32) -> u32 =
@@ -688,7 +649,7 @@ unsafe extern "system" fn vtable_draw_indexed(
 }
 
 unsafe extern "system" fn vtable_draw(device: usize, primitive_type: u32, start_vertex: u32, primitives: u32) -> u32 {
-    if draw(primitive_type, start_vertex, primitives) {
+    if draw() {
         return 0;
     }
     let f: unsafe extern "system" fn(usize, u32, u32, u32) -> u32 =
@@ -696,10 +657,10 @@ unsafe extern "system" fn vtable_draw(device: usize, primitive_type: u32, start_
     f(device, primitive_type, start_vertex, primitives)
 }
 
-/// A render state of the Code Patch is for the draw that follows at once, so it goes to the
-/// host now and not with the next state packet.
+/// A render state of the Code Patch is for its draw that follows at once, which goes nowhere
+/// while the link is on.
 unsafe extern "system" fn vtable_set_render_state(device: usize, state: u32, value: u32) -> u32 {
-    if commands_for(FACT_DEVICE_RENDER_STATES) && command(COMMAND_RENDER_STATE, state, value, 0) {
+    if state_in_link() {
         return 0;
     }
     let f: unsafe extern "system" fn(usize, u32, u32) -> u32 =
@@ -708,7 +669,7 @@ unsafe extern "system" fn vtable_set_render_state(device: usize, state: u32, val
 }
 
 unsafe extern "system" fn vtable_set_stage_state(device: usize, stage: u32, state: u32, value: u32) -> u32 {
-    if commands_for(FACT_DEVICE_STAGE_STATES) && command(COMMAND_STAGE_STATE, stage, state, value) {
+    if state_in_link() {
         return 0;
     }
     let f: unsafe extern "system" fn(usize, u32, u32, u32) -> u32 =
@@ -720,9 +681,9 @@ unsafe extern "system" fn vtable_set_stage_state(device: usize, stage: u32, stat
 const DEVICE_METHODS: usize = 97;
 
 /// The vtable to give to a draw function of the Code Patch: `vtable`, the one of the device,
-/// or a copy with the four entries above when the host draws.
+/// or a copy with the four entries above while the link is on.
 pub unsafe fn draw_vtable(t: &MainThread, vtable: usize) -> usize {
-    if !commands_for(FACT_DEVICE_BUFFERS) {
+    if !state_in_link() {
         return vtable;
     }
     let copy = &mut state(t).draw_vtable;
@@ -742,7 +703,7 @@ pub unsafe fn draw_vtable(t: &MainThread, vtable: usize) -> usize {
 /// state packet.
 pub unsafe fn intercept(slot: usize, args: &[u32]) -> Option<u32> {
     use crate::d3d::*;
-    if KINDS.load(Ordering::Relaxed) == 0 && SUPPRESS.load(Ordering::Relaxed) == 0 {
+    if !link_on() {
         return None;
     }
     let sent = |done: bool| if done { Some(0) } else { None };
@@ -763,21 +724,11 @@ pub unsafe fn intercept(slot: usize, args: &[u32]) -> Option<u32> {
         DEVICE_GET_RENDER_TARGET => target_call(CALL_GET_RENDER_TARGET, args),
         DEVICE_GET_DEPTH_STENCIL_SURFACE => target_call(CALL_GET_DEPTH_BUFFER, args),
         DEVICE_RESOURCE_MANAGER_DISCARD_BYTES => target_call(CALL_DISCARD_BYTES, args),
-        DEVICE_SET_RENDER_STATE if commands_for(FACT_DEVICE_RENDER_STATES) => {
-            sent(command(COMMAND_RENDER_STATE, args[0], args[1], 0))
-        }
-        DEVICE_SET_TEXTURE_STAGE_STATE if commands_for(FACT_DEVICE_STAGE_STATES) => {
-            sent(command(COMMAND_STAGE_STATE, args[0], args[1], args[2]))
-        }
-        DEVICE_SET_TRANSFORM if commands_for(FACT_DEVICE_TRANSFORMS) => {
-            sent(command(COMMAND_TRANSFORM, args[0], args[1], 0))
-        }
-        DEVICE_DRAW_INDEXED_PRIMITIVE if commands_for(FACT_DEVICE_BUFFERS) => {
-            sent(command(COMMAND_DRAW_INDEXED, args.as_ptr() as u32, 0, 0))
-        }
-        DEVICE_DRAW_PRIMITIVE if commands_for(FACT_DEVICE_BUFFERS) => {
-            sent(command(COMMAND_DRAW, args.as_ptr() as u32, 0, 0))
-        }
+        DEVICE_SET_RENDER_STATE if state_in_link() => sent(command(COMMAND_RENDER_STATE, args[0], args[1], 0)),
+        DEVICE_SET_TEXTURE_STAGE_STATE if state_in_link() => sent(command(COMMAND_STAGE_STATE, args[0], args[1], args[2])),
+        DEVICE_SET_TRANSFORM if state_in_link() => sent(command(COMMAND_TRANSFORM, args[0], args[1], 0)),
+        DEVICE_DRAW_INDEXED_PRIMITIVE if state_in_link() => sent(command(COMMAND_DRAW_INDEXED, args.as_ptr() as u32, 0, 0)),
+        DEVICE_DRAW_PRIMITIVE if state_in_link() => sent(command(COMMAND_DRAW, args.as_ptr() as u32, 0, 0)),
         _ => None,
     };
     // `GetBackBuffer(index, type, address)`: with the own host, the back buffer is the
@@ -828,235 +779,66 @@ pub unsafe fn intercept(slot: usize, args: &[u32]) -> Option<u32> {
     routed
 }
 
-/// True when the caller must not make the D3D8 call for this render state: the host sets it
-/// from the packets, or the host got it as a command here.
+/// True when the caller must not make the D3D8 call for a render state: the link is on. (The
+/// stream has no record of the render states: the helper takes a draw's state from its
+/// material record.)
 #[inline]
-pub unsafe fn skip_render_state(state: u32, value: u32) -> bool {
-    skip(FACT_DEVICE_RENDER_STATES, PACKET_RENDER_STATES.contains(&state))
-        || (skip(FACT_DEVICE_RENDER_STATES, true) && command(COMMAND_RENDER_STATE, state, value, 0))
+pub fn skip_render_state() -> bool {
+    skip(Skipped::RenderStates, true)
 }
 
-/// True when the host sets the material from the packets. The material is a part of the
-/// render state kind.
+/// True when the caller must not make the D3D8 call for the material: the link is on. The
+/// material is counted with the render states.
 #[inline]
 pub fn skip_material() -> bool {
-    skip(FACT_DEVICE_RENDER_STATES, true)
+    skip(Skipped::RenderStates, true)
 }
 
-/// True when the caller must not make the D3D8 call for this texture stage state: the host
-/// sets it from the packets, or the host got it as a command here.
+/// True when the caller must not make the D3D8 call for a texture stage state: the link is on.
 #[inline]
-pub unsafe fn skip_stage_state(stage: u32, state: u32, value: u32) -> bool {
-    skip(
-        FACT_DEVICE_STAGE_STATES,
-        STAGE_STATES.contains(&state) || SAMPLER_STATES.contains(&state),
-    ) || (skip(FACT_DEVICE_STAGE_STATES, true) && command(COMMAND_STAGE_STATE, stage, state, value))
+pub fn skip_stage_state() -> bool {
+    skip(Skipped::StageStates, true)
 }
 
-/// True when the host sets the texture of this stage from the packets.
+/// True when the caller must not make the D3D8 call for the texture of this stage: the link is
+/// on, for one of the stages of the device.
 #[inline]
 pub fn skip_texture(stage: u32) -> bool {
-    skip(FACT_DEVICE_TEXTURES, stage < STATE_STAGES)
+    skip(Skipped::Textures, stage < STAGES)
 }
 
-/// True when the caller must not make the D3D8 call for this transform. The host sets a
-/// world matrix of the vertex blend and a texture transform from the packets. It gets the
-/// view and the projection as a command here.
+/// True when the caller must not make the D3D8 call for this transform: the link is on, for a
+/// world matrix of the vertex blend, a texture transform, the view and the projection. The view
+/// and the projection go into the stream here, as commands.
 #[inline]
 pub unsafe fn skip_transform(state: u32, matrix: usize) -> bool {
     const D3DTS_VIEW: u32 = 2;
     const D3DTS_PROJECTION: u32 = 3;
     skip(
-        FACT_DEVICE_TRANSFORMS,
+        Skipped::Transforms,
         (D3DTS_WORLDMATRIX0..D3DTS_WORLDMATRIX0 + 4).contains(&state)
-            || (D3DTS_TEXTURE0..D3DTS_TEXTURE0 + STATE_STAGES).contains(&state),
+            || (D3DTS_TEXTURE0..D3DTS_TEXTURE0 + STAGES).contains(&state),
     ) || ((state == D3DTS_VIEW || state == D3DTS_PROJECTION)
-        && skip(FACT_DEVICE_TRANSFORMS, true)
+        && skip(Skipped::Transforms, true)
         && command(COMMAND_TRANSFORM, state, matrix as u32, 0))
 }
 
-/// True when the host sets the lights from the packets.
+/// True when the caller must not make the D3D8 call for a light: the link is on.
 #[inline]
 pub fn skip_lights() -> bool {
-    skip(FACT_DEVICE_LIGHTS, true)
+    skip(Skipped::Lights, true)
 }
 
-/// True when the host sets the buffers and the vertex format from the packets.
+/// True when the caller must not make the D3D8 call for the buffers and the vertex format: the
+/// link is on.
 #[inline]
 pub fn skip_buffers() -> bool {
-    skip(FACT_DEVICE_BUFFERS, true)
-}
-
-#[inline]
-pub unsafe fn note_stream_source(buffer: usize, stride: u32) {
-    let Some(t) = MainThread::here() else {
-        crate::sync::off_thread("link", "stream source");
-        return;
-    };
-    let mut s = state(&t);
-    s.buffers[0] = buffer as u32;
-    s.buffers[1] = stride;
-    s.kept_buffers[0] = crate::own_host::Kept::of(buffer as u32);
-}
-
-#[inline]
-pub unsafe fn note_vertex_shader(handle: u32) {
-    let Some(t) = MainThread::here() else {
-        crate::sync::off_thread("link", "vertex shader");
-        return;
-    };
-    state(&t).buffers[2] = handle;
-}
-
-#[inline]
-pub unsafe fn note_indices(buffer: usize, base_vertex: u32) {
-    let Some(t) = MainThread::here() else {
-        crate::sync::off_thread("link", "indices");
-        return;
-    };
-    let mut s = state(&t);
-    s.buffers[3] = buffer as u32;
-    s.buffers[4] = base_vertex;
-    s.kept_buffers[1] = crate::own_host::Kept::of(buffer as u32);
+    skip(Skipped::Buffers, true)
 }
 
 /// The number of render-state settings in the game's record (`NiDX8RenderState`, 0x1F8 to
 /// 0x9F8). The pixel and vertex shader settings follow them.
 const RENDER_STATES_IN_RECORD: u32 = 256;
-
-/// Sends to the device the state that the game believes the device has, for the kinds in
-/// `kinds`. The Rust code made no call for them while the host had them.
-unsafe fn resync(t: &MainThread, kinds: u32) {
-    let renderer = RENDERER.load(Ordering::Relaxed);
-    if renderer == 0 {
-        return;
-    }
-    // A copy of the kept state: the device calls below note their values into the state
-    // again (`note_texture`, `note_transform`, `note_stream_source`, ...), so no guard of the
-    // state may be live across them.
-    let (textures_known, textures, transforms_known, texture_transforms, buffers, kept_buffers) = {
-        let s = state(t);
-        (
-            s.textures_known,
-            s.textures,
-            s.transforms_known,
-            s.texture_transforms,
-            s.buffers,
-            s.kept_buffers,
-        )
-    };
-    let mut textures_gone = 0u32;
-    let (mut vertex_buffer_gone, mut index_buffer_gone) = (false, false);
-    let device: usize = rd(renderer, R::d3dDevice);
-    let render_state: usize = rd(renderer, R::renderState);
-    if kinds >> FACT_DEVICE_RENDER_STATES & 1 != 0 {
-        for state in PACKET_RENDER_STATES {
-            let value: u32 = rd(render_state, RS::renderStateSettings + state as usize * 8);
-            if value != STATE_UNKNOWN {
-                crate::d3d::device_set_render_state(device, state, value);
-            }
-        }
-    }
-    if kinds >> FACT_DEVICE_STAGE_STATES & 1 != 0 {
-        for stage in 0..STATE_STAGES {
-            for state in STAGE_STATES.into_iter().chain(SAMPLER_STATES) {
-                let value: u32 = rd(
-                    render_state,
-                    RS::maybe_textureStageStateSettings + (state + stage * 32) as usize * 8,
-                );
-                if value != STATE_UNKNOWN {
-                    crate::d3d::device_set_texture_stage_state(device, stage, state, value);
-                }
-            }
-        }
-    }
-    // The kept texture and buffer handles go to the device again only when the own host
-    // still has the same objects alive: while the host took these kinds nothing held them,
-    // and the game or the cell worker can have released them, and a later object can have
-    // their address (`own_host::Kept`). A handle that is gone is forgotten; the game's next
-    // draw sets what it needs.
-    let live = |kept: crate::own_host::Kept| if crate::own_host::active() { kept.live() } else { 0 };
-    if kinds >> FACT_DEVICE_TEXTURES & 1 != 0 {
-        for stage in 0..STATE_STAGES {
-            if textures_known >> stage & 1 != 0 {
-                let texture = live(textures[stage as usize]);
-                if texture != 0 {
-                    crate::d3d::device_set_texture(device, stage, texture as usize);
-                } else {
-                    textures_gone |= 1 << stage;
-                }
-            }
-        }
-    }
-    if kinds >> FACT_DEVICE_TRANSFORMS & 1 != 0 {
-        // Not the world matrices: the game sends them again for each draw.
-        for stage in 0..STATE_STAGES {
-            if transforms_known >> (8 + stage) & 1 != 0 {
-                crate::d3d::device_set_transform(
-                    device,
-                    D3DTS_TEXTURE0 + stage,
-                    texture_transforms[stage as usize].as_ptr() as usize,
-                );
-            }
-        }
-    }
-    if kinds >> FACT_DEVICE_LIGHTS & 1 != 0 {
-        // The host put all lights off. The lights of the game go on again, the oldest first:
-        // the list of the game has the newest first.
-        let manager: usize = rd(renderer, R::lightManager);
-        let mut entries = [0usize; MAX_STATE_LIGHTS];
-        let mut count = 0;
-        let _lock = crate::sync::engine_lock(manager + LM::criticalSection);
-        let mut item: usize = rd(manager, LM::deviceLights_head);
-        let mut dropped = 0;
-        while item != 0 {
-            let light: usize = rd(item, ITEM_DATA);
-            item = rd(item, ITEM_NEXT);
-            let entry = if light != 0 {
-                crate::ports::hash_map::find_value(manager + LM::lightEntries, rd(light, L::index))
-            } else {
-                0
-            };
-            if entry == 0 {
-                continue;
-            }
-            if count == MAX_STATE_LIGHTS {
-                dropped += 1;
-                continue;
-            }
-            entries[count] = entry;
-            count += 1;
-        }
-        crate::light_stream::note_dropped(crate::light_stream::Cap::LightsOnAgain, dropped, MAX_STATE_LIGHTS);
-        for &entry in entries[..count].iter().rev() {
-            let index: u32 = rd(entry, LE::lightIndex);
-            crate::d3d::device_set_light(device, index, entry + LE::d3dLight);
-            crate::d3d::device_light_enable(device, index, 1);
-        }
-    }
-    if kinds >> FACT_DEVICE_BUFFERS & 1 != 0 {
-        if buffers[0] != 0 && live(kept_buffers[0]) == buffers[0] {
-            crate::d3d::device_set_stream_source(device, 0, buffers[0] as usize, buffers[1]);
-            crate::d3d::device_set_vertex_shader(device, rd(render_state, RS::currentVertexShader));
-        } else {
-            vertex_buffer_gone = true;
-        }
-        if buffers[3] != 0 && live(kept_buffers[1]) == buffers[3] {
-            crate::d3d::device_set_indices(device, buffers[3] as usize, buffers[4]);
-        } else {
-            index_buffer_gone = true;
-        }
-    }
-    // The handles that are gone are forgotten, after the device calls.
-    let mut s = state(t);
-    s.textures_known &= !textures_gone;
-    if vertex_buffer_gone {
-        s.buffers[0] = 0;
-    }
-    if index_buffer_gone {
-        s.buffers[3] = 0;
-    }
-}
 
 /// The number of `SetRenderState` and `SetTextureStageState` calls of the Rust code, for
 /// each state. It shows which states the game changes during a frame.
@@ -1077,28 +859,9 @@ pub fn note_stage_state(state: u32) {
     }
 }
 
-/// Keeps the texture of a stage that goes to the device.
-#[inline]
-pub unsafe fn note_texture(stage: u32, texture: usize) {
-    if stage < STATE_STAGES {
-        let Some(t) = MainThread::here() else {
-            crate::sync::off_thread("link", "texture");
-            return;
-        };
-        let mut s = state(&t);
-        s.textures[stage as usize] = crate::own_host::Kept::of(texture as u32);
-        s.textures_known |= 1 << stage;
-    }
-}
-/// The texture stage states of a state packet, in the order of the contract: `D3DTSS_*`.
-const STAGE_STATES: [u32; STATE_STAGE_STATES as usize] = [1, 2, 3, 4, 5, 6, 26, 27, 28, 11, 24, 7, 8, 9, 10, 22, 23];
-/// A list item of the game: data, next, previous.
-const ITEM_DATA: usize = crate::gen::layouts::TListItem::data;
-const ITEM_NEXT: usize = crate::gen::layouts::TListItem::next;
-
 /// True when the ports are connected to the link (`connect`).
 #[inline]
-fn connected() -> bool {
+pub fn connected() -> bool {
     CONNECTED.load(Ordering::Relaxed)
 }
 
@@ -1559,8 +1322,6 @@ unsafe fn send_draw(kind: u32, this: usize, geometry: usize, geometry_data: usiz
     if !connected() {
         return;
     }
-    // The renderer of the game's draws, for `resync`.
-    RENDERER.store(this, Ordering::Relaxed);
     let roots = state(t).roots;
     let roots = &roots;
     let mut flags = 0;
@@ -1819,24 +1580,24 @@ pub unsafe fn connect() -> Result<String, String> {
     ))
 }
 
-/// Tells the host which facts to take from the packets. Bit n of `mask` is the fact `FACT_`
-/// n. Returns the mask that the host uses, or [`None`] when the host cannot use facts.
-pub unsafe fn use_facts(t: &MainThread, mask: u32) -> Option<u32> {
+/// Turns the link on or off ([`LINK_ON`]), with the source textures through the link
+/// ([`set_link_textures`]). Returns false, with no change, when the ports are not connected.
+///
+/// The link going off sends the device nothing (the resync of the device kinds is gone): a
+/// later D3D8 call of the Rust code sets what it changes, and a state that no later call sets
+/// stays as the device of the plugin last had it. Only the Lua tools turn the link off.
+pub unsafe fn set_link_on(on: bool) -> bool {
     if !connected() {
-        return None;
+        return false;
     }
-    let used = mask;
-    USED_FACTS.store(used, Ordering::Relaxed);
-    if used >> FACT_CLIENT_CAMERA_SPACE & 1 != 0 {
+    if on {
         if let Err(error) = crate::camera_space::install() {
             crate::log!("camera space: {error}");
         }
     }
-    let before = SUPPRESS.swap(used & DEVICE_FACTS, Ordering::Relaxed);
-    if before & !used != 0 {
-        resync(t, before & !used);
-    }
-    Some(used)
+    LINK_ON.store(on, Ordering::Relaxed);
+    set_link_textures(on);
+    true
 }
 
 /// The plugin makes the source textures through the link. See `ports/texture_link.rs`.
@@ -2093,101 +1854,5 @@ mod light_radius_tests {
         assert_eq!(radius_of(type_point, 512.0), 512.0);
         assert_eq!(radius_of(type_spot, 1.0), 0.0);
         assert_eq!(radius_of(type_directional, 1.0), 0.0);
-    }
-}
-
-#[cfg(test)]
-mod resync_tests {
-    use super::*;
-    use core::sync::atomic::AtomicU32;
-
-    /// The calls of `SetTransform` of the fake device, and the state of the last one.
-    static SET_TRANSFORMS: AtomicU32 = AtomicU32::new(0);
-    static LAST_TRANSFORM: AtomicU32 = AtomicU32::new(0);
-
-    unsafe extern "system" fn set_transform(_device: usize, state: u32, _matrix: usize) -> u32 {
-        SET_TRANSFORMS.fetch_add(1, Ordering::Relaxed);
-        LAST_TRANSFORM.store(state, Ordering::Relaxed);
-        0
-    }
-
-    /// The fakes of the test in the statics of the link, and the test's thread as the main
-    /// thread. The drop puts all back, also when an assert of the test fails: else the fakes
-    /// stay for the later tests of the process, and a later thread with the same id would
-    /// count as the main thread.
-    struct Fakes {
-        main_thread_before: u32,
-        /// Goes after the drop below has put all back.
-        _turn: crate::main_thread::TestTurn,
-    }
-
-    impl Fakes {
-        fn install(renderer: usize) -> Fakes {
-            let turn = crate::main_thread::TestTurn::take();
-            let main_thread_before = crate::shadow::main_thread_for_test();
-            CONNECTED.store(true, Ordering::Relaxed);
-            RENDERER.store(renderer, Ordering::Relaxed);
-            Fakes {
-                main_thread_before,
-                _turn: turn,
-            }
-        }
-    }
-
-    impl Drop for Fakes {
-        fn drop(&mut self) {
-            CONNECTED.store(false, Ordering::Relaxed);
-            RENDERER.store(0, Ordering::Relaxed);
-            SUPPRESS.store(0, Ordering::Relaxed);
-            USED_FACTS.store(0, Ordering::Relaxed);
-            crate::shadow::restore_main_thread(self.main_thread_before);
-        }
-    }
-
-    /// The path of 662621d: a mask that clears a device fact that the host had makes
-    /// `use_facts` call `resync`, whose `device_set_transform` notes the transform into the
-    /// link state (`note_transform`). With a guard of the state live across the device calls,
-    /// that note opens the state a second time, and the refusal of a second open panics
-    /// ("is opened again at"). The renderer and the device are fakes: the renderer holds
-    /// the device at its `d3dDevice` field, and the device's vtable has `SetTransform` only.
-    #[test]
-    fn resync_makes_its_device_calls_with_no_guard_of_the_state() {
-        // The fake device: its first word is its vtable, whose slot `DEVICE_SET_TRANSFORM` is
-        // the fake's function. The other slots are 0: the test reaches no other call.
-        let mut vtable = vec![0usize; crate::d3d::DEVICE_SET_TRANSFORM / size_of::<usize>() + 1];
-        vtable[crate::d3d::DEVICE_SET_TRANSFORM / size_of::<usize>()] =
-            set_transform as unsafe extern "system" fn(usize, u32, usize) -> u32 as usize;
-        let device = Box::new(vtable.as_ptr() as usize);
-        let device = &*device as *const usize as usize;
-        // The fake renderer: zeros, with the device at its field. The render state is 0: the
-        // transforms of `resync` do not read it.
-        let mut renderer = vec![0u8; R::renderState + 64];
-        // SAFETY: the field is inside the buffer, and the buffer lives for the test.
-        unsafe { (renderer.as_mut_ptr().add(R::d3dDevice) as *mut usize).write_unaligned(device) };
-
-        // This thread is the main thread of the test: the notes of the device calls open the
-        // state only there. The guard comes after the fakes, so it drops before them.
-        let _fakes = Fakes::install(renderer.as_ptr() as usize);
-        let t = MainThread::for_test();
-        let identity: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-        // SAFETY: the matrix is 16 floats that live for the calls; the fakes above stand in
-        // for the host, the renderer and the device for the whole test.
-        unsafe {
-            // The game set a texture transform: the state keeps it.
-            note_transform(D3DTS_TEXTURE0, identity.as_ptr() as usize);
-            // The host takes the transforms, then gives them back: `resync` sends the kept
-            // texture transform to the device.
-            assert_eq!(use_facts(&t, 1 << FACT_DEVICE_TRANSFORMS), Some(1 << FACT_DEVICE_TRANSFORMS));
-            assert_eq!(use_facts(&t, 0), Some(0));
-        }
-
-        assert_eq!(
-            SET_TRANSFORMS.load(Ordering::Relaxed),
-            1,
-            "resync made one SetTransform for the kept texture transform"
-        );
-        assert_eq!(LAST_TRANSFORM.load(Ordering::Relaxed), D3DTS_TEXTURE0);
-        // The state is closed again: a later open does not panic.
-        assert_eq!(state(&t).transforms_known & 0x100, 0x100);
     }
 }

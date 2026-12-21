@@ -19,9 +19,7 @@ return function(nirender, spec)
                 -- version. The runner ends the game.
                 return scenario.finish()
             end
-            nirender.linkUseKinds(0)
-            nirender.linkUseFacts(0)
-            nirender.linkTextures(false)
+            nirender.linkOn(false)
             nirender.setMode("*", "off")
             return after(2, scenario.finish)
         end
@@ -63,9 +61,7 @@ return function(nirender, spec)
                     end
                 end
                 nirender.setMode("*", "live")
-                say("textures through the link: %s", tostring(nirender.linkTextures(true)))
-                say("facts in use: %s", tostring(nirender.linkUseFacts(spec.facts)))
-                say("kinds in use: %s", tostring(nirender.linkUseKinds(spec.kinds)))
+                say("the link on: %s", tostring(nirender.linkOn(true)))
                 after(2, function()
                     mge.saveScreenshot({ path = spec.shot, captureWithUI = true })
                     after(1, function() one_stream(1) end)

@@ -186,7 +186,7 @@ end
 
 -- The game has the Direct3D 8 of the plugin, and no Direct3D device. The Rust code is then
 -- the only renderer: it must be on before the game makes its renderer, with the link to the
--- host program and with all of its facts and kinds in use.
+-- host program and with the link on.
 local ownDevice = nirender.ownDevice()
 if ownDevice then
     early = true
@@ -210,8 +210,7 @@ end
 if ownDevice and installed then
     local ok, message = nirender.link()
     mwse.log("[nirender] own device, link: %s (%s)", tostring(ok), message)
-    mwse.log("[nirender] own device, textures through the link: %s, facts %s, kinds %s", tostring(nirender.linkTextures(true)),
-        tostring(nirender.linkUseFacts(4261413630)), tostring(nirender.linkUseKinds(15)))
+    mwse.log("[nirender] own device, the link on: %s", tostring(nirender.linkOn(true)))
 elseif ownDevice then
     -- The renderer is refused for this session. When the plugin changed the game's code (a
     -- port cannot run as Rust), MGE XE closes the game when it asks for its Direct3D 8, and

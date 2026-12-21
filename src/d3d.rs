@@ -718,7 +718,7 @@ pub unsafe fn device_set_render_state(device: usize, state: u32, value: u32) -> 
     // With the deliberate fault 1, D3DCMP_LESSEQUAL (4) of D3DRS_ZFUNC becomes D3DCMP_LESS (2).
     let value = if state == 23 && value == 4 && fault() == 1 { 2 } else { value };
     crate::link_client::note_render_state(state);
-    if crate::link_client::skip_render_state(state, value) {
+    if crate::link_client::skip_render_state() {
         return 0;
     }
     let vtable: usize = rd(device, 0);
@@ -734,7 +734,6 @@ pub unsafe fn device_set_render_state(device: usize, state: u32, value: u32) -> 
 /// `IDirect3DDevice8::SetTexture`: an address is 0 only where the method permits it.
 #[inline(always)]
 pub unsafe fn device_set_texture(device: usize, stage: u32, texture: usize) -> u32 {
-    crate::link_client::note_texture(stage, texture);
     if crate::link_client::skip_texture(stage) {
         return 0;
     }
@@ -751,7 +750,7 @@ pub unsafe fn device_set_texture(device: usize, stage: u32, texture: usize) -> u
 #[inline(always)]
 pub unsafe fn device_set_texture_stage_state(device: usize, stage: u32, state: u32, value: u32) -> u32 {
     crate::link_client::note_stage_state(state);
-    if crate::link_client::skip_stage_state(stage, state, value) {
+    if crate::link_client::skip_stage_state() {
         return 0;
     }
     let vtable: usize = rd(device, 0);
@@ -768,7 +767,7 @@ pub unsafe fn device_set_texture_stage_state(device: usize, stage: u32, state: u
 /// `IDirect3DDevice8::DrawPrimitive`.
 #[inline(always)]
 pub unsafe fn device_draw_primitive(device: usize, primitive_type: u32, start_vertex: u32, primitives: u32) -> u32 {
-    if crate::link_client::draw(primitive_type, start_vertex, primitives) {
+    if crate::link_client::draw() {
         return 0;
     }
     let f: unsafe extern "system" fn(usize, u32, u32, u32) -> u32 = transmute(virtual_at(device, DEVICE_DRAW_PRIMITIVE));
@@ -790,7 +789,7 @@ pub unsafe fn device_draw_indexed_primitive(
     start_index: u32,
     primitives: u32,
 ) -> u32 {
-    if crate::link_client::draw_indexed(primitive_type, min_index, vertices, start_index, primitives) {
+    if crate::link_client::draw_indexed() {
         return 0;
     }
     let f: unsafe extern "system" fn(usize, u32, u32, u32, u32, u32) -> u32 =
@@ -806,7 +805,6 @@ pub unsafe fn device_draw_indexed_primitive(
 /// `IDirect3DDevice8::SetVertexShader`.
 #[inline(always)]
 pub unsafe fn device_set_vertex_shader(device: usize, handle: u32) -> u32 {
-    crate::link_client::note_vertex_shader(handle);
     if crate::link_client::skip_buffers() {
         return 0;
     }
@@ -822,11 +820,8 @@ pub unsafe fn device_set_vertex_shader(device: usize, handle: u32) -> u32 {
 /// `IDirect3DDevice8::SetStreamSource`: an address is 0 only where the method permits it.
 #[inline(always)]
 pub unsafe fn device_set_stream_source(device: usize, stream: u32, buffer: usize, stride: u32) -> u32 {
-    if stream == 0 {
-        crate::link_client::note_stream_source(buffer, stride);
-        if crate::link_client::skip_buffers() {
-            return 0;
-        }
+    if stream == 0 && crate::link_client::skip_buffers() {
+        return 0;
     }
     let f: unsafe extern "system" fn(usize, u32, usize, u32) -> u32 =
         transmute(virtual_at(device, DEVICE_SET_STREAM_SOURCE));
@@ -841,7 +836,6 @@ pub unsafe fn device_set_stream_source(device: usize, stream: u32, buffer: usize
 /// `IDirect3DDevice8::SetIndices`: an address is 0 only where the method permits it.
 #[inline(always)]
 pub unsafe fn device_set_indices(device: usize, buffer: usize, base_vertex: u32) -> u32 {
-    crate::link_client::note_indices(buffer, base_vertex);
     if crate::link_client::skip_buffers() {
         return 0;
     }

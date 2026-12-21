@@ -18,8 +18,6 @@ import session
 from common import REPO
 
 TAG = "[nirender.stream] "
-ALL_FACTS = 4261413630
-ALL_KINDS = 15
 HOST_DIR = os.path.join(REPO, "host")
 HOST = os.path.join(HOST_DIR, "target", "x86_64-pc-windows-msvc", "release", "nirender-host.exe")
 
@@ -48,8 +46,8 @@ def main():
     if args.own_host:
         backends = backends[:1]
     spec = run.spec("stream", save=args.save, cell=args.cell, seconds=args.seconds, megabytes=args.megabytes, warmupFrames=5,
-                    backends=backends, streamName="nirender-%d" % os.getpid(), actor=not args.no_actor, facts=ALL_FACTS,
-                    kinds=ALL_KINDS, shot=run.path("game.png").replace("\\", "/"), ownHost=args.own_host)
+                    backends=backends, streamName="nirender-%d" % os.getpid(), actor=not args.no_actor,
+                    shot=run.path("game.png").replace("\\", "/"), ownHost=args.own_host)
 
     hosts = []
     screens = []

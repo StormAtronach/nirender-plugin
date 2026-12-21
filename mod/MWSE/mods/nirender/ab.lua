@@ -70,9 +70,7 @@ return function(nirender, spec)
         number = number + 1
         local n = number
         hold(true, inventory)
-        nirender.linkUseKinds(0)
-        nirender.linkUseFacts(0)
-        nirender.linkTextures(false)
+        nirender.linkOn(false)
         nirender.setMode("*", "off")
         if inventory then
             -- The game draws the character image only when it changes. The reference gets a
@@ -84,9 +82,7 @@ return function(nirender, spec)
             mge.saveScreenshot({ path = string.format("%s/ref-%03d.png", spec.dir, n), captureWithUI = true })
             after(0.8, function()
                 nirender.setMode("*", "live")
-                nirender.linkTextures(true)
-                nirender.linkUseFacts(spec.facts)
-                nirender.linkUseKinds(spec.kinds)
+                nirender.linkOn(true)
                 if inventory then after(0.2, function() tes3ui.updateInventoryCharacterImage() end) end
                 -- A second picture, of MGE XE as it draws from the stream. A difference between
                 -- it and the reference is a difference of the Rust code or of the link, not of
@@ -146,9 +142,7 @@ return function(nirender, spec)
         local place = spec.places[index]
         if not place then
             plain_mge(false)
-            nirender.linkUseKinds(0)
-            nirender.linkUseFacts(0)
-            nirender.linkTextures(false)
+            nirender.linkOn(false)
             nirender.setMode("*", "off")
             return after(1, scenario.finish)
         end

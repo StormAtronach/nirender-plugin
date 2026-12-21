@@ -23,8 +23,6 @@ import session
 from common import REPO
 
 TAG = "[nirender.life] "
-ALL_FACTS = 4261413630
-ALL_KINDS = 15
 HOST_DIR = os.path.join(REPO, "host")
 HOST = os.path.join(HOST_DIR, "target", "x86_64-pc-windows-msvc", "release", "nirender-host.exe")
 
@@ -66,7 +64,7 @@ def main():
     session.prepare(build=not args.no_build)
     run = session.Run(args.label)
     spec = run.spec("life", save=args.save, interior=args.interior, exterior=args.exterior, megabytes=args.megabytes, warmupFrames=5,
-                    backend=args.backend, streamName="nirender-%d" % os.getpid(), facts=ALL_FACTS, kinds=ALL_KINDS,
+                    backend=args.backend, streamName="nirender-%d" % os.getpid(),
                     dir=run.dir.replace("\\", "/"), dumpOnly=args.dump_only)
 
     hosts = []

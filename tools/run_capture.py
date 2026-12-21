@@ -13,9 +13,6 @@ import sys
 import session
 
 TAG = "[nirender.capture] "
-# Each fact and each kind of the link: the capture has only what goes through the link.
-ALL_FACTS = 4261413630
-ALL_KINDS = 15
 
 
 def main():
@@ -35,7 +32,7 @@ def main():
     run = session.Run(args.label)
     capture = run.path("frames.nircap")
     spec = run.spec("capture", save=args.save, cell=args.cell, frames=args.frames, warmupFrames=args.warmup,
-                    facts=ALL_FACTS, kinds=ALL_KINDS, captureFile=capture.replace("\\", "/"),
+                    captureFile=capture.replace("\\", "/"),
                     shot=run.path("game.png").replace("\\", "/"), yaw=args.yaw, actor=args.actor)
     done = run.launch(spec, 150, TAG)
     for line in run.progress_lines(TAG):

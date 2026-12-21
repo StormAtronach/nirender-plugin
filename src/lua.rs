@@ -910,8 +910,9 @@ unsafe extern "C" fn link(l: LuaState) -> i32 {
     2
 }
 
-/// `nirender.linkCounters([reset])` returns the counters of the host as text: for each fact,
-/// how many times the packet and the inference of the host were equal or different.
+/// `nirender.linkCounters([reset])` returns the counters of the link as text: the draws of each
+/// class, the water plane, the calls on resources and of the frame, the D3D8 calls that the Rust
+/// code did not make, the camera space, and the states that the Rust code set.
 unsafe extern "C" fn link_counters(l: LuaState) -> i32 {
     let text = crate::link_client::counters_text(&MainThread::claim(), lua_toboolean(l, 1) != 0);
     crate::log!("link counters:\n{}", text);
@@ -919,16 +920,32 @@ unsafe extern "C" fn link_counters(l: LuaState) -> i32 {
     1
 }
 
-/// `nirender.linkUseFacts(mask)` returns the mask that the host uses, or nil when the host
-/// cannot use facts. Bit n of `mask` is fact n of the contract. The host takes these facts
-/// from the packets and not from its inference.
+/// `nirender.linkOn(on)` turns the render link on or off (`link_client::set_link_on`): on, the
+/// calls of the frame and of the resources go to the plugin's own host and into the stream, the
+/// Rust code makes no D3D8 call for the state of a draw, and the source textures go through the
+/// link. The game turns it on at its start; the Lua tools turn it off for a picture of the game's
+/// own code. Returns false when the ports are not connected (`nirender.link`).
+unsafe extern "C" fn link_on(l: LuaState) -> i32 {
+    let on = lua_toboolean(l, 1) != 0;
+    let done = crate::link_client::set_link_on(on);
+    if done {
+        crate::log!("link: {}", if on { "on" } else { "off" });
+    }
+    lua_pushboolean(l, done as i32);
+    1
+}
+
+/// `nirender.linkUseFacts(mask)`, kept for older scripts: [`link_on`] with `mask` not 0. Returns
+/// `mask`, or nil when the ports are not connected. The facts and the device kinds of the mask
+/// were the levers of the link before it had one switch (the renderer simplification audit, A1
+/// step 2); a mask of all of them (4261413630) and 0 were the only ones in use.
 unsafe extern "C" fn link_use_facts(l: LuaState) -> i32 {
-    match crate::link_client::use_facts(&MainThread::claim(), lua_tonumber(l, 1) as u32) {
-        Some(used) => {
-            crate::log!("link: the host uses the facts of mask {used:#x}");
-            lua_pushnumber(l, used as f64);
-        }
-        None => lua_pushnil(l),
+    let mask = lua_tonumber(l, 1) as u32;
+    if crate::link_client::set_link_on(mask != 0) {
+        crate::log!("link: {} (linkUseFacts {mask:#x})", if mask != 0 { "on" } else { "off" });
+        lua_pushnumber(l, mask as f64);
+    } else {
+        lua_pushnil(l);
     }
     1
 }
@@ -952,12 +969,13 @@ unsafe extern "C" fn camera_space_compare(l: LuaState) -> i32 {
     1
 }
 
-/// `nirender.linkUseKinds(mask)` tells the host which more device kinds it has. Bit 0 is the
-/// frame and scene calls. Returns the mask that the host uses, or nil.
+/// `nirender.linkUseKinds(mask)`, kept for older scripts: it changes nothing, as the device kinds
+/// follow [`link_on`] (`linkUseFacts`). Returns `mask`, or nil when the ports are not connected.
 unsafe extern "C" fn link_use_kinds(l: LuaState) -> i32 {
-    match crate::link_client::use_kinds(lua_tonumber(l, 1) as u32) {
-        Some(used) => lua_pushnumber(l, used as f64),
-        None => lua_pushnil(l),
+    if crate::link_client::connected() {
+        lua_pushnumber(l, lua_tonumber(l, 1));
+    } else {
+        lua_pushnil(l);
     }
     1
 }
@@ -1030,6 +1048,7 @@ pub unsafe extern "C" fn luaopen_akulakhan(l: LuaState) -> i32 {
     set_fn(l, "recheck", recheck);
     set_fn(l, "link", link);
     set_fn(l, "linkCounters", link_counters);
+    set_fn(l, "linkOn", link_on);
     set_fn(l, "linkUseFacts", link_use_facts);
     set_fn(l, "linkTextures", link_textures);
     set_fn(l, "linkUseKinds", link_use_kinds);

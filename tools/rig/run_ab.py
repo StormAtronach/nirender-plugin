@@ -26,8 +26,6 @@ import session
 from common import REPO
 
 TAG = "[nirender.ab] "
-ALL_FACTS = 4261413630
-ALL_KINDS = 15
 HOST_DIR = os.path.join(REPO, "host")
 HOST = os.path.join(HOST_DIR, "target", "x86_64-pc-windows-msvc", "release", "nirender-host.exe")
 MGE_CONFIGS = (os.path.join(session.harness.GAME_DIR, "mgeXE.toml"),
@@ -95,8 +93,8 @@ def main():
         cell, _, views = text.partition(";")
         places.append({"cell": cell, "views": views or "here"})
     tours = sum(1 for place in places if place["views"] == "tour")
-    spec = run.spec("ab", save=args.save, places=places, tour=args.tour, maxViews=args.max_views or None, facts=ALL_FACTS,
-                    kinds=ALL_KINDS, dir=run.dir.replace("\\", "/"))
+    spec = run.spec("ab", save=args.save, places=places, tour=args.tour, maxViews=args.max_views or None,
+                    dir=run.dir.replace("\\", "/"))
     views_budget = (args.max_views or 60) * tours + len(places)
     with GameFog():
         done = run.launch(spec, 120 + len(places) * 12 + views_budget * 7, TAG)

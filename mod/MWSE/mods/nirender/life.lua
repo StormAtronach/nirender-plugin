@@ -95,9 +95,7 @@ return function(nirender, spec)
             say("link: %s (%s)", tostring(ok), message)
             if not ok then return scenario.finish() end
             nirender.setMode("*", "live")
-            nirender.linkTextures(true)
-            nirender.linkUseFacts(spec.facts)
-            nirender.linkUseKinds(spec.kinds)
+            nirender.linkOn(true)
             -- The reference: the inventory as MGE XE draws it from the link.
             inventory(true)
             after(0.5, function() tes3ui.updateInventoryCharacterImage() end)

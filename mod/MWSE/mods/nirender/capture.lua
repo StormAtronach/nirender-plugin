@@ -3,8 +3,8 @@
 -- plugin write a capture of the render link stream: each resource with its bytes and each
 -- command of some frames. A program without the game can draw the capture again.
 --
--- The capture needs the Rust code, the textures of the link, and all facts and kinds of the
--- link in use.
+-- The capture needs the Rust code and the link on (`nirender.linkOn`): the capture has only
+-- what goes through the link.
 
 return function(nirender, spec)
     local scenario = require("nirender.scenario")(nirender, spec, "capture")
@@ -29,9 +29,7 @@ return function(nirender, spec)
             tes3.player.orientation = tes3vector3.new(0, 0, math.rad(spec.yaw))
         end
         nirender.setMode("*", "live")
-        say("textures through the link: %s", tostring(nirender.linkTextures(true)))
-        say("facts in use: %s", tostring(nirender.linkUseFacts(spec.facts)))
-        say("kinds in use: %s", tostring(nirender.linkUseKinds(spec.kinds)))
+        say("the link on: %s", tostring(nirender.linkOn(true)))
         after(2, function()
             -- The picture of the game for the same view, with the additions of MGE XE.
             mge.saveScreenshot({ path = spec.shot, captureWithUI = true })
@@ -47,9 +45,7 @@ return function(nirender, spec)
                         tes3ui.leaveMenuMode()
                         tes3ui.findMenu("nirender:hold"):destroy()
                     end
-                    nirender.linkUseKinds(0)
-                    nirender.linkUseFacts(0)
-                    nirender.linkTextures(false)
+                    nirender.linkOn(false)
                     nirender.setMode("*", "off")
                     after(2, scenario.finish)
                 end

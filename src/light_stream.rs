@@ -24,17 +24,11 @@ pub enum Cap {
     DrawLights,
     /// `instance_stream::state_lights`: the lights of a retained shape's effect state.
     ShapeLights,
-    /// `link_client`: the light manager's lights that go on again after the host turned them off.
-    LightsOnAgain,
 }
 
-const CAP_PLACES: [&str; 3] = [
-    "the lights of a draw",
-    "the lights of a retained shape",
-    "the lights put on again",
-];
-static DROPPED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-static TOLD: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
+const CAP_PLACES: [&str; 2] = ["the lights of a draw", "the lights of a retained shape"];
+static DROPPED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static TOLD: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 
 /// Notes `dropped` lights past the cap `cap_of` at `place`. The first drop at each place gets a
 /// log line; the counts are in [`report`].
@@ -262,18 +256,19 @@ mod tests {
     /// drop changes nothing (W450).
     #[test]
     fn lights_past_a_cap_are_counted_by_place() {
-        // Only this test notes drops at these places.
-        let place = Cap::LightsOnAgain as usize;
+        // Only this test notes drops at this place: no test has a shape with more lights than
+        // the cap.
+        let place = Cap::ShapeLights as usize;
         let before = DROPPED[place].load(Ordering::Relaxed);
-        note_dropped(Cap::LightsOnAgain, 0, 64);
+        note_dropped(Cap::ShapeLights, 0, 64);
         assert_eq!(DROPPED[place].load(Ordering::Relaxed), before);
         assert!(!TOLD[place].load(Ordering::Relaxed), "no drop, no line");
-        note_dropped(Cap::LightsOnAgain, 3, 64);
-        note_dropped(Cap::LightsOnAgain, 2, 64);
+        note_dropped(Cap::ShapeLights, 3, 64);
+        note_dropped(Cap::ShapeLights, 2, 64);
         assert_eq!(DROPPED[place].load(Ordering::Relaxed), before + 5);
         assert!(TOLD[place].load(Ordering::Relaxed));
         assert!(
-            dropped_text().contains(&format!("the lights put on again {}", before + 5)),
+            dropped_text().contains(&format!("the lights of a retained shape {}", before + 5)),
             "{}",
             dropped_text()
         );
