@@ -5,8 +5,10 @@
 //! out of view can shade a place in view. A slot casts when its class is one of the cast's, its
 //! draw writes depth and does not add, and its bound is inside the cascade's box or on the sun's side
 //! of it, where its shadow falls into the box ([`crate::TableCast::toward_sun`]). A skinned slot
-//! casts only within the reach of the shadow map from the camera: the plugin sends the pose of a
-//! skinned shape there in each frame, also when the engine does not display it.
+//! or one of class 0 (the characters with their rigid parts, the loose objects) casts only within
+//! the actors' distance from the camera ([`crate::TableCast::actor_distance`]): the plugin sends the
+//! pose of a skinned shape there also when the engine does not display it, while its shadow can be
+//! in the view.
 //!
 //! The casts draw with `vs_cast` and `fs_cast` (or `fs_cast_alpha`) of the world shader, into the
 //! extension's pass. Their arguments go to the GPU at once ([`Renderer::cast_args_room`]): the
@@ -26,8 +28,12 @@ pub(super) fn cast_alpha(alpha_test: bool, key: &PipelineKey) -> bool {
     alpha_test || key.blend[0] != 0
 }
 
-/// A bound within `reach` of `eye`, as the plugin's animation policy tests a node (`reached`).
+/// A bound within `reach` of `eye`, as the plugin's animation policy tests a node (`reached`); none
+/// for a reach of 0.
 fn within_reach(bound: &[f32; 4], eye: [f64; 3], reach: f32) -> bool {
+    if reach <= 0.0 {
+        return false;
+    }
     let d: [f64; 3] = core::array::from_fn(|i| bound[i] as f64 - eye[i]);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - bound[3] as f64 <= reach as f64
 }
@@ -87,8 +93,9 @@ impl RetainedSet {
             if !draw_casts(key) {
                 continue;
             }
-            let skinned = s.flags & INSTANCE_SKINNED != 0;
-            if skinned && !(cast.skinned && within_reach(&s.bound, eye, cast.reach)) {
+            // The rigid parts of an actor (a helmet, a weapon) go with its skinned ones.
+            let actor = s.flags & INSTANCE_SKINNED != 0 || s.class == scene::CLASS_UNKNOWN;
+            if actor && !within_reach(&s.bound, eye, cast.actor_distance) {
                 continue;
             }
             if s.no_cast {
@@ -295,7 +302,7 @@ mod tests {
         0.0, 0.0, 0.0, 1.0,
     ];
 
-    fn cast(classes: u32, skinned: bool) -> TableCast {
+    fn cast(classes: u32) -> TableCast {
         TableCast {
             view_projection: CASCADE,
             depth_format: wgpu::TextureFormat::Depth16Unorm,
@@ -303,9 +310,8 @@ mod tests {
             unclipped_depth: false,
             toward_sun: 0.0,
             classes,
-            skinned,
             eye: [0.0; 3],
-            reach: 4000.0,
+            actor_distance: 4000.0,
             cascade: 0,
         }
     }
@@ -397,10 +403,10 @@ mod tests {
         put(&mut set, 4, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], ([1, 5, 2], [1, 1, 4]));
         put(&mut set, 5, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], ([0; 3], [1, 0, 4]));
         let blended = put(&mut set, 6, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], ([1, 5, 6], [1, 1, 4]));
-        assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [inside as u32, blended as u32]);
+        assert_eq!(cast_slots(&set, &cast(OBJECT)), [inside as u32, blended as u32]);
         // The class of the land is not in the cast; with it, the land casts.
-        assert_eq!(cast_slots(&set, &cast(OBJECT | (1 << scene::CLASS_LANDSCAPE), true)).len(), 3);
-        assert!(cast_slots(&set, &cast(0, true)).is_empty());
+        assert_eq!(cast_slots(&set, &cast(OBJECT | (1 << scene::CLASS_LANDSCAPE))).len(), 3);
+        assert!(cast_slots(&set, &cast(0)).is_empty());
     }
 
     /// A caster past the box on the sun's side casts when its shadow reaches the box: an actor
@@ -416,14 +422,14 @@ mod tests {
         put(&mut set, 3, scene::CLASS_OBJECT, [300.0, 0.0, -300.0], OPAQUE);
         put(&mut set, 4, scene::CLASS_OBJECT, [0.0, 0.0, 1300.0], OPAQUE);
         put(&mut set, 5, scene::CLASS_OBJECT, [0.0, 0.0, -9000.0], OPAQUE);
-        let mut cast = cast(OBJECT | ACTOR, true);
+        let mut cast = cast(OBJECT | ACTOR);
         assert!(cast_slots(&set, &cast).is_empty());
         cast.toward_sun = 8192.0;
         let mut casters = cast_slots(&set, &cast);
         casters.sort_unstable();
         assert_eq!(casters, [sunward as u32, actor as u32]);
-        // The reach and the bones of a skinned slot hold there too.
-        cast.skinned = false;
+        // The distance of the actors holds there too.
+        cast.actor_distance = 0.0;
         assert_eq!(cast_slots(&set, &cast), [sunward as u32]);
     }
 
@@ -437,7 +443,7 @@ mod tests {
         set.slots[variant].as_mut().unwrap().land = LandRole::Variant;
         let pass = put(&mut set, 3, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
         set.slots[pass].as_mut().unwrap().land = LandRole::Pass;
-        assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [pass as u32]);
+        assert_eq!(cast_slots(&set, &cast(OBJECT)), [pass as u32]);
     }
 
     /// A slot whose cast is off (W437 8.1, D1438) does not cast and is counted with its
@@ -451,7 +457,7 @@ mod tests {
         set.set_cast(1, false);
         let mut count = CastCount::default();
         let order: Vec<u32> = set
-            .cast_order(&cast(OBJECT, true), usize::MAX, false, &mut count)
+            .cast_order(&cast(OBJECT), usize::MAX, false, &mut count)
             .iter()
             .map(|o| o.2)
             .collect();
@@ -462,7 +468,7 @@ mod tests {
         set.set_cast(9, false);
         assert_eq!(set.cast_off_count(), 1);
         set.set_cast(1, true);
-        assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [hidden as u32, shown as u32]);
+        assert_eq!(cast_slots(&set, &cast(OBJECT)), [hidden as u32, shown as u32]);
         assert_eq!(set.cast_off_count(), 0);
     }
 
@@ -471,17 +477,28 @@ mod tests {
         let mut set = RetainedSet::new();
         let near = put(&mut set, 1, scene::CLASS_UNKNOWN, [0.0, 0.0, 500.0], OPAQUE);
         skin(&mut set, near);
-        let mut far_cast = cast(ACTOR, true);
+        let mut far_cast = cast(ACTOR);
         // The camera 4600 units away: the bound's edge at 4599 is past the reach of 4000.
         far_cast.eye = [0.0, 0.0, 5100.0];
-        assert_eq!(cast_slots(&set, &cast(ACTOR, true)), [near as u32]);
+        assert_eq!(cast_slots(&set, &cast(ACTOR)), [near as u32]);
         assert!(cast_slots(&set, &far_cast).is_empty());
-        // A cascade past the reach casts no skinned slot.
-        assert!(cast_slots(&set, &cast(ACTOR, false)).is_empty());
+        // With the distance 0 no actor casts, not even one around the camera.
+        let mut none = cast(ACTOR);
+        none.actor_distance = 0.0;
+        none.eye = [0.0, 0.0, 500.0];
+        assert!(cast_slots(&set, &none).is_empty());
+        // A rigid part of an actor goes by the same distance, and an object of the game does not.
+        let helmet = put(&mut set, 2, scene::CLASS_UNKNOWN, [0.0, 0.0, 500.0], OPAQUE);
+        let object = put(&mut set, 3, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        assert_eq!(cast_slots(&set, &cast(ACTOR)), [near as u32, helmet as u32]);
+        far_cast.classes = ACTOR | OBJECT;
+        assert_eq!(cast_slots(&set, &far_cast), [object as u32]);
+        set.slots[helmet] = None;
+        set.cull[helmet] = CullEntry::of(None);
         // A skinned slot whose bones did not come casts nothing.
         set.slots[near].as_mut().unwrap().bones_first = NO_BONES;
         set.cull[near] = CullEntry::of(set.slots[near].as_ref());
-        assert!(cast_slots(&set, &cast(ACTOR, true)).is_empty());
+        assert!(cast_slots(&set, &cast(ACTOR)).is_empty());
     }
 
     #[test]
@@ -492,7 +509,7 @@ mod tests {
         // A static at the world's (0, 0, 500). Its bound is the engine's world bound in a
         // relative set too: the plugin sends the shape's world bound, and a rebase moves no bound.
         let index = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
-        assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [index as u32]);
+        assert_eq!(cast_slots(&set, &cast(OBJECT)), [index as u32]);
         // The null: the cascade's box moved into the set's space misses the world bound.
         let in_set = crate::matrix::planes64(&set.set_space(&CASCADE));
         assert!(
@@ -511,7 +528,7 @@ mod tests {
         let opaque = put(&mut set, 2, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
         let groups = |index: usize| set.slots[index].as_ref().unwrap().cast_group;
         assert!(groups(blended) < groups(opaque));
-        let order = set.cast_order(&cast(OBJECT, true), usize::MAX, false, &mut CastCount::default());
+        let order = set.cast_order(&cast(OBJECT), usize::MAX, false, &mut CastCount::default());
         assert_eq!(
             order,
             [
@@ -565,7 +582,7 @@ mod tests {
         }
         // 6 casts in tier A: one call for `a` and `b`, one for `tested` and `blended`, one for
         // each other group.
-        let order = set.cast_order(&cast(OBJECT, true), usize::MAX, false, &mut CastCount::default());
+        let order = set.cast_order(&cast(OBJECT), usize::MAX, false, &mut CastCount::default());
         assert_eq!(order.len(), 6);
         let mut units: Vec<(u32, bool)> = order.iter().map(|&(unit, alpha, _)| (unit, alpha)).collect();
         units.dedup();
@@ -587,7 +604,7 @@ mod tests {
         let second = put_with(&mut set, 2, scene::CLASS_OBJECT, at, BLENDED, (11, 1, false));
         let opaque = put_with(&mut set, 3, scene::CLASS_OBJECT, at, OPAQUE, (12, 1, false));
         let slot_of = |index: usize| set.slots[index].as_ref().unwrap();
-        let units = |by_bucket| set.cast_order(&cast(OBJECT, true), usize::MAX, by_bucket, &mut CastCount::default());
+        let units = |by_bucket| set.cast_order(&cast(OBJECT), usize::MAX, by_bucket, &mut CastCount::default());
         assert_eq!(
             units(true),
             [

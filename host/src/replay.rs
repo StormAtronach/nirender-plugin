@@ -80,8 +80,10 @@ pub trait Replay {
 /// One cast of the table into a cascade of the extension's sun shadow map ([`Replay::cast_table`]).
 ///
 /// An instance casts when its class is in `classes`, its draw writes depth and does not add, and its
-/// bound is inside the cascade's box, or up to `toward_sun` past it toward the sun. A skinned instance casts only with `skinned`, and only
-/// within `reach` of `eye`: there the plugin sends its pose each frame.
+/// bound is inside the cascade's box, or up to `toward_sun` past it toward the sun. An actor (a
+/// skinned instance, or one of class 0: the characters with their rigid parts, and the loose
+/// objects) casts only within `actor_distance` of `eye`: there the plugin sends the pose of each
+/// skinned instance whose shadow can be in the view.
 #[derive(Clone, Copy, Debug)]
 pub struct TableCast {
     /// The cascade's matrix from the world of the game to its clip space, with the layout of
@@ -102,11 +104,9 @@ pub struct TableCast {
     pub depth_bias: wgpu::DepthBiasState,
     /// The classes that cast, one bit for each (MGE_LINK_CLASS_*).
     pub classes: u32,
-    pub skinned: bool,
-    /// The camera in the world of the game, and the reach of the shadow map from it
-    /// ([`FrameParameters::shadow_reach`]).
+    /// The camera in the world of the game, and how far from it the actors cast; 0: none casts.
     pub eye: [f64; 3],
-    pub reach: f32,
+    pub actor_distance: f32,
     /// The index of the cascade, for the line of each cast (`MGE_XE_CAST_FRAMES`).
     pub cascade: u32,
 }
