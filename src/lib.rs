@@ -88,6 +88,7 @@ pub mod perf;
 pub mod ports;
 pub mod ptr_hash;
 pub mod queue_flush;
+pub mod reach_queue;
 pub mod resolution;
 #[cfg(feature = "rig")]
 pub mod resource;

@@ -610,6 +610,17 @@ unsafe extern "C" fn animation_policy(l: LuaState) -> i32 {
     1
 }
 
+/// `nirender.reachFrames([n])` sets the frames in which the walk of the shadow casters out of the
+/// view visits each static once ([`crate::reach_queue`]), 1 for all of them in each frame, and
+/// returns the number.
+unsafe extern "C" fn reach_frames(l: LuaState) -> i32 {
+    if lua_gettop(l) >= 1 {
+        crate::reach_queue::set_frames(lua_tonumber(l, 1) as u32);
+    }
+    lua_pushnumber(l, f64::from(crate::reach_queue::frames()));
+    1
+}
+
 /// `nirender.instanceCensus()` sends the ids of the instances to the helper, which logs and
 /// removes each instance it holds that the list lacks.
 unsafe extern "C" fn instance_census(_l: LuaState) -> i32 {
@@ -1013,6 +1024,7 @@ pub unsafe extern "C" fn luaopen_akulakhan(l: LuaState) -> i32 {
     set_fn(l, "nifShading", nif_shading);
     set_fn(l, "weatherDraws", weather_draws);
     set_fn(l, "animationPolicy", animation_policy);
+    set_fn(l, "reachFrames", reach_frames);
     set_fn(l, "noteEvery", note_every);
     set_fn(l, "changed", changed);
     set_fn(l, "displayCost", display_cost);

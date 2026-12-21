@@ -61,6 +61,7 @@ use crate::link::{
 };
 use crate::main_thread::{MainCell, MainThread};
 use crate::mem::{rd, wr};
+use crate::reach_queue::{Fate, ReachQueue, Source};
 use crate::view_slots::{Click, Opening, ViewKey, ViewTable, VIEW_SLOTS};
 
 const CONTROLLERS: usize = NiAVObject::controllers;
@@ -244,6 +245,10 @@ struct Instance {
     /// ([`capture::tag::INSTANCE_CAST`]). Its `INSTANCE` record sets the cast on
     /// ([`send_instance`]).
     cast_off: bool,
+    /// The numbers of the last walk that visited it ([`Tables::reach_walks`]), and of the last
+    /// that found it moved; 0 for none.
+    walked: u32,
+    walk_moved: u32,
 }
 
 /// A texture effect of the table's instances (an environment or a fog map, whose words hold no
@@ -366,6 +371,11 @@ struct Tables {
     scratch_cast_path: Vec<usize>,
     scratch_sends: Vec<(usize, u32, Reach)>,
     scratch_cast_changes: Vec<(usize, bool)>,
+    /// What each [`reach_walk`] visits, the number of the walk in progress or the last, from 1,
+    /// and the root of the world scene that it read.
+    reach_queue: ReachQueue,
+    reach_walks: u32,
+    reach_root: usize,
     fast_draws: u64,
     records: u64,
     /// The instance records sent again: for changed handles, and for changed values of
@@ -560,6 +570,9 @@ fn tables(mt: &MainThread) -> Open<'_, Tables> {
             scratch_cast_path: Vec::new(),
             scratch_sends: Vec::new(),
             scratch_cast_changes: Vec::new(),
+            reach_queue: ReachQueue::default(),
+            reach_walks: 0,
+            reach_root: 0,
             fast_draws: 0,
             records: 0,
             handle_updates: 0,
@@ -628,6 +641,8 @@ impl Instance {
             map_alpha: 0,
             map_diffs: 0,
             cast_off: false,
+            walked: 0,
+            walk_moved: 0,
         }
     }
 
@@ -743,6 +758,7 @@ pub unsafe fn reset(mt: &MainThread, cause: &str) {
     // The LIGHT records go again (`light_stream::reset`): the lights are noted again too.
     t.light_noted.clear();
     t.prologue_due = prologue_on;
+    t.reach_queue.all_next();
 }
 
 /// Sends the ids of the instances (`INSTANCE_CENSUS`). The destroyed shapes that the cell
@@ -766,6 +782,7 @@ pub unsafe fn send_census(mt: &MainThread) {
 unsafe extern "C" fn player_cell_changed(_user: *mut core::ffi::c_void, _packet: *const core::ffi::c_void) {
     if let Some(t) = MainThread::here() {
         send_census(&t);
+        tables(&t).reach_queue.all_next();
     }
 }
 
@@ -925,6 +942,22 @@ fn reach_work(
     }
 }
 
+/// The walks in which an instance gets every visit after a walk found it moved.
+const MOVED_WALKS: u32 = 64;
+
+/// When [`reach_walk`] number `walk` visits `instance` again: the actors with their rigid parts and
+/// the loose objects (class 0) and what moved lately in every walk, the rest in its turn. So does
+/// what is out of the world scene (an actor of a cell that the player left): nothing casts it.
+fn next_visit(instance: &Instance, withheld: Option<crate::animation::CastWithheld>, walk: u32) -> Fate {
+    let moved = instance.walk_moved != 0 && walk.wrapping_sub(instance.walk_moved) < MOVED_WALKS;
+    let moves = instance.skinned || instance.class == CLASS_UNKNOWN || moved;
+    if moves && withheld != Some(crate::animation::CastWithheld::Outside) {
+        Fate::Every
+    } else {
+        Fate::Turns
+    }
+}
+
 /// The counts of [`reach_send`], by `REACH_*`: the world scenes it ran in, the instances it
 /// checked, the bones and the moves it sent, and the sends that failed.
 static REACH_COUNTS: MainCell<[u64; 5]> = MainCell::new([0; 5]);
@@ -943,10 +976,15 @@ static REACH_WALKED: MainCell<u64> = MainCell::new(0);
 struct CastCounts {
     /// The shapes tested in all walks.
     tested: u64,
-    /// The last walk: the instances that the cast leaves out, and their triangles, by
+    /// The last whole round of the turns: the instances that the cast leaves out, and their triangles, by
     /// [`crate::animation::CastWithheld::index`].
     withheld: [u64; crate::animation::CAST_REASONS],
     triangles: [u64; crate::animation::CAST_REASONS],
+    /// The same two for the round in progress.
+    round: ([u64; crate::animation::CAST_REASONS], [u64; crate::animation::CAST_REASONS]),
+    /// The cast changes and the moves that an instance's turn found: each came up to
+    /// `reach_queue::frames() - 1` walks late.
+    late: u64,
     /// The `INSTANCE_CAST` records sent: off, then on.
     records: [u64; 2],
 }
@@ -955,6 +993,8 @@ static CAST_COUNTS: MainCell<CastCounts> = MainCell::new(CastCounts {
     tested: 0,
     withheld: [0; crate::animation::CAST_REASONS],
     triangles: [0; crate::animation::CAST_REASONS],
+    round: ([0; crate::animation::CAST_REASONS], [0; crate::animation::CAST_REASONS]),
+    late: 0,
     records: [0; 2],
 });
 
@@ -982,12 +1022,16 @@ unsafe fn shape_triangles(shape: usize, kind: u32) -> u64 {
 ///   reach of the helper's shadow map from `camera`, send their moves; those whose shadow can be
 ///   in the view ([`crate::animation::ActorShadows`]) send their bones (W437 8.1, P1).
 ///
+/// [`crate::reach_queue`] says which instances a walk visits: what moves in every one, the
+/// statics in turns.
+///
 /// The walk runs under the worker's hold (`worker_events::hold`): no shape of the table is freed
 /// during it.
 unsafe fn reach_send(mt: &MainThread, camera: usize) {
     let reach = capture::helper_shadow_reach();
     let renderer = crate::engine::renderer();
     if reach <= 0.0 || renderer == 0 {
+        tables(mt).reach_queue.no_walk();
         return;
     }
     debug_assert!(!crate::map_casts::scene_open(), "the cast test runs in a map scene");
@@ -1003,7 +1047,10 @@ unsafe fn reach_send(mt: &MainThread, camera: usize) {
             totals[REACH_SCENES] += 1;
             *REACH_TICKS.get(mt) += capture::ticks() - start;
         }
-        None => *REACH_NO_HOLD.get(mt) += 1,
+        None => {
+            tables(mt).reach_queue.no_walk();
+            *REACH_NO_HOLD.get(mt) += 1;
+        }
     }
 }
 
@@ -1014,17 +1061,37 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
     let frame = t.frame;
     let main_send = t.shown.open.then_some(t.shown.send);
     let shadows = capture::helper_actor_shadows();
-    *REACH_WALKED.get(mt) += t.instances.len() as u64;
+    t.reach_walks = t.reach_walks.wrapping_add(1).max(1);
+    let walk = t.reach_walks;
+    let root: usize = rd(camera, crate::gen::layouts::NiCamera::spScene);
+    if core::mem::replace(&mut t.reach_root, root) != root {
+        t.reach_queue.all_next();
+    }
+    let (visits, round_starts) = t.reach_queue.begin(crate::reach_queue::frames());
+    *REACH_WALKED.get(mt) += visits.len() as u64;
+    let cast_counts = &mut *CAST_COUNTS.get(mt);
+    if round_starts {
+        (cast_counts.withheld, cast_counts.triangles) = core::mem::take(&mut cast_counts.round);
+    }
+    let mut late = 0;
     let mut checked = 0;
     t.scratch_sends.clear();
     t.scratch_cast_changes.clear();
     let mut tested = 0;
-    let mut withheld = [0; crate::animation::CAST_REASONS];
-    let mut triangles = [0; crate::animation::CAST_REASONS];
     // `test` borrows the walk's scratch buffers on `t` (`above`, `path`): a frame with no new
     // chain to read costs no heap allocation here.
     let mut test = crate::animation::CastTest::new(mt, camera, &mut t.scratch_cast_above, &mut t.scratch_cast_path);
-    for (&shape, instance) in &t.instances {
+    for &visit in &visits {
+        let shape = visit.shape;
+        // The table's word comes first: a shape that left it may be freed.
+        let Some(instance) = t.instances.get_mut(&shape).filter(|instance| instance.id == visit.id) else {
+            t.reach_queue.settle(visit, Fate::Gone);
+            continue;
+        };
+        if core::mem::replace(&mut instance.walked, walk) == walk {
+            continue;
+        }
+        let in_turn = matches!(visit.from, Source::Turn(_));
         let reason = if cast_tested(instance, main_send) {
             tested += 1;
             test.withheld(shape)
@@ -1033,12 +1100,16 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
         };
         if let Some(off) = cast_change(instance, reason.is_some()) {
             t.scratch_cast_changes.push((shape, off));
+            late += u64::from(in_turn);
         }
         if let Some(reason) = reason {
             // The shadow map does not cast it: its moves and its bones can wait for its next
             // display, or for the walk that finds it reached.
-            withheld[reason.index()] += 1;
-            triangles[reason.index()] += shape_triangles(shape, instance.kind);
+            if in_turn || (round_starts && visit.from == Source::Every) {
+                cast_counts.round.0[reason.index()] += 1;
+                cast_counts.round.1[reason.index()] += shape_triangles(shape, instance.kind);
+            }
+            t.reach_queue.settle(visit, next_visit(instance, Some(reason), walk));
             continue;
         }
         let bound: [f32; 4] = rd(shape, WORLD_BOUND);
@@ -1048,14 +1119,18 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
             Reach::Current => checked += 1,
             work => {
                 checked += 1;
+                if work == Reach::Move {
+                    instance.walk_moved = walk;
+                    late += u64::from(in_turn);
+                }
                 t.scratch_sends.push((shape, instance.id, work));
             }
         }
+        t.reach_queue.settle(visit, next_visit(instance, None, walk));
     }
-    let cast_counts = &mut *CAST_COUNTS.get(mt);
+    t.reach_queue.end(visits);
     cast_counts.tested += tested;
-    cast_counts.withheld = withheld;
-    cast_counts.triangles = triangles;
+    cast_counts.late += late;
     for i in 0..t.scratch_cast_changes.len() {
         let (shape, off) = t.scratch_cast_changes[i];
         if let Some(instance) = t.instances.get_mut(&shape) {
@@ -1867,17 +1942,21 @@ fn map_report(mt: &MainThread) -> String {
     )
 }
 
-/// The line of [`reach_send`] for the report.
-unsafe fn reach_report(mt: &MainThread) -> String {
+/// The line of [`reach_send`] for the report, with the sizes of the lists of its queue.
+unsafe fn reach_report(mt: &MainThread, [every, turns]: [usize; 2]) -> String {
     let c = *REACH_COUNTS.get(mt);
     let ms = *REACH_TICKS.get(mt) as f64 * 1000.0 / capture::ticks_per_second() as f64;
     format!(
-        "reach sends (W437 P1): {} world scenes ({:.3} ms, {:.2} us each), {} with no hold; {} instances walked; {} instances out of the frame's displays in the reach checked, {} bones sent, {} moves sent, {} failed; calls into the worker's queue during a hold {}",
+        "reach sends (W437 P1): {} world scenes ({:.3} ms, {:.2} us each), {} with no hold; {} instances visited (now {} in every walk, {} in turns of {} walks, {} changes found in a turn); {} instances out of the frame's displays in the reach checked, {} bones sent, {} moves sent, {} failed; calls into the worker's queue during a hold {}",
         c[REACH_SCENES],
         ms,
         ms * 1000.0 / c[REACH_SCENES].max(1) as f64,
         *REACH_NO_HOLD.get(mt),
         *REACH_WALKED.get(mt),
+        every,
+        turns,
+        crate::reach_queue::frames(),
+        CAST_COUNTS.get(mt).late,
         c[REACH_CHECKED],
         c[REACH_BONES],
         c[REACH_MOVES],
@@ -1896,7 +1975,7 @@ unsafe fn cast_report(mt: &MainThread) -> String {
         .map(|(i, name)| format!("{name} {} ({} triangles)", c.withheld[i], c.triangles[i]))
         .collect();
     format!(
-        "cast test (W437 8.1): {} shapes tested; the last walk left out {} instances ({} triangles): {}; records sent: {} off, {} on",
+        "cast test (W437 8.1): {} shapes tested; the last round of the turns left out {} instances ({} triangles): {}; records sent: {} off, {} on",
         c.tested,
         c.withheld.iter().sum::<u64>(),
         c.triangles.iter().sum::<u64>(),
@@ -1969,7 +2048,11 @@ fn show_in_view(instance: &mut Instance, view: Option<u8>, frame: u32, shown: Op
 fn note_display(t: &mut Tables, shape: usize) {
     let Some(instance) = t.instances.get_mut(&shape) else { return };
     let shown = lists_main_view(t.scene_kind, t.scene_route).then_some(&mut t.shown);
+    let listed = instance.listed_send;
     show_in_view(instance, t.scene_view, t.frame, shown);
+    if instance.listed_send != listed {
+        t.reach_queue.joined_view(shape, instance.id, instance.cast_off);
+    }
 }
 
 /// True when the draw function of the instance is that of strips.
@@ -2482,6 +2565,7 @@ pub unsafe fn consider(
     // The classification reads the shape as it is now: the notes before it are done.
     instance.checked = change_count(mt);
     t.instances.insert(shape, instance);
+    t.reach_queue.made(shape, id);
     t.pending = Some((shape, id));
     // A shape that casts and that no map tile recorded (W437 (e')): the gap monitor.
     let casts = class == CLASS_OBJECT || (class == CLASS_UNKNOWN && !skinned);
@@ -4252,7 +4336,7 @@ pub unsafe fn report(mt: &MainThread) -> String {
         + &light_report(mt)
         + "\n"
         + &record_report(mt)
-        + "\n" + &reach_report(mt)
+        + "\n" + &reach_report(mt, t.reach_queue.sizes())
         + "\n" + &map_report(mt)
         + "\n" + &crate::map_casts::report(mt)
         + "\n" + &crate::worker_events::report()
@@ -5250,6 +5334,25 @@ mod tests {
         particles.filled = true;
         particles.sent = true;
         assert!(!cast_tested(&particles, Some(3)), "at its place");
+    }
+
+    /// The actors, the loose objects and what moved lately get a visit in every walk; a static, and
+    /// an actor out of the world scene, in its turn.
+    #[test]
+    fn what_can_move_is_in_every_walk() {
+        use crate::animation::{CastWithheld, Withheld};
+        let instance = |class, skinned| Instance::new(1, class, 1, 2, 0, skinned, false, false);
+        let (actor, loose) = (instance(CLASS_OBJECT, true), instance(CLASS_UNKNOWN, false));
+        let mut fixed = instance(CLASS_OBJECT, false);
+        for mover in [&actor, &loose] {
+            assert_eq!(next_visit(mover, None, 100), Fate::Every);
+            assert_eq!(next_visit(mover, Some(CastWithheld::Walk(Withheld::Above)), 100), Fate::Every);
+            assert_eq!(next_visit(mover, Some(CastWithheld::Outside), 100), Fate::Turns);
+        }
+        assert_eq!(next_visit(&fixed, None, 1), Fate::Turns);
+        fixed.walk_moved = 100;
+        assert_eq!(next_visit(&fixed, None, 100 + MOVED_WALKS - 1), Fate::Every);
+        assert_eq!(next_visit(&fixed, None, 100 + MOVED_WALKS), Fate::Turns);
     }
 
     /// A state goes only at a change, and only for an instance whose record the helper has; a
