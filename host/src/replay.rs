@@ -80,7 +80,7 @@ pub trait Replay {
 /// One cast of the table into a cascade of the extension's sun shadow map ([`Replay::cast_table`]).
 ///
 /// An instance casts when its class is in `classes`, its draw writes depth and does not add, and its
-/// bound is inside the cascade's box. A skinned instance casts only with `skinned`, and only
+/// bound is inside the cascade's box, or up to `toward_sun` past it toward the sun. A skinned instance casts only with `skinned`, and only
 /// within `reach` of `eye`: there the plugin sends its pose each frame.
 #[derive(Clone, Copy, Debug)]
 pub struct TableCast {
@@ -94,6 +94,9 @@ pub struct TableCast {
     /// device must have): a caster nearer to the sun than the near plane gets the depth 0 in
     /// each of its pixels. Without it such a caster is clipped.
     pub unclipped_depth: bool,
+    /// How far past the box toward the sun a caster still casts, in units of the world: the
+    /// length of the shadows that the cull keeps. For the unclipped depth; 0 is the box alone.
+    pub toward_sun: f32,
     /// The depth bias of the casts (constant, slope scale and clamp), as the extension's own
     /// casters have it.
     pub depth_bias: wgpu::DepthBiasState,

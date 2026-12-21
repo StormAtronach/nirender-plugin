@@ -114,9 +114,36 @@ pub fn planes(m: &[f32; 16]) -> [[f32; 4]; 6] {
     planes
 }
 
+/// The planes of a layer of a shadow map ([`planes`], [`planes64`]) with the near one moved
+/// `units` toward the light: the cull of casters whose shadow, that long, reaches the layer's box.
+/// The four sides are parallel to the light, so only the near plane moves. The caster itself can
+/// be outside the box: the unclipped depth draws it at the depth 0.
+pub fn toward_light(mut planes: [[f32; 4]; 6], units: f32) -> [[f32; 4]; 6] {
+    planes[4][3] += units;
+    planes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the near plane moves, by whole units of the world also in a scaled box.
+    #[test]
+    fn the_near_plane_moves_toward_the_light() {
+        // z from 100 to 1100 is the depth 0 to 1.
+        let m: [f64; 16] = [
+            0.01, 0.0, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, -0.1, 1.0,
+        ];
+        for box_planes in [planes64(&m), planes(&m.map(|v| v as f32))] {
+            let moved = toward_light(box_planes, 250.0);
+            let at = |p: [f32; 4], z: f32| p[2] * z + p[3];
+            assert!(at(box_planes[4], 100.0).abs() < 1e-2);
+            assert!(at(moved[4], -150.0).abs() < 1e-2);
+            for i in [0, 1, 2, 3, 5] {
+                assert_eq!(moved[i], box_planes[i]);
+            }
+        }
+    }
 
     const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 

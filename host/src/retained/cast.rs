@@ -3,7 +3,8 @@
 //!
 //! Each cascade takes its casters from the whole table, not from the main view's list: a caster
 //! out of view can shade a place in view. A slot casts when its class is one of the cast's, its
-//! draw writes depth and does not add, and its bound is inside the cascade's box. A skinned slot
+//! draw writes depth and does not add, and its bound is inside the cascade's box or on the sun's side
+//! of it, where its shadow falls into the box ([`crate::TableCast::toward_sun`]). A skinned slot
 //! casts only within the reach of the shadow map from the camera: the plugin sends the pose of a
 //! skinned shape there in each frame, also when the engine does not display it.
 //!
@@ -72,7 +73,7 @@ impl RetainedSet {
     ) -> Vec<(u32, bool, u32)> {
         // All in the world of the game: the bounds are the engine's world bounds (also in a
         // relative set, whose rebase moves no bound), so the box's planes and the eye are too.
-        let planes = crate::matrix::planes64(&cast.view_projection);
+        let planes = crate::matrix::toward_light(crate::matrix::planes64(&cast.view_projection), cast.toward_sun);
         let eye = cast.eye;
         let mut order = Vec::new();
         for (index, (slot, cull)) in self.slots.iter().zip(&self.cull).enumerate() {
@@ -300,6 +301,7 @@ mod tests {
             depth_format: wgpu::TextureFormat::Depth16Unorm,
             depth_bias: Default::default(),
             unclipped_depth: false,
+            toward_sun: 0.0,
             classes,
             skinned,
             eye: [0.0; 3],
@@ -399,6 +401,30 @@ mod tests {
         // The class of the land is not in the cast; with it, the land casts.
         assert_eq!(cast_slots(&set, &cast(OBJECT | (1 << scene::CLASS_LANDSCAPE), true)).len(), 3);
         assert!(cast_slots(&set, &cast(0, true)).is_empty());
+    }
+
+    /// A caster past the box on the sun's side casts when its shadow reaches the box: an actor
+    /// behind the camera, whose shadow falls in the view. One past a side or past the far end does
+    /// not, however long the shadows are.
+    #[test]
+    fn a_slot_on_the_suns_side_of_the_box_casts_into_it() {
+        let mut set = RetainedSet::new();
+        // The light goes along +z: the sun's side is below z 0.
+        let sunward = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, -300.0], OPAQUE);
+        let actor = put(&mut set, 2, scene::CLASS_UNKNOWN, [0.0, 0.0, -300.0], OPAQUE);
+        skin(&mut set, actor);
+        put(&mut set, 3, scene::CLASS_OBJECT, [300.0, 0.0, -300.0], OPAQUE);
+        put(&mut set, 4, scene::CLASS_OBJECT, [0.0, 0.0, 1300.0], OPAQUE);
+        put(&mut set, 5, scene::CLASS_OBJECT, [0.0, 0.0, -9000.0], OPAQUE);
+        let mut cast = cast(OBJECT | ACTOR, true);
+        assert!(cast_slots(&set, &cast).is_empty());
+        cast.toward_sun = 8192.0;
+        let mut casters = cast_slots(&set, &cast);
+        casters.sort_unstable();
+        assert_eq!(casters, [sunward as u32, actor as u32]);
+        // The reach and the bones of a skinned slot hold there too.
+        cast.skinned = false;
+        assert_eq!(cast_slots(&set, &cast), [sunward as u32]);
     }
 
     #[test]
