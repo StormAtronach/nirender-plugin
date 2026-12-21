@@ -2935,6 +2935,8 @@ impl Renderer {
         };
         let pipeline = Rc::new(built?);
         self.pipelines.insert(key, pipeline.clone());
+        // The list keeps the pipelines of the uber-shader of normal play (`crate::stage_shaders`).
+        self.stage_shaders.note_uber_made(key);
         Some(pipeline)
     }
 
@@ -3326,8 +3328,9 @@ impl PipelineMaker {
     }
 
     /// The pipeline of a key with a fragment module of a stage part and the constants of the key's
-    /// facts ([`crate::stage_shaders::StageKey::constants`]), or None when it fails. The keys of the
-    /// uber set (`stage_shaders::UBER_SET`) come here too, with the general text and no constants.
+    /// facts ([`crate::stage_shaders::StageKey::constants`]), or None when it fails. The list's
+    /// pipelines of the uber-shader (`crate::stage_shaders`) come here too, with the general text
+    /// and no constants.
     pub(crate) fn make(
         &self,
         key: PipelineKey,

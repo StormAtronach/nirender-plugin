@@ -41,11 +41,15 @@
 //! that cannot be read, of another format, or that cannot be written, leaves each key to its first
 //! use, with a line in the log.
 //!
-//! A live start with no list sends the uber-shader's own pipelines of a fixed set ([`UBER_SET`]) to
-//! the thread. They are the keys of the uber-shader that the frame thread made in a start with no
-//! list. A start with a list does not send them: the list's pipelines go to the thread only while
-//! it has few jobs, so the set would hold them back. The frame thread takes such a pipeline at the key's first draw, and makes a key of the
-//! set itself only when the thread has not given it back yet. The report counts both.
+//! The list keeps the uber-shader's own pipelines too (a stage part of the word 0, [`LIST_FORMAT`]):
+//! the uber-shader draws each stage key until its pipeline is made, so these are the pipelines of
+//! the first frames. A live start sends the list's pipelines of the uber-shader to the thread first,
+//! all at once, and then the list's stage keys while the thread has few jobs. A start with no list
+//! (or a list of another format, which is not read) takes a fixed seed in their place ([`UBER_SET`]:
+//! the keys of the uber-shader that the frame thread made in a start with no list), so that a first
+//! start is as quick as one with a list of them. The frame thread takes such a pipeline at the key's
+//! first draw, and makes a key itself only when the thread has not given it back yet. The report
+//! counts both. Each pipeline of the uber-shader that a session makes goes to the list.
 //!
 //! A debug view with code in the world shader ([`crate::debug_lines::world_variant`]) draws
 //! with a variant of the world shader's text. A module is kept by its variant, so a draw of the
@@ -67,12 +71,15 @@ const LIST_HEADER: &str = "numidium stage pipelines";
 /// The format of the list's lines; it is in the list's file name too ([`list_name`]). 3: the
 /// key's shade bits have [`crate::NO_LIGHTS_BIT`]. 4: the key has the add bit (`adds`). 5: the
 /// key has the flat and the plane bits, and its shade bits have the sky bits 4 and 8 (W300). 6:
-/// the key has 8 stages (W20). The area bit 8192 (W632, [`crate::AREA_READ_BIT`]) is in the shade
-/// word; a line of format 6 written before it reads as before, so the format does not change. The
-/// same holds for the PBR bit 4096 (W755, [`crate::PBR_BIT`]), the land bit 16384 (W811,
+/// the key has 8 stages (W20). 7: a line keeps a pipeline of the uber-shader too: after the 21
+/// words of the pipeline key comes the stage part, the word 0 alone for the uber-shader
+/// ([`GENERAL_TEXT`]), or the word 1 ([`STAGE_TEXT`]) and the stage key's words. A list of format 6
+/// has another file name, so it is not read: the first start with format 7 starts with no list
+/// (the seed, [`UBER_SET`]). The area bit 8192 (W632, [`crate::AREA_READ_BIT`]) is in the shade
+/// word; a line written before it reads as before, so the format does not change. The same holds for the PBR bit 4096 (W755, [`crate::PBR_BIT`]), the land bit 16384 (W811,
 /// [`crate::LAND_BIT`]), and for the pipeline key's target
 /// (W766) in word 20, where a line written before it has 0, the target of the scene.
-const LIST_FORMAT: u32 = 6;
+const LIST_FORMAT: u32 = 7;
 /// The frames between two writes of a changed list.
 const SAVE_FRAMES: u32 = 600;
 /// The list's pipelines go to the thread while it has fewer jobs than this, so that a key of
@@ -84,8 +91,8 @@ const LIST_KEYS: usize = MAX_KEYS / 2;
 const KEY_FACTS: usize = 9;
 const KEY_WORDS: usize = KEY_FACTS + STAGES * 7;
 
-/// The samples of a key of [`UBER_SET`] that draws into the frame's targets. [`StageShaders::start`] puts the
-/// frame's count in its place: it is the user's multisample setting.
+/// The samples of a key of [`UBER_SET`] that draws into the frame's targets. [`StageShaders::warm_uber`] puts
+/// the frame's count in its place: it is the user's multisample setting.
 const FRAME_SAMPLES: u32 = 0;
 /// The base of a key of [`UBER_SET`] that draws into the frame's targets: a filled triangle list with the
 /// stencil off, drawn by the uber-shader in normal play.
@@ -129,11 +136,12 @@ pub(crate) fn first_world_key(frame_samples: u32) -> PipelineKey {
     }
 }
 
-/// The fixed set of the uber-shader's pipelines (D306), in their order of first use: the keys that the frame thread
-/// made of the uber-shader in a live start with no list (run 20261111-193018-d306-step1: the test interior, Seyda
-/// Neen, the Census and Excise Office, Vivec). [`StageShaders::start`] sends them to the thread before the list, so
-/// that the first start after a change of the world shader does not make them on the frame thread in play. A key of
-/// the set that the frame needs before the thread gives it back is made on the frame thread, as before.
+/// The seed of the list's pipelines of the uber-shader (D306), in their order of first use: the keys that the frame
+/// thread made of the uber-shader in a live start with no list (run 20261111-193018-d306-step1: the test interior,
+/// Seyda Neen, the Census and Excise Office, Vivec). A start with no list warms them as the list's own
+/// ([`StageShaders::warm_uber`]), so that a first start does not make them on the frame thread in play; the list
+/// then keeps them with the session's other keys. A key that the frame needs before the thread gives it back is made
+/// on the frame thread, as before.
 #[rustfmt::skip]
 const UBER_SET: [PipelineKey; 48] = [
     PipelineKey { fvf: 322, stride: 24, blend: [0, 2, 1], depth: [1, 0, 4], cull: 2, color_write: 7, ..UBER },
@@ -615,6 +623,38 @@ fn pipeline_from_words(words: &[u32]) -> Option<PipelineKey> {
     })
 }
 
+/// A pipeline of the list (`stages` 0) with its stage key; [`None`] for a pipeline of the
+/// uber-shader.
+type Listed = (PipelineKey, Option<StageKey>);
+
+/// The line of the list of a pipeline ([`LIST_FORMAT`]): the words of the pipeline key, then the
+/// stage part: [`GENERAL_TEXT`] alone, or [`STAGE_TEXT`] and the words of the stage key.
+fn listed_line((pipeline, stage): &Listed) -> String {
+    let stage_part = match stage {
+        None => vec![GENERAL_TEXT],
+        Some(stage) => std::iter::once(STAGE_TEXT).chain(stage.words()).collect(),
+    };
+    let words: Vec<String> = pipeline_words(pipeline)
+        .into_iter()
+        .chain(stage_part)
+        .map(|w| w.to_string())
+        .collect();
+    words.join(" ")
+}
+
+/// The pipeline of a line of the list ([`listed_line`]), or [`None`] for a line that is not one:
+/// another count of words, a word that is not a number, or a stage part of another kind.
+fn listed_from_line(line: &str) -> Option<Listed> {
+    let words: Vec<u32> = line.split_whitespace().map(|word| word.parse().ok()).collect::<Option<_>>()?;
+    let (pipeline, stage_part) = words.split_at_checked(21)?;
+    let pipeline = pipeline_from_words(pipeline)?;
+    match stage_part {
+        [GENERAL_TEXT] => Some((pipeline, None)),
+        [STAGE_TEXT, stage @ ..] => Some((pipeline, Some(StageKey::from_words(stage)?))),
+        _ => None,
+    }
+}
+
 /// The name of the thread that makes the pipelines of a live session ([`StageShaders::start`]).
 pub(crate) const THREAD_NAME: &str = "stage pipelines";
 
@@ -626,9 +666,6 @@ type ModuleId = (u32, u32);
 /// stage key ([`fragment_source`]).
 const GENERAL_TEXT: u32 = 0;
 const STAGE_TEXT: u32 = 1;
-
-/// The module of the uber set: the general text of normal play.
-const UBER_MODULE: ModuleId = (GENERAL_TEXT, 0);
 
 /// A pipeline to make on the thread: its key, its module, the module's text when the thread has
 /// no such module yet, and the constants of its fragment stage (a stage key's; none for the uber
@@ -677,12 +714,13 @@ pub(crate) struct StageShaders {
     /// The install's folder that names the list ([`install_text`]), for the list's log lines.
     install: Option<String>,
     list: Option<PathBuf>,
-    /// The pipelines of the list not yet sent to the thread (`stages` 0), with their stage keys.
-    queued: VecDeque<(PipelineKey, StageKey)>,
-    /// The pipelines that the list sent to the thread and that it has not given back yet.
+    /// The pipelines of the list not yet sent to the thread (`stages` 0), with their stage keys;
+    /// [`None`] for a pipeline of the uber-shader.
+    queued: VecDeque<Listed>,
+    /// The stage pipelines that the list sent to the thread and that it has not given back yet.
     list_pending: FxHashSet<PipelineKey>,
     /// The pipelines made in this session, with their stage keys, for the list.
-    made: FxHashSet<(PipelineKey, StageKey)>,
+    made: FxHashSet<Listed>,
     changed: bool,
     frames_since_save: u32,
     // Counts for the report.
@@ -706,8 +744,8 @@ pub(crate) struct StageShaders {
     pub(crate) past_cap: u64,
     /// The draws whose record has a code that does not fit a stage key: the uber-shader draws them.
     pub(crate) no_key: u64,
-    /// The keys of [`UBER_SET`] in this session, in its order, with the frame's samples in place. A search of it
-    /// comes only at the first draw of a key of the uber-shader.
+    /// The pipelines of the uber-shader that the list (or its seed, [`UBER_SET`]) sent to the thread, in their
+    /// order. A search of it comes only at the first draw of a key of the uber-shader.
     uber_set: Vec<PipelineKey>,
     /// The pipelines of the set that the thread made, until their first draw.
     uber_ready: FxHashMap<PipelineKey, wgpu::RenderPipeline>,
@@ -862,10 +900,11 @@ impl StageShaders {
         let world = self
             .world_text(variant)
             .ok_or_else(|| absent("the world shader's text of the variant"))?;
-        if text != STAGE_TEXT {
-            return Err(absent("the stage key of the id"));
+        match text {
+            GENERAL_TEXT => Ok(world.to_string()),
+            STAGE_TEXT => fragment_source(world),
+            _ => Err(absent("the stage key of the id")),
         }
-        fragment_source(world)
     }
 
     /// The module of a key's pipeline: the general text for a key of the uber-shader, else the one
@@ -923,8 +962,8 @@ impl StageShaders {
     }
 
     /// Starts the thread that makes the pipelines of a live session, and gives it the pipelines of
-    /// the list, or with no list the keys of [`UBER_SET`] (`frame_samples`: the samples of the
-    /// frame's targets).
+    /// the list, the uber-shader's first; with no list the keys of [`UBER_SET`] (`frame_samples`:
+    /// the samples of the frame's targets).
     pub(crate) fn start(&mut self, maker: crate::renderer::PipelineMaker, frame_samples: u32) {
         if !self.on {
             return;
@@ -964,47 +1003,55 @@ impl StageShaders {
         self.install = install_folder();
         self.list = list_path(self.install.as_deref());
         self.load_list();
-        self.send_uber_set(frame_samples);
+        self.warm_uber(frame_samples);
     }
 
-    /// Sends the keys of [`UBER_SET`] to the thread, with `frame_samples` in place of
-    /// [`FRAME_SAMPLES`], when no pipeline of the list waits. The first job carries the world
-    /// shader's own text as the module of the uber-shader. The list does not keep these keys
-    /// ([`StageShaders::receive`]).
-    fn send_uber_set(&mut self, frame_samples: u32) {
-        // `send_queued` sends the list only while fewer than `LIST_BATCH` jobs
-        // wait, so the set's jobs would hold the list back.
-        if !self.queued.is_empty() {
-            return;
-        }
-        let Some(jobs) = self.jobs.clone() else { return };
-        let mut source = Some(self.world_source.clone());
-        for key in UBER_SET {
-            let samples = if key.samples == FRAME_SAMPLES {
-                frame_samples
-            } else {
-                key.samples
-            };
-            let key = PipelineKey { samples, ..key };
-            // A key goes once.
-            if self.uber_set.contains(&key) {
-                continue;
+    /// Sends the list's pipelines of the uber-shader to the thread, all at once and ahead of its
+    /// stage keys: the uber-shader draws every key whose pipeline is not made yet. A list that
+    /// gave nothing (no list, or one not read) takes the keys of [`UBER_SET`], with
+    /// `frame_samples` in place of [`FRAME_SAMPLES`]. The first job carries the world shader's own
+    /// text as the module of the uber-shader.
+    fn warm_uber(&mut self, frame_samples: u32) {
+        if self.queued.is_empty() {
+            for key in UBER_SET {
+                let samples = if key.samples == FRAME_SAMPLES {
+                    frame_samples
+                } else {
+                    key.samples
+                };
+                self.queued.push_back((PipelineKey { samples, ..key }, None));
             }
-            self.uber_set.push(key);
-            if jobs
-                .send(Job {
-                    key,
-                    module: UBER_MODULE,
-                    source: source.take(),
-                    constants: None,
-                })
-                .is_err()
-            {
+        }
+        let (uber, stage): (VecDeque<Listed>, VecDeque<Listed>) = std::mem::take(&mut self.queued)
+            .into_iter()
+            .partition(|(_, stage)| stage.is_none());
+        self.queued = stage;
+        for (key, _) in uber {
+            if !self.send_uber(key) {
                 return;
             }
-            self.pending.insert(key);
         }
-        self.sent_modules.insert(UBER_MODULE);
+    }
+
+    /// Sends a pipeline of the uber-shader of the list to the thread, once; false when the thread
+    /// is gone. Its first draw takes it ([`StageShaders::uber_pipeline`]).
+    fn send_uber(&mut self, key: PipelineKey) -> bool {
+        if self.uber_set.contains(&key) || self.uber_drawn.contains(&key) {
+            return true;
+        }
+        if !self.send(key) {
+            return false;
+        }
+        self.uber_set.push(key);
+        true
+    }
+
+    /// Notes a pipeline of the uber-shader of normal play that the frame thread made, for the
+    /// list: the next start makes it on the thread.
+    pub(crate) fn note_uber_made(&mut self, key: PipelineKey) {
+        if self.list.is_some() && key.stages == 0 && key.debug == 0 && self.made.insert((key, None)) {
+            self.changed = true;
+        }
     }
 
     /// The pipeline of a key of the uber-shader in normal play, when the thread made it as a key
@@ -1068,12 +1115,7 @@ impl StageShaders {
         }
         let mut dropped = 0;
         for line in lines {
-            let words: Option<Vec<u32>> = line.split_whitespace().map(|word| word.parse().ok()).collect();
-            let parsed = words
-                .as_deref()
-                .filter(|words| words.len() == 21 + KEY_WORDS)
-                .and_then(|words| Some((pipeline_from_words(&words[..21])?, StageKey::from_words(&words[21..])?)));
-            let Some(entry) = parsed else {
+            let Some(entry) = listed_from_line(line) else {
                 dropped += 1;
                 continue;
             };
@@ -1096,12 +1138,18 @@ impl StageShaders {
     /// pipeline whose stage key would pass [`LIST_KEYS`] is left out, and the next save drops it.
     fn send_queued(&mut self) {
         while self.pending.len() < LIST_BATCH {
-            let Some((pipeline, stage)) = self.queued.pop_front() else {
+            let Some(listed) = self.queued.pop_front() else {
                 return;
             };
-            if self.made.contains(&(pipeline, stage)) {
+            if self.made.contains(&listed) {
                 continue;
             }
+            let (pipeline, Some(stage)) = listed else {
+                if !self.send_uber(listed.0) {
+                    return;
+                }
+                continue;
+            };
             let id = match self.ids.get(&stage) {
                 Some(&id) => id,
                 None if self.keys.len() <= LIST_KEYS => self.intern(stage),
@@ -1170,6 +1218,9 @@ impl StageShaders {
             // A key of the uber set waits for its first draw ([`StageShaders::uber_pipeline`]). When the frame thread
             // made it first, the thread's copy is not needed.
             if key.stages == 0 {
+                if pipeline.is_some() && self.made.insert((key, None)) {
+                    self.changed = true;
+                }
                 match pipeline {
                     Some(pipeline) if !self.uber_drawn.contains(&key) => {
                         self.uber_ready.insert(key, pipeline);
@@ -1194,7 +1245,7 @@ impl StageShaders {
                         continue;
                     }
                     if let Some(stage) = self.keys.get(key.stages as usize) {
-                        if self.made.insert((PipelineKey { stages: 0, ..key }, *stage)) {
+                        if self.made.insert((PipelineKey { stages: 0, ..key }, Some(*stage))) {
                             self.changed = true;
                         }
                     }
@@ -1390,14 +1441,9 @@ impl StageShaders {
         self.changed = false;
         let Some(path) = self.list.clone() else { return };
         let mut text = format!("{LIST_HEADER} {LIST_FORMAT} {:016x}\n", self.world_hash);
-        let entries: HashSet<&(PipelineKey, StageKey)> = self.made.iter().chain(self.queued.iter()).collect();
-        for (pipeline, stage) in entries {
-            let words: Vec<String> = pipeline_words(pipeline)
-                .into_iter()
-                .chain(stage.words())
-                .map(|w| w.to_string())
-                .collect();
-            text.push_str(&words.join(" "));
+        let entries: HashSet<&Listed> = self.made.iter().chain(self.queued.iter()).collect();
+        for listed in entries {
+            text.push_str(&listed_line(listed));
             text.push('\n');
         }
         let written = path
@@ -1650,7 +1696,7 @@ mod tests {
         }
         assert!(modules.len() >= 14, "{modules:?}");
         assert!(modules.iter().all(|&(_, module)| module == (STAGE_TEXT, 0)), "{modules:?}");
-        assert_eq!(shaders.module_of(&pipeline_key(0, 0)), UBER_MODULE);
+        assert_eq!(shaders.module_of(&pipeline_key(0, 0)), (GENERAL_TEXT, 0));
         // A variant is a module of its own.
         let id = shaders.intern(key(1, 0));
         assert_eq!(
@@ -2268,7 +2314,7 @@ mod tests {
     fn writer_of(world_source: &str, path: &std::path::Path) -> StageShaders {
         let mut shaders = StageShaders::new(true, world_source);
         shaders.list = Some(path.to_path_buf());
-        shaders.made.insert((pipeline_key(0, 0), key(1, 0)));
+        shaders.made.insert((pipeline_key(0, 0), Some(key(1, 0))));
         shaders.changed = true;
         shaders
     }
@@ -2334,7 +2380,7 @@ mod tests {
         switched.list = Some(path.clone());
         switched.load_list();
         assert_eq!(switched.queued.len(), 1);
-        assert_eq!(switched.queued[0], (pipeline_key(0, 0), key(1, 0)));
+        assert_eq!(switched.queued[0], (pipeline_key(0, 0), Some(key(1, 0))));
         switched.list = None;
         std::fs::remove_file(&path).unwrap();
     }
@@ -2345,13 +2391,13 @@ mod tests {
     fn a_list_key_that_this_text_cannot_make_is_counted_as_the_lists() {
         let broken = world().replacen(STAGE_FACTS_END, "", 1);
         let (mut shaders, _jobs) = live_shaders_of(&broken);
-        shaders.queued.push_back((pipeline_key(0, 0), key(1, 0)));
+        shaders.queued.push_back((pipeline_key(0, 0), Some(key(1, 0))));
         shaders.queued.push_back((
             PipelineKey {
                 cull: 2,
                 ..pipeline_key(0, 0)
             },
-            key(1, 0),
+            Some(key(1, 0)),
         ));
         shaders.send_queued();
         assert_eq!((shaders.list_refused, shaders.list_failed, shaders.from_list), (2, 0, 0));
@@ -2599,7 +2645,7 @@ mod tests {
     #[test]
     fn the_uber_set_goes_to_the_thread_in_its_order_with_the_module_first() {
         let (mut shaders, job_receiver) = live_shaders();
-        shaders.send_uber_set(4);
+        shaders.warm_uber(4);
         let jobs: Vec<Job> = job_receiver.try_iter().collect();
         assert_eq!(jobs.len(), UBER_SET.len());
         assert_eq!(jobs[0].source.as_deref(), Some(shaders.world_source.as_str()));
@@ -2616,16 +2662,105 @@ mod tests {
     #[test]
     fn with_a_list_the_uber_set_is_not_sent() {
         let (mut shaders, job_receiver) = live_shaders();
-        shaders.queued.push_back((UBER_SET[0], key(1, 0)));
-        shaders.send_uber_set(4);
+        shaders.queued.push_back((UBER_SET[0], Some(key(1, 0))));
+        shaders.warm_uber(4);
         assert_eq!(job_receiver.try_iter().count(), 0);
         assert!(shaders.uber_set.is_empty() && shaders.pending.is_empty());
+        assert_eq!(shaders.queued.len(), 1, "the stage key waits for `send_queued`");
+    }
+
+    /// B12: the list keeps a pipeline of the uber-shader as a line of its own (the stage part 0) next to a
+    /// stage key's (the stage part 1 and the key's words); a start sends the list's pipelines of the
+    /// uber-shader at once, ahead of its stage keys and with the world text as their module, and no seed.
+    /// The null: a line with another stage part, or with a stage part of the uber-shader and more words,
+    /// is not read.
+    #[test]
+    fn the_list_keeps_the_uber_shaders_pipelines_and_sends_them_first() {
+        let uber = PipelineKey {
+            samples: 4,
+            ..UBER_SET[3]
+        };
+        let stage = (pipeline_key(0, 0), Some(key(1, 0)));
+        let uber_line = listed_line(&(uber, None));
+        assert!(
+            uber_line.ends_with(" 0") && uber_line.split_whitespace().count() == 22,
+            "{uber_line}"
+        );
+        assert_eq!(listed_from_line(&uber_line), Some((uber, None)));
+        let stage_line = listed_line(&stage);
+        assert_eq!(stage_line.split_whitespace().count(), 22 + KEY_WORDS);
+        assert_eq!(listed_from_line(&stage_line), Some(stage));
+        let other_part = format!("{} 2", uber_line.strip_suffix(" 0").unwrap());
+        for bad in [format!("{uber_line} 0"), other_part] {
+            assert_eq!(listed_from_line(&bad), None, "{bad}");
+        }
+        // A line of format 6: the stage key's words straight after the pipeline's.
+        let old_line = stage_line.replacen(&format!(" {STAGE_TEXT} "), " ", 1);
+        assert_eq!(old_line.split_whitespace().count(), 21 + KEY_WORDS);
+        assert_eq!(listed_from_line(&old_line), None);
+
+        let path = test_list("uber");
+        let mut writer = StageShaders::new(true, &world());
+        writer.list = Some(path.clone());
+        writer.note_uber_made(uber);
+        writer.made.insert(stage);
+        assert!(writer.changed);
+        drop(writer);
+        let (mut shaders, job_receiver) = live_shaders();
+        shaders.list = Some(path.clone());
+        shaders.load_list();
+        assert_eq!(shaders.queued.len(), 2);
+        shaders.warm_uber(1);
+        let jobs: Vec<Job> = job_receiver.try_iter().collect();
+        assert_eq!(jobs.len(), 1, "the list's one pipeline of the uber-shader, and no seed");
+        assert_eq!((jobs[0].key, jobs[0].module), (uber, (GENERAL_TEXT, 0)));
+        assert_eq!(jobs[0].source.as_deref(), Some(shaders.world_source.as_str()));
+        assert_eq!(shaders.uber_set, [uber]);
+        assert_eq!(shaders.queued, [stage]);
+        shaders.list = None;
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// B12: a pipeline of the uber-shader that the thread made goes to the list, and so does one that the frame
+    /// thread made; one of a variant, one with a stage key and one of a session with no list do not.
+    #[test]
+    fn a_made_pipeline_of_the_uber_shader_goes_to_the_list() {
+        let (mut shaders, _job_receiver) = live_shaders();
+        shaders.list = Some(test_list("uber-made"));
+        let (done_sender, done) = mpsc::channel::<Done>();
+        shaders.done = Some(done);
+        shaders.warm_uber(4);
+        let first = shaders.uber_set[0];
+        shaders.changed = false;
+        // A failed one does not.
+        done_sender
+            .send(Done {
+                key: first,
+                pipeline: None,
+            })
+            .unwrap();
+        let mut pipelines = rustc_hash::FxHashMap::default();
+        shaders.receive(&mut pipelines);
+        assert!(shaders.made.is_empty() && !shaders.changed);
+        let frame = PipelineKey { fvf: 2, ..first };
+        shaders.note_uber_made(frame);
+        shaders.note_uber_made(PipelineKey {
+            debug: view_id::LIGHTS,
+            ..first
+        });
+        shaders.note_uber_made(PipelineKey { stages: 1, ..first });
+        assert_eq!(shaders.made.iter().copied().collect::<Vec<_>>(), [(frame, None)]);
+        assert!(shaders.changed);
+        shaders.list = None;
+        shaders.changed = false;
+        shaders.note_uber_made(PipelineKey { fvf: 3, ..first });
+        assert!(!shaders.changed, "no list, nothing to keep");
     }
 
     #[test]
     fn with_one_sample_a_key_of_the_frame_and_a_key_of_a_texture_stay_apart() {
         let (mut shaders, job_receiver) = live_shaders();
-        shaders.send_uber_set(1);
+        shaders.warm_uber(1);
         let keys: Vec<PipelineKey> = job_receiver.try_iter().map(|job| job.key).collect();
         let resolved: HashSet<PipelineKey> = UBER_SET.iter().map(|key| PipelineKey { samples: 1, ..*key }).collect();
         assert_eq!(keys.len(), resolved.len());
@@ -2640,7 +2775,7 @@ mod tests {
     #[test]
     fn a_key_of_the_set_drawn_before_the_thread_gives_it_back_counts_late_once() {
         let (mut shaders, _job_receiver) = live_shaders();
-        shaders.send_uber_set(4);
+        shaders.warm_uber(4);
         let first = shaders.uber_set[0];
         let outside = PipelineKey { fvf: 2, ..first };
         assert!(shaders.uber_pipeline(outside).is_none());
@@ -2662,7 +2797,7 @@ mod tests {
         assert!(!shaders.pending.contains(&first));
         assert!(shaders.uber_ready.is_empty());
         assert!(pipelines.is_empty());
-        assert!(shaders.made.is_empty(), "the list keeps no key of the uber set");
+        assert!(shaders.made.is_empty(), "the list keeps no pipeline that failed");
 
         let report = shaders.uber_set_report();
         assert!(
@@ -2922,7 +3057,7 @@ mod tests {
         let (done_sender, done) = mpsc::channel();
         shaders.done = Some(done);
         shaders.sync = false;
-        shaders.queued.push_back((pipeline_key(0, 0), key(1, 0)));
+        shaders.queued.push_back((pipeline_key(0, 0), Some(key(1, 0))));
         shaders.send_queued();
         assert_eq!(shaders.list_left(), (0, 1));
         let sent = *shaders.list_pending.iter().next().expect("the list's job");
@@ -2951,7 +3086,7 @@ mod tests {
                     cull,
                     ..pipeline_key(0, 0)
                 },
-                key(1, 0),
+                Some(key(1, 0)),
             ));
         }
         assert_eq!(shaders.readiness(), crate::HostReadiness { list_jobs: 5 });
