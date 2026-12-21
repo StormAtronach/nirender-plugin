@@ -548,6 +548,8 @@ mod tests {
     /// test: `drain` applies every kind of event, and the others need the tables of the game.
     #[test]
     fn a_freed_address_no_longer_counts_as_unreadable() {
+        // A drain of another test would take the event out of the queue.
+        let _turn = crate::main_thread::TestTurn::take();
         let data = 0x7E57_0082;
         mark_unreadable(data);
         assert!(is_unreadable(data));
@@ -567,6 +569,8 @@ mod tests {
 
     #[test]
     fn a_new_mark_drops_the_older_free_of_its_address() {
+        // A drain of another test would take the event out of the queue.
+        let _turn = crate::main_thread::TestTurn::take();
         let (data, other) = (0x7E57_0086, 0x7E57_008A);
         unsafe {
             on_texture_data_dtor(&[data]);
