@@ -787,7 +787,7 @@ pub trait Extension {
 
     /// WGSL source with the two draw functions of the extension, or [`None`]. The renderer
     /// puts the source at the end of its shader, after the sky functions. For a draw with
-    /// bit 1 of `counts.w` set (see `shade`):
+    /// [`crate::draw_bits::SHADED_BIT`] of `counts.w` set (see `shade`):
     ///
     /// - `fn extension_shade(in: VertexOut) -> vec4f`: the colour of the pixel before the
     ///   texture stages, in place of the colour that the vertex stage made. `in` has the
@@ -868,12 +868,13 @@ pub trait Extension {
     /// Changes the uniform of a world draw and its lights before the renderer puts the draw
     /// into the pass: the lights, the ambient light, the fog. Called for each draw of the
     /// world of the game into the back buffer with a perspective projection, when
-    /// [`FrameParameters::shade`] is true. The extension sets bit 1 of `counts[3]` for a draw
-    /// that its shader functions shade; bit 2 and the bits from 16 are its own, but
-    /// [`crate::NO_LIGHTS_BIT`], [`crate::CLOUDS_HOOK_BIT`] and [`crate::PARTICLE_HOOK_BIT`],
-    /// which the renderer sets: a draw lit for each pixel with no lights (its shader may leave
-    /// its light loop out), a draw of the clouds with the extension's colour, and a particle
-    /// with the extension's colour.
+    /// [`FrameParameters::shade`] is true. The extension sets [`crate::draw_bits::SHADED_BIT`] of
+    /// `counts[3]` for a draw that its shader functions shade. It sets only the bits of
+    /// [`crate::draw_bits::EXTENSION_OWN`]; `draw_bits` names each bit of the word with its owner.
+    /// The others are the renderer's and the extension leaves them: the sky's, a draw of the
+    /// clouds or a particle with the extension's colour, the PBR maps, the area read of a sky
+    /// map, the land variant, and a draw lit for each pixel with no lights (its shader may leave
+    /// its light loop out). Its shader reads the names as WGSL constants.
     ///
     /// The answer says whether the draw can take the lights of the world. The renderer
     /// cannot read it from the bits: a draw that the vertex stage lights can have either answer.

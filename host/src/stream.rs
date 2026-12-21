@@ -241,12 +241,13 @@ impl Stream {
 
 /// The bits of `counts.w` of a sky draw with the sky values of the extension. The class of the
 /// draw names the part of the sky: a mod's mesh with or without a texture does not change it.
-/// 4 the dome, 8 the shadow of a moon, and [`crate::CLOUDS_HOOK_BIT`] the clouds when the
+/// [`crate::draw_bits::SKY_DOME_BIT`] the dome, [`crate::draw_bits::MOON_SHADOW_BIT`] the shadow of
+/// a moon, and [`crate::CLOUDS_HOOK_BIT`] the clouds when the
 /// extension has a colour function for them (`clouds`, [`crate::FrameParameters::clouds`]).
 fn sky_bits(class: u32, clouds: bool) -> u32 {
     match class {
-        engine::scene::CLASS_SKY_DOME => 4,
-        engine::scene::CLASS_SKY_MOON_SHADOW => 8,
+        engine::scene::CLASS_SKY_DOME => crate::draw_bits::SKY_DOME_BIT,
+        engine::scene::CLASS_SKY_MOON_SHADOW => crate::draw_bits::MOON_SHADOW_BIT,
         engine::scene::CLASS_SKY_CLOUDS if clouds => crate::CLOUDS_HOOK_BIT,
         _ => 0,
     }

@@ -72,20 +72,11 @@ struct Draw {
     flags: vec4u,
     // diffuse source, emissive source, alpha test function (0 is off), alpha reference.
     more: vec4u,
-    // The number of lights, the number of stages, the ambient source. w: bit 1, the light is
-    // shaded by the functions of the extension (`extension_shade`, `extension_finish`);
-    // bit 4, the draw is the sky dome and the extension gives its shape and its colour; bit
-    // 8, the extension gives the colour and the draw keeps its alpha (the shadow of a moon);
-    // bit 128, the extension makes the light for each pixel: the vertex stage makes no light
-    // and the colour is not kept between 0 and 1 between the stages; bit 1024, this crate's
-    // CLOUDS_HOOK_BIT: the clouds with the extension's colour; bit 2048, this crate's
-    // PARTICLE_HOOK_BIT: a particle whose colour after the stages goes through
-    // `extension_particle_color`; bit 8192, this crate's AREA_READ_BIT: stage 0 reads a BILERP map
-    // of the sky with W632's read (`sky_map_read`); bit 32768, this crate's NO_LIGHTS_BIT: a
-    // draw lit for each pixel with no lights; bit 2 and the bits from 16 (but 128, 1024, 2048,
-    // 8192 and 32768) are for the extension.
+    // The number of lights, the number of stages, the ambient source. w: the flag bits of
+    // `draw_bits.rs` (SHADED_BIT and the others), each with its owner: this crate or the extension.
     counts: vec4u,
-    // The lights of the draw in `lights`: the first and the number.
+    // The lights of the draw in `lights`: the first and the number. w: the flag bits of
+    // `draw_bits.rs` (CLUSTER_LIGHTS_BIT and the others), all this crate's.
     light_range: vec4u,
     // The lights of the draw among the clustered lights of the frame, a bit for each slot:
     // an entry of `cluster_indexes` is the slot in its high half and the index in `lights`
@@ -138,7 +129,7 @@ struct Clusters {
     // set to the space of a draw of the stream.
     offset: vec4f,
     // The lights of the world: the origin of the retained set, the translation to the space of
-    // a draw in the world's own space (bit 128 of `light_range.w`).
+    // a draw in the world's own space (WORLD_SPACE_LIGHTS_BIT of `light_range.w`).
     origin: vec4f,
 }
 @group(0) @binding(3) var<uniform> clusters: Clusters;
@@ -158,8 +149,8 @@ struct Influence {
     weight: f32,
 }
 @group(0) @binding(13) var<storage, read> influences: array<Influence>;
-// The retained instances (`retained.rs`): the lights of a draw with bit 8 of
-// `light_range.w` are `lights_retained[light_indexes[i]]`; a draw with bit 4 takes the
+// The retained instances (`retained.rs`): the lights of a draw with RETAINED_LIGHTS_BIT of
+// `light_range.w` are `lights_retained[light_indexes[i]]`; a draw with FROM_SCENE_BIT takes the
 // values of its view from `scene` (bound with a dynamic offset: one scene for each view).
 @group(0) @binding(9) var<storage, read> light_indexes: array<u32>;
 struct Scene {
@@ -207,7 +198,7 @@ const FIXED_SHADE: u32 = 0u;
 // `flags.x` (the lighting) and `flags.y` (the vertex has a normal).
 const FIXED_LIT: u32 = 0u;
 const FIXED_NORMAL: u32 = 0u;
-// Bits 4 (the scene's values), 16 (flat-shaded) and 64 (adds to the picture) of `light_range.w`.
+// FROM_SCENE_BIT (the scene's values), FLAT_BIT and ADDS_BIT (adds to the picture) of `light_range.w`.
 const FIXED_SCENE: bool = false;
 const FIXED_FLAT: bool = false;
 const FIXED_ADDS: bool = false;
@@ -237,32 +228,22 @@ const FIXED_ALPHA_5: u32 = 0u;
 const FIXED_ALPHA_6: u32 = 0u;
 const FIXED_ALPHA_7: u32 = 0u;
 // STAGE FACTS END
-// The bits of `counts.w` that a stage key holds (`stage_shaders::SHADE_BITS`), and the sky's bits
-// among them, which the scene's part never has (`stage_shaders::SKY_BITS`).
-const SHADE_BITS: u32 = 65215u;
-const SKY_BITS: u32 = 12u;
-// Stage 0 reads a BILERP map of the sky with W632's read (`lib.rs` AREA_READ_BIT, `sky_map_read`).
-const AREA_READ_BIT: u32 = 8192u;
-// Stage 0 has PBR maps (W755, `lib.rs` PBR_BIT, `draw_pbr`), and the flag of `pbr.z`: the draw
-// has a normal map (`lib.rs` PBR_NORMAL).
-const PBR_BIT: u32 = 4096u;
-const PBR_NORMAL: u32 = 4u;
-// The land variant of a land shape's first pass (W811, `lib.rs` LAND_BIT, `land_texel`).
-const LAND_BIT: u32 = 16384u;
-// The bits of `light_range.w` that a stage key holds: 4, 16 and 64.
-const LIGHT_FACT_BITS: u32 = 84u;
+// The bits of `counts.w` and `light_range.w` and their masks (SHADE_BITS, the bits of `counts.w`
+// that a stage key holds; SKY_BITS, the sky's among them, which the scene's part never has;
+// LIGHT_FACT_BITS, the bits of `light_range.w` that a stage key holds) are constants of
+// `draw_bits.rs`, which the world shader's text joins to this one (`request::world_shader_source`).
 
 fn from_scene() -> bool {
     if FIXED { return FIXED_SCENE; }
-    return (draws[record].light_range.w & 4u) != 0u;
+    return (draws[record].light_range.w & FROM_SCENE_BIT) != 0u;
 }
 fn draw_flat() -> bool {
     if FIXED { return FIXED_FLAT; }
-    return (draws[record].light_range.w & 16u) != 0u;
+    return (draws[record].light_range.w & FLAT_BIT) != 0u;
 }
 fn draw_adds() -> bool {
     if FIXED { return FIXED_ADDS; }
-    return (draws[record].light_range.w & 64u) != 0u;
+    return (draws[record].light_range.w & ADDS_BIT) != 0u;
 }
 fn draw_lit() -> u32 {
     if FIXED { return FIXED_LIT; }
@@ -347,7 +328,7 @@ fn draw_has_plane(plane: vec4f) -> bool {
 fn draw_light_range_w() -> u32 {
     let word = draws[record].light_range.w;
     if FIXED {
-        return (word & ~LIGHT_FACT_BITS) | select(0u, 4u, FIXED_SCENE) | select(0u, 16u, FIXED_FLAT) | select(0u, 64u, FIXED_ADDS);
+        return (word & ~LIGHT_FACT_BITS) | select(0u, FROM_SCENE_BIT, FIXED_SCENE) | select(0u, FLAT_BIT, FIXED_FLAT) | select(0u, ADDS_BIT, FIXED_ADDS);
     }
     return word;
 }
@@ -390,7 +371,7 @@ fn draw_fog() -> vec4f {
     return draws[record].fog;
 }
 // The colour of a pixel in the fog (`clear` 1 is no fog). A draw that adds to the picture
-// (bit 64 of `light_range.w`, `adds_to_picture`) gets darker and takes no fog colour, as
+// (ADDS_BIT of `light_range.w`, `adds_to_picture`) gets darker and takes no fog colour, as
 // MGE XE's Direct3D 9 FFE does; any other draw goes toward the fog colour.
 fn fogged(color: vec3f, clear: f32) -> vec3f {
     if draw_adds() { return color * clear; }
@@ -402,7 +383,7 @@ fn fog_view(clear: f32, alpha: f32) -> vec4f {
     if draw_adds() { return vec4f(0.0, 0.0, 0.0, alpha); }
     return vec4f(vec3f(1.0 - clear), alpha);
 }
-// A draw of the sky in the fog view (SKY_DRAW_BIT, 256 of `light_range.w`): the sky's colour
+// A draw of the sky in the fog view (SKY_DRAW_BIT of `light_range.w`): the sky's colour
 // with the draw's own alpha. A sky draw that adds (the sun glare) writes black, so it adds nothing.
 fn fog_view_sky(alpha: f32) -> vec4f {
     if draw_adds() { return vec4f(0.0, 0.0, 0.0, alpha); }
@@ -438,7 +419,7 @@ fn draw_extension(i: u32) -> vec4f {
     return draws[record].extension[i];
 }
 fn light_at(at: u32) -> Light {
-    if (draws[record].light_range.w & 8u) != 0u { return lights_retained[light_indexes[at]]; }
+    if (draws[record].light_range.w & RETAINED_LIGHTS_BIT) != 0u { return lights_retained[light_indexes[at]]; }
     return lights[at];
 }
 fn light_of(i: u32) -> Light {
@@ -449,7 +430,7 @@ fn light_of(i: u32) -> Light {
 // number, for a pixel of the picture at a depth of the view. None when the clusters are
 // off or the draw cannot use them (`draws[record].light_range.w`).
 fn cluster_lights(pixel: vec2f, view_z: f32) -> vec2u {
-    if clusters.grid.w == 0u || (draws[record].light_range.w & 1u) == 0u {
+    if clusters.grid.w == 0u || (draws[record].light_range.w & CLUSTER_LIGHTS_BIT) == 0u {
         return vec2u(0u, 0u);
     }
     return cluster_at(pixel, view_z);
@@ -461,15 +442,15 @@ fn cluster_at(pixel: vec2f, view_z: f32) -> vec2u {
 }
 
 // The lights of the world (`MGE_XE_LIGHTS=world`, `clusters.grid.w` 3): a lit draw of the world
-// (bit 32 of `light_range.w`) takes the point lights of the world in the cluster of its pixel
+// (WORLD_LIGHTS_BIT of `light_range.w`) takes the point lights of the world in the cluster of its pixel
 // in place of its own point lights. A retained draw takes them only in a view whose scene says
 // so (the main view): a reflection or a shadow map keeps the lights of the draw.
 fn world_lights_here() -> bool {
     let bits = draws[record].light_range.w;
-    if clusters.grid.w != 3u || (bits & 32u) == 0u {
+    if clusters.grid.w != 3u || (bits & WORLD_LIGHTS_BIT) == 0u {
         return false;
     }
-    return (bits & 8u) == 0u || scene.world_lights.x != 0u;
+    return (bits & RETAINED_LIGHTS_BIT) == 0u || scene.world_lights.x != 0u;
 }
 // The entries of the cluster of a pixel among the lights of the world.
 fn world_cluster(pixel: vec2f, view_z: f32) -> vec2u {
@@ -477,12 +458,12 @@ fn world_cluster(pixel: vec2f, view_z: f32) -> vec2u {
 }
 // A light of the world, an entry of `cluster_indexes`, in the space of the draw: the positions
 // are those of the retained set; a draw of the stream is relative to the camera, or in the
-// world's own space with bit 128 (the shadow casters' scene).
+// world's own space with WORLD_SPACE_LIGHTS_BIT (the shadow casters' scene).
 fn world_light(at: u32) -> Light {
     var light = lights_retained[cluster_indexes[at]];
     let bits = draws[record].light_range.w;
-    if (bits & 8u) == 0u {
-        let to_draw = select(clusters.offset.xyz, clusters.origin.xyz, (bits & 128u) != 0u);
+    if (bits & RETAINED_LIGHTS_BIT) == 0u {
+        let to_draw = select(clusters.offset.xyz, clusters.origin.xyz, (bits & WORLD_SPACE_LIGHTS_BIT) != 0u);
         light.position = vec4f(light.position.xyz + to_draw, light.position.w);
     }
     return light;
@@ -562,7 +543,7 @@ struct VertexOut {
     world_normal: vec3f,
     vertex_color: vec4f,
     record: u32,
-    // Flat shading (bit 16 of `light_range.w`, a material with NiShadeProperty off): the
+    // Flat shading (FLAT_BIT of `light_range.w`, a material with NiShadeProperty off): the
     // lit colour and the normal of the first vertex of the triangle, as Direct3D 8 drew it
     // (D3DSHADE_FLAT). The same values as `color` and `world_normal`, not blended.
     color_flat: vec4f,
@@ -722,7 +703,7 @@ fn skin_bone(index: u32) -> mat4x4f {
 
 // The vertex's tangent (W767) for a PBR draw with a normal map; zero for another draw.
 fn vertex_tangent(tangent: vec4f) -> vec4f {
-    let maps = PBR_BIT | 128u;
+    let maps = PBR_BIT | PER_PIXEL_BIT;
     let pbr_shade = !FIXED || (FIXED_SHADE & PBR_BIT) != 0u;
     if !pbr_shade || (draw_counts_w() & maps) != maps || (draws[record].pbr.z & PBR_NORMAL) == 0u {
         return vec4f(0.0);
@@ -739,7 +720,7 @@ fn vs(in: VertexIn) -> StageOut {
     let has_tangent = local_tangent.w != 0.0;
     var world_tangent = vec3f(0.0);
     var local = vec4f(in.position, 1.0);
-    if (draw_counts_w() & 4u) != 0u {
+    if (draw_counts_w() & SKY_DOME_BIT) != 0u {
         local = vec4f(extension_sky_position(in.position), 1.0);
     }
     var world_position: vec4f;
@@ -747,7 +728,7 @@ fn vs(in: VertexIn) -> StageOut {
     let weights = draws[record].flags.w;
     if weights == 0u {
         var world0 = draws[record].world[0];
-        if (draws[record].light_range.w & 2u) != 0u {
+        if (draws[record].light_range.w & INSTANCE_WORLD_BIT) != 0u {
             world0 = mat4x4f(in.instance0, in.instance1, in.instance2, in.instance3);
         }
         world_position = world0 * local;
@@ -870,21 +851,21 @@ fn vs(in: VertexIn) -> StageOut {
     out.vertex_color = vertex_color;
     out.world_normal_flat = world_normal;
     out.world_tangent = vec4f(world_tangent, local_tangent.w);
-    if (draw_counts_w() & 1036u) != 0u {
-        // For the sky (the dome 4, the moon's shadow 8, the clouds with the extension's colour
-        // 1024): the direction from the camera, in the space of the world.
+    if (draw_counts_w() & (CLOUDS_HOOK_BIT | SKY_BITS)) != 0u {
+        // For the sky (the dome, the moon's shadow, the clouds with the extension's colour): the
+        // direction from the camera, in the space of the world.
         let v = draw_view();
         out.world_position = transpose(mat3x3f(v[0].xyz, v[1].xyz, v[2].xyz)) * view_position.xyz;
     }
-    if (draw_counts_w() & 4u) != 0u {
+    if (draw_counts_w() & SKY_DOME_BIT) != 0u {
         // The dome is behind all other things: just in front of the far plane (0 when the
         // depth is reversed).
         out.clip.z = select(0.999999, 0.000001, DEPTH_REVERSED) * out.clip.w;
     }
-    // With bit 128 the extension makes the light for each pixel, and this stage makes none.
-    // A draw that the extension only finishes (bit 1 alone: its fog, its shadow) keeps the
+    // With PER_PIXEL_BIT the extension makes the light for each pixel, and this stage makes none.
+    // A draw that the extension only finishes (SHADED_BIT alone: its fog, its shadow) keeps the
     // light of this stage.
-    if draw_lit() == 0u || (draw_counts_w() & 128u) != 0u {
+    if draw_lit() == 0u || (draw_counts_w() & PER_PIXEL_BIT) != 0u {
         out.color = vertex_color;
     } else {
         var diffuse = draws[record].material_diffuse;
@@ -933,7 +914,7 @@ fn vs(in: VertexIn) -> StageOut {
     // light has no part that changes over a triangle, so the extension makes its colour here
     // (`extension_no_lights_shade`), and the fragment stage takes it. Both bits are facts of
     // the stage key. A flat-shaded one is lit in the fragment stage.
-    if (draw_counts_w() & 32768u) != 0u && !draw_flat() {
+    if (draw_counts_w() & NO_LIGHTS_BIT) != 0u && !draw_flat() {
         out.color = extension_no_lights_shade(vertex_color, out.color);
     }
 
@@ -1032,10 +1013,10 @@ fn particle_texture(uv: vec2f) -> vec4f {
 }
 
 // The draw takes the PBR light (W755): stage 0 has PBR maps (PBR_BIT) and the extension lights
-// the draw for each pixel (128). The PBR reads below are for such a draw only; each one reads with
+// the draw for each pixel (PER_PIXEL_BIT). The PBR reads below are for such a draw only; each one reads with
 // stage 0's sampler at the level of stage 0's own read, so the extension may call them in a branch.
 fn draw_pbr() -> bool {
-    let bits = PBR_BIT | 128u;
+    let bits = PBR_BIT | PER_PIXEL_BIT;
     return (draw_counts_w() & bits) == bits;
 }
 // A map of the draw's PBR maps at stage 0's coordinate.
@@ -1290,7 +1271,7 @@ fn stage_step(color: vec4u, alpha: vec3u, texel: vec4f, diffuse: vec4f, current:
     var next = vec4f(rgb.rgb, a.a);
     // The fixed-function pipeline keeps a colour between 0 and 1. A draw with the light
     // for each pixel has no such limit.
-    if (draw_counts_w() & 128u) == 0u {
+    if (draw_counts_w() & PER_PIXEL_BIT) == 0u {
         next = clamp(next, vec4f(0.0), vec4f(1.0));
     }
     return next;
@@ -1304,10 +1285,6 @@ fn stage_step(color: vec4u, alpha: vec3u, texel: vec4f, diffuse: vec4f, current:
 fn fs(stage_in: StageOut) -> @location(0) vec4f {
     return mge_xe_store(fs_body(stage_in));
 }
-
-// The bits of `counts.w` of the draws whose store keeps the values above 1 in a global tone mode:
-// a draw lit for each pixel (128), the sky (4, 8) and the clouds (1024).
-const KEEPS_ABOVE_1_BITS: u32 = 1164u;
 
 fn fs_body(stage_in: StageOut) -> vec4f {
     let in = vertex_out(stage_in);
@@ -1340,13 +1317,13 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     texels[6] = stage_texel(6u, bump_light(5u, texels[5], textureSample(textures[draws[stage_record(6u)].stages[0].slots.x], samplers[draws[stage_record(6u)].stages[0].slots.y], final_coordinate(6u, inp.coordinate6) + bump_move(5u, texels[5]))));
     texels[7] = stage_texel(7u, bump_light(6u, texels[6], textureSample(textures[draws[stage_record(7u)].stages[1].slots.x], samplers[draws[stage_record(7u)].stages[1].slots.y], final_coordinate(7u, inp.coordinate7) + bump_move(6u, texels[6]))));
 
-    if (draw_counts_w() & 4u) != 0u {
+    if (draw_counts_w() & SKY_DOME_BIT) != 0u {
         if DEBUG_VIEW == VIEW_FOG {
             return vec4f(FOG_VIEW_SKY, 1.0);
         }
         return vec4f(extension_sky_color(normalize(inp.world_position), inp.clip.xy), 1.0);
     }
-    if (draw_counts_w() & 1024u) != 0u {
+    if (draw_counts_w() & CLOUDS_HOOK_BIT) != 0u {
         // The clouds with the extension's colour (CLOUDS_HOOK_BIT): its colour and alpha are
         // final, as a pixel shader's on the fixed-function state; the alpha test of the draw
         // still acts on them.
@@ -1361,10 +1338,10 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     }
     // A sky draw has a direction in `world_position`, and is above the water in any case.
     let clip_plane = draw_clip_plane();
-    if (draw_counts_w() & 12u) == 0u && draw_has_plane(clip_plane) && dot(inp.world_position, clip_plane.xyz) + clip_plane.w < 0.0 {
+    if (draw_counts_w() & SKY_BITS) == 0u && draw_has_plane(clip_plane) && dot(inp.world_position, clip_plane.xyz) + clip_plane.w < 0.0 {
         discard;
     }
-    let shaded = (draw_counts_w() & 1u) != 0u;
+    let shaded = (draw_counts_w() & SHADED_BIT) != 0u;
     var diffuse = inp.color;
     if shaded {
         diffuse = extension_shade(inp);
@@ -1387,12 +1364,12 @@ fn fs_body(stage_in: StageOut) -> vec4f {
         }
     }
 
-    if (draw_counts_w() & 2048u) != 0u {
+    if (draw_counts_w() & PARTICLE_HOOK_BIT) != 0u {
         // A particle with the extension's colour (PARTICLE_HOOK_BIT): the function takes the
         // result of the stages, and its result takes the stages' limit under their condition.
         let distance = abs((draw_view() * vec4f(inp.world_position, 1.0)).z);
         current = extension_particle_color(ParticlePixel(current, inp.vertex_color, final_coordinate(0u, inp.coordinate0), inp.clip.xy, distance));
-        if stage_count() != 0u && (draw_counts_w() & 128u) == 0u {
+        if stage_count() != 0u && (draw_counts_w() & PER_PIXEL_BIT) == 0u {
             current = clamp(current, vec4f(0.0), vec4f(1.0));
         }
     }
@@ -1406,12 +1383,12 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     }
     if DEBUG_VIEW == VIEW_FOG {
         // A draw of the sky (SKY_DRAW_BIT) has the sky's colour. A draw with a stencil test
-        // that can fail (STENCIL_TEST_BIT, 512: the dark overlay of the stencil shadows) only
+        // that can fail (STENCIL_TEST_BIT: the dark overlay of the stencil shadows) only
         // darkens what is under it: it writes nothing, so the fog of that pixel stays.
-        if (draw_light_range_w() & 256u) != 0u {
+        if (draw_light_range_w() & SKY_DRAW_BIT) != 0u {
             return fog_view_sky(current.a);
         }
-        if (draw_light_range_w() & 512u) != 0u {
+        if (draw_light_range_w() & STENCIL_TEST_BIT) != 0u {
             discard;
         }
         return fog_view(clear, current.a);
@@ -1419,7 +1396,7 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     if shaded {
         return extension_finish(current.rgb, current.a, clear);
     }
-    if (draw_counts_w() & 8u) != 0u {
+    if (draw_counts_w() & MOON_SHADOW_BIT) != 0u {
         return vec4f(extension_sky_color(normalize(inp.world_position), inp.clip.xy), current.a);
     }
     return vec4f(fogged(current.rgb, clear), current.a);
@@ -1454,7 +1431,7 @@ fn cast_world_position(in: VertexIn) -> vec4f {
     let weights = draws[record].flags.w;
     if weights == 0u {
         var world0 = draws[record].world[0];
-        if (draws[record].light_range.w & 2u) != 0u {
+        if (draws[record].light_range.w & INSTANCE_WORLD_BIT) != 0u {
             world0 = mat4x4f(in.instance0, in.instance1, in.instance2, in.instance3);
         }
         return world0 * local;
@@ -1511,7 +1488,7 @@ fn vs_cast(in: VertexIn) -> CastOut {
         vertex_alpha = in.color.a;
     }
     out.diffuse_alpha = vertex_alpha;
-    if draw_lit() != 0u && (draw_counts_w() & 128u) == 0u && draws[record].more.x != 1u {
+    if draw_lit() != 0u && (draw_counts_w() & PER_PIXEL_BIT) == 0u && draws[record].more.x != 1u {
         out.diffuse_alpha = draws[record].material_diffuse.a;
     }
     return out;

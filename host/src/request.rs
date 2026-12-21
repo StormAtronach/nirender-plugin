@@ -185,7 +185,8 @@ fn array_pair_text(stage: usize) -> String {
 }
 
 /// The source of the world shader with the text of an extension (its sky and draw parts):
-/// `shader.wgsl`, the depth functions after its `enable` directives, the cone of a spot light
+/// `shader.wgsl`, the bits of the draw's flag words ([`crate::draw_bits::wgsl`], for the shader
+/// and the extension), the depth functions after its `enable` directives, the cone of a spot light
 /// ([`crate::spot::WGSL`], for the shader and the extension), the ground blend
 /// ([`crate::LAND_BLEND_WGSL`], for `land_texel`), then the extension's text with
 /// the record of the draw read as `draws[record]` and sent through the functions of the shader.
@@ -214,8 +215,9 @@ pub fn world_shader_source(extension_text: &str) -> String {
         PLAIN_PARTICLE_COLOR
     };
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
+        "{}{}\n{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
         include_str!("shader.wgsl"),
+        crate::draw_bits::wgsl(),
         world_store_wgsl(),
         depth::wgsl(),
         crate::spot::WGSL,
@@ -253,7 +255,7 @@ pub fn keeps_above_1_constant(scene: &crate::SceneView) -> (&'static str, f64) {
     (KEEPS_ABOVE_1, f64::from(u8::from(scene.tone_at_end)))
 }
 
-/// The store of the world shader: a draw of `KEEPS_ABOVE_1_BITS` (shader.wgsl) keeps its values
+/// The store of the world shader: a draw of [`crate::draw_bits::KEEPS_ABOVE_1_BITS`] keeps its values
 /// above 1 when `MGE_XE_TONE_AT_END` ([`crate::extension::tone_at_end_wgsl`]) is true.
 fn world_store_wgsl() -> String {
     store_wgsl_keeping("", Some("MGE_XE_TONE_AT_END && (draw_counts_w() & KEEPS_ABOVE_1_BITS) != 0u"))
@@ -2214,9 +2216,6 @@ mod tests {
         let tier_c = tier_c_shader_source(&with_own);
         assert!(tier_c.contains("return textureSampleLevel(t0, s0, uv, 0.0);"));
         crate::assert_wgsl("shader.wgsl of tier C with a clouds colour", &tier_c);
-        // The bit has one value in the crate and in the shader.
-        assert_eq!(crate::CLOUDS_HOOK_BIT, 1024);
-        assert!(plain.contains("(draw_counts_w() & 1024u) != 0u") && plain.contains("(draw_counts_w() & 1036u) != 0u"));
     }
 
     /// The fragment stage calls `extension_particle_color` for a particle with PARTICLE_HOOK_BIT:
@@ -2236,8 +2235,5 @@ mod tests {
         let tier_c = tier_c_shader_source(&with_own);
         assert!(tier_c.contains("return textureSampleGrad(t0, s0, uv, first_stage_dx, first_stage_dy);"));
         crate::assert_wgsl("shader.wgsl of tier C with a particle colour", &tier_c);
-        // The bit has one value in the crate and in the shader.
-        assert_eq!(crate::PARTICLE_HOOK_BIT, 2048);
-        assert!(plain.contains("(draw_counts_w() & 2048u) != 0u"));
     }
 }

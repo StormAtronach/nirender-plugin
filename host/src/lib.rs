@@ -38,7 +38,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub mod debug_lines;
 pub mod depth;
 mod depth_merge;
+pub mod draw_bits;
 mod gamma;
+pub(crate) use draw_bits::{
+    ADDS_BIT, FLAT_BIT, PER_PIXEL_BIT, SKY_DRAW_BIT, STENCIL_TEST_BIT, WORLD_LIGHTS_BIT, WORLD_SPACE_LIGHTS_BIT,
+};
+pub use draw_bits::{AREA_READ_BIT, CLOUDS_HOOK_BIT, LAND_BIT, NO_LIGHTS_BIT, PARTICLE_HOOK_BIT, PBR_BIT, PBR_NORMAL};
 mod land_blend;
 pub use land_blend::{land_blend, LandBlend, LandBlendMode, LAND_BLEND_WGSL};
 mod land_grid;
@@ -391,74 +396,6 @@ struct Retained {
     bound: [f32; 4],
 }
 
-/// Bit 32 of `light_range[3]`: the draw may take the point lights of the world in the
-/// cluster of its pixel (`MGE_XE_LIGHTS=world`, `world_lights_here` in the shader). A lit
-/// draw of the world of the stream and a retained slot with lights have it.
-pub(crate) const WORLD_LIGHTS_BIT: u32 = 32;
-
-/// Bit 128 of `light_range[3]`, with [`WORLD_LIGHTS_BIT`]: the draw is in the world's own space
-/// ([`lights::DrawSpace::World`]), so the world's lights take the origin of the retained set
-/// (`clusters.origin`, `world_light` in the shader) in place of the translation to the camera.
-pub(crate) const WORLD_SPACE_LIGHTS_BIT: u32 = 128;
-
-/// Bit 128 of `counts.w`, set by the extension in its shade: it lights the draw for each pixel.
-/// Without it the vertex stage lights the draw with the draw's own list (shader.wgsl, the
-/// vertex stage), and a draw of the world keeps its own lights in that list and adds the
-/// world's point lights that reach it ([`lights::world_lights_in_reach`]), but not a draw with
-/// [`DrawLights::OwnOnly`].
-pub(crate) const PER_PIXEL_BIT: u32 = 128;
-
-/// Bit 32768 of `counts.w`, set by this crate: a lit draw with no lights, none of its own, none
-/// from the clusters and none of the world (the module `light_keys`). A fact of the stage key
-/// (the module `stage_shaders`): the shader of the extension leaves out its light loop, the lookup of
-/// the clusters and the lights of the world for such a draw. The colour does not change.
-pub const NO_LIGHTS_BIT: u32 = 1 << 15;
-
-/// Bit 1024 of `counts.w`, set by this crate: a draw of the clouds of the sky
-/// (MGE_LINK_CLASS_SKY_CLOUDS) whose colour comes from `extension_clouds_color`, when the
-/// frame has sky values and the extension says that it has the function
-/// ([`FrameParameters::clouds`]). The fragment stage gives the function's colour and alpha
-/// after the draw's alpha test, with no shade, no texture stages and no finish; the vertex
-/// stage gives it the direction from the camera, as for the sky dome. A fact of the stage key:
-/// no other draw's shader has the function's code.
-pub const CLOUDS_HOOK_BIT: u32 = 1 << 10;
-
-/// Bit 2048 of `counts.w`, set by this crate: a draw of the quads of a particle system whose
-/// colour goes through `extension_particle_color`, when the extension says for the frame that it
-/// has the function ([`FrameParameters::particles`]; before the frame's answers, the last
-/// frame's). The fragment stage calls the function after
-/// the texture stages and before the draw's alpha test; the fog, the finish and the draw's state
-/// stay as they are. A fact of the stage key: no other draw's shader has the function's code.
-pub const PARTICLE_HOOK_BIT: u32 = 1 << 11;
-
-/// Bit 8192 of `counts.w`, set by this crate: stage 0 reads a BILERP map of the sky with its own
-/// read of W632's `graphics.sky_map_filter` ([`SkyMapFilter`]): the area read (`sky_map_read` in
-/// `shader.wgsl`). A fact of the stage key: no other draw's shader has the read's code. A line of the stage pipeline list from before W632 has the bit clear, which
-/// is the same pipeline as before.
-pub const AREA_READ_BIT: u32 = 1 << 13;
-
-/// Bit 4096 of `counts.w`, set by this crate only with the switch `MGE_XE_PBR` (W755): stage 0
-/// of a lit draw multiplies (MODULATE) the texture by the light, and that texture has a spec map
-/// (`tag::TEXTURE_COMPANIONS`). The record's `pbr` names the slots of the maps
-/// ([`crate::data::DrawData::pbr`]). The fragment stage reads the maps before its branches
-/// (`pbr_read` in `shader.wgsl`), and the extension's shade lights the draw with them when it
-/// also lights it for each pixel (`draw_pbr`). A fact of the stage key: no other draw's shader
-/// reads the maps.
-pub const PBR_BIT: u32 = 1 << 12;
-
-/// Bit 4 of `pbr.z` of a draw with [`PBR_BIT`]: the draw has a normal map in `pbr.x`. Bits 1 and 2
-/// are the plugin's flags: 1 the normal map has a height in its alpha, 2 the spec map is a PBR map.
-pub const PBR_NORMAL: u32 = 4;
-
-/// Bit 16384 of `counts.w`, set by this crate (W811, design w811-near-ground-v2 section 3.3): the
-/// land variant of a land shape's first pass, which the main view draws in the place of the
-/// shape's passes while the ground blend is on and the land grid exists. Stage 0 reads 4 land
-/// textures and blends them (`land_texel` in `shader.wgsl`, [`LAND_BLEND_WGSL`]); the record's
-/// `land` holds the shape's own square ([`crate::data::DrawData::land`]). A fact of the stage key:
-/// no other draw's shader reads the land grid. A line of the stage pipeline list from before W811
-/// has the bit clear, which is the same pipeline as before.
-pub const LAND_BIT: u32 = 1 << 14;
-
 /// A line of WGSL that the host's tests put into a shader text, for W317's test of a core mod
 /// that fails in the driver: each world pipeline of a text with it names a fragment entry point
 /// that the module lacks, so the pipeline fails with an error of the device, after naga.
@@ -467,10 +404,6 @@ pub const CORE_MOD_FAULT_PLANT: &str = "// core mod fault plant: each world pipe
 /// The lines `early world draws: ...` of a run: one for each scene whose world draws reached the
 /// target before its world began, for the first ones only.
 pub(crate) const EARLY_DRAW_LINES: u64 = 16;
-
-/// Bit 64 of `light_range[3]` for a pass that adds to the picture ([`adds_to_picture`]): the
-/// fog makes the draw darker and adds no fog colour (`fogged` in the shader).
-pub(crate) const ADDS_BIT: u32 = 64;
 
 /// The blend of a pass (on, the source factor, the destination factor, as Direct3D 8 numbers
 /// them) adds to the picture: the blend is on and one of the two factors is D3DBLEND_ONE (2).
@@ -488,11 +421,6 @@ pub(crate) fn adds_bit(blend: [u32; 3]) -> u32 {
     }
 }
 
-/// Bit 256 of `light_range[3]`: a draw of the sky, of any of its classes
-/// ([`engine::scene::sky_class`]), with or without the sky values of the extension. The fog
-/// view (`VIEW_FOG` in the shader) gives it the sky's colour: the sky takes no fog of the draws.
-pub(crate) const SKY_DRAW_BIT: u32 = 256;
-
 /// [`SKY_DRAW_BIT`] for a draw of an object of this class (MGE_LINK_CLASS_*), or 0.
 pub(crate) fn sky_draw_bit(class: u32) -> u32 {
     if engine::scene::sky_class(class) {
@@ -501,13 +429,6 @@ pub(crate) fn sky_draw_bit(class: u32) -> u32 {
         0
     }
 }
-
-/// Bit 512 of `light_range[3]`: a draw with a stencil test that can fail (the test on, its
-/// function not D3DCMP_ALWAYS). In the game this is the dark overlay of the stencil shadows:
-/// `ShadowManager::render` 0x4352A0 draws the volumes with the function ALWAYS, then the
-/// overlay with "not equal 0", and is the only writer of the stencil. The fog view leaves the
-/// pixels of such a draw as they are.
-pub(crate) const STENCIL_TEST_BIT: u32 = 512;
 
 /// [`STENCIL_TEST_BIT`] for a draw with this stencil state (on, function, reference, mask,
 /// fail, depth fail, pass; `material::Derived::stencil`), or 0.
@@ -520,13 +441,11 @@ pub(crate) fn stencil_test_bit(stencil: [u32; 7]) -> u32 {
     }
 }
 
-/// Bit 16 of `light_range[3]` for a material with flat shading (NiShadeProperty off): the
-/// shader takes the lit colour and the normal of the first vertex of each triangle, as
-/// Direct3D 8 does. The plugin sends the shade of a shape only with
-/// `nirender.nifShading(true)` (off by default).
+/// [`FLAT_BIT`] for a material with flat shading (NiShadeProperty off), or 0. The plugin sends
+/// the shade of a shape only with `nirender.nifShading(true)` (off by default).
 pub(crate) fn flat_shading_bit(derived: &material::Derived) -> u32 {
     if derived.shade == 1 {
-        16
+        FLAT_BIT
     } else {
         0
     }
@@ -1562,25 +1481,6 @@ mod tests {
                 "function {function}"
             );
         }
-    }
-
-    /// The two bits of the fog view are free bits of `light_range[3]`, apart from the stage key's
-    /// facts, and the world shader reads them with these values.
-    #[test]
-    fn the_fog_views_bits_are_free_and_the_shader_reads_them() {
-        use super::{ADDS_BIT, SKY_DRAW_BIT, STENCIL_TEST_BIT, WORLD_LIGHTS_BIT, WORLD_SPACE_LIGHTS_BIT};
-        // 1 the clusters, 2 4 8 the retained record's bits, 16 flat, 32 64 128 below.
-        let taken = 1 | 2 | 4 | 8 | 16 | WORLD_LIGHTS_BIT | ADDS_BIT | WORLD_SPACE_LIGHTS_BIT;
-        assert_eq!(SKY_DRAW_BIT & taken, 0);
-        assert_eq!(STENCIL_TEST_BIT & taken, 0);
-        assert_eq!(SKY_DRAW_BIT & STENCIL_TEST_BIT, 0);
-        let shader = include_str!("shader.wgsl");
-        assert!(shader.contains(&format!("(draw_light_range_w() & {SKY_DRAW_BIT}u) != 0u")));
-        assert!(shader.contains(&format!("(draw_light_range_w() & {STENCIL_TEST_BIT}u) != 0u")));
-        assert!(
-            shader.contains("const LIGHT_FACT_BITS: u32 = 84u;"),
-            "the key keeps 4, 16 and 64 only"
-        );
     }
 
     #[test]

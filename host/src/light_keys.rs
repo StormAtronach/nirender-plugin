@@ -32,10 +32,10 @@ pub(crate) fn colour_takes_no_light(data: &DrawData) -> bool {
         && black(data.material_ambient)
 }
 
-/// The draw is lit, and the extension makes its light for each pixel (bit 128 of `counts.w`):
-/// the vertex stage makes none.
+/// The draw is lit, and the extension makes its light for each pixel ([`crate::PER_PIXEL_BIT`]
+/// of `counts.w`): the vertex stage makes none.
 fn lit_for_each_pixel(data: &DrawData) -> bool {
-    data.flags[0] != 0 && data.counts[3] & 128 != 0
+    data.flags[0] != 0 && data.counts[3] & crate::PER_PIXEL_BIT != 0
 }
 
 /// The red, green and blue parts are 0 exactly; the alpha does not count.
@@ -44,9 +44,10 @@ fn black(colour: [f32; 4]) -> bool {
 }
 
 /// A draw lit for each pixel with no lights: none of its own, no lights from the clusters of the
-/// frame (bit 1 of `light_range.w`) and none of the world ([`crate::WORLD_LIGHTS_BIT`]).
+/// frame ([`crate::draw_bits::CLUSTER_LIGHTS_BIT`] of `light_range.w`) and none of the world
+/// ([`crate::WORLD_LIGHTS_BIT`]).
 pub(crate) fn has_no_lights(data: &DrawData) -> bool {
-    let from_elsewhere = data.light_range[3] & (1 | crate::WORLD_LIGHTS_BIT) != 0;
+    let from_elsewhere = data.light_range[3] & (crate::draw_bits::CLUSTER_LIGHTS_BIT | crate::WORLD_LIGHTS_BIT) != 0;
     lit_for_each_pixel(data) && data.light_range[1] == 0 && !from_elsewhere
 }
 

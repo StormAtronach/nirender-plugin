@@ -185,34 +185,11 @@ const UBER_SET: [PipelineKey; 48] = [
     PipelineKey { fvf: 338, stride: 36, blend: [1, 5, 6], depth: [1, 0, 4], cull: 2, color_write: 15, ..TEXTURE },
     PipelineKey { fvf: 4444, stride: 52, blend: [0, 2, 1], depth: [1, 1, 4], cull: 2, color_write: 15, ..TEXTURE },
 ];
-/// The bits of `counts.w` in a stage key: each one chooses a branch of `fs` or of the
-/// extension's shade (1 the extension shades, 2, the sky's [`SKY_BITS`], 16, 32 the sun's
-/// shadow, 128 the light for each pixel, 512, and this crate's [`crate::CLOUDS_HOOK_BIT`], 1024:
-/// the clouds with the extension's colour, [`crate::PARTICLE_HOOK_BIT`], 2048: a particle with
-/// the extension's colour, [`crate::PBR_BIT`], 4096: the draw reads its PBR maps (W755),
-/// [`crate::AREA_READ_BIT`], 8192: stage 0 reads a sky map with W632's
-/// read, [`crate::LAND_BIT`], 16384: stage 0 blends 4 land textures (W811), and
-/// [`crate::NO_LIGHTS_BIT`], 32768: no light loop). A draw of the retained table also takes
-/// the bits of its kind from the scene (`draw_counts_w`): those stay values of the frame, but
-/// for the sky's bits. The key keeps the bits in a `u16`.
-const SHADE_BITS: u32 = 1
-    | 2
-    | SKY_BITS
-    | 16
-    | 32
-    | 128
-    | 512
-    | crate::CLOUDS_HOOK_BIT
-    | crate::PARTICLE_HOOK_BIT
-    | crate::AREA_READ_BIT
-    | crate::PBR_BIT
-    | crate::LAND_BIT
-    | crate::NO_LIGHTS_BIT;
-/// The sky's bits of `counts.w`: 4 the dome, 8 the shadow of a moon. Only the stream sets them
-/// (`stream::sky_bits`). The scene's bits of a table's kind never have them (`retained::apply_shade`
-/// takes them out), so a stage pipeline's `draw_counts_w` takes them out of the scene's part too,
-/// and a table's draw has them as constants ([`StageKey::constants`]).
-pub(crate) const SKY_BITS: u32 = 4 | 8;
+// The bits of `counts.w` in a stage key (`draw_bits::SHADE_BITS`, the bits of the list with
+// `stage_key`): each one chooses a branch of `fs` or of the extension's shade. The key keeps the
+// bits in a `u16`. The sky's bits (`SKY_BITS`) are among them.
+use crate::draw_bits::SHADE_BITS;
+pub(crate) use crate::draw_bits::SKY_BITS;
 const _: () = assert!(SHADE_BITS <= u16::MAX as u32, "the stage key keeps the shade bits in a u16");
 
 /// The codes that `fs` switches on for a draw. Only the stages below `count` are kept; the
@@ -262,7 +239,7 @@ impl StageKey {
             return None;
         }
         let small = |value: u32| u8::try_from(value).ok();
-        let scene = data.light_range[3] & 4 != 0;
+        let scene = data.light_range[3] & crate::draw_bits::FROM_SCENE_BIT != 0;
         let mut key = StageKey {
             count: count as u8,
             alpha_test: small(data.more[2])?,
@@ -271,7 +248,7 @@ impl StageKey {
             normal: small(data.flags[1])?,
             scene,
             adds: data.light_range[3] & crate::ADDS_BIT != 0,
-            flat: data.light_range[3] & 16 != 0,
+            flat: data.light_range[3] & crate::FLAT_BIT != 0,
             plane: !scene && data.clip_plane != [0.0; 4],
             ..Default::default()
         };
@@ -1661,20 +1638,6 @@ mod tests {
         assert!(error.contains("not found in the shader"), "{error}");
     }
 
-    /// The shader's bits of the facts are the key's: the shade bits, the sky's bits and the bits
-    /// of `light_range.w` that a key holds (scene 4, flat 16, adds).
-    #[test]
-    fn the_shaders_bits_of_the_facts_are_the_keys() {
-        let shader = include_str!("shader.wgsl");
-        assert!(shader.contains(&format!("\nconst SHADE_BITS: u32 = {SHADE_BITS}u;\n")));
-        assert!(shader.contains(&format!("\nconst SKY_BITS: u32 = {SKY_BITS}u;\n")));
-        let light_facts = 4 | 16 | crate::ADDS_BIT;
-        assert!(shader.contains(&format!("\nconst LIGHT_FACT_BITS: u32 = {light_facts}u;\n")));
-        assert!(shader.contains(&format!("\nconst PBR_BIT: u32 = {}u;\n", crate::PBR_BIT)));
-        assert!(shader.contains(&format!("\nconst PBR_NORMAL: u32 = {}u;\n", crate::PBR_NORMAL)));
-        assert!(shader.contains(&format!("\nconst LAND_BIT: u32 = {}u;\n", crate::LAND_BIT)));
-    }
-
     /// Every stage key shares one module, whatever its facts and codes (W530 step 2); the general
     /// text is the module of the uber-shader. The null: an id past the keys has no module's text.
     #[test]
@@ -1717,10 +1680,10 @@ mod tests {
             "    if draw_adds() { return color * clear; }\n",
             "draw_has_plane(clip_plane)",
             "    if draw_flat() {\n        inp.color = inp.color_flat;",
-            "(draw_counts_w() & 32768u) != 0u && !draw_flat()",
+            "(draw_counts_w() & NO_LIGHTS_BIT) != 0u && !draw_flat()",
             "    if draw_alpha_test() != 0u && !compare(draw_alpha_test(), floor(current.a * 255.0 + 0.5), ",
             "fn stage_count() -> u32 {\n    if FIXED { return FIXED_COUNT; }\n",
-            "        if stage_count() != 0u && (draw_counts_w() & 128u) == 0u {",
+            "        if stage_count() != 0u && (draw_counts_w() & PER_PIXEL_BIT) == 0u {",
             "    let op = stage_color(index).x;\n    if index >= stage_count() || (op != 22u && op != 23u) {",
             "    if index >= stage_count() || stage_color(index).x != 23u {",
         ] {
@@ -1877,7 +1840,12 @@ mod tests {
             assert_eq!(differ, [changed]);
         }
         // The shader tests the moon's bit in the bits that `draw_counts_w` gives.
-        assert_eq!(world().matches("(draw_counts_w() & 1036u) != 0u").count(), 1);
+        assert_eq!(
+            world()
+                .matches("(draw_counts_w() & (CLOUDS_HOOK_BIT | SKY_BITS)) != 0u")
+                .count(),
+            1
+        );
     }
 
     #[test]

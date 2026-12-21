@@ -550,7 +550,7 @@ impl Player {
             note_extension_lights(&mut self.frame_lights, &draw_data, keys, draw_lights, shade, note);
         }
         if takes_clusters(masked, noted) {
-            draw_data.light_range[3] |= 1;
+            draw_data.light_range[3] |= crate::draw_bits::CLUSTER_LIGHTS_BIT;
         }
         // The lights of the world in the draw's own list: its own lights stay, and the world's
         // point lights that reach its bound and are not its own follow them. A draw lit for each
@@ -811,7 +811,7 @@ impl Player {
     }
 }
 
-/// Whether a draw takes the lights of its pixel's cluster (bit 1 of `light_range[3]`): a shaded
+/// Whether a draw takes the lights of its pixel's cluster ([`crate::draw_bits::CLUSTER_LIGHTS_BIT`]): a shaded
 /// draw with the clusters on and at least one light noted in its mask. A draw with no light
 /// (an emissive-only draw, `Derived::no_lights`) has an empty mask: in the clusters its pixel
 /// walks every entry and takes none. Without the bit it walks its own list, which is empty.
