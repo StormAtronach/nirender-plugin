@@ -875,16 +875,6 @@ pub unsafe fn draw_primitive(
                             let primitive_type: u32 = rd(geom_buffer, GB::primitiveType);
                             let device: usize = rd(this, R::d3dDevice);
                             let vtable: usize = rd(device, 0);
-                            crate::link_client::draw_state(
-                                t,
-                                this,
-                                primitive_type,
-                                vertices,
-                                start_index,
-                                primitives,
-                                false,
-                                passes > 1,
-                            );
                             // ECX has the primitive type at this call.
                             site_draw_indexed_primitive(
                                 DP_DRAW_INDEXED_PRIMITIVE,
@@ -906,16 +896,6 @@ pub unsafe fn draw_primitive(
                 } else {
                     let primitives: u32 = rd(geom_buffer, GB::trianglesCount);
                     let device: usize = rd(this, R::d3dDevice);
-                    crate::link_client::draw_state(
-                        t,
-                        this,
-                        rd(geom_buffer, GB::primitiveType),
-                        0,
-                        0,
-                        primitives,
-                        false,
-                        passes > 1,
-                    );
                     device_draw_primitive(device, rd(geom_buffer, GB::primitiveType), 0, primitives);
                 }
             }
@@ -1229,7 +1209,6 @@ pub unsafe fn draw_skinned_primitive_2(
         );
     }
     let count: u32 = rd(skin_partition, NiSkinPartition::partitionCount);
-    let mut link_pass = 0u32;
     if flags & BUILD_NO_DRAW == 0 {
         loop {
             let binary = site_thiscall!(
@@ -1241,9 +1220,6 @@ pub unsafe fn draw_skinned_primitive_2(
                 world_bound
             );
             let more = binary & 0xFFFF != 0;
-            // For the state packet only.
-            let later_pass = link_pass != 0;
-            link_pass += 1;
             if binary & PASS_KEEP_PIXEL_SHADER == 0 {
                 site_thiscall!(S2_APPLY_PIXEL_SHADER, rd::<usize>(this, R::configurableTexturePipeline));
             }
@@ -1298,7 +1274,6 @@ pub unsafe fn draw_skinned_primitive_2(
                     let vtable: usize = rd(device, 0);
                     if index_buffer != 0 {
                         let vertices = rd::<u16>(partition, P::numVertices) as u32;
-                        crate::link_client::draw_state(t, this, primitive_type, vertices, 0, primitives, true, later_pass);
                         // ECX has the vtable at this call, as EDX does.
                         site_draw_indexed_primitive(
                             S2_DRAW_INDEXED_PRIMITIVE,
@@ -1311,7 +1286,6 @@ pub unsafe fn draw_skinned_primitive_2(
                             primitives,
                         );
                     } else {
-                        crate::link_client::draw_state(t, this, primitive_type, 0, 0, primitives, true, later_pass);
                         site_draw_primitive(S2_DRAW_PRIMITIVE, device, vtable, primitive_type, primitives);
                     }
                     index = index.wrapping_add(1);
@@ -1363,7 +1337,7 @@ unsafe fn adopt_current_state(slot: usize, current: usize) {
 
 /// The draw calls of one batched object in `EndBatch` (0x6AE4D3 to 0x6AE55D). Here the game
 /// code calls the device directly. The Code Patch did not change these two calls.
-unsafe fn end_batch_draw(t: &MainThread, this: usize, geom_buffer: usize) {
+unsafe fn end_batch_draw(this: usize, geom_buffer: usize) {
     if rd::<usize>(geom_buffer, GB::indexBuffer) != 0 {
         let mut strip: u32 = 0;
         let mut start_index: u32 = 0;
@@ -1373,7 +1347,6 @@ unsafe fn end_batch_draw(t: &MainThread, this: usize, geom_buffer: usize) {
                 let device: usize = rd(this, R::d3dDevice);
                 let vertices: u32 = rd(geom_buffer, GB::verticesCount);
                 let primitive_type: u32 = rd(geom_buffer, GB::primitiveType);
-                crate::link_client::draw_state(t, this, primitive_type, vertices, start_index, primitives, false, false);
                 device_draw_indexed_primitive(device, primitive_type, 0, vertices, start_index, primitives);
                 start_index = start_index.wrapping_add(primitives).wrapping_add(2);
                 strip = strip.wrapping_add(1);
@@ -1385,7 +1358,6 @@ unsafe fn end_batch_draw(t: &MainThread, this: usize, geom_buffer: usize) {
     } else {
         let primitives: u32 = rd(geom_buffer, GB::trianglesCount);
         let primitive_type: u32 = rd(geom_buffer, GB::primitiveType);
-        crate::link_client::draw_state(t, this, primitive_type, 0, 0, primitives, false, false);
         device_draw_primitive(rd(this, R::d3dDevice), primitive_type, 0, primitives);
     }
 }
@@ -1552,7 +1524,7 @@ pub unsafe fn end_batch(t: &MainThread, this: usize) {
                             prop2,
                         );
                     }
-                    end_batch_draw(t, this, geom_buffer);
+                    end_batch_draw(this, geom_buffer);
                     batch = rd(batch, B::nextBatch);
                     if batch == 0 {
                         break;
@@ -2246,20 +2218,20 @@ mod tests {
             wr::<u32>(gb, GB::trianglesCount, 11);
             wr::<u32>(gb, GB::verticesCount, 40);
             // No index buffer: the port makes one DrawPrimitive call.
-            end_batch_draw(&MainThread::for_test(), r, gb);
+            end_batch_draw(r, gb);
             assert_eq!(calls(), vec![(DEV_DRAW_PRIMITIVE, vec![w.dev(), 5, 0, 11])]);
             // An index buffer and no strips: the port makes no call.
             wr::<u32>(gb, GB::indexBuffer, 0x300);
-            end_batch_draw(&MainThread::for_test(), r, gb);
+            end_batch_draw(r, gb);
             assert_eq!(calls(), vec![]);
             // One "strip" without lengths: the port draws the triangle count.
             wr::<u32>(gb, GB::stripCount, 1);
-            end_batch_draw(&MainThread::for_test(), r, gb);
+            end_batch_draw(r, gb);
             assert_eq!(calls(), vec![(DEV_DRAW_INDEXED_PRIMITIVE, vec![w.dev(), 5, 0, 40, 0, 11])]);
             // Three strips.
             wr::<u32>(gb, GB::stripCount, 3);
             wr(gb, GB::stripVertexCounts, lengths.as_ptr() as usize);
-            end_batch_draw(&MainThread::for_test(), r, gb);
+            end_batch_draw(r, gb);
             assert_eq!(
                 calls(),
                 vec![

@@ -12,11 +12,6 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::checked::Open;
-use crate::d3d::{
-    D3DRS_ALPHABLENDENABLE, D3DRS_ALPHAFUNC, D3DRS_ALPHAREF, D3DRS_ALPHATESTENABLE, D3DRS_AMBIENT, D3DRS_CULLMODE,
-    D3DRS_DESTBLEND, D3DRS_DIFFUSEMATERIALSOURCE, D3DRS_EMISSIVEMATERIALSOURCE, D3DRS_FOGENABLE, D3DRS_LIGHTING,
-    D3DRS_SRCBLEND, D3DRS_VERTEXBLEND, D3DRS_ZWRITEENABLE,
-};
 use crate::d3d::{D3DTS_TEXTURE0, D3DTS_WORLDMATRIX0};
 use crate::engine::{vcall0, WORLD_CONTROLLER};
 use crate::gen::layouts::{
@@ -24,9 +19,8 @@ use crate::gen::layouts::{
     WaterController, WeatherController, WorldController,
 };
 use crate::gen::layouts::{
-    NiAVObject as AV, NiCamera as CAM, NiDX8LightManager as LM, NiDX8LightManager_LightEntry as LE,
-    NiDX8MaterialManager_Entry as ME, NiDX8RenderState as RS, NiDX8Renderer as R, NiDynamicEffectState as DES,
-    NiDynamicEffectState_InternalList as DL, NiLight as L, NiMaterialProperty as MP, NiPropertyState as PS,
+    NiAVObject as AV, NiCamera as CAM, NiDX8LightManager as LM, NiDX8LightManager_LightEntry as LE, NiDX8RenderState as RS,
+    NiDX8Renderer as R, NiLight as L,
 };
 use crate::link::*;
 use crate::main_thread::{MainCell, MainThread};
@@ -53,8 +47,6 @@ const RENDER_SCREEN_POLY: usize = 0x6ADD20;
 
 /// `*(DataHandler**)`
 const DATA_HANDLER: usize = 0x7C67E0;
-/// The directional light of the sun, and of an interior cell.
-const DATA_HANDLER_SUN_LIGHT: usize = DataHandler::sgSunlight;
 /// `*(NiCamera**)`: the camera of the race menu head.
 const RACE_MENU_CAMERA: usize = 0x7D5838;
 
@@ -114,12 +106,8 @@ const AV_WORLD_TRANSLATION: usize = AV::worldTransform_translation;
 /// to `RenderShape`.
 const AV_WORLD_TRANSFORM: usize = AV::worldTransform;
 const LIGHT_VTBL_GET_TYPE: usize = InterfaceNiLight::GetType;
-/// The game does not use a light with a dimmer below this value (the constant 0x74F2EC;
-/// `updateLights` compares the dimmer with it at 0x6BB7F7).
-const MIN_DIMMER: f32 = 0.01;
 /// Bit 0 of the flags of a `NiAVObject`: the application culled the object.
 const FLAG_APP_CULLED: u16 = 1;
-const MAX_LIGHTS: usize = 64;
 
 /// The objects that the tests compare with. `begin_paint` reads them one time for a scene.
 #[derive(Clone, Copy)]
@@ -182,10 +170,6 @@ static SCENE_SENT_FOR: AtomicUsize = AtomicUsize::new(0);
 /// and does not open it.
 struct LinkState {
     roots: Roots,
-    /// The lights of the state packet in progress.
-    state_lights: [StateLightV1; MAX_STATE_LIGHTS],
-    /// The lights of the draw packet in progress.
-    lights: [LightV1; MAX_LIGHTS],
     worlds: [[f32; 16]; 4],
     /// The transforms that the copies have: bit n is world matrix n, bit 8 + n is the
     /// texture transform of stage n.
@@ -209,16 +193,6 @@ struct LinkState {
 
 static STATE: MainCell<LinkState> = MainCell::new(LinkState {
     roots: NO_ROOTS,
-    state_lights: [StateLightV1 {
-        device_index: 0,
-        d3d_light: [0; 26],
-    }; MAX_STATE_LIGHTS],
-    lights: [LightV1 {
-        light: 0,
-        device_index: 0,
-        light_type: 0,
-        radius: 0.0,
-    }; MAX_LIGHTS],
     worlds: [[0.0; 16]; 4],
     transforms_known: 0,
     textures: [crate::own_host::Kept::NONE; STATE_STAGES as usize],
@@ -1593,49 +1567,6 @@ pub unsafe fn point_light_radius(light: usize) -> f32 {
     rd(light, L::specularColor_r)
 }
 
-/// Fills `LIGHTS` with the lights of an effect state that the light manager sends to the
-/// device. Returns the number of lights.
-unsafe fn collect_lights(t: &MainThread, effect_state: usize) -> usize {
-    let lights = &mut state(t).lights;
-    let data_handler: usize = rd(DATA_HANDLER, 0);
-    let sun_light: usize = if data_handler != 0 {
-        rd(data_handler, DATA_HANDLER_SUN_LIGHT)
-    } else {
-        0
-    };
-    let mut count = 0;
-    let mut iter = ptr_at(effect_state, DES::lights);
-    let mut dropped = 0;
-    while iter != 0 {
-        let light: usize = rd(iter, DL::effect);
-        iter = rd(iter, DL::next);
-        if light == 0 || rd::<u8>(light, L::enabled) == 0 || rd::<f32>(light, L::dimmer) < MIN_DIMMER {
-            continue;
-        }
-        if count == MAX_LIGHTS {
-            dropped += 1;
-            continue;
-        }
-        let mut light_type = vcall0(light, LIGHT_VTBL_GET_TYPE);
-        if light_type == LIGHT_DIRECTIONAL && light == sun_light {
-            light_type = LIGHT_SUN;
-        }
-        lights[count] = LightV1 {
-            light: light as u32,
-            device_index: rd(light, L::index),
-            light_type,
-            radius: if light_type == LIGHT_POINT {
-                point_light_radius(light)
-            } else {
-                0.0
-            },
-        };
-        count += 1;
-    }
-    crate::light_stream::note_dropped(crate::light_stream::Cap::EffectLights, dropped, MAX_LIGHTS);
-    count
-}
-
 unsafe fn send_draw(kind: u32, this: usize, geometry: usize, geometry_data: usize, skin: usize) {
     // A draw comes from the ports' Rust on the main thread; a call from another thread is
     // a fault of the game and is counted, and the draw is not sent.
@@ -1644,7 +1575,11 @@ unsafe fn send_draw(kind: u32, this: usize, geometry: usize, geometry_data: usiz
         return;
     };
     let t = &t;
-    let Some(host) = host() else { return };
+    if host().is_none() {
+        return;
+    }
+    // The renderer of the game's draws, for `resync`.
+    RENDERER.store(this, Ordering::Relaxed);
     let roots = state(t).roots;
     let roots = &roots;
     let mut flags = 0;
@@ -1680,8 +1615,6 @@ unsafe fn send_draw(kind: u32, this: usize, geometry: usize, geometry_data: usiz
             return;
         }
     }
-    let material = ptr_at(property_state, PS::propMaterial);
-    let light_count = collect_lights(t, effect_state);
     let draw = DrawV1 {
         struct_size: size_of::<DrawV1>() as u32,
         kind,
@@ -1694,16 +1627,10 @@ unsafe fn send_draw(kind: u32, this: usize, geometry: usize, geometry_data: usiz
         geometry: geometry as u32,
         geometry_data: geometry_data as u32,
         skin_instance: skin as u32,
-        property_state: property_state as u32,
-        effect_state: effect_state as u32,
-        material_shininess: if material != 0 { rd(material, MP::shininess) } else { 0.0 },
-        light_count: light_count as u32,
-        lights: state(t).lights.as_ptr(),
     };
     if let Some(count) = CLASS_COUNTS.get(draw.object_class as usize) {
         count.add();
     }
-    (host.draw)(&draw);
     // The record of a skinned shape has the bone influences from the skin data. When it takes
     // them from the skin partitions (see `geometry_stream::needs_partitions`), which the game
     // makes at the first draw of a skin, after this point, they are made here first.
@@ -1771,175 +1698,6 @@ unsafe fn send_draw(kind: u32, this: usize, geometry: usize, geometry_data: usiz
             property_state,
         );
     }
-}
-
-/// Sends the state of the D3D8 draw call that follows. The draw ports call it. `renderer` is
-/// the `NiDX8Renderer` and `geom_buffer` the `NiGeometryBufferData` of the draw.
-///
-/// The packet goes out only when the Rust code draws for real: not in the Rust run of a
-/// comparison, where the device is dry and the game code makes the draw after it.
-pub unsafe fn draw_state(
-    t: &MainThread,
-    renderer: usize,
-    primitive_type: u32,
-    vertex_count: u32,
-    start_index: u32,
-    primitive_count: u32,
-    skinned: bool,
-    later_pass: bool,
-) {
-    let Some(host) = host() else { return };
-    if host.capabilities & CAP_DRAW_STATE == 0 || crate::shadow::leg() == crate::shadow::Leg::Rust {
-        return;
-    }
-    // The render state object of the game keeps the value of each state that it sent to the
-    // device. The Rust ports write this record, so it is the state of this draw.
-    RENDERER.store(renderer, Ordering::Relaxed);
-    let render_state: usize = rd(renderer, R::renderState);
-    let rs = |state: u32| -> u32 { rd(render_state, RS::renderStateSettings + state as usize * 8) };
-    let mut s = state(t);
-    let buffers = s.buffers;
-    let mut samplers = [[0u32; STATE_SAMPLER_STATES as usize]; STATE_STAGES as usize];
-    for (stage, values) in samplers.iter_mut().enumerate() {
-        for (value, state) in values.iter_mut().zip(SAMPLER_STATES) {
-            *value = rd(
-                render_state,
-                RS::maybe_textureStageStateSettings + (state as usize + stage * 32) * 8,
-            );
-        }
-    }
-    let mut material = [0.0f32; 17];
-    let entry: usize = rd(render_state, RS::materialManager_currentMaterialEntry);
-    if entry != 0 {
-        core::ptr::copy_nonoverlapping((entry + ME::d3dMaterial) as *const f32, material.as_mut_ptr(), 17);
-    }
-    // The record of the texture stage states is in the same object: 32 states for a stage.
-    let mut stages = [[0u32; STATE_STAGE_STATES as usize]; STATE_STAGES as usize];
-    for (stage, values) in stages.iter_mut().enumerate() {
-        for (value, state) in values.iter_mut().zip(STAGE_STATES) {
-            *value = rd(
-                render_state,
-                RS::maybe_textureStageStateSettings + (state as usize + stage * 32) * 8,
-            );
-        }
-    }
-    // The light manager has a list of the lights that are on, and an entry with the
-    // D3DLIGHT8 for each light that it sent.
-    let lights = &mut s.state_lights;
-    let mut light_count = 0;
-    let manager: usize = rd(renderer, R::lightManager);
-    let _lock = crate::sync::engine_lock(manager + LM::criticalSection);
-    let mut item: usize = rd(manager, LM::deviceLights_head);
-    let mut dropped = 0;
-    while item != 0 {
-        let light: usize = rd(item, ITEM_DATA);
-        item = rd(item, ITEM_NEXT);
-        let entry = if light != 0 {
-            crate::ports::hash_map::find_value(manager + LM::lightEntries, rd(light, L::index))
-        } else {
-            0
-        };
-        if entry == 0 {
-            continue;
-        }
-        if light_count == MAX_STATE_LIGHTS {
-            dropped += 1;
-            continue;
-        }
-        lights[light_count].device_index = rd(entry, LE::lightIndex);
-        core::ptr::copy_nonoverlapping(
-            (entry + LE::d3dLight) as *const u32,
-            lights[light_count].d3d_light.as_mut_ptr(),
-            26,
-        );
-        light_count += 1;
-    }
-    crate::light_stream::note_dropped(crate::light_stream::Cap::PacketStateLights, dropped, MAX_STATE_LIGHTS);
-    let mut state = DrawStateV1 {
-        light_count: light_count as u32,
-        lights: s.state_lights.as_ptr(),
-        stages,
-        depth_write: rs(D3DRS_ZWRITEENABLE),
-        cull_mode: rs(D3DRS_CULLMODE),
-        vertex_blend: rs(D3DRS_VERTEXBLEND),
-        blend_enable: rs(D3DRS_ALPHABLENDENABLE),
-        source_blend: rs(D3DRS_SRCBLEND),
-        destination_blend: rs(D3DRS_DESTBLEND),
-        alpha_test_enable: rs(D3DRS_ALPHATESTENABLE),
-        alpha_function: rs(D3DRS_ALPHAFUNC),
-        alpha_reference: rs(D3DRS_ALPHAREF),
-        lighting: rs(D3DRS_LIGHTING),
-        fog_enable: rs(D3DRS_FOGENABLE),
-        diffuse_material_source: rs(D3DRS_DIFFUSEMATERIALSOURCE),
-        emissive_material_source: rs(D3DRS_EMISSIVEMATERIALSOURCE),
-        ambient: rs(D3DRS_AMBIENT),
-        material,
-        struct_size: size_of::<DrawStateV1>() as u32,
-        flags: if skinned { STATE_SKINNED } else { 0 } | if later_pass { STATE_LATER_PASS } else { 0 },
-        primitive_type,
-        base_vertex_index: buffers[4],
-        min_index: 0,
-        vertex_count,
-        start_index,
-        primitive_count,
-        vertex_buffer: buffers[0],
-        vertex_stride: buffers[1],
-        // The game keeps the vertex format that it sent and sends no equal value again.
-        vertex_format: rd(render_state, RS::currentVertexShader),
-        index_buffer: buffers[3],
-        depth_enable: rs(7),
-        depth_function: rs(23),
-        stencil: [rs(52), rs(53), rs(54), rs(55), rs(56), rs(57), rs(58), rs(59)],
-        samplers,
-        world_relative_mask: s.world_relative,
-        world: s.worlds[0],
-        blend_worlds: [s.worlds[1], s.worlds[2], s.worlds[3]],
-        textures: s.textures.map(|kept| kept.handle),
-        texture_transforms: s.texture_transforms,
-    };
-    if !skinned {
-        core::ptr::copy_nonoverlapping((renderer + R::currentWorldMatrix) as *const f32, state.world.as_mut_ptr(), 16);
-    }
-    (host.draw_state)(&state);
-}
-
-/// The size of a state light.
-pub const STATE_LIGHT_SIZE: usize = size_of::<StateLightV1>();
-
-/// The lights of the light manager of the renderer as state lights, as `draw_state` reads
-/// them: the bytes of the records.
-pub unsafe fn state_lights<'a>(t: &'a MainThread, renderer: usize) -> &'a [u8] {
-    let lights = &mut state(t).state_lights;
-    let mut light_count = 0;
-    let manager: usize = rd(renderer, R::lightManager);
-    let _lock = crate::sync::engine_lock(manager + LM::criticalSection);
-    let mut item: usize = rd(manager, LM::deviceLights_head);
-    let mut dropped = 0;
-    while item != 0 {
-        let light: usize = rd(item, ITEM_DATA);
-        item = rd(item, ITEM_NEXT);
-        let entry = if light != 0 {
-            crate::ports::hash_map::find_value(manager + LM::lightEntries, rd(light, L::index))
-        } else {
-            0
-        };
-        if entry == 0 {
-            continue;
-        }
-        if light_count == MAX_STATE_LIGHTS {
-            dropped += 1;
-            continue;
-        }
-        lights[light_count].device_index = rd(entry, LE::lightIndex);
-        core::ptr::copy_nonoverlapping(
-            (entry + LE::d3dLight) as *const u32,
-            lights[light_count].d3d_light.as_mut_ptr(),
-            26,
-        );
-        light_count += 1;
-    }
-    crate::light_stream::note_dropped(crate::light_stream::Cap::StateLights, dropped, MAX_STATE_LIGHTS);
-    core::slice::from_raw_parts(state(t).state_lights.as_ptr() as *const u8, light_count * STATE_LIGHT_SIZE)
 }
 
 /// True when the world matrix of the renderer is relative to the camera.

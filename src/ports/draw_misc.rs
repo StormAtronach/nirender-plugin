@@ -456,7 +456,6 @@ pub unsafe fn render_points(t: &MainThread, this: usize, geometry_data: usize, w
     device_set_indices(rd(this, R::d3dDevice), index_buffer, 0);
     set_fixed_function_shaders(this, FVF_POINTS);
     let device: usize = rd(this, R::d3dDevice);
-    crate::link_client::draw_state(t, this, 4, vertex_count, 0, count + count, false, false);
     site_draw_indexed_primitive(0x6AD84B, device, rd(device, 0), 4, 0, vertex_count, 0, count + count);
     site_thiscall!(
         0x6AD874,
@@ -677,7 +676,6 @@ pub unsafe fn render_lines(t: &MainThread, this: usize, lines_data: usize, trans
     device_set_stream_source(rd(this, R::d3dDevice), 0, vertex_buffer, stride);
     set_fixed_function_shaders(this, fvf);
     let device: usize = rd(this, R::d3dDevice);
-    crate::link_client::draw_state(t, this, 2, count, 0, index_count >> 1, false, false);
     site_draw_indexed_primitive(0x6ADC92, device, rd(device, 0), 2, 0, count, 0, index_count >> 1);
     site_thiscall!(
         0x6ADCBB,

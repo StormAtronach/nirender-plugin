@@ -26,24 +26,15 @@ pub enum Cap {
     ShapeLights,
     /// `link_client`: the light manager's lights that go on again after the host turned them off.
     LightsOnAgain,
-    /// `link_client::collect_lights`: the lights of an effect state for a draw packet.
-    EffectLights,
-    /// `link_client`: the light manager's lights in the state of a draw packet.
-    PacketStateLights,
-    /// `link_client::state_lights`: the light manager's lights as `draw_state` reads them.
-    StateLights,
 }
 
-const CAP_PLACES: [&str; 6] = [
+const CAP_PLACES: [&str; 3] = [
     "the lights of a draw",
     "the lights of a retained shape",
     "the lights put on again",
-    "the effect lights of a draw packet",
-    "the state lights of a draw packet",
-    "the state lights of draw_state",
 ];
-static DROPPED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
-static TOLD: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
+static DROPPED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static TOLD: [AtomicBool; 3] = [const { AtomicBool::new(false) }; 3];
 
 /// Notes `dropped` lights past the cap `cap_of` at `place`. The first drop at each place gets a
 /// log line; the counts are in [`report`].
@@ -283,12 +274,6 @@ mod tests {
         assert!(TOLD[place].load(Ordering::Relaxed));
         assert!(
             dropped_text().contains(&format!("the lights put on again {}", before + 5)),
-            "{}",
-            dropped_text()
-        );
-        assert_eq!(DROPPED[Cap::PacketStateLights as usize].load(Ordering::Relaxed), 0);
-        assert!(
-            !dropped_text().contains("the state lights of a draw packet"),
             "{}",
             dropped_text()
         );

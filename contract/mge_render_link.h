@@ -410,17 +410,6 @@ typedef struct MgeLinkSceneV2 {
     uint32_t mgeFlags;
 } MgeLinkSceneV2;
 
-typedef struct MgeLinkLightV1 {
-    // The NiLight.
-    uint32_t light;
-    // The index of the light on the device.
-    uint32_t deviceIndex;
-    // MGE_LINK_LIGHT_*
-    uint32_t type;
-    // The radius of the light record, for a point light. 0 when the object has no radius.
-    float radius;
-} MgeLinkLightV1;
-
 typedef struct MgeLinkDrawV1 {
     uint32_t structSize;
     // MGE_LINK_DRAW_*
@@ -435,14 +424,6 @@ typedef struct MgeLinkDrawV1 {
     uint32_t geometryData;
     // The NiSkinInstance, or 0.
     uint32_t skinInstance;
-    // The NiPropertyState and the NiDynamicEffectState of the renderer at the draw.
-    uint32_t propertyState;
-    uint32_t effectState;
-    // The shininess of the material property. Mods put marks in this value.
-    float materialShininess;
-    // The enabled lights of the effect state.
-    uint32_t lightCount;
-    const MgeLinkLightV1* lights;
 } MgeLinkDrawV1;
 
 // The comparisons of one fact. The fact is a yes or no answer for a draw or a scene.
@@ -621,8 +602,7 @@ typedef struct MgeRenderLinkHostV1 {
 static_assert(sizeof(void*) == 4, "the render link is for 32-bit code");
 static_assert(sizeof(MgeLinkSceneV1) == 56, "MgeLinkSceneV1 size");
 static_assert(sizeof(MgeLinkSceneV2) == 88, "MgeLinkSceneV2 size");
-static_assert(sizeof(MgeLinkLightV1) == 16, "MgeLinkLightV1 size");
-static_assert(sizeof(MgeLinkDrawV1) == 48, "MgeLinkDrawV1 size");
+static_assert(sizeof(MgeLinkDrawV1) == 28, "MgeLinkDrawV1 size");
 static_assert(sizeof(MgeLinkStateLightV1) == 108, "MgeLinkStateLightV1 size");
 static_assert(sizeof(MgeLinkDrawStateV1) == 1728, "MgeLinkDrawStateV1 size");
 static_assert(sizeof(MgeLinkFactCountV1) == 16, "MgeLinkFactCountV1 size");

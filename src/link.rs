@@ -297,15 +297,6 @@ pub const SCENE_REPEAT_MASK: u32 = 0xFF;
 pub const SCENE_WALK_DUE: u32 = 0x100;
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct LightV1 {
-    pub light: u32,
-    pub device_index: u32,
-    pub light_type: u32,
-    pub radius: f32,
-}
-
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DrawV1 {
     pub struct_size: u32,
@@ -315,11 +306,6 @@ pub struct DrawV1 {
     pub geometry: u32,
     pub geometry_data: u32,
     pub skin_instance: u32,
-    pub property_state: u32,
-    pub effect_state: u32,
-    pub material_shininess: f32,
-    pub light_count: u32,
-    pub lights: *const LightV1,
 }
 
 #[repr(C)]
@@ -453,8 +439,7 @@ const _: () = {
     assert!(core::mem::offset_of!(SceneV2, frustum) == 56);
     assert!(core::mem::offset_of!(SceneV2, mge_fog_color) == 80);
     assert!(core::mem::offset_of!(SceneV2, mge_flags) == 84);
-    assert!(size_of::<LightV1>() == 16);
-    assert!(size_of::<DrawV1>() == 48);
+    assert!(size_of::<DrawV1>() == 28);
     assert!(size_of::<StateLightV1>() == 108);
     assert!(size_of::<DrawStateV1>() == 1728);
     assert!(size_of::<FactCountV1>() == 16);
@@ -471,6 +456,5 @@ mod tests {
     fn fact_names_are_in_the_table() {
         assert!(FACT_NAMES.len() <= FACT_COUNT as usize);
         assert_eq!(FACT_NAMES[FACT_LAND_SPLAT as usize], "land splat");
-        assert_eq!(size_of::<LightV1>(), 16);
     }
 }
