@@ -36,6 +36,44 @@ fn place_lists(items: &[Item]) -> Vec<PlaceList> {
         .collect()
 }
 
+/// A call of the extension in the pass of the frame ([`Player::in_extension_pass`]).
+struct ExtensionPass {
+    /// The name of the call's GPU span, when it has one of its own.
+    span: Option<&'static str>,
+    /// The debug group of the call in the pass.
+    group: &'static str,
+    /// The slot of the call's CPU time in [`Counts::times`].
+    time: usize,
+    /// The replayer has the clamp of the scene, in a pass on the game's targets.
+    clamp: bool,
+    /// The replayer has the table ([`Replayer::table`]).
+    table: bool,
+}
+
+/// What a call of the extension that reads the frame has ([`Player::reading_scene`]): the device
+/// for its scene, and the copies and lights that its scene points to.
+struct SceneReads {
+    device: Rc<wgpu::Device>,
+    queue: wgpu::Queue,
+    commands: Rc<FrameCommands>,
+    picture: Option<wgpu::TextureView>,
+    depth: Option<wgpu::TextureView>,
+    before_depth: Option<wgpu::TextureView>,
+    lights: Option<LightHandles>,
+}
+
+impl SceneReads {
+    /// The scene of the call: that of `facts`, with what it reads.
+    fn scene<'a>(&'a self, facts: &WorldFacts) -> SceneView<'a> {
+        let mut scene = facts.view(&self.device, &self.queue, &self.commands);
+        scene.picture = self.picture.as_ref();
+        scene.depth = self.depth.as_ref();
+        scene.before_depth = self.before_depth.as_ref();
+        scene.lights = self.lights.as_ref().map(LightHandles::frame_lights);
+        scene
+    }
+}
+
 impl Player {
     /// Does the items of the frame that are not done yet. See [`Item`].
     pub(crate) fn run_items(&mut self) {
@@ -672,32 +710,18 @@ impl Player {
         let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
         let scene = facts.view(&device, &queue, &commands);
-        let part = self.part_begin("before the world (extension: terrain, distant statics, glows)");
-        self.begin_pass();
-        let clamp_parts = self.clamp_parts();
-        let clear_depth = match self.pass.as_mut() {
-            Some(pass) => {
-                let world = std::mem::take(&mut self.world_draws);
-                let mut replayer = Replayer {
-                    renderer: &mut self.renderer,
-                    target: facts.target,
-                    kept: &world,
-                    instances: &self.frame_instances,
-                    clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
-                    table: Some(&mut self.retained),
-                };
-                let clock = ticks::Clock::now();
-                pass.push_debug_group("extension: before the world");
-                let clear_depth = extension.before_world(&scene, pass, &mut replayer);
-                pass.pop_debug_group();
-                self.renderer.counts.times[TIME_EXT_BEFORE] += clock.elapsed();
-                self.world_draws = world;
-                self.table_cast_ran = true;
-                clear_depth
-            }
-            None => false,
+        let call = ExtensionPass {
+            span: Some("before the world (extension: terrain, distant statics, glows)"),
+            group: "extension: before the world",
+            time: TIME_EXT_BEFORE,
+            clamp: true,
+            table: true,
         };
-        self.part_end(part);
+        let ran = self.in_extension_pass(facts.target, call, |pass, replayer| {
+            extension.before_world(&scene, pass, replayer)
+        });
+        self.table_cast_ran |= ran.is_some();
+        let clear_depth = ran.is_some_and(|(clear_depth, _)| clear_depth);
         let blend = self.parameters.as_ref().is_some_and(|p| p.blend);
         self.extension = Some(extension);
         if clear_depth && blend {
@@ -740,27 +764,19 @@ impl Player {
             "extension: the full tier at the start of place {} (distant land, distant statics, glows)",
             facts.view_key.place.map_or(-1, i32::from)
         ));
-        let part = self.part_begin(name);
-        self.begin_pass();
-        let clear_depth = match self.pass.as_mut() {
-            Some(pass) => {
-                let world = std::mem::take(&mut self.world_draws);
-                let mut replayer = Replayer {
-                    renderer: &mut self.renderer,
-                    target: facts.target,
-                    kept: &world,
-                    instances: &self.frame_instances,
-                    clamp: None,
-                    table: None,
-                };
-                let clock = ticks::Clock::now();
-                pass.push_debug_group("extension: before the world of a view of its own");
-                let clear_depth = extension.view_before_world(&scene, parts, pass, &mut replayer);
-                pass.pop_debug_group();
-                let elapsed = clock.elapsed();
-                self.renderer.counts.times[TIME_EXT_TIER] += elapsed;
+        let call = ExtensionPass {
+            span: Some(name),
+            group: "extension: before the world of a view of its own",
+            time: TIME_EXT_TIER,
+            clamp: false,
+            table: false,
+        };
+        let ran = self.in_extension_pass(facts.target, call, |pass, replayer| {
+            extension.view_before_world(&scene, parts, pass, replayer)
+        });
+        let clear_depth = match ran {
+            Some((clear_depth, elapsed)) => {
                 self.renderer.counts.view_times.add(name, elapsed, 0);
-                self.world_draws = world;
                 self.renderer.counts.tier_views += 1;
                 clear_depth
             }
@@ -769,7 +785,6 @@ impl Player {
                 false
             }
         };
-        self.part_end(part);
         self.extension = Some(extension);
         if clear_depth {
             self.renderer.counts.tier_drew += 1;
@@ -791,31 +806,22 @@ impl Player {
             "extension: the full tier at the end of place {} (grass)",
             facts.view_key.place.map_or(-1, i32::from)
         ));
-        let part = self.part_begin(name);
-        self.begin_pass();
-        if let Some(pass) = self.pass.as_mut() {
-            let world = std::mem::take(&mut self.world_draws);
-            let mut replayer = Replayer {
-                renderer: &mut self.renderer,
-                target: facts.target,
-                kept: &world,
-                instances: &self.frame_instances,
-                clamp: None,
-                table: None,
-            };
-            let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: after the world of a view of its own");
-            extension.view_after_world(&scene, parts, pass, &mut replayer);
-            pass.pop_debug_group();
-            let elapsed = clock.elapsed();
-            self.renderer.counts.times[TIME_EXT_TIER] += elapsed;
+        let call = ExtensionPass {
+            span: Some(name),
+            group: "extension: after the world of a view of its own",
+            time: TIME_EXT_TIER,
+            clamp: false,
+            table: false,
+        };
+        let ran = self.in_extension_pass(facts.target, call, |pass, replayer| {
+            extension.view_after_world(&scene, parts, pass, replayer)
+        });
+        if let Some(((), elapsed)) = ran {
             self.renderer.counts.view_times.add(name, elapsed, 0);
-            self.world_draws = world;
             self.renderer.counts.tier_ends += 1;
         } else {
             self.renderer.counts.tier_unserved += 1;
         }
-        self.part_end(part);
         self.extension = Some(extension);
     }
 
@@ -1011,27 +1017,16 @@ impl Player {
         let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
         let mut scene = facts.view(&device, &queue, &commands);
-        let part = self.part_begin("after the world (extension: grass)");
-        self.begin_pass();
-        let clamp_parts = self.clamp_parts();
-        if let Some(pass) = self.pass.as_mut() {
-            let world = std::mem::take(&mut self.world_draws);
-            let mut replayer = Replayer {
-                renderer: &mut self.renderer,
-                target: facts.target,
-                kept: &world,
-                instances: &self.frame_instances,
-                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
-                table: None,
-            };
-            let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: after the world");
-            extension.after_world(&scene, pass, &mut replayer);
-            pass.pop_debug_group();
-            self.renderer.counts.times[TIME_EXT_AFTER] += clock.elapsed();
-            self.world_draws = world;
-        }
-        self.part_end(part);
+        let call = ExtensionPass {
+            span: Some("after the world (extension: grass)"),
+            group: "extension: after the world",
+            time: TIME_EXT_AFTER,
+            clamp: true,
+            table: false,
+        };
+        self.in_extension_pass(facts.target, call, |pass, replayer| {
+            extension.after_world(&scene, pass, replayer)
+        });
         // The depth of the world, for the post-processing: the game clears its depth before
         // its later scenes.
         let mut world_depth_now = false;
@@ -1144,42 +1139,22 @@ impl Player {
             return;
         }
         let Some(mut extension) = self.extension.take() else { return };
-        let (picture, depth) = self.copy_for(extension.reads(ReadingCall::Held(&self.taken)), world_depth_now, names);
-        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
-        let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands);
-        let before_depth = self
-            .before_depth
-            .as_ref()
-            .filter(|_| self.before_depth_kept)
-            .map(|copy| copy.depth.clone());
-        scene.picture = picture.as_ref();
-        scene.depth = depth.as_ref();
-        scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts, extension.as_mut());
-        let lights = self.renderer.extension_lights.handles();
-        scene.lights = lights.as_ref().map(LightHandles::frame_lights);
-        let part = self.part_begin("held draws (extension: caustics, water volumes, far water)");
-        self.begin_pass();
-        let clamp_parts = self.clamp_parts();
-        if let Some(pass) = self.pass.as_mut() {
-            let world = std::mem::take(&mut self.world_draws);
-            let mut replayer = Replayer {
-                renderer: &mut self.renderer,
-                target: facts.target,
-                kept: &world,
-                instances: &self.frame_instances,
-                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
-                table: None,
-            };
-            let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: held draws");
-            extension.draw_held(&scene, pass, &self.taken, &mut replayer);
-            pass.pop_debug_group();
-            self.renderer.counts.times[TIME_EXT_CLASS] += clock.elapsed();
-            self.world_draws = world;
-        }
-        self.part_end(part);
+        let reads = extension.reads(ReadingCall::Held(&self.taken));
+        let read = self.reading_scene(facts, extension.as_mut(), reads, world_depth_now, names, true);
+        let scene = read.scene(facts);
+        let call = ExtensionPass {
+            span: Some("held draws (extension: caustics, water volumes, far water)"),
+            group: "extension: held draws",
+            time: TIME_EXT_CLASS,
+            clamp: true,
+            table: false,
+        };
+        // The shapes go to the call out of the player, which the pass and the replayer borrow.
+        let taken = std::mem::take(&mut self.taken);
+        self.in_extension_pass(facts.target, call, |pass, replayer| {
+            extension.draw_held(&scene, pass, &taken, replayer)
+        });
+        self.taken = taken;
         self.extension = Some(extension);
     }
 
@@ -1191,42 +1166,94 @@ impl Player {
         self.end_run();
         let names = ("picture: a held draw in place", "depth: a held draw in place");
         pass_report::on_request(&[names.0, names.1]);
-        let (picture, depth) = self.copy_for(extension.reads(ReadingCall::HeldInPlace(held)), false, names);
-        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
-        let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands);
+        let reads = extension.reads(ReadingCall::HeldInPlace(held));
+        let read = self.reading_scene(facts, extension.as_mut(), reads, false, names, true);
+        let scene = read.scene(facts);
+        let call = ExtensionPass {
+            span: None,
+            group: "extension: a held draw in its place",
+            time: TIME_EXT_CLASS,
+            clamp: true,
+            table: false,
+        };
+        self.in_extension_pass(facts.target, call, |pass, replayer| {
+            extension.draw_held_in_place(&scene, pass, held, replayer)
+        });
+        self.forget_bound();
+        self.extension = Some(extension);
+    }
+
+    /// Runs `call`, a call of the extension, in the pass of the frame (one begins when none is
+    /// open), with a replayer of the frame's world draws into `target`. The call has the debug
+    /// group and the CPU time slot of `pass`, and its GPU span when `pass.span` names one. [`None`]
+    /// when no pass could begin; else the call's answer and its CPU time.
+    fn in_extension_pass<R>(
+        &mut self,
+        target: u32,
+        pass: ExtensionPass,
+        call: impl FnOnce(&mut wgpu::RenderPass<'static>, &mut Replayer) -> R,
+    ) -> Option<(R, u64)> {
+        let part = pass.span.map(|name| self.part_begin(name));
+        self.begin_pass();
+        let clamp_parts = if pass.clamp { self.clamp_parts() } else { None };
+        let ran = self.pass.as_mut().map(|render_pass| {
+            let world = std::mem::take(&mut self.world_draws);
+            let mut replayer = Replayer {
+                renderer: &mut self.renderer,
+                target,
+                kept: &world,
+                instances: &self.frame_instances,
+                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
+                table: pass.table.then_some(&mut self.retained),
+            };
+            let clock = ticks::Clock::now();
+            render_pass.push_debug_group(pass.group);
+            let answer = call(render_pass, &mut replayer);
+            render_pass.pop_debug_group();
+            let elapsed = clock.elapsed();
+            self.renderer.counts.times[pass.time] += elapsed;
+            self.world_draws = world;
+            (answer, elapsed)
+        });
+        if let Some(part) = part {
+            self.part_end(part);
+        }
+        ran
+    }
+
+    /// The scene of a call of the extension that reads the frame ([`Extension::reads`]): the
+    /// copies of the picture and of the depth ([`Player::copy_for`]), the depth before the world
+    /// when it was kept, and with `lights` the extension's lights of the frame.
+    fn reading_scene(
+        &mut self,
+        facts: &WorldFacts,
+        extension: &mut dyn Extension,
+        reads: Reads,
+        world_depth_now: bool,
+        names: (&'static str, &'static str),
+        lights: bool,
+    ) -> SceneReads {
+        let (picture, depth) = self.copy_for(reads, world_depth_now, names);
         let before_depth = self
             .before_depth
             .as_ref()
             .filter(|_| self.before_depth_kept)
             .map(|copy| copy.depth.clone());
-        scene.picture = picture.as_ref();
-        scene.depth = depth.as_ref();
-        scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts, extension.as_mut());
-        let lights = self.renderer.extension_lights.handles();
-        scene.lights = lights.as_ref().map(LightHandles::frame_lights);
-        self.begin_pass();
-        let clamp_parts = self.clamp_parts();
-        if let Some(pass) = self.pass.as_mut() {
-            let world = std::mem::take(&mut self.world_draws);
-            let mut replayer = Replayer {
-                renderer: &mut self.renderer,
-                target: facts.target,
-                kept: &world,
-                instances: &self.frame_instances,
-                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
-                table: None,
-            };
-            let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: a held draw in its place");
-            extension.draw_held_in_place(&scene, pass, held, &mut replayer);
-            pass.pop_debug_group();
-            self.renderer.counts.times[TIME_EXT_CLASS] += clock.elapsed();
-            self.world_draws = world;
+        let lights = lights
+            .then(|| {
+                self.build_extension_lights(facts, extension);
+                self.renderer.extension_lights.handles()
+            })
+            .flatten();
+        SceneReads {
+            device: self.renderer.device.clone(),
+            queue: self.renderer.queue.clone(),
+            commands: self.renderer.commands.clone(),
+            picture,
+            depth,
+            before_depth,
+            lights,
         }
-        self.forget_bound();
-        self.extension = Some(extension);
     }
 
     /// The lights for the extension, binned for the view that it draws with, once in a frame:
@@ -1537,21 +1564,10 @@ impl Player {
         let mut reads = extension.reads(ReadingCall::Post);
         reads.depth |= !line_sources.is_empty();
         let world_depth_kept = self.world_depth_view().is_some();
-        let (picture, depth) = self.copy_for(reads, world_depth_kept, ("picture: the post chain", "depth: the post chain"));
-        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
-        let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands);
-        let before_depth = self
-            .before_depth
-            .as_ref()
-            .filter(|_| self.before_depth_kept)
-            .map(|copy| copy.depth.clone());
-        scene.picture = picture.as_ref();
-        scene.depth = depth.as_ref();
-        scene.before_depth = before_depth.as_ref();
-        self.build_extension_lights(facts, extension.as_mut());
-        let lights = self.renderer.extension_lights.handles();
-        scene.lights = lights.as_ref().map(LightHandles::frame_lights);
+        let names = ("picture: the post chain", "depth: the post chain");
+        let read = self.reading_scene(facts, extension.as_mut(), reads, world_depth_kept, names, true);
+        let scene = read.scene(facts);
+        let (device, queue) = (read.device.clone(), read.queue.clone());
         // The extension writes the picture with one sample: the back buffer, which the pass
         // resolved into, with more than one sample; `color` is it with one.
         let picture_target = self.back_view.clone().or_else(|| self.color.clone());
@@ -1664,37 +1680,19 @@ impl Player {
         }
         let names = ("picture: a class of draws", "depth: a class of draws");
         pass_report::on_request(&[names.0, names.1]);
-        let (picture, depth) = self.copy_for(extension.reads(ReadingCall::Class(class)), false, names);
-        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
-        let commands = self.renderer.commands.clone();
-        let mut scene = facts.view(&device, &queue, &commands);
-        let before_depth = self
-            .before_depth
-            .as_ref()
-            .filter(|_| self.before_depth_kept)
-            .map(|copy| copy.depth.clone());
-        scene.picture = picture.as_ref();
-        scene.depth = depth.as_ref();
-        scene.before_depth = before_depth.as_ref();
-        self.begin_pass();
-        let clamp_parts = self.clamp_parts();
-        if let Some(pass) = self.pass.as_mut() {
-            let world = std::mem::take(&mut self.world_draws);
-            let mut replayer = Replayer {
-                renderer: &mut self.renderer,
-                target: facts.target,
-                kept: &world,
-                instances: &self.frame_instances,
-                clamp: clamp_parts.map(|parts| crate::scene_clamp::ClampSplit::new(&mut self.scene_clamp, parts)),
-                table: None,
-            };
-            let clock = ticks::Clock::now();
-            pass.push_debug_group("extension: a class of draws");
-            extension.draw_class(class, &scene, pass, &mut replayer);
-            pass.pop_debug_group();
-            self.renderer.counts.times[TIME_EXT_CLASS] += clock.elapsed();
-            self.world_draws = world;
-        }
+        let reads = extension.reads(ReadingCall::Class(class));
+        let read = self.reading_scene(facts, extension.as_mut(), reads, false, names, false);
+        let scene = read.scene(facts);
+        let call = ExtensionPass {
+            span: None,
+            group: "extension: a class of draws",
+            time: TIME_EXT_CLASS,
+            clamp: true,
+            table: false,
+        };
+        self.in_extension_pass(facts.target, call, |pass, replayer| {
+            extension.draw_class(class, &scene, pass, replayer)
+        });
         if let Some(plane) = plane {
             // The table's blends from before the call go after the engine path's: the two keep
             // their own orders, not one order between them.
