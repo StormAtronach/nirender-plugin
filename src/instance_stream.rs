@@ -1095,7 +1095,7 @@ unsafe fn reach_move(mt: &MainThread, t: &mut Tables, renderer: usize, shape: us
         send_move(instance, exact);
     } else {
         instance.relative = relative;
-        send_instance(mt, shape, instance, exact, relative);
+        send_instance(mt, shape, instance, exact, relative, true);
     }
     t.records += 1;
     true
@@ -1532,7 +1532,7 @@ unsafe fn prologue_send(mt: &MainThread, renderer: usize, shape: usize, kind: u3
     instance.sent = true;
     instance.handles_current(generation);
     let id = instance.id;
-    send_instance(mt, shape, instance, exact, relative);
+    send_instance(mt, shape, instance, exact, relative, true);
     t.records += 1;
     PrologueSent::Sent {
         posed: !skinned || send_bones(mt, t, shape, id),
@@ -1825,7 +1825,7 @@ pub unsafe fn map_record(
     instance.map_made = made;
     instance.map_alpha = alpha;
     instance.map_diffs = 0;
-    send_instance(mt, shape, instance, exact, relative);
+    send_instance(mt, shape, instance, exact, relative, true);
     t.records += 1;
     MAP_RECORDS.get(mt)[usize::from(made == MapMade::Dropped)] += 1;
     Ok(true)
@@ -2940,39 +2940,8 @@ pub unsafe fn draw(
         instance.transform = rd(shape, WORLD);
         instance.filled = true;
         instance.sent = true;
-        // The flag as the shape record of the draw has it: the helper takes the translation
-        // of the two the same way. In mode gpu the helper draws the instance from its table;
-        // a skinned instance has the flag `SKINNED` and an identity world.
-        // The engine's own mark of the sorter, from the alpha property of the shape's state, as
-        // the display reads it.
-        let property_state: usize = rd(shape, GEOMETRY_PROPERTY_STATE);
-        let sorted = property_state != 0 && alpha_sorts(rd(property_state, PS::propAlpha));
-        let flags = if relative { crate::shape_stream::RELATIVE } else { 0 }
-            | if gpu { BLOCK } else { 0 }
-            | if skinned { crate::shape_stream::SKINNED } else { 0 }
-            | if sorted { SORTED_BLEND } else { 0 };
-        let mut words = [0u32; capture::tag::INSTANCE_HEAD_WORDS];
-        words[0] = id;
-        words[1] = instance.class;
-        words[2] = flags;
-        words[3] = instance.geometry;
-        words[4] = instance.material;
-        words[5..17].copy_from_slice(&rotation);
-        for (i, value) in exact.iter().enumerate() {
-            let bits = value.to_bits();
-            words[17 + i * 2] = bits as u32;
-            words[18 + i * 2] = (bits >> 32) as u32;
-        }
-        words[23..26].copy_from_slice(&stored);
-        words[26..40].copy_from_slice(colours);
-        words[40..44].copy_from_slice(&bound.map(f32::to_bits));
-        let name_at: usize = rd(shape, 8);
-        let name: &[u8] = if name_at != 0 {
-            core::ffi::CStr::from_ptr(name_at as *const core::ffi::c_char).to_bytes()
-        } else {
-            &[]
-        };
-        capture::instance(&words, &name[..name.len().min(96)]);
+        // In mode gpu the helper draws the instance from its table (the flag `BLOCK`).
+        send_instance(mt, shape, instance, exact, relative, gpu);
         t.records += 1;
     }
     if gpu {
@@ -3068,12 +3037,27 @@ unsafe fn send_move(instance: &Instance, exact: [f64; 3]) {
 
 /// Sends the words of the `INSTANCE` record of an instance of the mode gpu. The record sets the
 /// instance's cast on in the helper.
-unsafe fn send_instance(mt: &MainThread, shape: usize, instance: &mut Instance, exact: [f64; 3], relative: bool) {
+/// Sends the INSTANCE record of `instance` from its fields (the one writer of the record).
+/// `block`: the helper draws the instance from its table (mode gpu). The flag `RELATIVE` is as
+/// the shape record of the draw has it: the helper takes the translation of the two the same
+/// way; a skinned instance has the flag `SKINNED` and an identity world. The record turns the
+/// helper's cast of the instance on (`tag::INSTANCE_CAST`), so the plugin's `cast_off` goes
+/// back to false with it: a later change to off is then sent (`cast_change`).
+unsafe fn send_instance(
+    mt: &MainThread,
+    shape: usize,
+    instance: &mut Instance,
+    exact: [f64; 3],
+    relative: bool,
+    block: bool,
+) {
     instance.cast_off = false;
+    // The engine's own mark of the sorter, from the alpha property of the shape's state, as
+    // the display reads it.
     let property_state: usize = rd(shape, GEOMETRY_PROPERTY_STATE);
     let sorted = property_state != 0 && alpha_sorts(rd(property_state, PS::propAlpha));
     let flags = if relative { crate::shape_stream::RELATIVE } else { 0 }
-        | BLOCK
+        | if block { BLOCK } else { 0 }
         | if instance.skinned { crate::shape_stream::SKINNED } else { 0 }
         | if sorted { SORTED_BLEND } else { 0 };
     let mut words = [0u32; capture::tag::INSTANCE_HEAD_WORDS];
@@ -3963,7 +3947,7 @@ unsafe fn display_work(mt: &MainThread, shape: usize, kind: u32) -> bool {
             (*RECORD_COUNTS.get(mt))[RC_COMPACT_MOVES] += 1;
         }
         if !move_only || compact_moves_check() {
-            send_instance(mt, shape, instance, exact, relative);
+            send_instance(mt, shape, instance, exact, relative, true);
         }
         t.records += 1;
         let send_end = capture::ticks();
@@ -5264,6 +5248,15 @@ mod tests {
 
     /// A state goes only at a change, and only for an instance whose record the helper has; a
     /// record of the instance sets the cast on.
+    #[test]
+    fn the_instance_record_has_one_writer() {
+        // `send_instance` resets `cast_off` with each record, as the helper turns the cast on at
+        // each record; a second writer without the reset left the two sides apart (2026-12-21).
+        let source = include_str!("instance_stream.rs");
+        let call = concat!("capture::", "instance(&words");
+        assert_eq!(source.matches(call).count(), 1, "one writer of the INSTANCE record");
+    }
+
     #[test]
     fn the_cast_state_goes_at_a_change() {
         let mut instance = Instance::new(1, CLASS_OBJECT, 1, 2, 0, false, false, false);

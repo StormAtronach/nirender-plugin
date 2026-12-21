@@ -99,6 +99,8 @@ const RETAINED_RECORD_BITS: u32 = 2 | 4 | 8;
 /// its instance, never from `Draw.world[0]` (`shader.wgsl`, `vs` and `cast_world_position`).
 /// [`RetainedSet::rebase`] leans on this, so it does not write the place of every slot through
 /// the record; a retained record without the bit would draw at a stale place after a rebase.
+/// A held draw is the one reader of the record's matrix outside the shader: it takes the
+/// slot's matrix instead ([`Slot::held_record`]).
 const _: () = assert!(RETAINED_RECORD_BITS & 2 != 0);
 
 /// The colour of the sphere of a light with an end in the line source `lights`: yellow.
@@ -461,6 +463,16 @@ impl LandRole {
 }
 
 impl Slot {
+    /// The record of the slot as a held draw takes it ([`RetainedSet::retained_hold`]): the
+    /// slot's own matrix, not the record's copy. The extension reads the matrix of a held draw
+    /// (render-link `water/volume.rs` adds the draw's origin to it), and `rebase` moves only the
+    /// slot's matrix, so the record's copy is stale after a rebase (W874, 1d0b0498).
+    fn held_record(&self) -> DrawData {
+        let mut data = *self.data;
+        data.world[0] = self.world;
+        data
+    }
+
     /// Whether a view draws the slot. `land_view`: the view draws the land variants
     /// ([`RetainedView::land`]).
     fn in_view(&self, land_view: bool) -> bool {
@@ -1635,8 +1647,8 @@ impl RetainedSet {
             }
             // The slot's matrix only: the record's copy goes untouched. No draw of the table
             // reads it (every retained record has bit 2 of `light_range.w`, the world from the
-            // instance), and a walk of every slot through the box of its record costs more than
-            // the walk itself. The insert and `update_place` still write both, so the record
+            // instance), a held draw takes the slot's matrix (`Slot::held_record`), and a walk
+            // of every slot through the box of its record costs more than the walk itself. The insert and `update_place` still write both, so the record
             // shows the place its draw was made at.
             let place: [f32; 3] = core::array::from_fn(|i| (slot.exact[i] - target[i]) as f32);
             slot.world[12..15].copy_from_slice(&place);
@@ -4043,7 +4055,7 @@ impl Player {
                 let derived = self.renderer.derived.get(&(s.material, sets)).cloned();
                 let m = self.renderer.materials.get(&s.material);
                 if let (Some(layout), Some(derived), Some(m)) = (VertexLayout::of(key.fvf, key.stride), derived, m) {
-                    let mut data = *s.data;
+                    let mut data = s.held_record();
                     data.view = view;
                     data.projection = crate::depth::gpu_projection(&facts.projection);
                     let draw = HeldDraw {
@@ -5519,11 +5531,20 @@ mod list_tests {
                 "axis {i}"
             );
         }
-        // The record's copy stays where the slot was made: no draw reads it, because every
-        // retained record takes the world of its instance (bit 2 of `light_range.w`, pinned by
-        // the assertion beside `RETAINED_RECORD_BITS`; these slots are made bare, without it).
+        // The record's copy stays where the slot was made: no draw of the table reads it,
+        // because every retained record takes the world of its instance (bit 2 of
+        // `light_range.w`, pinned by the assertion beside `RETAINED_RECORD_BITS`; these slots
+        // are made bare, without it).
         assert_ne!(slot.data.world[0][12..15], slot.world[12..15]);
         assert_eq!(slot.data.world[0][12..15], [0.0; 3]);
+        // A held draw reads the matrix (render-link adds the origin to it): it takes the
+        // slot's, so the draw plus the origin is the exact place after the rebase too.
+        let held = slot.held_record();
+        assert_eq!(held.world[0], slot.world);
+        for i in 0..3 {
+            let back = held.world[0][12 + i] as f64 + moved[i];
+            assert!((back - PLACE[i]).abs() < 0.05, "axis {i}: {back} against {}", PLACE[i]);
+        }
         // A skinned slot is not touched: its bones carry the place.
         assert_eq!(set.slots[1].as_ref().unwrap().world, [0.0; 16]);
         // The view of the scene has no translation then.

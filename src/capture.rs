@@ -1573,14 +1573,7 @@ unsafe fn tee(t: &MainThread, lock: &DeviceLock, path: &str, frames: u32) -> Res
             crate::own_host::write_picture(picture);
         }
     }
-    crate::geometry_stream::reset(t);
-    crate::material_stream::reset(t);
-    crate::effect_chain::reset(t);
-    crate::light_stream::reset(t);
-    crate::land_grid::reset(t);
-    crate::map_casts::reset(t);
-    crate::view_options::reset();
-    crate::instance_stream::reset(t, "a capture file starts");
+    resend_all(t, "a capture file starts");
     if let Some(mut s) = state(&lock) {
         s.tee_only = false;
         if s.tee_hold {
@@ -1643,6 +1636,26 @@ pub unsafe fn tee_frames(t: &MainThread, frames: u32) -> bool {
     crate::map_casts::reset(t);
     crate::instance_stream::reset(t, "a capture file that holds takes its frames");
     true
+}
+
+/// Forgets what every stream module sent, so that each sends its state again: a capture file
+/// starts, or a new helper took over. The one list of the modules for both (the third reset, of a
+/// file that holds, forgets only part of it: `tee_frames`). Until 2026-12-21 the two
+/// lists were written apart, and the one of a new helper had no `map_casts`: its marks were not
+/// sent again until they changed.
+///
+/// # Safety
+///
+/// On the main thread (`t`), as its callers.
+unsafe fn resend_all(t: &MainThread, why: &str) {
+    crate::geometry_stream::reset(t);
+    crate::material_stream::reset(t);
+    crate::effect_chain::reset(t);
+    crate::light_stream::reset(t);
+    crate::land_grid::reset(t);
+    crate::map_casts::reset(t);
+    crate::view_options::reset();
+    crate::instance_stream::reset(t, why);
 }
 
 /// Ends a file from the stream that holds.
@@ -1763,13 +1776,7 @@ pub unsafe fn restarted(t: &MainThread) {
         crate::link_client::stream_message(crate::stream_format::MESSAGE_STREAM_RESTARTED, &[]);
         crate::own_host::snapshot();
     }
-    crate::geometry_stream::reset(t);
-    crate::material_stream::reset(t);
-    crate::effect_chain::reset(t);
-    crate::light_stream::reset(t);
-    crate::land_grid::reset(t);
-    crate::view_options::reset();
-    crate::instance_stream::reset(t, "a new helper took over");
+    resend_all(t, "a new helper took over");
     // At the next Present, outside the device lock and with the cell worker stalled
     // (`run_pending_purge`).
     PURGE_TEXTURES.store(true, Ordering::Relaxed);
