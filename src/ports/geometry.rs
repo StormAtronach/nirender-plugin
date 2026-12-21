@@ -6,22 +6,28 @@ use core::mem::transmute;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::d3d::{
-    com_release, device_set_transform, D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ, D3DPOOL_MANAGED, D3DPT_TRIANGLEFAN,
-    D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP, D3DTS_PROJECTION, D3DTS_VIEW,
+    com_release, device_set_transform, D3DPOOL_MANAGED, D3DPT_TRIANGLEFAN, D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP,
+    D3DTS_PROJECTION, D3DTS_VIEW,
 };
+#[cfg(any(feature = "rig", test))]
+use crate::d3d::{D3DFVF_DIFFUSE, D3DFVF_TEX1, D3DFVF_XYZ};
 use crate::engine::{
     matrix33_copy, ni_bound_copy, ni_bound_ctor, ni_bound_dtor, operator_delete, operator_new, thiscall0, vcall0, VEC3_ZERO,
 };
+#[cfg(any(feature = "rig", test))]
 use crate::gen::layouts::{
-    NiDX8IndexBufferManager as IBM, NiDX8Renderer as R, NiDX8Renderer_BatchedObject as Batched,
-    NiDX8VBResource as VBResource, NiDX8VertexBufferManager as VBM, NiDX8VertexBufferManager_VBInfo as VBInfo, NiGeometry,
-    NiGeometryBufferData as GB, NiGeometryData, NiRendererSpecificProperty,
-    NiRendererSpecificProperty_RenderData7 as RenderData7, NiSkinInstance, NiSkinPartition,
-    NiSkinPartition_Partition as Partition, NiTransform, NiTriShapeData, NiTriStripsData, THashMap, THashMap_Node,
+    NiDX8IndexBufferManager as IBM, NiDX8VBResource as VBResource, NiDX8VertexBufferManager as VBM,
+    NiDX8VertexBufferManager_VBInfo as VBInfo, THashMap,
+};
+use crate::gen::layouts::{
+    NiDX8Renderer as R, NiDX8Renderer_BatchedObject as Batched, NiGeometry, NiGeometryBufferData as GB, NiGeometryData,
+    NiRendererSpecificProperty, NiRendererSpecificProperty_RenderData7 as RenderData7, NiSkinInstance, NiSkinPartition,
+    NiSkinPartition_Partition as Partition, NiTransform, NiTriShapeData, NiTriStripsData, THashMap_Node,
 };
 use crate::main_thread::MainThread;
 use crate::mem::{rd, wr};
 use crate::ports::{hash_map, ni};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // ---------------------------------------------------------------------------------------
@@ -343,11 +349,13 @@ unsafe fn index_entries_of(buffer: usize) -> u32 {
 }
 
 /// Adds the bucket array of a hash map.
+#[cfg(any(feature = "rig", test))]
 unsafe fn add_buckets(set: &mut Regions, map: usize) {
     set.add(rd(map, THashMap::arrayBuckets), rd::<usize>(map, THashMap::bucketCount) * 4);
 }
 
 /// Adds the two buffer managers. Their functions run as game code inside the ports here.
+#[cfg(any(feature = "rig", test))]
 unsafe fn add_managers(set: &mut Regions, this: usize) {
     set.add(rd(this, R::vertexBufferManager), VBM::SIZE);
     set.add(rd(this, R::indexBufferManager), IBM::SIZE);
@@ -484,6 +492,7 @@ pub unsafe fn purge_geometry_data(this: usize, geom_data: usize) {
 /// these blocks. The regions have each node of the bucket that is before the node of the key. The
 /// call is a skip when the buffer data has a device buffer, because `Release` is real in the two
 /// runs.
+#[cfg(any(feature = "rig", test))]
 unsafe fn purge_regions(set: &mut Regions, this: usize, map: usize, key: u32, buffer: usize, partition: usize) {
     set.add(this, R::SIZE);
     set.add(partition, Partition::SIZE);
@@ -504,6 +513,7 @@ unsafe fn purge_regions(set: &mut Regions, this: usize, map: usize, key: u32, bu
 }
 
 /// The call is a skip when `purge_regions` makes it a skip for the buffer data of the partition.
+#[cfg(any(feature = "rig", test))]
 unsafe fn purge_skin_partition_regions(set: &mut Regions, this: usize, partition: usize) {
     let map = this + R::hashmap_skinPartitionsToGeomBuffers;
     purge_regions(
@@ -518,6 +528,7 @@ unsafe fn purge_skin_partition_regions(set: &mut Regions, this: usize, partition
 
 /// The call is a skip when `purge_regions` makes it a skip for the buffer data that the map has
 /// for the geometry data.
+#[cfg(any(feature = "rig", test))]
 unsafe fn purge_geometry_data_regions(set: &mut Regions, this: usize, geom_data: usize) {
     let map = this + R::hashGeomBuffers;
     let key: u32 = rd(geom_data, NiGeometryData::uniqueID);
@@ -558,6 +569,7 @@ pub unsafe fn create_geometry_buffer_data(this: usize, out: usize, geom_data: us
 
 /// A new buffer data and a new node are new blocks. The bucket array and the count exist already.
 /// No call is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn create_geometry_buffer_data_regions(set: &mut Regions, this: usize, out: usize, geom_data: usize) {
     set.add(this, R::SIZE);
     set.add(out, 4);
@@ -605,6 +617,7 @@ pub unsafe fn find_cached_partition_geom_buffer(
 
 /// The regions are the renderer, `*out`, the partition and the bucket array of the map. A new buffer
 /// data and a new node are new blocks. No call is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn find_cached_partition_geom_buffer_regions(
     set: &mut Regions,
     this: usize,
@@ -826,6 +839,7 @@ pub unsafe fn pack_geometry_buffers(
 /// - The function packs the vertex buffer again or makes the index buffer again, and that buffer
 ///   exists. The manager gives the same buffer or a new one. With a new buffer the function
 ///   releases the old buffer, and `Release` is real in the two runs.
+#[cfg(any(feature = "rig", test))]
 unsafe fn pack_geometry_buffers_regions(
     set: &mut Regions,
     this: usize,
@@ -976,6 +990,7 @@ pub unsafe fn create_partition_geom_buffer(this: usize, out: usize, geom_data: u
 /// The call is a skip when the function replaces a buffer that exists. `PackSkinnedVB` always makes
 /// a new vertex buffer, and the function releases the old one. The index buffer manager gives the
 /// same index buffer or a new one. `Release` is real in the two runs.
+#[cfg(any(feature = "rig", test))]
 unsafe fn create_partition_geom_buffer_regions(
     set: &mut Regions,
     this: usize,
@@ -1072,6 +1087,7 @@ pub unsafe fn pack_screen_poly_geom_buffer(
 /// regions. The call is a skip when the manager has no ring for the format, because the manager
 /// makes one and puts it into its map. The call is also a skip when the buffer of the entry is too
 /// small, because the manager releases it.
+#[cfg(any(feature = "rig", test))]
 unsafe fn pack_screen_poly_geom_buffer_regions(
     set: &mut Regions,
     this: usize,
@@ -1209,6 +1225,7 @@ pub unsafe fn render_screen_poly(
 /// The call is a skip when it draws. `DrawPrimitive` is game code that another mod changes. It
 /// writes the render state, the texture pipeline and the light manager through the renderer. This
 /// module does not know the regions of these writes.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_screen_poly_regions(set: &mut Regions, this: usize, count: u32) {
     set.add(this, R::SIZE);
     if rd::<u8>(this, R::bSceneOpen) != 0 && count != 0 {
@@ -1341,6 +1358,7 @@ pub unsafe fn precache_geometry_data(
 /// The device makes the vertex and index buffers, and the engine run gets the same objects. The call
 /// is a skip when it has a shader interface and the map has no buffer data for the geometry data,
 /// because `buildVertexBuffer` can make a vertex shader on the device.
+#[cfg(any(feature = "rig", test))]
 unsafe fn precache_geometry_data_regions(set: &mut Regions, this: usize, geom_data: usize, shader: usize) {
     set.add(this, R::SIZE);
     let map = this + R::hashGeomBuffers;
@@ -1522,6 +1540,7 @@ pub unsafe fn maybe_pre_pack_skinned_geometry_buffer(
 /// The regions of a function that works on the partitions of a skin instance: the map, the
 /// partitions and the skin data. The skin data gets new partitions when it has none.
 /// `MakePartitions` writes only blocks that it allocates.
+#[cfg(any(feature = "rig", test))]
 unsafe fn skin_regions(set: &mut Regions, this: usize, skin: usize) {
     set.allocates();
     add_buckets(set, this + R::hashmap_skinPartitionsToGeomBuffers);
@@ -1542,6 +1561,7 @@ unsafe fn skin_regions(set: &mut Regions, this: usize, skin: usize) {
 
 /// The call is a skip when it has a skin instance and a shader interface, because
 /// `buildVertexBuffer` can make a vertex shader on the device.
+#[cfg(any(feature = "rig", test))]
 unsafe fn maybe_pre_pack_skinned_geometry_buffer_regions(set: &mut Regions, this: usize, skin: usize, shader: usize) {
     set.add(this, R::SIZE);
     if skin == 0 {
@@ -1617,6 +1637,7 @@ pub unsafe fn precache_geometry(
 
 /// The regions are the regions of the function that `PrecacheGeometry` calls for the geometry. The
 /// call is a skip when that function makes it a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn precache_geometry_regions(set: &mut Regions, this: usize, geometry: usize, property: usize) {
     if geometry == 0 {
         return;
@@ -1824,6 +1845,7 @@ pub unsafe fn batch_render_strips(this: usize, geom_data: usize, skin: usize, tr
 /// renderer has the list head, the list tail and the two maps. For a skin, `skin_regions` gives the
 /// other regions. Every buffer data that the call packs is new, so the call releases no device buffer.
 /// No call is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn batch_regions(set: &mut Regions, this: usize, geom_data: usize, skin: usize) {
     set.add(this, R::SIZE);
     if rd::<u8>(this, R::bSceneOpen) == 0 || vcall0(geom_data, V_GET_ACTIVE_VERTEX_COUNT) as u16 == 0 {

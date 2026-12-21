@@ -20,6 +20,7 @@ use crate::gen::layouts::{
 };
 use crate::main_thread::MainThread;
 use crate::mem::{rd, wr};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 // The macros of `site` call `target` for the address of the callee.
 use crate::site::{call_target as target, site_cdecl, site_thiscall};
@@ -476,6 +477,7 @@ pub unsafe fn render_points(t: &MainThread, this: usize, geometry_data: usize, w
 /// texture pass uploads a texture on first use, and a texture upload cannot run twice. Thus
 /// the shadow test compares only the calls that return at the first tests. Those calls write
 /// nothing. `GetActiveVertexCount` only reads.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_points_regions(set: &mut Regions, this: usize, geometry_data: usize) {
     set.add(this, R::SIZE);
     if rd::<u8>(this, R::bSceneOpen) == 0 {
@@ -693,6 +695,7 @@ pub unsafe fn render_lines(t: &MainThread, this: usize, lines_data: usize, trans
 
 /// The call is a skip when the scene is open and the data has active vertices. Such a draw
 /// gets to the texture pass. `render_points_regions` gives the reason.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_lines_regions(set: &mut Regions, this: usize, lines_data: usize) {
     set.add(this, R::SIZE);
     if rd::<u8>(this, R::bSceneOpen) == 0 || geometry_active_vertex_count(lines_data) == 0 {

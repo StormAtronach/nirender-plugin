@@ -10,9 +10,10 @@ use crate::d3d::{
     D3DRS_ZWRITEENABLE,
 };
 use crate::engine;
+#[cfg(any(feature = "rig", test))]
+use crate::gen::layouts::NiMaterialProperty;
 use crate::gen::layouts::{
-    NiAlphaProperty, NiDX8RenderState as RS, NiFogProperty, NiMaterialProperty, NiPropertyState, NiStencilProperty,
-    NiZBufferProperty,
+    NiAlphaProperty, NiDX8RenderState as RS, NiFogProperty, NiPropertyState, NiStencilProperty, NiZBufferProperty,
 };
 use crate::mem::{rd, wr};
 use crate::ports::material;
@@ -330,6 +331,7 @@ pub unsafe fn update_d3d_state(this: usize, property_state: usize) {
 /// because it changes the revision of the material. It writes the entry that the material
 /// manager keeps for the material. The call is a skip when the material has no entry and the
 /// allocator hooks are not active. The call allocates the entry then.
+#[cfg(any(feature = "rig", test))]
 unsafe fn update_d3d_state_regions(set: &mut crate::shadow::Regions, this: usize, property_state: usize) {
     set.add(this, RS::SIZE);
     let material_property: usize = rd(property_state, NiPropertyState::propMaterial);

@@ -14,13 +14,17 @@ use crate::engine::{
     self, EMPTY_STRING, MAX_SIMULTANEOUS_TEXTURES, MAX_TEXTURE_BLEND_STAGES, NI_REF_OBJECT_COUNT, VTBL_NI_REF_OBJECT,
 };
 use crate::gen::layouts::{
-    vec3, InterfaceNiDX8TextureData, NiDX8ConfigurableTexturePipeline as CTP,
-    NiDX8ConfigurableTexturePipeline_BlendOps as BO, NiDX8RenderState as RS, NiDX8Renderer as REN, NiDX8TexturePass as TP,
-    NiDX8TexturePass__1 as SUB, NiDX8TextureStage as ST, NiDynamicEffectState as DES,
-    NiDynamicEffectState_InternalList as LIST, NiRenderStateSetting, NiSourceTexture, NiTexture, NiTextureEffect,
+    vec3, NiDX8ConfigurableTexturePipeline as CTP, NiDX8ConfigurableTexturePipeline_BlendOps as BO, NiDX8RenderState as RS,
+    NiDX8Renderer as REN, NiDX8TexturePass as TP, NiDX8TexturePass__1 as SUB, NiDX8TextureStage as ST,
+    NiDynamicEffectState as DES, NiDynamicEffectState_InternalList as LIST, NiRenderStateSetting, NiTextureEffect,
 };
+#[cfg(any(feature = "rig", test))]
+use crate::gen::layouts::{InterfaceNiDX8TextureData, NiSourceTexture, NiTexture};
 use crate::mem::{rd, wr};
-use crate::ports::ni::{add_reference, release, REF_COUNT};
+#[cfg(any(feature = "rig", test))]
+use crate::ports::ni::REF_COUNT;
+use crate::ports::ni::{add_reference, release};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // ---------------------------------------------------------------------------------------
@@ -38,7 +42,9 @@ const FILTER_MIN: usize = 0;
 const FILTER_MAG: usize = 4;
 const FILTER_MIP: usize = 8;
 
+#[cfg(any(feature = "rig", test))]
 const ADDR_METHOD_4: usize = 0x6B7900;
+#[cfg(any(feature = "rig", test))]
 const ADDR_RESET_PASS_FLAGS: usize = 0x6B59E0;
 
 // ---------------------------------------------------------------------------------------
@@ -60,8 +66,11 @@ const EFFECT_HAS_PLANE: usize = NiTextureEffect::bPlaneEnable;
 /// The clipping plane: normal x, y, z and the constant.
 const EFFECT_PLANE: usize = NiTextureEffect::worldPlane;
 
+#[cfg(any(feature = "rig", test))]
 const SOURCE_TEXTURE_IS_STATIC: usize = NiSourceTexture::isStatic;
+#[cfg(any(feature = "rig", test))]
 const TEXTURE_DATA_GET_D3D_TEXTURE: usize = InterfaceNiDX8TextureData::GetD3DTexture;
+#[cfg(any(feature = "rig", test))]
 const TEXTURE_DATA_GET_AS_RENDERED: usize = InterfaceNiDX8TextureData::GetAsRenderedTexture;
 
 /// `NiDX8RenderState::maybe_textureStageStateSettings`: the 32 states of each stage.
@@ -1426,16 +1435,19 @@ pub unsafe fn set_texture_filtering(this: usize, renderer: usize, mipmapped: u8,
 // ---------------------------------------------------------------------------------------
 
 /// The reference count of an object as a region of its own.
+#[cfg(any(feature = "rig", test))]
 fn add_ref_count(set: &mut Regions, object: usize) {
     set.add(object + REF_COUNT, 4);
 }
 
+#[cfg(any(feature = "rig", test))]
 fn has_region(set: &Regions, addr: usize) -> bool {
     set.as_slice().iter().any(|&(start, _)| start == addr)
 }
 
 /// True when `NiDX8TextureManager::PrepareTextureForRendering` makes or fills the device
 /// texture of this texture. That work cannot run two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn texture_needs_device_work(texture: usize) -> bool {
     let data: usize = rd(texture, NiTexture::rendererData);
     if data == 0 {
@@ -1457,6 +1469,7 @@ unsafe fn texture_needs_device_work(texture: usize) -> bool {
 /// The call is a skip when the stage count is more than 8, because the sub-pass has 8 stage
 /// slots. The call is a skip when a stage slot below the count is null. The call is a skip
 /// when the texture manager must make or fill the device texture of a stage.
+#[cfg(any(feature = "rig", test))]
 unsafe fn subpass_apply_regions(set: &mut Regions, this: usize, renderer: usize, inside: (usize, usize)) {
     let count: u32 = rd(this, SUB::field_C);
     if count == u32::MAX {
@@ -1493,6 +1506,7 @@ unsafe fn subpass_apply_regions(set: &mut Regions, this: usize, renderer: usize,
 
 /// The call is a skip when slot 4 of the sub-pass is not `method_4` of this file. It is also
 /// a skip when `subpass_apply_regions` makes it a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn set_blending_state_regions(set: &mut Regions, this: usize) {
     set.add(this, TP::SIZE);
     let index: u32 = rd(this, TP::field_8);
@@ -1513,6 +1527,7 @@ unsafe fn set_blending_state_regions(set: &mut Regions, this: usize) {
 
 /// The two objects that an assignment to `field_48` changes. The call is a skip when the old
 /// object loses its last reference, because the call deletes the object.
+#[cfg(any(feature = "rig", test))]
 unsafe fn field_48_regions(set: &mut Regions, subpass: usize, object: usize) {
     let current: usize = rd(subpass, SUB::field_48);
     if current == object {
@@ -1532,6 +1547,7 @@ unsafe fn field_48_regions(set: &mut Regions, subpass: usize, object: usize) {
 
 /// The call is a skip when `acquireSubpassWithCapacity` makes a sub-pass or makes the list of
 /// sub-passes longer. It is also a skip when `field_48_regions` makes it a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn bind_stage_texture_regions(set: &mut Regions, this: usize, stage: usize, textures: u32, stages: u32) {
     set.add(this, TP::SIZE);
     if stage == 0 {
@@ -1587,6 +1603,7 @@ unsafe fn bind_stage_texture_regions(set: &mut Regions, this: usize, stage: usiz
 
 /// The reference counts that `setTexturePipeline` changes. A walk over the effects finds
 /// them, in the order in which the function walks the effects.
+#[cfg(any(feature = "rig", test))]
 struct EffectWalk {
     /// `NiDX8TexturePass::field_6E0` as the function has it at this point of the walk.
     used: u32,
@@ -1597,6 +1614,7 @@ struct EffectWalk {
     skip: bool,
 }
 
+#[cfg(any(feature = "rig", test))]
 impl EffectWalk {
     fn change(&mut self, texture: usize, by: i32) {
         for entry in &mut self.counts {
@@ -1656,6 +1674,7 @@ impl EffectWalk {
 /// The call is a skip when slot 0x18 of the pass is not `resetPassFlags` of this file. The
 /// call is a skip when `GetFormatFromTexture` must make the device texture of an effect. The
 /// call is a skip when the reference count of a texture becomes 0 during the walk.
+#[cfg(any(feature = "rig", test))]
 unsafe fn set_texture_pipeline_regions(set: &mut Regions, this: usize, effect_state: usize) {
     set.add(this, TP::SIZE);
     let pipeline: usize = rd(this, TP::configurableTexturePipeline);
@@ -1725,6 +1744,7 @@ unsafe fn set_texture_pipeline_regions(set: &mut Regions, this: usize, effect_st
 
 /// The call is a skip when `GetFormatFromTexture` must make the device texture of the effect.
 /// The call is a skip when the texture that the stage had loses its last reference.
+#[cfg(any(feature = "rig", test))]
 unsafe fn configure_stage_regions(set: &mut Regions, this: usize, effect: usize, stage: usize) {
     set.add(this, TP::SIZE);
     if rd::<u32>(this, TP::field_6E0) >= 8 || rd::<u8>(effect, EFFECT_ENABLED) == 0 {
@@ -1754,6 +1774,7 @@ unsafe fn configure_stage_regions(set: &mut Regions, this: usize, effect: usize,
 }
 
 /// No call is a skip. The function writes the sub-pass and the two stages.
+#[cfg(any(feature = "rig", test))]
 unsafe fn subpass_append_regions(set: &mut Regions, this: usize, stage: usize, other_stage: usize) {
     set.add(this, SUB::SIZE);
     set.add(stage, ST::SIZE);

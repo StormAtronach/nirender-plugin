@@ -11,17 +11,24 @@
 //! journal of every write and runs its own copy of the callees. Then it puts the old values
 //! back. The journal gives the memory blocks that the call writes.
 
+#[cfg(any(feature = "rig", test))]
 use core::mem::size_of;
 
 use crate::engine::{self, MAX_SIMULTANEOUS_TEXTURES, MAX_TEXTURE_BLEND_STAGES};
 use crate::gen::layouts::{
-    NiAlphaProperty as AP, NiDX8ConfigurableTexturePipeline as CTP, NiDX8RenderState as RS, NiDX8TexturePass as TP,
-    NiDX8TexturePass__1 as SUB, NiDX8TextureStage as ST, NiDynamicEffectState as DES,
-    NiDynamicEffectState_InternalList as DES_LIST, NiPropertyState as PS, NiTexture, NiTexturingProperty as NTP,
-    NiTexturingProperty_BumpMap as BUMP, NiTexturingProperty_Map as MAP,
+    NiAlphaProperty as AP, NiDX8ConfigurableTexturePipeline as CTP, NiDX8TexturePass as TP, NiDX8TexturePass__1 as SUB,
+    NiDX8TextureStage as ST, NiPropertyState as PS, NiTexturingProperty as NTP, NiTexturingProperty_BumpMap as BUMP,
+    NiTexturingProperty_Map as MAP,
+};
+#[cfg(any(feature = "rig", test))]
+use crate::gen::layouts::{
+    NiDX8RenderState as RS, NiDynamicEffectState as DES, NiDynamicEffectState_InternalList as DES_LIST, NiTexture,
 };
 use crate::mem::{rd, x87_pass};
-use crate::ports::ni::{self, REF_COUNT};
+use crate::ports::ni;
+#[cfg(any(feature = "rig", test))]
+use crate::ports::ni::REF_COUNT;
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // ---------------------------------------------------------------------------------------
@@ -29,7 +36,7 @@ use crate::shadow::Regions;
 // ---------------------------------------------------------------------------------------
 
 /// `NiDX8TexturePass::resetPassFlags`, slot 0x18 of the pass.
-#[cfg(not(test))]
+#[cfg(all(feature = "rig", not(test)))]
 const ADDR_RESET_PASS_FLAGS: usize = 0x6B59E0;
 
 /// The two stores of the base stage that MWSE replaces with a call into MWSE.dll. No port
@@ -73,10 +80,15 @@ pub(crate) unsafe fn log_base_texcoord_call(module_of: impl Fn(usize) -> String)
 const STAGE: usize = ST::SIZE;
 
 // `NiTextureEffect`: the model of `setTexturePipeline` reads these members.
+#[cfg(any(feature = "rig", test))]
 const EFFECT_ENABLED: usize = crate::gen::layouts::NiTextureEffect::enabled;
+#[cfg(any(feature = "rig", test))]
 const EFFECT_TEXTURE: usize = crate::gen::layouts::NiTextureEffect::sourceTexture;
+#[cfg(any(feature = "rig", test))]
 const EFFECT_FILTER_MODE: usize = crate::gen::layouts::NiTextureEffect::filterMode;
+#[cfg(any(feature = "rig", test))]
 const EFFECT_CLAMP_MODE: usize = crate::gen::layouts::NiTextureEffect::clampMode;
+#[cfg(any(feature = "rig", test))]
 const EFFECT_PLANE_ENABLE: usize = crate::gen::layouts::NiTextureEffect::bPlaneEnable;
 
 /// The address of every `call rel32` of the function, in the order of the code. The port
@@ -1174,6 +1186,7 @@ pub unsafe fn set_ct_pipeline_state(
 // ---------------------------------------------------------------------------------------
 
 /// One write of the dry run: the address, the number of bytes, and the old bytes.
+#[cfg(any(feature = "rig", test))]
 #[derive(Clone, Copy)]
 struct Entry {
     addr: usize,
@@ -1187,6 +1200,7 @@ struct Entry {
 /// cannot put back. Where the game deletes an object or makes a device texture, the model
 /// sets `skip`. The sub-passes and the array storage that the game allocates are blocks of
 /// the model.
+#[cfg(any(feature = "rig", test))]
 struct Model {
     max_stages: u32,
     max_textures: u32,
@@ -1197,6 +1211,7 @@ struct Model {
     skip: bool,
 }
 
+#[cfg(any(feature = "rig", test))]
 impl Model {
     fn new(max_stages: u32, max_textures: u32) -> Model {
         Model {
@@ -1459,7 +1474,7 @@ impl Model {
 
 /// `NiDX8TextureManager::GetFormatFromTexture`, slot 0x10 of the texture manager. When the
 /// texture has its device data, the function only reads.
-#[cfg(not(test))]
+#[cfg(all(feature = "rig", not(test)))]
 unsafe fn texture_format(texture_manager: usize, texture: usize) -> u32 {
     engine::vcall1(texture_manager, 0x10, texture as u32)
 }
@@ -1470,7 +1485,7 @@ unsafe fn texture_format(_texture_manager: usize, _texture: usize) -> u32 {
 }
 
 /// True when slot 0x18 of the pass is the `resetPassFlags` that the model has.
-#[cfg(not(test))]
+#[cfg(all(feature = "rig", not(test)))]
 unsafe fn knows_reset_pass_flags(this: usize) -> bool {
     engine::virtual_at(this, 0x18) == ADDR_RESET_PASS_FLAGS
 }
@@ -1480,6 +1495,7 @@ unsafe fn knows_reset_pass_flags(_this: usize) -> bool {
     true
 }
 
+#[cfg(any(feature = "rig", test))]
 impl Env for Model {
     unsafe fn wr<T: Copy>(&mut self, base: usize, off: usize, value: T) {
         let addr = base.wrapping_add(off);
@@ -1731,12 +1747,14 @@ impl Env for Model {
 // Regions for the shadow comparison
 // ---------------------------------------------------------------------------------------
 
+#[cfg(any(feature = "rig", test))]
 fn inside(addr: usize, start: usize, size: usize) -> bool {
     addr >= start && addr < start + size
 }
 
 /// The blocks that the call writes outside the pass and the pipeline, from the journal of a
 /// dry run. A write into a sub-pass of the array gives the full sub-pass as a block.
+#[cfg(any(feature = "rig", test))]
 fn blocks_of(model: &Model, this: usize, pipeline: usize, subpasses: &[usize]) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for entry in &model.journal {
@@ -1758,6 +1776,7 @@ fn blocks_of(model: &Model, this: usize, pipeline: usize, subpasses: &[usize]) -
 /// Runs the body on the model, puts the memory back, and gives the blocks that the call
 /// writes.
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "rig", test))]
 unsafe fn plan(
     set: &mut Regions,
     max_stages: u32,
@@ -1829,6 +1848,7 @@ unsafe fn plan(
 ///
 /// A new sub-pass or a longer array calls `set.allocates()`.
 #[cfg_attr(test, allow(dead_code))]
+#[cfg(any(feature = "rig", test))]
 unsafe fn regions(set: &mut Regions, this: usize, property_state: usize, effect_state: usize, texture_sets: u32) {
     plan(
         set,

@@ -2,6 +2,30 @@
 
 use crate::shadow::PortState;
 
+/// The call of `shadow::dispatch` in a detour. Only the comparison rig reads the regions of a
+/// call (`shadow::compare`): the rig and the tests pass them, and a player's build drops them,
+/// with the `*_regions` functions of the ports.
+#[cfg(any(feature = "rig", test))]
+macro_rules! port_dispatch {
+    ($state:expr, $cmp:literal, |$set:ident| $regbody:expr, $call:expr, $engine:expr) => {
+        $crate::shadow::dispatch(
+            $state,
+            $cmp,
+            #[allow(unused_variables)]
+            |$set: &mut $crate::shadow::Regions| $regbody,
+            $call,
+            $engine,
+        )
+    };
+}
+
+#[cfg(not(any(feature = "rig", test)))]
+macro_rules! port_dispatch {
+    ($state:expr, $cmp:literal, |$set:ident| $regbody:expr, $call:expr, $engine:expr) => {
+        $crate::shadow::dispatch($state, $cmp, $call, $engine)
+    };
+}
+
 /// The body of `port_thiscall!` and `port_cdecl!`. It makes a module with `STATE`, the detour,
 /// and `engine(...)` to call the game code. `$call` is the closure that runs the Rust
 /// function; it gets the proof of the main thread (`main_thread::MainThread`).
@@ -50,14 +74,7 @@ macro_rules! port_impl {
                     let args: &[usize] = &[$($crate::shadow::Word::word($p)),*];
                     $crate::shadow::run_before(before, args);
                 }
-                $crate::shadow::dispatch(
-                    &STATE,
-                    $cmp,
-                    #[allow(unused_variables)]
-                    |$set: &mut $crate::shadow::Regions| $regbody,
-                    $call,
-                    || engine($($p),*),
-                )
+                port_dispatch!(&STATE, $cmp, |$set| $regbody, $call, || engine($($p),*))
             }
         }
     };
@@ -66,10 +83,10 @@ macro_rules! port_impl {
 /// Declares the port of a `__thiscall` engine function. The function removes its stack
 /// arguments.
 ///
-/// `regions` adds the memory that the function can write for a call. `compare_eax` tells if
-/// the value in EAX is a result. `rust` names the Rust function; `rust_main` names one that
-/// takes the proof of the main thread as its first argument (a port that reaches a table
-/// of the plugin).
+/// `regions` adds the memory that the function can write for a call; a player's build drops it
+/// (`port_dispatch!`). `compare_eax` tells if the value in EAX is a result. `rust` names the
+/// Rust function; `rust_main` names one that takes the proof of the main thread as its first
+/// argument (a port that reaches a table of the plugin).
 macro_rules! port_thiscall {
     (
         $modname:ident, $addr:literal, $ename:literal,
@@ -147,13 +164,12 @@ macro_rules! port_thiscall_float {
                 if before != 0 {
                     $crate::shadow::run_before(before, &[$this]);
                 }
-                f32::from_bits($crate::shadow::dispatch(
+                f32::from_bits(port_dispatch!(
                     &STATE,
                     $cmp,
-                    #[allow(unused_variables)]
-                    |$set: &mut $crate::shadow::Regions| $regbody,
+                    |$set| $regbody,
                     |_proof: &$crate::main_thread::MainThread| -> f32 { $rust($this) },
-                    || engine($this).to_bits(),
+                    || engine($this).to_bits()
                 ))
             }
         }

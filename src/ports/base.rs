@@ -6,18 +6,24 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::d3d;
-use crate::engine::{vcall0, vcall1, NI_REF_OBJECT_COUNT, VTBL_NI_ALPHA_PROPERTY, VTBL_NI_REF_OBJECT};
+#[cfg(any(feature = "rig", test))]
+use crate::engine::NI_REF_OBJECT_COUNT;
+use crate::engine::{vcall0, vcall1, VTBL_NI_ALPHA_PROPERTY, VTBL_NI_REF_OBJECT};
 use crate::gen::layouts;
 use crate::gen::layouts::{
     NiAccumulator as ACC, NiDX8ConfigurableTexturePipeline as CTP, NiDX8MaterialManager as MM, NiDX8RenderState as RS,
-    NiDX8TexturePass as TP, NiDX8TextureStage as TS, NiMaterialProperty as MP, NiRenderer as R,
-    NiRendererSpecificProperty as RSP, NiRendererSpecificProperty_RenderData7 as RD7, THashMap as HM, THashMap_Node as HN,
-    D3DCAPS8,
+    NiMaterialProperty as MP, NiRenderer as R, NiRendererSpecificProperty as RSP,
+    NiRendererSpecificProperty_RenderData7 as RD7, THashMap as HM, THashMap_Node as HN, D3DCAPS8,
 };
+#[cfg(any(feature = "rig", test))]
+use crate::gen::layouts::{NiDX8TexturePass as TP, NiDX8TextureStage as TS};
 use crate::main_thread::{MainCell, MainThread};
 use crate::mem::{rd, wr};
-use crate::ports::ni::{self, REF_COUNT};
+use crate::ports::ni;
+#[cfg(any(feature = "rig", test))]
+use crate::ports::ni::REF_COUNT;
 use crate::ports::{hash_map, light_manager, material, render_state, texture_pass_a, texture_pass_b, texture_pipeline};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // ---------------------------------------------------------------------------------------------
@@ -49,6 +55,7 @@ const RENDERER_LIST_FREE: usize = 0x7DEA60;
 const RENDERER_LIST_BLOCKS: usize = 0x7DEA64;
 const RENDERER_LIST_BLOCK_NODES: usize = 0x7DEA68;
 /// The constructor and the destructor write the count, head, tail, free nodes and node blocks.
+#[cfg(any(feature = "rig", test))]
 const RENDERER_LIST_SIZE: usize = 0x14;
 /// A node of the list: renderer, next, previous.
 const NODE_SIZE: usize = layouts::NiRenderer_globalSListNode::SIZE;
@@ -83,6 +90,7 @@ const SLOT_PURGE_GEOMETRY_DATA: usize = layouts::InterfaceNiRenderer::PurgeGeome
 const SLOT_PURGE_MATERIAL: usize = layouts::InterfaceNiRenderer::PurgeMaterial;
 const SLOT_PURGE_SKIN_PARTITION: usize = layouts::InterfaceNiRenderer::PurgeSkinPartitionRendererData;
 
+#[cfg(any(feature = "rig", test))]
 const ARRAY_SIZE: usize = layouts::TArray::SIZE;
 const ARRAY_STORAGE: usize = layouts::TArray::storage;
 const ARRAY_STORAGE_COUNT: usize = layouts::TArray::storageCount;
@@ -93,8 +101,11 @@ const ARRAY_GROW_BY: usize = layouts::TArray::growByCount;
 const STREAM_LINK_DATA: usize = layouts::NiStream::currentObjectLinkData;
 const STREAM_LINK_ARRAY: usize = layouts::NiStream::maybe_loadingObjects;
 
+#[cfg(any(feature = "rig", test))]
 const NET_NAME: usize = layouts::NiObjectNET::name;
+#[cfg(any(feature = "rig", test))]
 const NET_EXTRA_DATA: usize = layouts::NiObjectNET::extraData;
+#[cfg(any(feature = "rig", test))]
 const NET_CONTROLLERS: usize = layouts::NiObjectNET::controllers;
 
 // `NiAlphaProperty` as the render state constructor fills it.
@@ -213,6 +224,7 @@ unsafe fn deleting(this: usize, flags: u8, dtor: unsafe fn(usize)) -> usize {
 
 /// The regions of a release of `object` by the inline code. The function returns false when
 /// the release deletes the object. The caller makes the call a skip then.
+#[cfg(any(feature = "rig", test))]
 unsafe fn release_regions(set: &mut Regions, object: usize) -> bool {
     if object == 0 {
         return true;
@@ -302,6 +314,7 @@ unsafe fn array_add(array: usize, element: usize) {
 /// The regions of `array_add` and of the engine functions that add to the same array. They are
 /// the array and its storage. A new storage block needs no region. The call is a skip when the
 /// allocator hooks are not active. The call can allocate a storage block.
+#[cfg(any(feature = "rig", test))]
 unsafe fn array_regions(set: &mut Regions, array: usize) {
     set.add(array, ARRAY_SIZE);
     set.add(rd(array, ARRAY_STORAGE), rd::<u32>(array, ARRAY_STORAGE_COUNT) as usize * 4);
@@ -384,6 +397,7 @@ pub unsafe fn renderer_ctor(this: usize) -> usize {
 
 /// The call is a skip when the list has no free node and the allocator hooks are not active.
 /// The constructor allocates a block of nodes then.
+#[cfg(any(feature = "rig", test))]
 unsafe fn renderer_ctor_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -437,6 +451,7 @@ pub unsafe fn renderer_dtor(this: usize) {
 /// removes. It also writes the reference counts of the three objects that the renderer holds.
 /// The call is a skip when the destructor deletes one of them. A virtual deleting destructor
 /// cannot run two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn renderer_dtor_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -541,6 +556,7 @@ pub unsafe fn renderer_remove_material(material: usize) {
 
 /// The call is a skip when the list has a renderer. The purge functions of a renderer free
 /// device objects and renderer data.
+#[cfg(any(feature = "rig", test))]
 unsafe fn for_each_renderer_regions(set: &mut Regions) {
     if rd::<usize>(RENDERER_LIST_HEAD, 0) != 0 {
         set.skip();
@@ -774,6 +790,7 @@ pub unsafe fn renderer_begin_batch(this: usize, property_state: usize, effect_st
 
 /// The call is a skip when the call deletes a state that it replaces. A virtual deleting
 /// destructor cannot run two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn renderer_begin_batch_regions(set: &mut Regions, this: usize, property_state: usize, effect_state: usize) {
     set.add(this, R::SIZE);
     for (member, new) in [
@@ -934,6 +951,7 @@ pub unsafe fn render_data_7_dtor(this: usize) {
 
 /// The call is a skip when the call deletes one of the three objects. A virtual deleting
 /// destructor cannot run two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_data_7_dtor_regions(set: &mut Regions, this: usize) {
     set.add(this, RD7::SIZE);
     for member in [RD7::texturePass, RD7::prop2, RD7::prop1] {
@@ -986,6 +1004,7 @@ pub unsafe fn property_ctor(this: usize) -> usize {
 }
 
 /// The call is never a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn property_ctor_regions(set: &mut Regions, this: usize) {
     set.add(this, RSP::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -1011,6 +1030,7 @@ pub unsafe fn property_dtor(this: usize) {
 /// A virtual deleting destructor cannot run two times. The destructor of `NiObjectNET` frees the
 /// name. Thus the call is also a skip when there is a name and the allocator hooks are not
 /// active.
+#[cfg(any(feature = "rig", test))]
 unsafe fn property_dtor_regions(set: &mut Regions, this: usize) {
     set.add(this, RSP::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -1063,6 +1083,7 @@ pub unsafe fn property_create_clone(this: usize) -> usize {
 /// The call is a skip when the property has extra data or controllers.
 /// `NiObjectNET::CopyMembers` clones them through their own virtual functions. The call is also
 /// a skip when the allocator hooks are not active. It allocates the clone.
+#[cfg(any(feature = "rig", test))]
 unsafe fn property_create_clone_regions(set: &mut Regions, this: usize) {
     set.add(NI_REF_OBJECT_COUNT, 4);
     set.allocates();
@@ -1176,6 +1197,7 @@ pub unsafe fn material_manager_ctor(this: usize) -> usize {
 
 /// The call is a skip when the allocator hooks are not active. The constructor allocates the
 /// buckets.
+#[cfg(any(feature = "rig", test))]
 unsafe fn material_manager_ctor_regions(set: &mut Regions, this: usize) {
     set.add(this, MM::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -1234,6 +1256,7 @@ pub fn no_default_material_count() -> u32 {
 /// The memory that the manager writes outside itself when it starts or ends. It is the buckets
 /// of the map, the default material and the entry of that material. The call is a skip when the
 /// allocator hooks are not active. The manager allocates and frees entries.
+#[cfg(any(feature = "rig", test))]
 unsafe fn material_manager_shared_regions(set: &mut Regions, this: usize) {
     let map = this + MM::hashmap_8;
     set.add(rd(map, HM::arrayBuckets), rd::<u32>(map, HM::bucketCount) as usize * 4);
@@ -1247,6 +1270,7 @@ unsafe fn material_manager_shared_regions(set: &mut Regions, this: usize) {
 
 /// The call is a skip when the allocator hooks are not active. See
 /// `material_manager_shared_regions`.
+#[cfg(any(feature = "rig", test))]
 unsafe fn material_manager_initialize_regions(set: &mut Regions, this: usize) {
     set.add(this, MM::SIZE);
     material_manager_shared_regions(set, this);
@@ -1311,6 +1335,7 @@ pub unsafe fn material_manager_dtor(this: usize) {
 /// is true only when the hash function of the map gives the bucket that the node is in. The
 /// call is a skip when the allocator hooks are not active. See
 /// `material_manager_shared_regions`.
+#[cfg(any(feature = "rig", test))]
 unsafe fn material_manager_dtor_regions(set: &mut Regions, this: usize) {
     set.add(this, MM::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -1348,6 +1373,7 @@ pub unsafe fn material_manager_purge_material(_this: usize, material: usize) {
 
 /// The call is a skip when the material has an entry and the allocator hooks are not active.
 /// The call frees the entry then.
+#[cfg(any(feature = "rig", test))]
 unsafe fn material_manager_purge_material_regions(set: &mut Regions, material: usize) {
     if material != 0 && rd::<usize>(material, MP::rendererData) != 0 {
         set.allocates();
@@ -1528,6 +1554,7 @@ pub unsafe fn render_state_dtor(this: usize) {
 /// The call is a skip when there is a device. The destructor releases the reference to the
 /// device and that cannot occur two times. The call is also a skip when the reference to the
 /// alpha property is the last. The destructor deletes the property then.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_state_dtor_regions(set: &mut Regions, this: usize) {
     if rd::<usize>(this, RS::device) != 0 {
         return set.skip();
@@ -1646,6 +1673,7 @@ pub unsafe fn render_state_initialize(this: usize) {
 
 /// The call is a skip when the allocator hooks are not active. See
 /// `material_manager_shared_regions`.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_state_initialize_regions(set: &mut Regions, this: usize) {
     set.add(this, RS::SIZE);
     material_manager_shared_regions(set, this + RS::materialManager);
@@ -1696,6 +1724,7 @@ pub unsafe fn render_state_init_from_device_caps(this: usize) {
 }
 
 /// The call is never a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_state_init_from_device_caps_regions(set: &mut Regions, this: usize) {
     set.add(this, RS::SIZE);
     set.add(DEFAULT_SOFTWARE_VERTEX_PROCESSING, 4);
@@ -1805,6 +1834,7 @@ pub unsafe fn pipeline_apply_vertex_shader(this: usize, handle: u32) -> u32 {
 
 /// The same as the two functions of the texture pass. They write the render state. The call
 /// is never a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn pipeline_apply_shader_regions(set: &mut Regions, this: usize) {
     let texture_pass: usize = rd(this, PIPELINE_TEXTURE_PASS);
     set.add(rd(texture_pass, TP::renderState), RS::SIZE);
@@ -1834,6 +1864,7 @@ pub unsafe fn texture_stage_deleting_dtor(this: usize, flags: u8) -> usize {
 
 /// The same as the destructor of the stage. The call is a skip when the release deletes the
 /// texture. A virtual deleting destructor cannot run two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn texture_stage_deleting_dtor_regions(set: &mut Regions, this: usize, flags: u8) {
     set.add(this, TS::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -1849,6 +1880,7 @@ unsafe fn texture_stage_deleting_dtor_regions(set: &mut Regions, this: usize, fl
 
 /// A deleting destructor frees the object when bit 0 of the flags is set. The call is a skip
 /// then when the allocator hooks are not active.
+#[cfg(any(feature = "rig", test))]
 fn freed(set: &mut Regions, flags: u8) {
     if flags & 1 != 0 {
         set.allocates();

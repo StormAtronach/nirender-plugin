@@ -1046,6 +1046,7 @@ pub unsafe fn get_bpp_from_format(format: u32) -> u32 {
 /// The engine run frees them, and the shadow test reads each region after that run. The
 /// shadow test compares a description that has no screen formats. That is the description
 /// of a device that has no caps.
+#[cfg(any(feature = "rig", test))]
 unsafe fn device_desc_dtor_regions(set: &mut crate::shadow::Regions, this: usize) {
     set.add(this, DD::SIZE);
     if rd::<usize>(this, DD::screenFormats_head) != 0 {
@@ -1058,6 +1059,7 @@ unsafe fn device_desc_dtor_regions(set: &mut crate::shadow::Regions, this: usize
 /// refresh rate list of every mode and the screen formats of both devices before it frees
 /// them. Thus the Rust run clears blocks that the engine run then reads, as for the device
 /// description. The shadow test compares a call with an empty adapter list.
+#[cfg(any(feature = "rig", test))]
 unsafe fn system_desc_dtor_regions(set: &mut crate::shadow::Regions, this: usize) {
     set.add(this, SD::SIZE);
     let storage: usize = rd(this, SD::adapterList_storage);
@@ -1071,6 +1073,7 @@ unsafe fn system_desc_dtor_regions(set: &mut crate::shadow::Regions, this: usize
 
 /// The regions of a constructor. The object belongs to the caller. All other memory that the
 /// constructor writes is new. The call is a skip when the allocator hooks are not in place.
+#[cfg(any(feature = "rig", test))]
 unsafe fn ctor_regions(set: &mut crate::shadow::Regions, this: usize, size: usize) {
     set.add(this, size);
     set.allocates();

@@ -12,19 +12,27 @@ use crate::d3d::{
     D3DTSS_COLORARG1, D3DTSS_COLORARG2, D3DTSS_COLOROP, D3DTSS_MAGFILTER, D3DTSS_MINFILTER, D3DTSS_MIPFILTER,
     D3DTSS_TEXCOORDINDEX, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTS_TEXTURE0,
 };
+#[cfg(any(feature = "rig", test))]
+use crate::engine::VTBL_NI_DX8_TEXTURE_PASS;
 use crate::engine::{
     self, eh_vector_constructor_iterator, eh_vector_destructor_iterator, ni_object_net_ctor, ni_pointer_assign,
     ni_pointer_set, virtual_at, NI_POINTER_CTOR, NI_POINTER_DTOR, NI_REF_OBJECT_COUNT, VTBL_NI_ALPHA_PROPERTY,
-    VTBL_NI_DX8_TEXTURE_PASS, VTBL_NI_REF_OBJECT,
+    VTBL_NI_REF_OBJECT,
 };
+#[cfg(any(feature = "rig", test))]
+use crate::gen::layouts::NiPropertyState;
 use crate::gen::layouts::{
     NiAlphaProperty as AP, NiDX8ConfigurableTexturePipeline as CTP, NiDX8RenderState as RS, NiDX8Renderer as R,
-    NiDX8TexturePass as TP, NiDX8TextureStage as TS, NiPropertyState, NiRendererSpecificProperty, NiSourceTexture,
-    NiTexture,
+    NiDX8TexturePass as TP, NiDX8TextureStage as TS, NiRendererSpecificProperty,
 };
+#[cfg(any(feature = "rig", test))]
+use crate::gen::layouts::{NiSourceTexture, NiTexture};
 use crate::mem::{rd, wr, x87_pass};
-use crate::ports::ni::{add_reference, delete_object, pointer_assign, release, REF_COUNT};
+#[cfg(any(feature = "rig", test))]
+use crate::ports::ni::REF_COUNT;
+use crate::ports::ni::{add_reference, delete_object, pointer_assign, release};
 use crate::ports::render_state;
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // ---------------------------------------------------------------------------------------------
@@ -36,6 +44,7 @@ const VTBL_PIPELINE: usize = 0x74F6D0;
 
 /// The filter remapper: 6 entries of 12 bytes (minify, magnify, mip), one for each filter mode.
 const FILTER_REMAP: usize = engine::FILTER_REMAP_MINIFY;
+#[cfg(any(feature = "rig", test))]
 const FILTER_REMAP_SIZE: usize = 0x48;
 const FILTER_MINIFY: usize = engine::FILTER_REMAP_MINIFY;
 const FILTER_MAGNIFY: usize = engine::FILTER_REMAP_MAGNIFY;
@@ -472,6 +481,7 @@ pub unsafe fn texture_stage_update_renderer(this: usize, renderer: usize) -> u8 
 
 /// True when `PrepareTextureForRendering` makes or fills a device texture for `texture`. This
 /// function makes the same virtual calls as that function. Those calls only read.
+#[cfg(any(feature = "rig", test))]
 unsafe fn texture_needs_device_work(texture: usize) -> bool {
     let data: usize = rd(texture, NiTexture::rendererData);
     if data == 0 {
@@ -487,6 +497,7 @@ unsafe fn texture_needs_device_work(texture: usize) -> bool {
 
 /// No call is a skip. The constructor allocates nothing. It can run two times on the same
 /// memory.
+#[cfg(any(feature = "rig", test))]
 unsafe fn texture_stage_ctor_regions(set: &mut Regions, this: usize) {
     set.add(this, TS::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -494,6 +505,7 @@ unsafe fn texture_stage_ctor_regions(set: &mut Regions, this: usize) {
 
 /// The call is a skip when the texture of the stage loses its last reference, because the
 /// release deletes the texture.
+#[cfg(any(feature = "rig", test))]
 unsafe fn texture_stage_dtor_regions(set: &mut Regions, this: usize) {
     set.add(this, TS::SIZE);
     set.add(NI_REF_OBJECT_COUNT, 4);
@@ -509,6 +521,7 @@ unsafe fn texture_stage_dtor_regions(set: &mut Regions, this: usize) {
 
 /// The call is a skip when the texture manager must make or fill the device texture of the
 /// stage. That work cannot run two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn texture_stage_update_renderer_regions(set: &mut Regions, this: usize, renderer: usize) {
     // The stage changes only when the hook of the Code Patch writes its combiner again.
     set.add(this, TS::SIZE);
@@ -1263,6 +1276,7 @@ pub unsafe fn init_filtering_and_address_caps(this: usize) {
 
 /// True when `pass` is of the fixed-function pass class. Slots 4, 0x10 and 0x14 of that class
 /// return 0. Slot 0x18 of that class writes only the pass.
+#[cfg(any(feature = "rig", test))]
 unsafe fn is_fixed_function_pass(pass: usize) -> bool {
     pass != 0 && rd::<usize>(pass, 0) == VTBL_NI_DX8_TEXTURE_PASS
 }
@@ -1271,6 +1285,7 @@ unsafe fn is_fixed_function_pass(pass: usize) -> bool {
 /// does not know the memory that such a pass writes. The call is a skip when `combiners` is
 /// not of the fixed-function pass class. The call is a skip when the pass in use loses its
 /// last reference.
+#[cfg(any(feature = "rig", test))]
 unsafe fn select_and_link_pass_regions(set: &mut Regions, this: usize, property_state: usize) {
     let specific: usize = rd(property_state, NiPropertyState::propRendererSpecific);
     if specific != 0 && rd::<usize>(specific, NiRendererSpecificProperty::renderData) != 0 {
@@ -1295,6 +1310,7 @@ unsafe fn select_and_link_pass_regions(set: &mut Regions, this: usize, property_
 
 /// The call is a skip when the pass that the function calls is not of the fixed-function
 /// pass class.
+#[cfg(any(feature = "rig", test))]
 unsafe fn ensure_and_register_streamables_regions(set: &mut Regions, this: usize) {
     let now: usize = rd(this, CTP_CURRENT_PASS);
     let pass = if now != 0 { now } else { rd(this, CTP::combiners) };
@@ -1306,6 +1322,7 @@ unsafe fn ensure_and_register_streamables_regions(set: &mut Regions, this: usize
 }
 
 /// The call is a skip when the pass in use is not of the fixed-function pass class.
+#[cfg(any(feature = "rig", test))]
 unsafe fn pass_call_regions(set: &mut Regions, this: usize) {
     let pass: usize = rd(this, CTP_CURRENT_PASS);
     if !is_fixed_function_pass(pass) {
@@ -1318,6 +1335,7 @@ unsafe fn pass_call_regions(set: &mut Regions, this: usize) {
 /// The call is a skip when the call makes the stage group and the three stages. The call is
 /// a skip when the assignment at the end can delete the pass in use. The call is a skip when
 /// the texture manager must make or fill the device texture of a stage.
+#[cfg(any(feature = "rig", test))]
 unsafe fn init_pipeline_state_regions(set: &mut Regions, this: usize) {
     let combiners: usize = rd(this, CTP::combiners);
     if rd::<usize>(rd::<usize>(combiners, TP::TArray_18_storage), 0) == 0 {
@@ -1349,6 +1367,7 @@ unsafe fn init_pipeline_state_regions(set: &mut Regions, this: usize) {
 }
 
 /// No call is a skip. The function writes the pipeline and the filter remapper.
+#[cfg(any(feature = "rig", test))]
 unsafe fn init_filtering_and_address_caps_regions(set: &mut Regions, this: usize) {
     set.add(this, CTP::SIZE);
     set.add(FILTER_REMAP, FILTER_REMAP_SIZE);

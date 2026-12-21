@@ -17,6 +17,7 @@ use crate::gen::layouts::{
 use crate::mem::{rd, wr, x87_pass};
 use crate::ports::hash_map;
 use crate::ports::render_state::{set_if_changed, set_render_state, setting_set_value};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // The members the subclasses of `NiLight` add.
@@ -36,6 +37,7 @@ const LIGHT_VTBL_GET_TYPE: usize = layouts::InterfaceNiLight::GetType;
 const ITEM_DATA: usize = layouts::TListItem::data;
 const ITEM_NEXT: usize = layouts::TListItem::next;
 const ITEM_PREVIOUS: usize = layouts::TListItem::previous;
+#[cfg(any(feature = "rig", test))]
 const ITEM_SIZE: usize = layouts::TListItem::SIZE;
 
 const BLOCK_NEXT: usize = layouts::NiTListAllocator_Data::next;
@@ -890,6 +892,7 @@ pub unsafe fn release_lights(this: usize) {
 // ---- the memory a call may write
 
 /// Adds the items in the list of device lights. Returns the number of items.
+#[cfg(any(feature = "rig", test))]
 unsafe fn add_device_light_items(set: &mut Regions, this: usize) -> usize {
     let mut item: usize = rd(this, M::deviceLights_head);
     let mut count = 0;
@@ -912,6 +915,7 @@ unsafe fn add_device_light_items(set: &mut Regions, this: usize) -> usize {
 /// `set.allocates()`, and the new blocks need no region. A new node becomes the head of its
 /// bucket, thus the head of the bucket is a region. A node that has no entry gets the new
 /// entry, thus that node is a region.
+#[cfg(any(feature = "rig", test))]
 unsafe fn add_update_lights(set: &mut Regions, this: usize, state: usize, use_ambient_diffuse: u8) {
     set.add(this, M::SIZE);
     set.add(rd(this, M::renderState), RS::SIZE);
@@ -962,6 +966,7 @@ unsafe fn add_update_lights(set: &mut Regions, this: usize, state: usize, use_am
 
 /// The call is a skip when it allocates and the allocator hooks are not in place.
 /// `add_update_lights` gives the cases.
+#[cfg(any(feature = "rig", test))]
 unsafe fn update_lights_regions(set: &mut Regions, this: usize, state: usize) {
     add_update_lights(set, this, state, rd(this, M::useAmbientDiffuse));
 }
@@ -969,6 +974,7 @@ unsafe fn update_lights_regions(set: &mut Regions, this: usize, state: usize) {
 /// The call is a skip when it gets to `updateLights`, that call allocates and the allocator
 /// hooks are not in place. `add_update_lights` gives the cases. A call that does not get to
 /// `updateLights` writes only the manager and the render state.
+#[cfg(any(feature = "rig", test))]
 unsafe fn set_state_regions(set: &mut Regions, this: usize, state: usize, texturing: usize, vertex_color: usize) {
     // The code makes the same decisions as the function, to find if the function gets to
     // `updateLights`.
@@ -995,6 +1001,7 @@ unsafe fn set_state_regions(set: &mut Regions, this: usize, state: usize, textur
 
 /// The call is not a skip. `nextFrame` writes the manager and the items of the list of device
 /// lights. It allocates nothing and frees nothing.
+#[cfg(any(feature = "rig", test))]
 unsafe fn next_frame_regions(set: &mut Regions, this: usize) {
     set.add(this, M::SIZE);
     add_device_light_items(set, this);
@@ -1004,6 +1011,7 @@ unsafe fn next_frame_regions(set: &mut Regions, this: usize) {
 /// node and the entry with `operator delete`, and takes the node out of its bucket. A
 /// comparison of such a call needs `set.allocates()`, and the head of the bucket or the node
 /// before as a region. This function does not give them.
+#[cfg(any(feature = "rig", test))]
 unsafe fn remove_light_regions(set: &mut Regions, this: usize, light: usize) {
     if hash_map::find(this + M::lightEntries, rd(light, L::index)) != 0 {
         set.skip();
@@ -1025,6 +1033,7 @@ unsafe fn remove_light_regions(set: &mut Regions, this: usize, light: usize) {
 /// The call is a skip when a node of the map has an entry. `ReleaseLights` then frees the
 /// entry with `operator delete` and writes the node. A comparison of such a call needs
 /// `set.allocates()` and each such node as a region. This function does not give them.
+#[cfg(any(feature = "rig", test))]
 unsafe fn release_lights_regions(set: &mut Regions, this: usize) {
     let buckets: usize = rd(this, M::lightEntries_arrayBuckets);
     for i in 0..rd::<u32>(this, M::lightEntries_bucketCount) as usize {
@@ -1041,6 +1050,7 @@ unsafe fn release_lights_regions(set: &mut Regions, this: usize) {
 }
 
 /// The call is not a skip. `resetRenderStates` writes the manager and the render state.
+#[cfg(any(feature = "rig", test))]
 unsafe fn reset_render_states_regions(set: &mut Regions, this: usize) {
     set.add(this, M::SIZE);
     set.add(rd(this, M::renderState), RS::SIZE);

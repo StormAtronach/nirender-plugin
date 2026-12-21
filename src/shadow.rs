@@ -355,12 +355,15 @@ pub fn suspend_shadow(on: bool) {
     SUSPENDED.store(on, Ordering::Relaxed);
 }
 
-/// The memory regions that a function can write. The port gives them for each call.
+/// The memory regions that a function can write. The port gives them for each call. A
+/// player's build has no regions (`port_dispatch!`).
+#[cfg(any(feature = "rig", test))]
 pub struct Regions {
     list: Vec<(usize, usize)>,
     skip: bool,
 }
 
+#[cfg(any(feature = "rig", test))]
 impl Regions {
     pub const fn new() -> Regions {
         Regions {
@@ -569,11 +572,14 @@ pub fn port_ms() -> f64 {
 pub unsafe fn dispatch<R: Eax>(
     state: &PortState,
     compare_eax: bool,
-    regions: impl FnOnce(&mut Regions),
+    #[cfg(any(feature = "rig", test))] regions: impl FnOnce(&mut Regions),
     rust: impl FnOnce(&MainThread) -> R,
     engine: impl FnOnce() -> u32,
 ) -> u32 {
+    #[cfg(any(feature = "rig", test))]
     let eax = dispatch_inner(state, compare_eax, regions, rust, engine);
+    #[cfg(not(any(feature = "rig", test)))]
+    let eax = dispatch_inner(state, compare_eax, rust, engine);
     // The thread of the call picks the hook: the main thread's hook may claim the main thread.
     let hook = if on_main_thread() {
         &state.after
@@ -591,7 +597,7 @@ pub unsafe fn dispatch<R: Eax>(
 unsafe fn dispatch_inner<R: Eax>(
     state: &PortState,
     compare_eax: bool,
-    regions: impl FnOnce(&mut Regions),
+    #[cfg(any(feature = "rig", test))] regions: impl FnOnce(&mut Regions),
     rust: impl FnOnce(&MainThread) -> R,
     engine: impl FnOnce() -> u32,
 ) -> u32 {

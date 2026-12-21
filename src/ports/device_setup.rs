@@ -36,6 +36,7 @@ use crate::gen::layouts::{
 };
 use crate::mem::{rd, wr};
 use crate::ports::{hash_map, light_manager, ni, render_state, texture_pipeline};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 /// `NiDX8Renderer::deleting_dtor`.
@@ -63,6 +64,7 @@ const DIRECT3D_CREATE8: usize = 0x7DD8C4;
 const RTTI_NI_DX8_RENDERER: usize = 0x7DD89C;
 /// `global_NiDX8Renderer_errorString`: 256 bytes.
 const ERROR_STRING: usize = 0x7DEAA8;
+#[cfg(any(feature = "rig", test))]
 const ERROR_STRING_SIZE: usize = 0x100;
 /// `data_vecZAxis`
 const VEC_Z_AXIS: usize = 0x7DE6C0;
@@ -468,6 +470,7 @@ pub unsafe fn get_adapters() -> usize {
 /// The call is a skip when the game has no `IDirect3D8`, because the call then loads
 /// D3D8.DLL. In the other case the system description is new memory from `operator new`, and
 /// its constructor only reads from `IDirect3D8`.
+#[cfg(any(feature = "rig", test))]
 unsafe fn get_adapters_regions(set: &mut Regions) {
     if rd::<usize>(DIRECT3D, 0) == 0 {
         set.skip();
@@ -754,6 +757,7 @@ pub unsafe fn initialize_present_params(
 
 /// The renderer and the error string. The calls to `IDirect3D8` and to the descriptions
 /// only read. The call is never a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn initialize_present_params_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
     set.add(ERROR_STRING, ERROR_STRING_SIZE);
@@ -806,6 +810,7 @@ pub unsafe fn validate_device_caps(this: usize) -> u8 {
 }
 
 /// The renderer and the error string. The call is never a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn validate_device_caps_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
     set.add(ERROR_STRING, ERROR_STRING_SIZE);
@@ -1007,6 +1012,7 @@ pub unsafe fn probe_texture_formats(this: usize, formats: usize, _unused: u32, r
 /// The formats are in the renderer. The other memory comes from `operator new` and
 /// `operator delete`. `CheckDeviceFormat` only reads. The call is a skip when the allocator
 /// hooks are not in place.
+#[cfg(any(feature = "rig", test))]
 unsafe fn probe_texture_formats_regions(set: &mut Regions, this: usize, formats: usize) {
     set.allocates();
     set.add(this, R::SIZE);

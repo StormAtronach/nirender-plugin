@@ -7,12 +7,16 @@ use core::mem::transmute;
 use crate::d3d::{self, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DTS_PROJECTION, D3DTS_VIEW, D3DTS_WORLDMATRIX0};
 use crate::engine::{self, thiscall0, thiscall1, thiscall2};
 use crate::gen::layouts::{
-    NiAVObject, NiDX8ConfigurableTexturePipeline as CTP, NiDX8LightManager as LM, NiDX8RenderState as RS,
-    NiDX8RenderTarget as RT, NiDX8Renderer as R, NiDX8TexturePass, NiFrustum, NiMaterialProperty, NiRefObject,
-    NiSkinInstance, NiSkinPartition_Partition as Partition, NiTransform as T, D3DVIEWPORT8,
+    NiAVObject, NiDX8RenderState as RS, NiDX8RenderTarget as RT, NiDX8Renderer as R, NiFrustum, NiSkinInstance,
+    NiSkinPartition_Partition as Partition, NiTransform as T, D3DVIEWPORT8,
+};
+#[cfg(any(feature = "rig", test))]
+use crate::gen::layouts::{
+    NiDX8ConfigurableTexturePipeline as CTP, NiDX8LightManager as LM, NiDX8TexturePass, NiMaterialProperty, NiRefObject,
 };
 use crate::mem::{rd, wr, x87_pass};
 use crate::ports::{hash_map, ni, render_state};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 use crate::x87::{ftol_asm, ftol_count_times, ftol_difference_times_int, ftol_product};
 
@@ -45,7 +49,9 @@ const SKIN_DATA_BONE_DATA: usize = crate::gen::layouts::NiSkinData::boneData;
 /// The size of one `NiSkinData::BoneData`. Its first member is the skin-to-bone `NiTransform`.
 const BONE_DATA_SIZE: usize = 76;
 /// `TListItem`: data, next, previous.
+#[cfg(any(feature = "rig", test))]
 const LIST_ITEM_SIZE: usize = 12;
+#[cfg(any(feature = "rig", test))]
 const LIST_ITEM_NEXT: usize = 4;
 
 /// 0x6AAE80 `NiDX8Renderer::Recreate`. It resets the device.
@@ -312,6 +318,7 @@ pub fn fog_frustum(near: u32, far: u32) -> (u32, f32) {
 }
 
 /// The call is never a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn set_camera_data_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
     set.add(rd(this, R::renderState), RS::SIZE);
@@ -482,6 +489,7 @@ pub unsafe fn begin_paint(this: usize, _camera: usize) {
 
 /// Adds each item of the device light list. `NiDX8LightManager::nextFrame` moves these items
 /// to the free list.
+#[cfg(any(feature = "rig", test))]
 unsafe fn add_light_list_items(set: &mut Regions, manager: usize) {
     let count: u32 = rd(manager, LM::deviceLights_count);
     let mut item: usize = rd(manager, LM::deviceLights_head);
@@ -498,6 +506,7 @@ unsafe fn add_light_list_items(set: &mut Regions, manager: usize) {
 ///
 /// The dry device returns 0 for `BeginScene`. `bSceneOpen` depends on that result. Thus a call
 /// where the real device fails shows as a mismatch.
+#[cfg(any(feature = "rig", test))]
 unsafe fn begin_paint_regions(set: &mut Regions, this: usize) {
     let status = d3d::device_test_cooperative_level(rd(this, R::d3dDevice));
     if status == D3DERR_DEVICENOTRESET {
@@ -534,6 +543,7 @@ pub unsafe fn end_paint(this: usize) {
 
 /// The call is never a skip. The dry device returns 0 for `EndScene`. `bSceneOpen` depends on
 /// that result. Thus a call where the real device fails shows as a mismatch.
+#[cfg(any(feature = "rig", test))]
 unsafe fn end_paint_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
 }
@@ -554,6 +564,7 @@ pub unsafe fn swap_buffers(this: usize) {
 /// The call is a skip when the target is not a texture. The port does a `Present` then. The
 /// recorder runs the frame hook at each `Present`, also at a `Present` that it does not pass on.
 /// Two `Present` calls in one frame break the frame comparison.
+#[cfg(any(feature = "rig", test))]
 unsafe fn swap_buffers_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
     let target: usize = rd(this, R::currentRenderTarget);
@@ -611,6 +622,7 @@ pub unsafe fn clear_buffer(this: usize, rect: usize, flags: u8) {
 
 /// The call is a skip when `TestCooperativeLevel` gives [`D3DERR_DEVICENOTRESET`]. `Recreate`
 /// resets the device then.
+#[cfg(any(feature = "rig", test))]
 unsafe fn clear_buffer_regions(set: &mut Regions, this: usize) {
     if d3d::device_test_cooperative_level(rd(this, R::d3dDevice)) == D3DERR_DEVICENOTRESET {
         set.skip();
@@ -672,6 +684,7 @@ pub unsafe fn target_of(this: usize, texture: usize) -> usize {
 /// The call is never a skip. The dry device returns 0 for `SetRenderTarget`.
 /// `currentRenderTarget` and the return value depend on that result. Thus a call where the
 /// real device fails shows as a mismatch.
+#[cfg(any(feature = "rig", test))]
 unsafe fn set_render_target_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
 }
@@ -683,6 +696,7 @@ unsafe fn set_render_target_regions(set: &mut Regions, this: usize) {
 /// Adds the memory that [`ni::pointer_assign`] writes outside the object that has the slot. The
 /// call is a skip when the assignment deletes the old object. A virtual deleting destructor
 /// cannot run two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn assign_pointer_regions(set: &mut Regions, slot: usize, object: usize) {
     let old: usize = rd(slot, 0);
     if old == object {
@@ -708,6 +722,7 @@ pub unsafe fn begin_batch(this: usize, property_state: usize, effect_state: usiz
 }
 
 /// The call is a skip when it deletes a state that it replaces. See `assign_pointer_regions`.
+#[cfg(any(feature = "rig", test))]
 unsafe fn begin_batch_regions(set: &mut Regions, this: usize, property_state: usize, effect_state: usize) {
     set.add(this, R::SIZE);
     assign_pointer_regions(set, this + R::propertyStatePtr, property_state);
@@ -726,6 +741,7 @@ pub unsafe fn purge_material(this: usize, material: usize) {
 }
 
 /// The call is a skip when the material has an entry. The material manager frees the entry.
+#[cfg(any(feature = "rig", test))]
 unsafe fn purge_material_regions(set: &mut Regions, this: usize, material: usize) {
     set.add(this, R::SIZE);
     if material != 0 && rd::<usize>(material, NiMaterialProperty::rendererData) != 0 {
@@ -748,6 +764,7 @@ pub unsafe fn purge_effect(this: usize, effect: usize) {
 
 /// The call is a skip when the effect is a light. `RemoveLight` frees the entry of the light and
 /// its hash map node.
+#[cfg(any(feature = "rig", test))]
 unsafe fn purge_effect_regions(set: &mut Regions, this: usize, effect: usize) {
     set.add(this, R::SIZE);
     if effect != 0 && ni::is_kind_of(effect, RTTI_NI_LIGHT) {
@@ -1120,6 +1137,7 @@ pub unsafe fn init(this: usize) {
 
 /// The call is a skip when it deletes the pixel data of a format group. A virtual deleting
 /// destructor cannot run two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn init_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
     for group in 0..4 {

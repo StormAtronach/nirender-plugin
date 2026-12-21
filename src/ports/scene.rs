@@ -12,6 +12,7 @@ use crate::gen::layouts::{
 use crate::main_thread::MainThread;
 use crate::mem::{rd, wr};
 use crate::ports::ni;
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 /// `global_NiTriShape::countRenderCalls`, `global_NiGeometry::countPrimsRendered` and
@@ -86,6 +87,7 @@ pub unsafe fn push_state_to_renderer(this: usize, renderer: usize) {
     }
 }
 
+#[cfg(any(feature = "rig", test))]
 unsafe fn push_state_regions(set: &mut Regions, this: usize, renderer: usize) {
     set.add(renderer + R::currentPropertyState, 8);
     for state in [

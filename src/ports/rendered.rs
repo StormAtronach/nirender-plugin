@@ -20,11 +20,14 @@ use crate::engine::{
     texture_renderer_data_dtor, thiscall0, thiscall1, thiscall2, thiscall3, thiscall4, virtual_at, CREATE_CRITICAL_SECTION,
     PIXEL_FORMAT_MASK_A, PIXEL_FORMAT_MASK_B, PIXEL_FORMAT_SHIFT_A, PIXEL_FORMAT_SHIFT_B,
 };
+#[cfg(any(feature = "rig", test))]
+use crate::gen::layouts::NiRefObject;
 use crate::gen::layouts::{
     NiDX8PixelFormat as PF, NiDX8RenderTarget as RT, NiDX8RenderedTextureData as RTD, NiDX8Renderer as R,
-    NiDX8SourceTextureData as STD, NiPixelData as PD, NiPixelFormat, NiRefObject, NiTexture, THashMap_Node,
+    NiDX8SourceTextureData as STD, NiPixelData as PD, NiPixelFormat, NiTexture, THashMap_Node,
 };
 use crate::mem::{rd, wr};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // ---------------------------------------------------------------------------------------
@@ -84,6 +87,7 @@ const SOURCE_CUBE_SIZE: usize = crate::gen::layouts::NiDX8SourceCubeMapData::SIZ
 const SOURCE_CUBE_TEXTURE: usize = crate::gen::layouts::NiDX8SourceCubeMapData::cubeTexture;
 const SOURCE_CUBE_FACE_REVISIONS: usize = crate::gen::layouts::NiDX8SourceCubeMapData::faceRevisions;
 
+#[cfg(any(feature = "rig", test))]
 const PALETTE_REVISION: usize = crate::gen::layouts::NiPalette::revisionID;
 /// `NiBltSource::rendererData` and the surface in that data.
 const BLT_SOURCE_RENDERER_DATA: usize = crate::gen::layouts::NiBltSource::rendererData;
@@ -372,6 +376,7 @@ pub unsafe fn render_target_dtor(this: usize) {
 
 /// The call is a skip when the call deletes an object: a virtual deleting destructor cannot
 /// run twice.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_target_dtor_regions(set: &mut Regions, this: usize) {
     let first: usize = rd(this, RT::field_18);
     let second: usize = rd(this, RT::field_C);
@@ -429,6 +434,7 @@ pub unsafe fn texture_render_target_dtor(target: usize) {
 }
 
 /// The call is a skip when the target is not 0: its surfaces get their last `Release`.
+#[cfg(any(feature = "rig", test))]
 unsafe fn texture_render_target_dtor_regions(set: &mut Regions, target: usize) {
     if target != 0 {
         set.skip();
@@ -537,6 +543,7 @@ pub unsafe fn rendered_texture_data_create_surf(this: usize, texture: usize, out
 
 /// The call is not a skip. The texture that the Rust run makes goes to the engine run. With
 /// a texture, the call writes the object and `out_format`.
+#[cfg(any(feature = "rig", test))]
 unsafe fn rendered_texture_data_create_surf_regions(set: &mut Regions, this: usize, texture: usize, out_format: usize) {
     if texture != 0 {
         set.add(this, RTD::SIZE);
@@ -685,6 +692,7 @@ pub unsafe fn rendered_texture_data_dtor(this: usize) {
 /// The call is a skip when the object has a render target or a texture. They get their last
 /// `Release`, and the render target of the device changes. The call is also a skip when the
 /// object has linked data: the virtual deleting destructor of the linked data runs.
+#[cfg(any(feature = "rig", test))]
 unsafe fn rendered_texture_data_dtor_regions(set: &mut Regions, this: usize, size: usize) {
     if rd::<usize>(this, RTD::target) != 0
         || rd::<usize>(this, RTD::d3dTexture) != 0
@@ -818,6 +826,7 @@ pub unsafe fn rendered_cube_map_data_dtor(this: usize) {
 
 /// The call is a skip when the object has the cube texture or a face target: they get their
 /// last `Release`. The call is also a skip when the destructor of the base class is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn rendered_cube_map_data_dtor_regions(set: &mut Regions, this: usize) {
     if rd::<usize>(this, RENDERED_CUBE_TEXTURE) != 0 {
         set.skip();
@@ -1119,6 +1128,7 @@ pub unsafe fn source_cube_map_data_dtor(this: usize) {
 /// The call is a skip when the object has a palette: the call can delete the palette. The
 /// call is a skip when the object has linked data: the virtual deleting destructor of the
 /// linked data runs.
+#[cfg(any(feature = "rig", test))]
 unsafe fn source_cube_map_data_dtor_regions(set: &mut Regions, this: usize) {
     if rd::<usize>(this, SOURCE_CUBE_TEXTURE) != 0
         || rd::<usize>(this, STD::d3dTexture) != 0
@@ -1226,6 +1236,7 @@ pub unsafe fn source_cube_map_data_update(this: usize) {
 /// The call is a skip when the call copies a face: that needs `LockRect` of its surfaces and
 /// new pixel data.
 /// The call copies a face when a face has a new revision or `setPalette` reports a change.
+#[cfg(any(feature = "rig", test))]
 unsafe fn source_cube_map_data_update_regions(set: &mut Regions, this: usize) {
     let texture: usize = rd(this, STD::vtbl_sgTexture);
     let first = first_face_pixel_data(texture);
@@ -1297,6 +1308,7 @@ pub unsafe fn create_rendered_texture_renderer_data(this: usize, texture: usize)
 
 /// The call is a skip when the call makes the data: `Create` reads the depth buffer of the
 /// device, and that adds a reference.
+#[cfg(any(feature = "rig", test))]
 unsafe fn create_rendered_texture_renderer_data_regions(set: &mut Regions, texture: usize) {
     if rd::<usize>(texture, NiTexture::rendererData) == 0 {
         set.skip();
@@ -1327,6 +1339,7 @@ pub unsafe fn create_rendered_cube_map_renderer_data(this: usize, texture: usize
 
 /// The call is a skip when the call makes the data: the face targets take surfaces of the
 /// cube texture and a reference on the depth buffer.
+#[cfg(any(feature = "rig", test))]
 unsafe fn create_rendered_cube_map_renderer_data_regions(set: &mut Regions, this: usize, texture: usize) {
     let node = hash_map::find(this + R::hashmap_maybeRenderedCubemaps, texture as u32);
     if node == 0 || rd::<usize>(node, THashMap_Node::data) == 0 {
@@ -1431,6 +1444,7 @@ pub unsafe fn take_screenshot(this: usize, rect: usize) -> usize {
 }
 
 /// The call is a skip when the call reads the back buffer: `LockRect` of a surface.
+#[cfg(any(feature = "rig", test))]
 unsafe fn take_screenshot_regions(set: &mut Regions, this: usize, rect: usize) {
     if screenshot_area_of(this, rect).is_some() {
         set.skip();
@@ -1512,6 +1526,7 @@ pub unsafe fn image_blt(this: usize, source: usize, rect: usize, dest_x: u32, de
 
 /// The call is a skip when the source has no renderer data: the call makes the data. The call
 /// is a skip when the source has a surface: the call does `CopyRects`.
+#[cfg(any(feature = "rig", test))]
 unsafe fn image_blt_regions(set: &mut Regions, source: usize) {
     if source != 0 {
         let data: usize = rd(source, BLT_SOURCE_RENDERER_DATA);

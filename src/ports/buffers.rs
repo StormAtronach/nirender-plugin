@@ -22,6 +22,7 @@ use crate::gen::layouts::{
 };
 use crate::mem::{rd, wr};
 use crate::ports::{hash_map, ni};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // The dwords of D3DVERTEXBUFFER_DESC and D3DINDEXBUFFER_DESC: Format, Type, Usage, Pool, Size, FVF.
@@ -1535,6 +1536,7 @@ unsafe fn set_first_shader_handle(handles: usize, shader: u32) {
 
 /// `createIndexBuffer` writes the size that it gives back. The buffer is a device resource. A new
 /// buffer is the same object in the two runs, and its bytes are in the log. No call is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn create_index_buffer_regions(set: &mut Regions, out_buffer_size: usize) {
     set.add(out_buffer_size, 4);
 }
@@ -1542,6 +1544,7 @@ unsafe fn create_index_buffer_regions(set: &mut Regions, out_buffer_size: usize)
 /// The regions are the manager and, for the line buffer, the index count. The call is a skip when
 /// the buffer of the manager does not fit, because the function releases that buffer. A release
 /// cannot occur two times.
+#[cfg(any(feature = "rig", test))]
 unsafe fn shared_index_buffer_regions(
     set: &mut Regions,
     this: usize,
@@ -1561,6 +1564,7 @@ unsafe fn shared_index_buffer_regions(
 
 /// The call is a skip when the map has a node with a `VBInfo`, because `Recreate` releases the
 /// device buffers of a `VBInfo`. With only nodes, it frees the nodes and writes the buckets.
+#[cfg(any(feature = "rig", test))]
 unsafe fn recreate_regions(set: &mut Regions, this: usize, size: usize, map: usize) {
     let buckets: usize = rd(map, HM::arrayBuckets);
     let count = rd::<u32>(map, HM::bucketCount) as usize;
@@ -1581,6 +1585,7 @@ unsafe fn recreate_regions(set: &mut Regions, this: usize, size: usize, map: usi
 
 /// The region is the map. The function frees the bucket array and the nodes of the map. No call is
 /// a skip. A deleting destructor with flag 1 frees the map, thus the map is not a region then.
+#[cfg(any(feature = "rig", test))]
 unsafe fn map_dtor_regions(set: &mut Regions, map: usize, flags: u8) {
     set.allocates();
     if flags & 1 == 0 {
@@ -1590,6 +1595,7 @@ unsafe fn map_dtor_regions(set: &mut Regions, map: usize, flags: u8) {
 
 /// An insert writes the node of the key, or makes a node and writes the count and the bucket. No
 /// call is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn map_insert_regions(set: &mut Regions, map: usize, key: u32) {
     let (bucket, node) = hash_map::find_in_bucket(map, key);
     set.add(map, HM::SIZE);
@@ -1603,6 +1609,7 @@ unsafe fn map_insert_regions(set: &mut Regions, map: usize, key: u32) {
 
 /// With no node for the key, the function makes a `VBInfo` and a node. Then the regions are the
 /// manager and the head of the bucket. With a node, the function writes nothing. No call is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn get_vb_info_regions(set: &mut Regions, this: usize, usage: u32, fvf: u32, pool: u32) {
     let Some(map) = pool_map(pool) else { return };
     let key = usage.wrapping_shl(16) | fvf;
@@ -1617,6 +1624,7 @@ unsafe fn get_vb_info_regions(set: &mut Regions, this: usize, usage: u32, fvf: u
 /// The regions are the `VBInfo` and the resource that the call takes. A new `VBInfo` or a new resource
 /// is an allocation. The call is a skip when the buffer of the resource is too small, because the
 /// function releases that buffer.
+#[cfg(any(feature = "rig", test))]
 unsafe fn create_vertex_buffer_regions(set: &mut Regions, this: usize, byte_count: u32, usage: u32, fvf: u32, pool: u32) {
     if rd::<usize>(this, VM::device) == 0 {
         return;
@@ -1646,6 +1654,7 @@ unsafe fn create_vertex_buffer_regions(set: &mut Regions, this: usize, byte_coun
 }
 
 /// The regions are the three results. The vertex buffer is a device resource. No call is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn pack_untransformed_vb_regions(set: &mut Regions, out_buffer_size: usize, out_stride: usize, out_fvf: usize) {
     set.add(out_buffer_size, 4);
     set.add(out_stride, 4);
@@ -1654,6 +1663,7 @@ unsafe fn pack_untransformed_vb_regions(set: &mut Regions, out_buffer_size: usiz
 
 /// The regions are the two results and the regions of `CreateVertexBuffer` for the format and the
 /// length of the polygon. The call is a skip when that `CreateVertexBuffer` call is a skip.
+#[cfg(any(feature = "rig", test))]
 unsafe fn pack_screen_poly_vb_regions(
     set: &mut Regions,
     this: usize,
@@ -1681,6 +1691,7 @@ unsafe fn pack_screen_poly_vb_regions(
 /// The call is a skip when it compiles the shaders: with `flag_28` set or with no first shader
 /// handle. That call makes vertex shaders, and the dry device does not make them. A call that must
 /// set the first shader handle is in this condition too. If not, the regions are the three results.
+#[cfg(any(feature = "rig", test))]
 unsafe fn build_vertex_buffer_regions(
     set: &mut Regions,
     this: usize,

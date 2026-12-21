@@ -21,6 +21,7 @@ use crate::gen::layouts::{
 use crate::main_thread::MainThread;
 use crate::mem::{rd, wr};
 use crate::ports::ni;
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 use crate::site::{site_cdecl, site_thiscall};
 
@@ -699,6 +700,7 @@ pub unsafe fn render_tri_strips(
 /// The call is a skip when the scene is open and the geometry data has active vertices.
 /// `RenderShape` and `RenderTriStrips` then call `DrawSkinnedPrimitive` or `DrawPrimitive`.
 /// `draw_regions` gives the reason. The two functions write nothing before that call.
+#[cfg(any(feature = "rig", test))]
 unsafe fn render_regions(set: &mut Regions, this: usize, geom_data: usize) {
     set.add(this, R::SIZE);
     if rd::<u8>(this, R::bSceneOpen) != 0 && vcall0(geom_data, VT_GET_ACTIVE_VERTEX_COUNT) as u16 != 0 {
@@ -925,6 +927,7 @@ pub unsafe fn draw_primitive(
 /// known. The shadow test also skips the ports of these two functions. The pass can make
 /// textures, and the buffer functions can release device buffers. The shadow test compares
 /// each callee that has a port when the function here runs as game code.
+#[cfg(any(feature = "rig", test))]
 unsafe fn draw_regions(set: &mut Regions) {
     set.skip();
 }
@@ -932,6 +935,7 @@ unsafe fn draw_regions(set: &mut Regions) {
 /// The call is a skip when there is a filled buffer or geometry data. `DrawPrimitive` then
 /// draws, and `draw_regions` gives the reason. If there is neither, `DrawPrimitive` returns
 /// immediately.
+#[cfg(any(feature = "rig", test))]
 unsafe fn draw_primitive_regions(set: &mut Regions, this: usize, geom_data: usize, geom_buffer: usize) {
     set.add(this, R::SIZE);
     if vertex_format(geom_buffer, geom_data).is_some() {
@@ -1316,6 +1320,7 @@ pub unsafe fn draw_skinned_primitive_2(
 
 /// The call is a skip when `skin` is not 0. `DrawSkinnedPrimitive2` then draws, and
 /// `draw_regions` gives the reason. With no skin, `DrawSkinnedPrimitive2` returns immediately.
+#[cfg(any(feature = "rig", test))]
 unsafe fn draw_skinned_primitive_2_regions(set: &mut Regions, this: usize, skin: usize) {
     set.add(this, R::SIZE);
     if skin != 0 {
@@ -1567,6 +1572,7 @@ pub unsafe fn end_batch(t: &MainThread, this: usize) {
 /// The call is a skip when the list has an object with a filled buffer or geometry data.
 /// `EndBatch` then draws, and `draw_regions` gives the reason. `EndBatch` returns immediately
 /// when the list is empty, or when its first object has no filled buffer and no geometry data.
+#[cfg(any(feature = "rig", test))]
 unsafe fn end_batch_regions(set: &mut Regions, this: usize) {
     set.add(this, R::SIZE);
     let head: usize = rd(this, R::batchedObjectListHead);

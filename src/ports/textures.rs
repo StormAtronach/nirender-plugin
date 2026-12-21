@@ -16,7 +16,9 @@ use crate::gen::layouts::{
 };
 use crate::main_thread::MainThread;
 use crate::mem::{rd, wr};
+#[cfg(any(feature = "rig", test))]
 use crate::ports::ni::REF_COUNT;
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // ---- members that are not in `gen::layouts`
@@ -1478,12 +1480,14 @@ pub unsafe fn renderer_find_closest_pixel_format(this: usize, prefs: usize) -> u
 // ---- the memory a call can write
 
 /// Returns true when a hash map has a node.
+#[cfg(any(feature = "rig", test))]
 unsafe fn map_has_nodes(map: usize) -> bool {
     hash_map::first(map) != 0
 }
 
 /// `clearHashMap`: the call is a skip when the map has nodes and the allocator hooks are not
 /// active, because the call frees the nodes. The call writes the map and its bucket array.
+#[cfg(any(feature = "rig", test))]
 unsafe fn clear_hash_map_regions(set: &mut Regions, map: usize) {
     if map_has_nodes(map) {
         set.allocates();
@@ -1496,6 +1500,7 @@ unsafe fn clear_hash_map_regions(set: &mut Regions, map: usize) {
 /// frees the bucket array, and the Rust run leaves an empty array to the engine run. The
 /// shadow test cannot put the array back as a region after the free. A map that the call
 /// frees gets no region.
+#[cfg(any(feature = "rig", test))]
 unsafe fn hash_map_dtor_regions(set: &mut Regions, map: usize, freed: bool) {
     if map_has_nodes(map) {
         set.skip();
@@ -1509,6 +1514,7 @@ unsafe fn hash_map_dtor_regions(set: &mut Regions, map: usize, freed: bool) {
 
 /// `Recreate`: the call is a skip when the call destroys a value. Then the call releases a
 /// device object and an engine destructor runs. If not, the call frees the nodes.
+#[cfg(any(feature = "rig", test))]
 unsafe fn manager_recreate_regions(set: &mut Regions, this: usize) {
     let map = this + TM::hashMap_10;
     let buckets: usize = rd(map, HM::arrayBuckets);
@@ -1526,6 +1532,7 @@ unsafe fn manager_recreate_regions(set: &mut Regions, this: usize) {
 }
 
 /// Returns true when `Update` passes its checks and does the conversion and the upload.
+#[cfg(any(feature = "rig", test))]
 unsafe fn update_uploads(data: usize) -> bool {
     let texture: usize = rd(data, SD::vtbl_sgTexture);
     let pixel_data: usize = rd(texture, ST::pixelData);
@@ -1545,6 +1552,7 @@ unsafe fn update_uploads(data: usize) -> bool {
 /// `Update`: the call is a skip when the call uploads. Then the image converter runs, and the
 /// call locks surfaces and can delete the converted data. If not, the call writes its
 /// palette revision at most.
+#[cfg(any(feature = "rig", test))]
 unsafe fn source_data_update_regions(set: &mut Regions, this: usize) {
     if update_uploads(this) {
         set.skip();
@@ -1557,6 +1565,7 @@ unsafe fn source_data_update_regions(set: &mut Regions, this: usize) {
 /// That needs file access, a device texture and `LockRect`. The call is also a skip when the
 /// data is of a class whose `Update` is not the one of this module. The call is also a skip
 /// when the data has no device texture, and when `Update` uploads.
+#[cfg(any(feature = "rig", test))]
 unsafe fn manager_prepare_regions(set: &mut Regions, texture: usize, out_created: usize, out_mipmapped: usize) {
     set.add(out_created, 1);
     set.add(out_mipmapped, 1);
@@ -1583,6 +1592,7 @@ unsafe fn manager_prepare_regions(set: &mut Regions, texture: usize, out_created
 }
 
 /// The call is a skip when the texture has no renderer data: the call makes the data.
+#[cfg(any(feature = "rig", test))]
 unsafe fn skip_without_renderer_data(set: &mut Regions, texture: usize) {
     if texture != 0 && rd::<usize>(texture, T::rendererData) == 0 {
         set.skip();
@@ -1591,6 +1601,7 @@ unsafe fn skip_without_renderer_data(set: &mut Regions, texture: usize) {
 
 /// `ClearTextureData`: the call is a skip when a texture has renderer data. Then the virtual
 /// deleting destructor of the renderer data runs.
+#[cfg(any(feature = "rig", test))]
 unsafe fn clear_texture_data_regions(set: &mut Regions) {
     let mut texture = eng::texture_list_head();
     while texture != 0 {
@@ -1605,6 +1616,7 @@ unsafe fn clear_texture_data_regions(set: &mut Regions) {
 /// The deleting destructor of the base class: the call is a skip when the object has linked
 /// data. Then the virtual deleting destructor of the linked data runs. With flag 1 the call
 /// frees the object, and the object gets no region.
+#[cfg(any(feature = "rig", test))]
 unsafe fn texture_data_deleting_dtor_regions(set: &mut Regions, this: usize, flags: u32) {
     if rd::<usize>(this, TD::vtbl_linkedData) != 0 {
         set.skip();
@@ -1620,6 +1632,7 @@ unsafe fn texture_data_deleting_dtor_regions(set: &mut Regions, this: usize, fla
 /// The destructor of source texture data: the call is a skip when the call releases the
 /// device texture or deletes linked data. The call is also a skip when the palette loses its
 /// last reference.
+#[cfg(any(feature = "rig", test))]
 unsafe fn source_data_dtor_regions(set: &mut Regions, this: usize, freed: bool) {
     let palette: usize = rd(this, SD::palette);
     if rd::<usize>(this, SD::d3dTexture) != 0
@@ -1639,6 +1652,7 @@ unsafe fn source_data_dtor_regions(set: &mut Regions, this: usize, freed: bool) 
 
 /// `setPalette`: the call is a skip when the old palette loses its last reference. Then the
 /// virtual deleting destructor of the old palette runs.
+#[cfg(any(feature = "rig", test))]
 unsafe fn source_data_set_palette_regions(set: &mut Regions, this: usize, palette: usize) {
     set.add(this, SD::SIZE);
     if palette == 0 {
@@ -1658,6 +1672,7 @@ unsafe fn source_data_set_palette_regions(set: &mut Regions, this: usize, palett
 /// `NiDX8BltSourceData::Create`: the call is a skip when the source has a file name or pixel
 /// data. Then the call reads a file or converts pixel data, makes an image surface and locks
 /// it. Only the call that finds no pixel data can run twice. That call writes nothing.
+#[cfg(any(feature = "rig", test))]
 unsafe fn blt_data_create_regions(set: &mut Regions, blt_source: usize) {
     if rd::<usize>(blt_source, BLT_FILENAME) != 0 || rd::<usize>(blt_source, BLT_PIXEL_DATA) != 0 {
         set.skip();
@@ -1666,6 +1681,7 @@ unsafe fn blt_data_create_regions(set: &mut Regions, blt_source: usize) {
 
 /// The destructor of blit data: the call is a skip when the call releases the surface or
 /// deletes linked data.
+#[cfg(any(feature = "rig", test))]
 unsafe fn blt_data_dtor_regions(set: &mut Regions, this: usize, freed: bool) {
     if rd::<usize>(this, BD_SURFACE) != 0 || rd::<usize>(this, BD_LINKED) != 0 {
         set.skip();

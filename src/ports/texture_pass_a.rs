@@ -12,15 +12,20 @@ use crate::d3d::{
 };
 use crate::engine::{
     self, eh_vector_constructor_iterator, eh_vector_destructor_iterator, ni_object_release, ni_pointer_set, operator_delete,
-    FILTER_REMAP_MAGNIFY, FILTER_REMAP_MINIFY, FILTER_REMAP_MIP, MAX_SIMULTANEOUS_TEXTURES, MAX_TEXTURE_BLEND_STAGES,
-    NI_REF_OBJECT_COUNT, VTBL_NI_DX8_TEXTURE_PASS, VTBL_NI_REF_OBJECT,
+    FILTER_REMAP_MAGNIFY, FILTER_REMAP_MINIFY, FILTER_REMAP_MIP, NI_REF_OBJECT_COUNT, VTBL_NI_DX8_TEXTURE_PASS,
+    VTBL_NI_REF_OBJECT,
 };
+#[cfg(any(feature = "rig", test))]
+use crate::engine::{MAX_SIMULTANEOUS_TEXTURES, MAX_TEXTURE_BLEND_STAGES};
 use crate::gen::layouts::{
     NiDX8RenderState as RS, NiDX8Renderer as R, NiDX8TexturePass as TP, NiDX8TexturePass__1 as SP, NiDX8TextureStage as TS,
     NiPixelData, NiPixelFormat,
 };
 use crate::mem::{rd, wr};
-use crate::ports::ni::{self, release_and_clear, REF_COUNT};
+#[cfg(any(feature = "rig", test))]
+use crate::ports::ni::REF_COUNT;
+use crate::ports::ni::{self, release_and_clear};
+#[cfg(any(feature = "rig", test))]
 use crate::shadow::Regions;
 
 // ---- engine data at fixed addresses ----------------------------------------------------
@@ -38,6 +43,7 @@ const SUBPASS_PIXEL_SHADER: usize = SP::field_4C;
 const SUBPASS_VERTEX_SHADER: usize = SP::field_50;
 /// `$1::field_C`: -1 until the sub-pass has a pixel shader.
 const SUBPASS_SLOTS_USED_1: usize = SP::field_C;
+#[cfg(any(feature = "rig", test))]
 const SUBPASS_SLOTS_USED_2: usize = SP::field_10;
 
 const STAGES_PER_BANK: usize = 8;
@@ -733,10 +739,12 @@ pub unsafe fn apply_vertex_shader(this: usize, handle: u32) -> u32 {
 // ---- regions ---------------------------------------------------------------------------
 
 /// The objects that a call releases, with the number of references that each one loses.
+#[cfg(any(feature = "rig", test))]
 struct Drops {
     list: Vec<(usize, u32)>,
 }
 
+#[cfg(any(feature = "rig", test))]
 impl Drops {
     fn new() -> Drops {
         Drops { list: Vec::new() }
@@ -767,6 +775,7 @@ impl Drops {
 }
 
 /// The storage of the array of sub-passes.
+#[cfg(any(feature = "rig", test))]
 unsafe fn add_storage(set: &mut Regions, this: usize) {
     set.add(
         rd(this, TP::TArray_18_storage),
@@ -778,6 +787,7 @@ unsafe fn add_storage(set: &mut Regions, this: usize) {
 /// makes the storage again. The call is a skip when the end index is more than 2. The array
 /// is then not in a state that the function leaves it in. The call is a skip when a texture
 /// loses its last reference, because the call deletes the texture.
+#[cfg(any(feature = "rig", test))]
 unsafe fn reset_for_new_frame_regions(set: &mut Regions, this: usize) {
     set.add(this, TP::SIZE);
     if rd::<u32>(this, TP::TArray_18_storageCount) != 2 || rd::<u32>(this, TP::TArray_18_endIndex) > 2 {
@@ -797,6 +807,7 @@ unsafe fn reset_for_new_frame_regions(set: &mut Regions, this: usize) {
 }
 
 /// No call is a skip. The function writes the pass and one slot of the array.
+#[cfg(any(feature = "rig", test))]
 unsafe fn set_stage_object_regions(set: &mut Regions, this: usize, index: u32) {
     set.add(this, TP::SIZE);
     if index < rd::<u32>(this, TP::TArray_18_storageCount) {
@@ -805,6 +816,7 @@ unsafe fn set_stage_object_regions(set: &mut Regions, this: usize, index: u32) {
 }
 
 /// The values that `getAvailableSlotCounts` returns, without the call.
+#[cfg(any(feature = "rig", test))]
 unsafe fn free_slots(subpass: usize) -> (u32, u32) {
     let used: u32 = rd(subpass, SUBPASS_SLOTS_USED_1);
     let limit: u32 = rd(MAX_TEXTURE_BLEND_STAGES, 0);
@@ -816,6 +828,7 @@ unsafe fn free_slots(subpass: usize) -> (u32, u32) {
 }
 
 /// The current sub-pass as the "acquire" functions find it, or 0 when they must make one.
+#[cfg(any(feature = "rig", test))]
 unsafe fn current_subpass_without_allocation(this: usize) -> usize {
     let current: usize = rd(this, TP::substruct_14);
     if current != 0 {
@@ -826,6 +839,7 @@ unsafe fn current_subpass_without_allocation(this: usize) -> usize {
 
 /// The regions of a call that goes to the next sub-pass. The call is a skip when the next
 /// slot is outside the array or has no sub-pass, because the function then allocates.
+#[cfg(any(feature = "rig", test))]
 unsafe fn advance_regions(set: &mut Regions, this: usize) {
     let next = rd::<u32>(this, TP::field_C).wrapping_add(1);
     if next >= rd::<u32>(this, TP::count_10)
@@ -838,6 +852,7 @@ unsafe fn advance_regions(set: &mut Regions, this: usize) {
 
 /// The call is a skip when the function must make the current sub-pass. It is also a skip
 /// when `advance_regions` finds that the step to the next sub-pass allocates.
+#[cfg(any(feature = "rig", test))]
 unsafe fn acquire_subpass_with_capacity_regions(set: &mut Regions, this: usize, need_2: u32, need_1: u32) {
     set.add(this, TP::SIZE);
     add_storage(set, this);
@@ -853,6 +868,7 @@ unsafe fn acquire_subpass_with_capacity_regions(set: &mut Regions, this: usize, 
 }
 
 /// The call is a skip when the function must make the current sub-pass.
+#[cfg(any(feature = "rig", test))]
 unsafe fn init_or_check_subpass_regions(set: &mut Regions, this: usize) {
     set.add(this, TP::SIZE);
     add_storage(set, this);
@@ -863,6 +879,7 @@ unsafe fn init_or_check_subpass_regions(set: &mut Regions, this: usize) {
 
 /// The call is a skip when the function must make the current sub-pass. It is also a skip
 /// when `advance_regions` finds that the step to the next sub-pass allocates.
+#[cfg(any(feature = "rig", test))]
 unsafe fn acquire_subpass_for_pixel_shader_regions(set: &mut Regions, this: usize) {
     set.add(this, TP::SIZE);
     add_storage(set, this);

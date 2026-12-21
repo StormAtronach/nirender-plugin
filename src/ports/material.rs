@@ -116,6 +116,7 @@ pub unsafe fn update_to_device(this: usize, device: usize) {
     crate::d3d::device_set_material(device, entry);
 }
 
+#[cfg(any(feature = "rig", test))]
 unsafe fn update_to_device_regions(set: &mut crate::shadow::Regions, this: usize) {
     set.add(this, MM::SIZE);
     set.add(PATCH_RENDER_TARGET_FLAGS, 1);
@@ -123,6 +124,7 @@ unsafe fn update_to_device_regions(set: &mut crate::shadow::Regions, this: usize
 
 /// The call is a skip when the material has no entry and the allocator hooks are not active.
 /// The call allocates the entry then.
+#[cfg(any(feature = "rig", test))]
 unsafe fn set_current_material_regions(set: &mut crate::shadow::Regions, this: usize, material: usize) {
     set.add(this, MM::SIZE);
     set.add(material, MP::SIZE);
