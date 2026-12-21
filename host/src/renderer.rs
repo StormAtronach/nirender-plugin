@@ -3221,12 +3221,7 @@ impl MakingTimes {
 
 /// The world shader's text with the extension's text, in the form of the device's texture tier.
 fn world_source_of(extension_text: &str, tier: request::TextureTier) -> String {
-    let source = request::world_shader_source(extension_text);
-    if tier == request::TextureTier::C {
-        request::tier_c_shader_source(&source)
-    } else {
-        source
-    }
+    request::world_shader_source(extension_text, tier)
 }
 
 /// The world shader's module, made under [`gpu::guarded`], and its error.
@@ -3813,7 +3808,6 @@ mod array_change_tests {
 #[cfg(test)]
 mod world_fallback_tests {
     use super::*;
-    use crate::extension::{PLAIN_DRAW, PLAIN_SKY};
 
     /// An extension with a list of fallback texts and a built-in text, which notes what the
     /// renderer asked and heard.
@@ -3857,8 +3851,8 @@ mod world_fallback_tests {
     /// A text with the plant: each of its world pipelines fails on the device.
     fn planted(label: &str) -> ShaderText {
         ShaderText {
-            sky: Some(format!("{CORE_MOD_FAULT_PLANT}\n{PLAIN_SKY}")),
-            draw: Some(PLAIN_DRAW.to_string()),
+            sky: Some(CORE_MOD_FAULT_PLANT.to_string()),
+            draw: None,
             label: label.to_string(),
             tone_at_end: false,
         }
@@ -4042,16 +4036,16 @@ mod world_fallback_tests {
 
     #[test]
     fn the_text_of_an_extension_without_functions_is_the_plain_text() {
-        // The plain text has the line of the mode "mge" (W766 commit 6) before the functions.
+        // The plain text has the line of the mode "mge" (W766 commit 6) and no function: the world
+        // shader gives each hook its default (`world_hooks::HOOKS`).
         let mge = crate::extension::tone_at_end_wgsl(false);
-        assert_eq!(
-            ShaderText::default().extension_text(),
-            format!("{mge}{PLAIN_SKY}\n{PLAIN_DRAW}\n")
-        );
+        assert_eq!(ShaderText::default().extension_text(), format!("{mge}\n\n"));
         assert_eq!(
             crate::extension::extension_shaders(None),
             ShaderText::default().extension_text()
         );
+        let world = request::world_shader_source(&ShaderText::default().extension_text(), request::TextureTier::A);
+        assert!(world.ends_with(&crate::world_hooks::missing_defaults("")));
     }
 }
 

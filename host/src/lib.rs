@@ -73,6 +73,7 @@ mod tag;
 mod extension;
 #[path = "../../src/stream_format.rs"]
 pub mod stream_format;
+mod world_hooks;
 // The one home of the records' tags, head words and flags, and of the numbers of the render link
 // that the records carry (the scene kinds, the classes, the events), shared with the plugin crate
 // (see the file). Public: the extension of mgeHost64 names the classes and the kinds from here.
@@ -143,7 +144,7 @@ mod stage_shaders;
 /// helper of MGE XE, `shader_check` of mgeHost64).
 pub use request::{
     fixed_limits, keeps_above_1_constant, required_features, required_features_of, store_keeping_wgsl, store_wgsl,
-    tier_c_shader_source, world_shader_source, world_variant_source, TextureTier, KEEPS_ABOVE_1,
+    world_shader_source, world_variant_source, TextureTier, KEEPS_ABOVE_1,
 };
 use stage_groups::{StageGroups, StageKey};
 pub use stage_shaders::stage_rewrite_refusals;

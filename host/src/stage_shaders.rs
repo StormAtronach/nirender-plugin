@@ -566,7 +566,7 @@ fn kinds() -> Vec<(&'static str, StageKey)> {
 }
 
 /// The kinds of stage key whose text the rewrite cannot make from a world shader's text
-/// ([`crate::world_shader_source`], or its tier C form [`crate::tier_c_shader_source`]), each as
+/// ([`crate::world_shader_source`], in either texture tier), each as
 /// "(the kind): (the part that refused)". Empty when the rewrite makes a text for each kind.
 /// Every kind has the same text since W530 step 2, so a refusal names every kind.
 ///
@@ -1587,7 +1587,11 @@ mod tests {
     use bytemuck::Zeroable;
 
     fn world() -> String {
-        crate::request::world_shader_source(&crate::extension::extension_shaders(None))
+        world_of(crate::request::TextureTier::A)
+    }
+
+    fn world_of(tier: crate::request::TextureTier) -> String {
+        crate::request::world_shader_source(&crate::extension::extension_shaders(None), tier)
     }
 
     fn key(count: u8, alpha_test: u8) -> StageKey {
@@ -2043,7 +2047,7 @@ mod tests {
         for stage in 1..STAGES {
             let before = stage - 1;
             let read = format!(
-                "    texels[{stage}] = stage_texel({stage}u, bump_light({before}u, texels[{before}], textureSample("
+                "    texels[{stage}] = stage_texel({stage}u, bump_light({before}u, texels[{before}], stage_read_{stage}("
             );
             assert_eq!(shader.matches(&read).count(), 1, "{read}");
             assert_eq!(
@@ -2119,7 +2123,7 @@ mod tests {
         // The mod's text here is not code that compiles: the rewrite works on the text and does not read WGSL.
         let mod_text: String = copies.concat();
         let own = crate::extension::extension_shaders(None);
-        let world = crate::request::world_shader_source(&format!("{own}{mod_text}"));
+        let world = crate::request::world_shader_source(&format!("{own}{mod_text}"), crate::request::TextureTier::A);
         assert_eq!(stage_rewrite_refusals(&world), Vec::<String>::new());
         let source = fragment_source(&world).unwrap();
         for copy in &copies[..copies.len() - 1] {
@@ -2140,7 +2144,7 @@ mod tests {
         let world = world();
         assert_eq!(stage_rewrite_refusals(&world), Vec::<String>::new());
         assert_eq!(
-            stage_rewrite_refusals(&crate::tier_c_shader_source(&world)),
+            stage_rewrite_refusals(&world_of(crate::request::TextureTier::C)),
             Vec::<String>::new()
         );
     }
@@ -2169,7 +2173,7 @@ mod tests {
 
     #[test]
     fn the_tier_c_text_rewrites_too() {
-        let world = crate::request::tier_c_shader_source(&world());
+        let world = world_of(crate::request::TextureTier::C);
         assert!(fragment_source(&world).is_ok());
     }
 

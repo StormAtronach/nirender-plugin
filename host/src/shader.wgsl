@@ -1,6 +1,5 @@
-// The binding arrays are an extension of WGSL that the shader must enable before any
-// other item.
-enable wgpu_binding_array;
+// The text of a texture tier puts its `enable` directive before this text, and its textures,
+// samplers and reads of them after it (`request::world_shader_source`).
 
 // The work of the fixed-function pipeline of Direct3D 8 for one draw of the game: transform,
 // lighting for each vertex, the texture stages, the alpha test and the fog. One shader does
@@ -488,10 +487,9 @@ var<private> world_dy: vec3f;
 // The tangent of the pixel (W767): the vertices' tangents in the world and the sign of the
 // bitangent, made in `fs` with the gradients above. Zero for a draw with no tangents.
 var<private> pixel_tangent: vec4f;
-// The textures and the samplers of the frame in binding arrays: a stage names its slots
-// in its record (x the texture, y the sampler; the slot 0 is white and plain).
-@group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;
-@group(1) @binding(1) var samplers: binding_array<sampler>;
+// The textures and the samplers of the frame (group 1) are in the text of the device's texture
+// tier, with the reads of them (`request::texture_access_wgsl`): `stage_read_0` to
+// `stage_read_7`, the `first_map_*` reads of the first stage's texture, and `slot_map_grad`.
 
 struct VertexIn {
     @location(0) position: vec3f,
@@ -1003,13 +1001,13 @@ fn final_coordinate(index: u32, value: vec4f) -> vec2f {
 // The first texture of the draw with its sampler, at level 0: for `extension_clouds_color`,
 // which may read it in a branch and at moved coordinates.
 fn cloud_texture(uv: vec2f) -> vec4f {
-    return textureSampleLevel(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv, 0.0);
+    return first_map_level(uv, 0.0);
 }
 
 // The first texture of the draw with its sampler, at the level of the first stage's own read:
 // for `extension_particle_color`, which may read it in a branch and at moved coordinates.
 fn particle_texture(uv: vec2f) -> vec4f {
-    return textureSampleGrad(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv, first_stage_dx, first_stage_dy);
+    return first_map_grad(uv, first_stage_dx, first_stage_dy);
 }
 
 // The draw takes the PBR light (W755): stage 0 has PBR maps (PBR_BIT) and the extension lights
@@ -1021,7 +1019,7 @@ fn draw_pbr() -> bool {
 }
 // A map of the draw's PBR maps at stage 0's coordinate.
 fn pbr_map(slot: u32) -> vec4f {
-    return textureSampleGrad(textures[slot], samplers[draws[record].stages[0].slots.y], first_stage_uv, first_stage_dx, first_stage_dy);
+    return slot_map_grad(slot, first_stage_uv, first_stage_dx, first_stage_dy);
 }
 // The base texel of a PBR draw: the texel that stage 0 reads.
 fn pbr_base() -> vec4f {
@@ -1099,18 +1097,6 @@ fn gradient_frame_normal(turned: vec3f, normal: vec3f, position_dx: vec3f, posit
 }
 // NORMAL FRAMES END
 
-// The first texture of the draw for `sky_map_read`: its size at level 0, its number of levels and a
-// read at an explicit level, with the stage's sampler.
-fn first_map_size() -> vec2f {
-    return vec2f(textureDimensions(textures[draws[record].stages[0].slots.x], 0));
-}
-fn first_map_levels() -> u32 {
-    return textureNumLevels(textures[draws[record].stages[0].slots.x]);
-}
-fn first_map_level(uv: vec2f, level: f32) -> vec4f {
-    return textureSampleLevel(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv, level);
-}
-
 // SKY MAP READ BEGIN: the GPU test of `sky_read.rs` takes the text between the marks.
 // The read of stage 0 for a BILERP map of the sky with W632's `sky_map_filter` (AREA_READ_BIT of
 // `counts.w`; `sky_read::SkyMapFilter`). The engine reads level 0 of such a map: sharp, but a large
@@ -1187,7 +1173,7 @@ fn land_texel(uv: vec2f, own: vec4f) -> vec4f {
             samples[at] = own_texture_read;
             continue;
         }
-        samples[at] = textureSampleGrad(textures[slot], samplers[draws[record].stages[0].slots.y], uv, first_stage_dx, first_stage_dy);
+        samples[at] = slot_map_grad(slot, uv, first_stage_dx, first_stage_dy);
         if slot == own_slot {
             own_texture_read = samples[at];
             own_texture_read_made = true;
@@ -1306,16 +1292,16 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     }
     var texels: array<vec4f, 8>;
     // A bump stage moves the coordinate of the stage after it.
-    texels[0] = first_stage_texel(final_coordinate(0u, inp.coordinate0), textureSample(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], final_coordinate(0u, inp.coordinate0)));
-    texels[1] = stage_texel(1u, bump_light(0u, texels[0], textureSample(textures[draws[record].stages[1].slots.x], samplers[draws[record].stages[1].slots.y], final_coordinate(1u, inp.coordinate1) + bump_move(0u, texels[0]))));
-    texels[2] = stage_texel(2u, bump_light(1u, texels[1], textureSample(textures[draws[record].stages[2].slots.x], samplers[draws[record].stages[2].slots.y], final_coordinate(2u, inp.coordinate2) + bump_move(1u, texels[1]))));
-    texels[3] = stage_texel(3u, bump_light(2u, texels[2], textureSample(textures[draws[record].stages[3].slots.x], samplers[draws[record].stages[3].slots.y], final_coordinate(3u, inp.coordinate3) + bump_move(2u, texels[2]))));
-    texels[4] = stage_texel(4u, bump_light(3u, texels[3], textureSample(textures[draws[record].stages[4].slots.x], samplers[draws[record].stages[4].slots.y], final_coordinate(4u, inp.coordinate4) + bump_move(3u, texels[3]))));
-    texels[5] = stage_texel(5u, bump_light(4u, texels[4], textureSample(textures[draws[record].stages[5].slots.x], samplers[draws[record].stages[5].slots.y], final_coordinate(5u, inp.coordinate5) + bump_move(4u, texels[4]))));
+    texels[0] = first_stage_texel(final_coordinate(0u, inp.coordinate0), stage_read_0(final_coordinate(0u, inp.coordinate0)));
+    texels[1] = stage_texel(1u, bump_light(0u, texels[0], stage_read_1(final_coordinate(1u, inp.coordinate1) + bump_move(0u, texels[0]))));
+    texels[2] = stage_texel(2u, bump_light(1u, texels[1], stage_read_2(final_coordinate(2u, inp.coordinate2) + bump_move(1u, texels[1]))));
+    texels[3] = stage_texel(3u, bump_light(2u, texels[2], stage_read_3(final_coordinate(3u, inp.coordinate3) + bump_move(2u, texels[2]))));
+    texels[4] = stage_texel(4u, bump_light(3u, texels[3], stage_read_4(final_coordinate(4u, inp.coordinate4) + bump_move(3u, texels[3]))));
+    texels[5] = stage_texel(5u, bump_light(4u, texels[4], stage_read_5(final_coordinate(5u, inp.coordinate5) + bump_move(4u, texels[4]))));
     // Stages 6 and 7 are the first two of the overflow record. A draw without one reads its own
     // stage 0 there, and no stage uses that texel.
-    texels[6] = stage_texel(6u, bump_light(5u, texels[5], textureSample(textures[draws[stage_record(6u)].stages[0].slots.x], samplers[draws[stage_record(6u)].stages[0].slots.y], final_coordinate(6u, inp.coordinate6) + bump_move(5u, texels[5]))));
-    texels[7] = stage_texel(7u, bump_light(6u, texels[6], textureSample(textures[draws[stage_record(7u)].stages[1].slots.x], samplers[draws[stage_record(7u)].stages[1].slots.y], final_coordinate(7u, inp.coordinate7) + bump_move(6u, texels[6]))));
+    texels[6] = stage_texel(6u, bump_light(5u, texels[5], stage_read_6(final_coordinate(6u, inp.coordinate6) + bump_move(5u, texels[5]))));
+    texels[7] = stage_texel(7u, bump_light(6u, texels[6], stage_read_7(final_coordinate(7u, inp.coordinate7) + bump_move(6u, texels[6]))));
 
     if (draw_counts_w() & SKY_DOME_BIT) != 0u {
         if DEBUG_VIEW == VIEW_FOG {
@@ -1500,7 +1486,7 @@ fn vs_cast(in: VertexIn) -> CastOut {
 fn fs_cast_alpha(in: CastOut) {
     record = in.record;
     let uv = final_coordinate(0u, in.coordinate0);
-    let texel = textureSample(textures[draws[record].stages[0].slots.x], samplers[draws[record].stages[0].slots.y], uv);
+    let texel = stage_read_0(uv);
     let diffuse = vec4f(1.0, 1.0, 1.0, in.diffuse_alpha);
     var alpha = in.diffuse_alpha;
     if stage_count() > 0u {

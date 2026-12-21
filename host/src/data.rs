@@ -1104,7 +1104,8 @@ mod tests {
     #[test]
     fn the_shaders_record_has_the_size_and_the_stages_of_draw_data() {
         use wgpu::naga::{ArraySize, TypeInner};
-        let source = crate::request::world_shader_source(&crate::extension::extension_shaders(None));
+        let source =
+            crate::request::world_shader_source(&crate::extension::extension_shaders(None), crate::request::TextureTier::A);
         let module = crate::parse_wgsl("the world shader", &source);
         let draw = module
             .types

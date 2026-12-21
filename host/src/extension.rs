@@ -1132,18 +1132,13 @@ pub struct ShaderText {
     pub tone_at_end: bool,
 }
 
-/// The sky functions of a world shader whose extension has none: they change nothing.
-pub(crate) const PLAIN_SKY: &str = "fn extension_sky_position(position: vec3f) -> vec3f { return position; }\nfn extension_sky_color(direction: vec3f, pixel: vec2f) -> vec3f { return vec3f(0.0); }\n";
-
-/// The draw functions of a world shader whose extension has none: they change nothing.
-pub(crate) const PLAIN_DRAW: &str = "fn extension_shade(in: VertexOut) -> vec4f { return in.vertex_color; }\nfn extension_finish(color: vec3f, alpha: f32, clear: f32) -> vec4f { return vec4f(fogged(color, clear), alpha); }\n";
-
 impl ShaderText {
-    /// The WGSL at the end of the world shader: the sky functions and the draw functions of this
-    /// text, or those that change nothing, and the constant of [`ShaderText::tone_at_end`].
+    /// The WGSL at the end of the world shader: the constant of [`ShaderText::tone_at_end`], then
+    /// the sky functions and the draw functions of this text. The world shader gives each hook
+    /// that the text does not define its default (`world_hooks::HOOKS`).
     pub(crate) fn extension_text(&self) -> String {
-        let sky = self.sky.as_deref().unwrap_or(PLAIN_SKY);
-        let draw = self.draw.as_deref().unwrap_or(PLAIN_DRAW);
+        let sky = self.sky.as_deref().unwrap_or("");
+        let draw = self.draw.as_deref().unwrap_or("");
         format!("{}{sky}\n{draw}\n", tone_at_end_wgsl(self.tone_at_end))
     }
 }
@@ -1158,7 +1153,7 @@ pub(crate) fn tone_at_end_wgsl(tone_at_end: bool) -> String {
 pub(crate) const TONE_AT_END_CONST: &str = "const MGE_XE_TONE_AT_END: bool = ";
 
 /// The WGSL of the extension at the end of the shader: its sky functions and its draw
-/// functions, or those that change nothing.
+/// functions ([`ShaderText::extension_text`]).
 pub(crate) fn extension_shaders(extension: Option<&dyn Extension>) -> String {
     ShaderText {
         sky: extension.and_then(|extension| extension.sky_shader()),
@@ -1212,7 +1207,7 @@ mod tests {
 
     #[test]
     fn the_default_finish_takes_the_fog_of_the_draw() {
-        let text = extension_shaders(None);
+        let text = crate::world_hooks::missing_defaults(&extension_shaders(None));
         assert!(text.contains("fogged(color, clear)"), "{text}");
     }
 

@@ -318,11 +318,18 @@ mod tests {
             assert_eq!((shader.matches(begin).count(), shader.matches(end).count()), (1, 1));
             &shader[shader.find(begin).unwrap()..shader.find(end).unwrap()]
         };
+        // The read by slot of tier A (`request::texture_access_wgsl`), which `land_texel` calls.
+        let access = crate::request::texture_access_wgsl(crate::request::TextureTier::A);
+        let slot_read = access
+            .lines()
+            .find(|line| line.starts_with("fn slot_map_grad("))
+            .expect("the read by slot");
         let source = format!(
             "enable wgpu_binding_array;\n{constant}{stage}{draw}{blend}\n\
              @group(0) @binding(8) var<storage, read> draws: array<Draw>;\n\
              @group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;\n\
              @group(1) @binding(1) var samplers: binding_array<sampler>;\n\
+             {slot_read}\n\
              var<private> record: u32;\n\
              var<private> first_stage_dx: vec2f;\n\
              var<private> first_stage_dy: vec2f;\n\

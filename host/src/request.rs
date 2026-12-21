@@ -121,56 +121,59 @@ impl TextureTier {
     }
 }
 
-/// The world shader of tier C: the source of tier A with the two binding arrays of group 1
-/// replaced by 8 textures (`t0` to `t7`, bindings 0 to 7) and 8 samplers (`s0` to `s7`,
-/// bindings 8 to 15), and each stage sampling its own pair. Every stage of a draw samples
-/// its pair: an unused stage has the white texture and a plain sampler in its group. A
-/// stage's pair may be read in more than one place (`cloud_texture` reads the first), and its
-/// texture may be queried alone (`first_map_size` reads the first's size).
-pub fn tier_c_shader_source(source: &str) -> String {
-    let mut out = source.replacen("enable wgpu_binding_array;\n", "", 1);
-    let arrays = "@group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;\n@group(1) @binding(1) var samplers: binding_array<sampler>;\n";
-    assert!(
-        out.contains(arrays),
-        "the binding arrays of group 1 are not in the world shader"
-    );
-    let mut fixed = String::new();
+/// The textures and the samplers of group 1 in the form of `tier`, and the reads of the world
+/// shader through them: the read of each stage at its coordinate (`stage_read_0` to
+/// `stage_read_7`), the first stage's texture (`first_map_size`, `first_map_levels`,
+/// `first_map_level`, `first_map_grad`), and the texture in a slot with the first stage's sampler
+/// (`slot_map_grad`: the PBR maps of W755 and the land textures of W811). `shader.wgsl` reads the
+/// textures through these functions only.
+/// - Tier A: the binding arrays of the frame; a stage names its slots in its record (x the
+///   texture, y the sampler; the slot 0 is white and plain).
+/// - Tier C: 8 textures (`t0` to `t7`, bindings 0 to 7) and 8 samplers (`s0` to `s7`, bindings 8
+///   to 15), and each stage samples its own pair: an unused stage has the white texture and a
+///   plain sampler in its group. Tier C has no draw with PBR_BIT (`Renderer::pbr_maps`) or
+///   LAND_BIT (a land variant is made on tier A only, `retained.rs`), so a read by slot takes
+///   stage 0's pair and no draw takes its branch.
+pub(crate) fn texture_access_wgsl(tier: TextureTier) -> String {
+    let pair = |stage: usize| match tier {
+        TextureTier::A => array_pair_text(stage),
+        TextureTier::C => format!("t{stage}, s{stage}"),
+    };
+    let (mut out, first_texture, slot_pair) = match tier {
+        TextureTier::A => (
+            "@group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;\n\
+             @group(1) @binding(1) var samplers: binding_array<sampler>;\n"
+                .to_string(),
+            "textures[draws[record].stages[0].slots.x]",
+            "textures[slot], samplers[draws[record].stages[0].slots.y]",
+        ),
+        TextureTier::C => {
+            let mut fixed = String::new();
+            for stage in 0..STAGES {
+                fixed += &format!("@group(1) @binding({stage}) var t{stage}: texture_2d<f32>;\n");
+            }
+            for stage in 0..STAGES {
+                fixed += &format!("@group(1) @binding({}) var s{stage}: sampler;\n", STAGES + stage);
+            }
+            (fixed, "t0", "t0, s0")
+        }
+    };
     for stage in 0..STAGES {
-        fixed += &format!("@group(1) @binding({stage}) var t{stage}: texture_2d<f32>;\n");
-    }
-    for stage in 0..STAGES {
-        fixed += &format!("@group(1) @binding({}) var s{stage}: sampler;\n", STAGES + stage);
-    }
-    out = out.replacen(arrays, &fixed, 1);
-    for stage in 0..STAGES {
-        let indexed = array_pair_text(stage);
-        assert!(out.contains(&indexed), "stage {stage} does not sample the arrays");
-        out = out.replace(&indexed, &format!("t{stage}, s{stage}"));
-        // A query of the texture alone (its size and levels: `first_map_size`, `first_map_levels`).
-        out = out.replace(
-            &format!("textures[draws[record].stages[{stage}].slots.x]"),
-            &format!("t{stage}"),
+        out += &format!(
+            "fn stage_read_{stage}(uv: vec2f) -> vec4f {{ return textureSample({}, uv); }}\n",
+            pair(stage)
         );
     }
-    // The PBR maps (W755, `pbr_map`) and the land textures (W811, `land_texel`): tier C has no draw
-    // with PBR_BIT (`Renderer::pbr_maps`) or LAND_BIT (a land variant is made on tier A only,
-    // `retained.rs`), so each read takes stage 0's pair and no draw takes its branch.
-    assert_eq!(
-        out.matches(SLOT_PAIR).count(),
-        2,
-        "the world shader reads a texture by its slot in the PBR maps and the land textures"
-    );
-    out = out.replace(SLOT_PAIR, "t0, s0");
-    assert!(
-        !out.contains("textures[") && !out.contains("samplers["),
-        "the world shader reads the arrays in another place"
+    let first = pair(0);
+    out += &format!(
+        "fn first_map_size() -> vec2f {{ return vec2f(textureDimensions({first_texture}, 0)); }}\n\
+         fn first_map_levels() -> u32 {{ return textureNumLevels({first_texture}); }}\n\
+         fn first_map_level(uv: vec2f, level: f32) -> vec4f {{ return textureSampleLevel({first}, uv, level); }}\n\
+         fn first_map_grad(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {{ return textureSampleGrad({first}, uv, dx, dy); }}\n\
+         fn slot_map_grad(slot: u32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {{ return textureSampleGrad({slot_pair}, uv, dx, dy); }}\n"
     );
     out
 }
-
-/// The texture and the sampler of a read of the texture in `slot` with stage 0's sampler in the
-/// world shader: a PBR map (`pbr_map`) and a land texture (`land_texel`).
-const SLOT_PAIR: &str = "textures[slot], samplers[draws[record].stages[0].slots.y]";
 
 /// The text of the world shader that reads the texture and the sampler of stage `stage` from the
 /// binding arrays: a stage of the record by its index, a later stage from the overflow record
@@ -184,39 +187,35 @@ fn array_pair_text(stage: usize) -> String {
     format!("textures[draws[{holder}].stages[{place}].slots.x], samplers[draws[{holder}].stages[{place}].slots.y]")
 }
 
-/// The source of the world shader with the text of an extension (its sky and draw parts):
-/// `shader.wgsl`, the bits of the draw's flag words ([`crate::draw_bits::wgsl`], for the shader
+/// The source of the world shader with the text of an extension (its sky and draw parts), in the
+/// form of the texture tier `tier`: the binding arrays' `enable` directive on tier A, then
+/// `shader.wgsl`, the textures and their reads ([`texture_access_wgsl`]), the bits of the draw's
+/// flag words ([`crate::draw_bits::wgsl`], for the shader
 /// and the extension), the depth functions after its `enable` directives, the cone of a spot light
 /// ([`crate::spot::WGSL`], for the shader and the extension), the ground blend
 /// ([`crate::LAND_BLEND_WGSL`], for `land_texel`), then the extension's text with
-/// the record of the draw read as `draws[record]` and sent through the functions of the shader.
+/// the record of the draw read as `draws[record]` and sent through the functions of the shader,
+/// then the default of each hook that the text does not define (`world_hooks::HOOKS`).
 /// A text without the line of `MGE_XE_TONE_AT_END` (`crate::extension::tone_at_end_wgsl`) gets
 /// the line of "mge" (false).
-pub fn world_shader_source(extension_text: &str) -> String {
+pub fn world_shader_source(extension_text: &str, tier: TextureTier) -> String {
     let extension = retained::rewrite_extension_text(&extension_text.replace("draw.", "draws[record]."));
     let extension = if extension.contains(crate::extension::TONE_AT_END_CONST) {
         extension
     } else {
         format!("{}{extension}", crate::extension::tone_at_end_wgsl(false))
     };
-    let clouds = if extension.contains("fn extension_clouds_color(") {
-        ""
+    let defaults = crate::world_hooks::missing_defaults(&extension);
+    // The binding arrays are an extension of WGSL that the shader must enable before any other item.
+    let enable = if tier == TextureTier::A {
+        "enable wgpu_binding_array;\n"
     } else {
-        PLAIN_CLOUDS_COLOR
-    };
-    let no_lights = if extension.contains("fn extension_no_lights_shade(") {
         ""
-    } else {
-        NO_LIGHTS_SHADE
-    };
-    let particles = if extension.contains("fn extension_particle_color(") {
-        ""
-    } else {
-        PLAIN_PARTICLE_COLOR
     };
     format!(
-        "{}{}\n{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{clouds}{no_lights}{particles}",
+        "{enable}{}{}\n{}\n{}\n{}\n{}\n{}\n{EXTENSION_BEGIN}{extension}\n{EXTENSION_END}{defaults}",
         include_str!("shader.wgsl"),
+        texture_access_wgsl(tier),
         crate::draw_bits::wgsl(),
         world_store_wgsl(),
         depth::wgsl(),
@@ -299,19 +298,6 @@ pub fn world_variant_source(source: &str, variant: u32) -> Option<String> {
     }
     Some(source.replacen(DEBUG_VIEW_LINE, &format!("const DEBUG_VIEW: u32 = {variant}u;"), 1))
 }
-
-/// `extension_no_lights_shade` of an extension that makes no colour in the vertex stage for a
-/// draw with no lights: the vertex stage's colour stays ([`crate::NO_LIGHTS_BIT`]).
-const NO_LIGHTS_SHADE: &str = "fn extension_no_lights_shade(vertex_color: vec4f, color: vec4f) -> vec4f { return color; }\n";
-
-/// `extension_clouds_color` of an extension that has none: the colour of the vertex times the
-/// first texture ([`crate::CLOUDS_HOOK_BIT`]).
-const PLAIN_CLOUDS_COLOR: &str =
-    "fn extension_clouds_color(p: CloudPixel) -> vec4f { return p.color * cloud_texture(p.texcoords); }\n";
-
-/// `extension_particle_color` of an extension that has none: the colour of the stages stays
-/// ([`crate::PARTICLE_HOOK_BIT`]).
-const PLAIN_PARTICLE_COLOR: &str = "fn extension_particle_color(p: ParticlePixel) -> vec4f { return p.color; }\n";
 
 fn array_features() -> wgpu::Features {
     wgpu::Features::TEXTURE_BINDING_ARRAY
@@ -1127,7 +1113,7 @@ mod tests {
     #[test]
     fn the_colours_are_read_at_the_centroid() {
         use wgpu::naga::{Binding, Sampling, TypeInner};
-        let source = world_shader_source(&crate::extension::extension_shaders(None));
+        let source = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::A);
         let module = crate::parse_wgsl("the world shader", &source);
         let stage_out = module
             .types
@@ -1162,16 +1148,12 @@ mod tests {
                 tone_at_end: on,
             }
             .extension_text();
-            let source = world_shader_source(&text);
+            let source = world_shader_source(&text, TextureTier::A);
             crate::assert_wgsl(&format!("the world shader, tone at end {on}"), &source);
             assert_eq!(source.matches(crate::extension::TONE_AT_END_CONST).count(), 1, "{on}");
             assert!(source.contains(&line(on)), "{on}");
         }
-        let bare = world_shader_source(&format!(
-            "{}\n{}\n",
-            crate::extension::PLAIN_SKY,
-            crate::extension::PLAIN_DRAW
-        ));
+        let bare = world_shader_source(&crate::world_hooks::missing_defaults(""), TextureTier::A);
         assert!(bare.contains(&line(false)), "a text without the line gets mge");
         assert_eq!(bare.matches(crate::extension::TONE_AT_END_CONST).count(), 1);
     }
@@ -1695,7 +1677,7 @@ mod tests {
 
     #[test]
     fn the_world_shader_of_tier_c_is_valid_wgsl() {
-        let source = tier_c_shader_source(&world_shader_source(&crate::extension::extension_shaders(None)));
+        let source = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::C);
         crate::assert_wgsl("tier C", &source);
         // The null test: the check fails on a broken line.
         let broken = source.replacen("var t0: texture_2d<f32>;", "var t0: texture_2d<f32>", 1);
@@ -1705,9 +1687,10 @@ mod tests {
 
     #[test]
     fn tier_c_samples_six_fixed_pairs_and_no_array() {
-        let source = tier_c_shader_source(&world_shader_source(
+        let source = world_shader_source(
             "fn extension_shade(in: VertexOut) -> vec4f { return draw.fog_color; }\n",
-        ));
+            TextureTier::C,
+        );
         assert!(!source.contains("binding_array") && !source.contains("textures[") && !source.contains("samplers["));
         for stage in 0..STAGES {
             assert!(source.contains(&format!("@group(1) @binding({stage}) var t{stage}: texture_2d<f32>;")));
@@ -1725,7 +1708,7 @@ mod tests {
     #[test]
     fn the_world_shaders_stages_share_at_most_the_downlevel_locations() {
         use wgpu::naga::{Binding, ShaderStage, TypeInner};
-        let source = world_shader_source(&crate::extension::extension_shaders(None));
+        let source = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::A);
         let module = crate::parse_wgsl("the world shader", &source);
         let vertex = module
             .entry_points
@@ -1765,7 +1748,7 @@ mod tests {
     #[test]
     fn tier_c_stays_in_the_samplers_and_textures_that_the_request_asks_for() {
         use wgpu::naga::{ImageClass, TypeInner};
-        let source = tier_c_shader_source(&world_shader_source(&crate::extension::extension_shaders(None)));
+        let source = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::C);
         let module = crate::parse_wgsl("the world shader of tier C", &source);
         let (mut samplers, mut textures) = (0, 0);
         for (_, global) in module.global_variables.iter() {
@@ -1807,7 +1790,7 @@ mod tests {
             ..Default::default()
         };
         let (device, _queue) = pollster::block_on(adapter.request_device(&descriptor)).expect("a device");
-        let source = tier_c_shader_source(&world_shader_source(&crate::extension::extension_shaders(None)));
+        let source = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::C);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let _module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("tier c"),
@@ -2115,8 +2098,11 @@ mod tests {
 
     #[test]
     fn the_world_shader_source_joins_the_extension_after_the_depth_functions() {
-        let source = world_shader_source("fn extension_shade(in: VertexOut) -> vec4f { return draw.fog_color; }\n");
-        assert!(source.starts_with("// The binding arrays"), "{}", &source[..40]);
+        let source = world_shader_source(
+            "fn extension_shade(in: VertexOut) -> vec4f { return draw.fog_color; }\n",
+            TextureTier::A,
+        );
+        assert!(source.starts_with("enable wgpu_binding_array;\n"), "{}", &source[..40]);
         assert!(
             source.contains("return draw_fog_color();"),
             "the record read is not sent through the shader's function"
@@ -2128,7 +2114,7 @@ mod tests {
     fn the_world_shader_is_valid_wgsl() {
         crate::assert_wgsl(
             "shader.wgsl",
-            &world_shader_source(&crate::extension::extension_shaders(None)),
+            &world_shader_source(&crate::extension::extension_shaders(None), TextureTier::A),
         );
     }
 
@@ -2137,11 +2123,14 @@ mod tests {
     /// stage keys, each with the extension's text.
     #[test]
     fn the_world_entry_returns_through_the_store() {
-        let world = world_shader_source(&crate::extension::extension_shaders(None));
+        let world = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::A);
         let stages = crate::stage_shaders::fragment_source(&world).expect("the stage rewrite");
         for (label, source) in [
             ("world shader", world.clone()),
-            ("world shader, tier C", tier_c_shader_source(&world)),
+            (
+                "world shader, tier C",
+                world_shader_source(&crate::extension::extension_shaders(None), TextureTier::C),
+            ),
             ("world shader, the stage keys", stages),
         ] {
             crate::assert_entry_returns_through_the_store(label, &source, "fs");
@@ -2154,7 +2143,7 @@ mod tests {
     #[test]
     fn a_world_variant_changes_the_one_debug_view_line() {
         use crate::debug_lines::view_id;
-        let world = world_shader_source(&crate::extension::extension_shaders(None));
+        let world = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::A);
         assert_eq!(world.matches(DEBUG_VIEW_LINE).count(), 1);
         for variant in [view_id::LIGHTS, view_id::SHADOW_LAYERS, view_id::FOG] {
             let source = world_variant_source(&world, variant).expect("the line is there once");
@@ -2165,7 +2154,8 @@ mod tests {
             crate::assert_wgsl(&format!("world variant {variant}"), &source);
         }
         // The text of tier C keeps the line.
-        assert!(world_variant_source(&tier_c_shader_source(&world), view_id::LIGHTS).is_some());
+        let tier_c = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::C);
+        assert!(world_variant_source(&tier_c, view_id::LIGHTS).is_some());
         assert_eq!(world_variant_source(&world.replace(DEBUG_VIEW_LINE, ""), 1), None);
         assert_eq!(world_variant_source(&format!("{world}\n{DEBUG_VIEW_LINE}\n"), 1), None);
     }
@@ -2174,7 +2164,10 @@ mod tests {
     /// before the extension's text, and `shader.wgsl` calls it and has no cone of its own.
     #[test]
     fn the_world_shader_takes_the_one_spot_cone() {
-        let source = world_shader_source("fn extension_shade(in: VertexOut) -> vec4f { return draw.fog_color; }\n");
+        let source = world_shader_source(
+            "fn extension_shade(in: VertexOut) -> vec4f { return draw.fog_color; }\n",
+            TextureTier::A,
+        );
         assert_eq!(source.matches(crate::spot::WGSL).count(), 1);
         assert_eq!(source.matches("fn spot_cone").count(), 1);
         assert!(source.find(crate::spot::WGSL).unwrap() < source.find("fn extension_shade").unwrap());
@@ -2184,56 +2177,42 @@ mod tests {
         );
     }
 
-    /// The vertex stage calls `extension_no_lights_shade` for a draw with no lights: the world
-    /// shader has one, the extension's own or the one that keeps the vertex stage's colour.
+    /// The world shader has each hook of `world_hooks::HOOKS` once: its default for a text without
+    /// it, else the text's own. The own texts of the hooks with a default of their own pass naga in
+    /// tier A and in tier C:
+    /// - the vertex stage calls `extension_no_lights_shade` for a draw with no lights;
+    /// - the fragment stage calls `extension_clouds_color` for the clouds with CLOUDS_HOOK_BIT, and
+    ///   `cloud_texture` reads the first stage's texture at level 0 (tier C: its own pair);
+    /// - the fragment stage calls `extension_particle_color` for a particle with PARTICLE_HOOK_BIT,
+    ///   and `particle_texture` reads the first stage's texture at its own level (tier C: its own
+    ///   pair).
     #[test]
-    fn the_world_shader_has_one_no_lights_shade() {
+    fn the_world_shader_has_each_hook_once() {
         let defaults = crate::extension::extension_shaders(None);
-        let plain = world_shader_source(&defaults);
-        assert_eq!(plain.matches("fn extension_no_lights_shade(").count(), 1);
-        assert!(plain.contains(NO_LIGHTS_SHADE));
-        let own = "fn extension_no_lights_shade(vertex_color: vec4f, color: vec4f) -> vec4f { return vertex_color; }\n";
-        let with_own = world_shader_source(&format!("{defaults}{own}"));
-        assert_eq!(with_own.matches("fn extension_no_lights_shade(").count(), 1);
-        assert!(!with_own.contains(NO_LIGHTS_SHADE));
-        crate::assert_wgsl("shader.wgsl with a no-lights shade", &with_own);
-    }
-
-    /// The fragment stage calls `extension_clouds_color` for the clouds with CLOUDS_HOOK_BIT:
-    /// the world shader has one, the extension's own or the plain one; both pass naga, in tier A
-    /// and in tier C, where `cloud_texture` reads the first stage's own pair.
-    #[test]
-    fn the_world_shader_has_one_clouds_color() {
-        let defaults = crate::extension::extension_shaders(None);
-        let plain = world_shader_source(&defaults);
-        assert_eq!(plain.matches("fn extension_clouds_color(").count(), 1);
-        assert!(plain.contains(PLAIN_CLOUDS_COLOR));
-        let own = "fn extension_clouds_color(p: CloudPixel) -> vec4f { return vec4f(p.direction, 1.0) * cloud_texture(p.texcoords + p.pixel * 0.001); }\n";
-        let with_own = world_shader_source(&format!("{defaults}{own}"));
-        assert_eq!(with_own.matches("fn extension_clouds_color(").count(), 1);
-        assert!(!with_own.contains(PLAIN_CLOUDS_COLOR));
-        crate::assert_wgsl("shader.wgsl with a clouds colour", &with_own);
-        let tier_c = tier_c_shader_source(&with_own);
-        assert!(tier_c.contains("return textureSampleLevel(t0, s0, uv, 0.0);"));
-        crate::assert_wgsl("shader.wgsl of tier C with a clouds colour", &tier_c);
-    }
-
-    /// The fragment stage calls `extension_particle_color` for a particle with PARTICLE_HOOK_BIT:
-    /// the world shader has one, the extension's own or the plain one; both pass naga, in tier A
-    /// and in tier C, where `particle_texture` reads the first stage's own pair.
-    #[test]
-    fn the_world_shader_has_one_particle_color() {
-        let defaults = crate::extension::extension_shaders(None);
-        let plain = world_shader_source(&defaults);
-        assert_eq!(plain.matches("fn extension_particle_color(").count(), 1);
-        assert!(plain.contains(PLAIN_PARTICLE_COLOR));
-        let own = "fn extension_particle_color(p: ParticlePixel) -> vec4f { if particle_adds() { return p.color * p.vertex_color.a; } return p.color * particle_texture(p.texcoords + p.pixel * 0.001) * (1.0 - p.distance * 0.0001); }\n";
-        let with_own = world_shader_source(&format!("{defaults}{own}"));
-        assert_eq!(with_own.matches("fn extension_particle_color(").count(), 1);
-        assert!(!with_own.contains(PLAIN_PARTICLE_COLOR));
-        crate::assert_wgsl("shader.wgsl with a particle colour", &with_own);
-        let tier_c = tier_c_shader_source(&with_own);
-        assert!(tier_c.contains("return textureSampleGrad(t0, s0, uv, first_stage_dx, first_stage_dy);"));
-        crate::assert_wgsl("shader.wgsl of tier C with a particle colour", &tier_c);
+        let plain = world_shader_source(&defaults, TextureTier::A);
+        for hook in &crate::world_hooks::HOOKS {
+            assert_eq!(plain.matches(&format!("fn {}(", hook.name)).count(), 1, "{}", hook.name);
+            assert!(plain.contains(&hook.default_text()), "{}", hook.name);
+        }
+        let own = [
+            "fn extension_no_lights_shade(vertex_color: vec4f, color: vec4f) -> vec4f { return vertex_color; }\n",
+            "fn extension_clouds_color(p: CloudPixel) -> vec4f { return vec4f(p.direction, 1.0) * cloud_texture(p.texcoords + p.pixel * 0.001); }\n",
+            "fn extension_particle_color(p: ParticlePixel) -> vec4f { if particle_adds() { return p.color * p.vertex_color.a; } return p.color * particle_texture(p.texcoords + p.pixel * 0.001) * (1.0 - p.distance * 0.0001); }\n",
+        ];
+        for own in own {
+            let hook = crate::world_hooks::HOOKS
+                .iter()
+                .find(|hook| hook.defined_in(own))
+                .expect("a hook");
+            for tier in [TextureTier::A, TextureTier::C] {
+                let with_own = world_shader_source(&format!("{defaults}{own}"), tier);
+                assert_eq!(with_own.matches(&format!("fn {}(", hook.name)).count(), 1, "{}", hook.name);
+                assert!(!with_own.contains(&hook.default_text()), "{}", hook.name);
+                crate::assert_wgsl(&format!("shader.wgsl of tier {} with {}", tier.name(), hook.name), &with_own);
+            }
+        }
+        let tier_c = texture_access_wgsl(TextureTier::C);
+        assert!(tier_c.contains("return textureSampleLevel(t0, s0, uv, level);"));
+        assert!(tier_c.contains("return textureSampleGrad(t0, s0, uv, dx, dy);"));
     }
 }
