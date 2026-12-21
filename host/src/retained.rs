@@ -92,15 +92,16 @@ fn rigid_moved(shown: &Retained, now: &Retained) -> bool {
 
 /// The bits of `light_range.w` of the record of a retained instance: the world matrix from
 /// the instance, the values of the view from the scene, the lights through the indexes.
-const RETAINED_RECORD_BITS: u32 = 2 | 4 | 8;
+const RETAINED_RECORD_BITS: u32 =
+    crate::draw_bits::INSTANCE_WORLD_BIT | crate::draw_bits::FROM_SCENE_BIT | crate::draw_bits::RETAINED_LIGHTS_BIT;
 
-/// Bit 2 of every retained record: the shader reads the world matrix of a retained draw from
+/// [`crate::draw_bits::INSTANCE_WORLD_BIT`] (2) of every retained record: the shader reads the world matrix of a retained draw from
 /// its instance, never from `Draw.world[0]` (`shader.wgsl`, `vs` and `cast_world_position`).
 /// [`RetainedSet::rebase`] leans on this, so it does not write the place of every slot through
 /// the record; a retained record without the bit would draw at a stale place after a rebase.
 /// A held draw is the one reader of the record's matrix outside the shader: it takes the
 /// slot's matrix instead ([`Slot::held_record`]).
-const _: () = assert!(RETAINED_RECORD_BITS & 2 != 0);
+const _: () = assert!(RETAINED_RECORD_BITS & crate::draw_bits::INSTANCE_WORLD_BIT != 0);
 
 /// The colour of the sphere of a light with an end in the line source `lights`: yellow.
 pub(crate) const LIGHT_WITH_END: [u8; 4] = [255, 220, 0, 255];
