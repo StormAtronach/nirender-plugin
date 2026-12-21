@@ -612,7 +612,8 @@ const TAG_SLOTS: usize = 64;
 
 /// A frame whose frame end comes this long or longer after the frame end before it is slow: it
 /// gets a line of where its time went ([`SlowFrames`]). `NIRENDER_SLOW_FRAME_MS` sets another.
-const SLOW_FRAME_MS: f64 = 20.0;
+/// 33 ms: at 20 ms a run of ordinary frames filled the lines of a session before its end.
+const SLOW_FRAME_MS: f64 = 33.0;
 
 /// The most lines of slow frames in one session.
 const SLOW_FRAME_LINES: u32 = 4000;
@@ -640,7 +641,13 @@ impl SlowFrames {
             .ok()
             .and_then(|text| text.trim().parse().ok())
             .unwrap_or(SLOW_FRAME_MS);
-        SlowFrames { by_tag: [(0, 0); TAG_SLOTS], times_at: [0; super::TIME_COUNT], at: 0, limit_ms, lines: 0 }
+        SlowFrames {
+            by_tag: [(0, 0); TAG_SLOTS],
+            times_at: [0; super::TIME_COUNT],
+            at: 0,
+            limit_ms,
+            lines: 0,
+        }
     }
 
     /// A record of the tag `tag` fed in `ticks`.
@@ -690,7 +697,8 @@ impl SlowFrames {
                     .collect();
                 let (made, sites) = crate::objects::frame_sites(6);
                 format!(
-                    "slow frame {frame}: {wall:.1} ms from the frame end before, {busy:.1} ms in this program, {:.1} ms waiting for the game; the changed slots' upload {:.2} ms; records: {}; parts: {}; gpu objects made: {made}: {sites}",
+                    "slow frame {frame} (ends {}): {wall:.1} ms from the frame end before, {busy:.1} ms in this program, {:.1} ms waiting for the game; the changed slots' upload {:.2} ms; records: {}; parts: {}; gpu objects made: {made}: {sites}",
+                    time_of_day(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()),
                     (wall - busy).max(0.0),
                     upload_seconds * 1000.0,
                     tags.join(", "),
@@ -1916,7 +1924,7 @@ mod tests {
         slow.record(crate::tag::FRAME_END, 10);
         times[0] = 7;
         let line = slow.frame_end(1, &times, 0.002).expect("a line");
-        assert!(line.starts_with("slow frame 1: "), "{line}");
+        assert!(line.starts_with("slow frame 1 (ends ") && line.contains("Z): "), "{line}");
         assert!(line.contains("the changed slots' upload 2.00 ms"), "{line}");
         assert!(line.contains("texture ") && line.contains("(2)"), "{line}");
         assert!(line.contains(crate::TIME_NAMES[0]), "{line}");
