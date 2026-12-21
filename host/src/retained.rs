@@ -2276,44 +2276,6 @@ impl RetainedSet {
     }
 }
 
-/// The planes of a view in the space of the world (the layout of Direct3D, a row vector
-/// times `view * projection`): left, right, bottom, top, near, far, each `(n, d)` with `n`
-/// of length 1 and the inside where `n . p + d >= 0`. The product and the planes are in 64
-/// bits, and that is the fix: the far plane of a perspective is the difference of two columns
-/// that differ by about near / far, and in 32 bits that difference was lost to the rounding of
-/// the world's coordinates in the product far from the origin of the world (a far plane of
-/// 7168 between 7038 and 7299 at Narsis). What stays is the rounding of the 32-bit
-/// projection's own near / far term: a few units, the same everywhere (7170.75 for 7168).
-pub fn view_planes(view: &[f32; 16], projection: &[f32; 16]) -> [[f32; 4]; 6] {
-    planes_of_product(&crate::replay::multiply64(&view.map(f64::from), &projection.map(f64::from)))
-}
-
-/// The planes of [`view_planes`] from the product `view * projection` itself.
-fn planes_of_product(m: &[f64; 16]) -> [[f32; 4]; 6] {
-    let col = |c: usize| [m[c], m[4 + c], m[8 + c], m[12 + c]];
-    let (c0, c1, c2, c3) = (col(0), col(1), col(2), col(3));
-    let add = |a: [f64; 4], b: [f64; 4], sign: f64| {
-        [a[0] + sign * b[0], a[1] + sign * b[1], a[2] + sign * b[2], a[3] + sign * b[3]]
-    };
-    let raw = [
-        add(c3, c0, 1.0),
-        add(c3, c0, -1.0),
-        add(c3, c1, 1.0),
-        add(c3, c1, -1.0),
-        c2,
-        add(c3, c2, -1.0),
-    ];
-    raw.map(|p| {
-        let length = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt().max(1e-300);
-        [
-            (p[0] / length) as f32,
-            (p[1] / length) as f32,
-            (p[2] / length) as f32,
-            (p[3] / length) as f32,
-        ]
-    })
-}
-
 fn in_view(bound: &[f32; 4], planes: &[[f32; 4]; 6]) -> bool {
     planes
         .iter()

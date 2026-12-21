@@ -44,14 +44,6 @@ impl UvAnimation {
 
 const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
-/// The product `a b` of two matrices of Direct3D (row vectors: `v a b`).
-fn multiply(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
-    core::array::from_fn(|i| {
-        let (row, column) = (i / 4, i % 4);
-        (0..4).map(|k| a[row * 4 + k] * b[k * 4 + column]).sum()
-    })
-}
-
 /// The coordinates and the texture transforms of the stages of a draw before a UV
 /// transform, to compose a later step on.
 #[derive(Clone)]
@@ -96,7 +88,7 @@ pub(crate) fn compose_matrix(data: &mut DrawData, set: u32, m: &[f32; 16]) {
             *data.texture_transform_mut(i) = *m;
             data.stage_mut(i).coordinate[2] = 2;
         } else {
-            let composed = multiply(m, data.texture_transform(i));
+            let composed = crate::matrix::multiply(m, data.texture_transform(i));
             *data.texture_transform_mut(i) = composed;
         }
     }

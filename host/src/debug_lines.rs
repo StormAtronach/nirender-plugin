@@ -254,7 +254,7 @@ impl LineList {
     /// the inverse of `view_projection` (the layout of Direct3D: a position is a row vector,
     /// `position * view_projection`). False, and nothing added, when the matrix has no inverse.
     pub fn projection_box(&mut self, view_projection: &[f32; 16], color: [u8; 4], group: LineGroup) -> bool {
-        let Some(inverse) = inverse(view_projection) else {
+        let Some(inverse) = crate::matrix::inverse64(&view_projection.map(f64::from)) else {
             return false;
         };
         let mut corners = [[0.0f64; 3]; 8];
@@ -275,48 +275,6 @@ impl LineList {
         self.box_corners(&corners, color, group);
         true
     }
-}
-
-/// The inverse of a 4 by 4 matrix (16 numbers, row after row), in 64-bit, or `None` when it
-/// has none.
-fn inverse(m: &[f32; 16]) -> Option<[f64; 16]> {
-    let a: [f64; 16] = m.map(f64::from);
-    let at = |row: usize, column: usize| a[row * 4 + column];
-    let s0 = at(0, 0) * at(1, 1) - at(1, 0) * at(0, 1);
-    let s1 = at(0, 0) * at(1, 2) - at(1, 0) * at(0, 2);
-    let s2 = at(0, 0) * at(1, 3) - at(1, 0) * at(0, 3);
-    let s3 = at(0, 1) * at(1, 2) - at(1, 1) * at(0, 2);
-    let s4 = at(0, 1) * at(1, 3) - at(1, 1) * at(0, 3);
-    let s5 = at(0, 2) * at(1, 3) - at(1, 2) * at(0, 3);
-    let c5 = at(2, 2) * at(3, 3) - at(3, 2) * at(2, 3);
-    let c4 = at(2, 1) * at(3, 3) - at(3, 1) * at(2, 3);
-    let c3 = at(2, 1) * at(3, 2) - at(3, 1) * at(2, 2);
-    let c2 = at(2, 0) * at(3, 3) - at(3, 0) * at(2, 3);
-    let c1 = at(2, 0) * at(3, 2) - at(3, 0) * at(2, 2);
-    let c0 = at(2, 0) * at(3, 1) - at(3, 0) * at(2, 1);
-    let determinant = s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
-    if determinant.abs() < 1e-30 {
-        return None;
-    }
-    let d = 1.0 / determinant;
-    Some([
-        (at(1, 1) * c5 - at(1, 2) * c4 + at(1, 3) * c3) * d,
-        (-at(0, 1) * c5 + at(0, 2) * c4 - at(0, 3) * c3) * d,
-        (at(3, 1) * s5 - at(3, 2) * s4 + at(3, 3) * s3) * d,
-        (-at(2, 1) * s5 + at(2, 2) * s4 - at(2, 3) * s3) * d,
-        (-at(1, 0) * c5 + at(1, 2) * c2 - at(1, 3) * c1) * d,
-        (at(0, 0) * c5 - at(0, 2) * c2 + at(0, 3) * c1) * d,
-        (-at(3, 0) * s5 + at(3, 2) * s2 - at(3, 3) * s1) * d,
-        (at(2, 0) * s5 - at(2, 2) * s2 + at(2, 3) * s1) * d,
-        (at(1, 0) * c4 - at(1, 1) * c2 + at(1, 3) * c0) * d,
-        (-at(0, 0) * c4 + at(0, 1) * c2 - at(0, 3) * c0) * d,
-        (at(3, 0) * s4 - at(3, 1) * s2 + at(3, 3) * s0) * d,
-        (-at(2, 0) * s4 + at(2, 1) * s2 - at(2, 3) * s0) * d,
-        (-at(1, 0) * c3 + at(1, 1) * c1 - at(1, 2) * c0) * d,
-        (at(0, 0) * c3 - at(0, 1) * c1 + at(0, 2) * c0) * d,
-        (-at(3, 0) * s3 + at(3, 1) * s1 - at(3, 2) * s0) * d,
-        (at(2, 0) * s3 - at(2, 1) * s1 + at(2, 2) * s0) * d,
-    ])
 }
 
 #[cfg(test)]
@@ -416,23 +374,6 @@ mod tests {
         }
         list.clear();
         assert!(list.is_empty());
-    }
-
-    /// The inverse times the matrix is the identity.
-    #[test]
-    fn the_inverse_undoes_the_matrix() {
-        let m: [f32; 16] = [
-            2.0, 0.5, 0.0, 1.0, -1.0, 3.0, 0.25, 0.0, 0.0, 1.0, 4.0, -2.0, 5.0, -3.0, 1.0, 1.0,
-        ];
-        let inv = inverse(&m).expect("an inverse");
-        for row in 0..4 {
-            for column in 0..4 {
-                let value: f64 = (0..4).map(|k| f64::from(m[row * 4 + k]) * inv[k * 4 + column]).sum();
-                let identity = if row == column { 1.0 } else { 0.0 };
-                assert!((value - identity).abs() < 1e-9, "({row}, {column}) {value}");
-            }
-        }
-        assert_eq!(inverse(&[0.0; 16]), None);
     }
 
     /// The box of an orthographic projection is the box that it draws: here x from -100 to

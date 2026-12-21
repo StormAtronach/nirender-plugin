@@ -50,6 +50,7 @@ mod land_grid;
 mod late_depth;
 mod line_pass;
 mod live;
+pub mod matrix;
 mod multisample;
 mod picture;
 pub mod spot;
@@ -133,7 +134,7 @@ mod retained;
 mod scene_clamp;
 mod table_order;
 /// The cull planes of a view, relative to its camera (for the views of an extension too).
-pub use retained::view_planes;
+pub use matrix::view_planes;
 pub use table_order::TableOrder;
 mod request;
 mod stage_groups;

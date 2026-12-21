@@ -263,7 +263,7 @@ impl LinePass {
         queue.write_buffer(vertices, 0, bytes);
 
         let turn = view_turn(view);
-        let view_projection = multiply(&turn, projection);
+        let view_projection = crate::matrix::multiply(&turn, projection);
         let (frame_terms, before_terms) = (
             depths.frame.map_or([0.0; 2], |(_, terms)| terms),
             depths.before.map_or([0.0; 2], |(_, terms)| terms),
@@ -337,14 +337,6 @@ fn view_turn(view: &[f32; 16]) -> [f32; 16] {
     turn[13] = 0.0;
     turn[14] = 0.0;
     turn
-}
-
-/// `a * b` with the layout of Direct3D (row after row).
-fn multiply(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
-    core::array::from_fn(|i| {
-        let (row, column) = (i / 4, i % 4);
-        (0..4).map(|k| a[row * 4 + k] * b[k * 4 + column]).sum()
-    })
 }
 
 #[cfg(test)]

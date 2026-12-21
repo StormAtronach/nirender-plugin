@@ -236,11 +236,6 @@ pub(crate) fn plane_of_draw(plane: [f64; 4], origin: Option<[f64; 3]>) -> [f32; 
     [plane[0] as f32, plane[1] as f32, plane[2] as f32, d as f32]
 }
 
-/// `a * b` for two matrices with the layout of Direct3D.
-pub(crate) fn multiply64(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
-    core::array::from_fn(|i| (0..4).map(|k| a[i / 4 * 4 + k] * b[k * 4 + i % 4]).sum())
-}
-
 impl Replay for Replayer<'_> {
     fn count(&self) -> usize {
         self.kept.len()
@@ -294,9 +289,9 @@ impl Replay for Replayer<'_> {
                     to[12 + axis] = origin[axis];
                     from[12 + axis] = -origin[axis];
                 }
-                let change = multiply64(&multiply64(&to, &world), &from);
+                let change = crate::matrix::multiply64(&crate::matrix::multiply64(&to, &world), &from);
                 let old: [f64; 16] = data.view.map(|v| v as f64);
-                data.view = multiply64(&change, &old).map(|v| v as f32);
+                data.view = crate::matrix::multiply64(&change, &old).map(|v| v as f32);
             }
             if let Some(projection) = view.projection {
                 data.projection = crate::depth::gpu_projection(&projection);

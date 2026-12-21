@@ -52,7 +52,7 @@ impl RetainedSet {
             from_set[i * 5] = 1.0;
         }
         from_set[12..15].copy_from_slice(&origin);
-        crate::replay::multiply64(&from_set, world)
+        crate::matrix::multiply64(&from_set, world)
     }
 
     /// The slots that cast into the cascade of `cast`, as (unit, alpha, slot), in the order of
@@ -72,7 +72,7 @@ impl RetainedSet {
     ) -> Vec<(u32, bool, u32)> {
         // All in the world of the game: the bounds are the engine's world bounds (also in a
         // relative set, whose rebase moves no bound), so the box's planes and the eye are too.
-        let planes = planes_of_product(&cast.view_projection);
+        let planes = crate::matrix::planes64(&cast.view_projection);
         let eye = cast.eye;
         let mut order = Vec::new();
         for (index, (slot, cull)) in self.slots.iter().zip(&self.cull).enumerate() {
@@ -468,7 +468,7 @@ mod tests {
         let index = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
         assert_eq!(cast_slots(&set, &cast(OBJECT, true)), [index as u32]);
         // The null: the cascade's box moved into the set's space misses the world bound.
-        let in_set = planes_of_product(&set.set_space(&CASCADE));
+        let in_set = crate::matrix::planes64(&set.set_space(&CASCADE));
         assert!(
             !super::super::in_view(&set.cull[index].bound, &in_set),
             "the box in the set's space must miss the world bound"
