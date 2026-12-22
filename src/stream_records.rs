@@ -271,11 +271,9 @@ pub mod tag {
     pub const LAND_GRID: u32 = 51;
     /// The squares of the land grid: 48 x 48, the 3 x 3 loaded cells of 16 x 16 squares.
     pub const LAND_GRID_SQUARES: usize = 48 * 48;
-    /// The marked cells of the map tiles (`map_casts`, W437 (e')): 3 words, the origin cell of the
-    /// grid (2 i32) and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. Each marked cell
-    /// had a map tile in this load of it, and the tile recorded every shape that casts in it. A
-    /// mask of 0 is "none". Sent at the start of a map scene and of a world scene when the marks
-    /// changed, and again at the start of a capture file.
+    /// Retired (2026-12-22): the cells whose map tile recorded every shape that casts, 3 words. The
+    /// distant statics of the loaded cells cast no shadow at all now, so no plugin sends it. The
+    /// captures of before hold it, so the helper knows the tag and passes over the record.
     pub const MAP_MARKS: u32 = 53;
     /// The cast of a retained instance into the sun's shadow map (W437 8.1, D1438): its id, then
     /// 1 when the cast leaves it out (the engine's walk of the main world scene does not reach

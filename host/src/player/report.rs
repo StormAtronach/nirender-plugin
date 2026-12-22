@@ -326,17 +326,6 @@ impl Player {
             c.cast_records[1],
             self.retained.cast_off_count()
         );
-        let marks = self.retained.map_marks();
-        println!(
-            "map marks (W437 e'): {} records; now {}",
-            c.map_marks_records,
-            marks.map_or("none".to_string(), |(origin, mask)| format!(
-                "{} cells from ({}, {})",
-                mask.count_ones(),
-                origin[0],
-                origin[1]
-            ))
-        );
         println!(
             "clusters: {:.1} lights and {:.0} entries for each frame, {} frames with more lights than a mask holds; {:.3} ms of the helper for each frame (with the world mode's shade of the table's lights)",
             c.cluster_lights as f64 / c.frames.max(1) as f64,

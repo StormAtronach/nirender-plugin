@@ -883,8 +883,6 @@ pub(crate) struct Counts {
     pub(crate) light_records: u32,
     pub(crate) lights_gone: u32,
     pub(crate) light_missing: u32,
-    /// The `MAP_MARKS` records (W437 (e')).
-    pub(crate) map_marks_records: u32,
     /// The `INSTANCE_CAST` records (W437 8.1, D1438): those that set the cast off, and those
     /// that set it on again.
     pub(crate) cast_records: [u32; 2],

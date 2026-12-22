@@ -838,12 +838,11 @@ pub unsafe fn scene_begin(mt: &MainThread, kind: u32, camera: usize, route: Rout
     if kind == SCENE_LOCAL_MAP && camera != 0 && mode(mt) == Mode::Gpu {
         crate::map_casts::scene_begin(mt, camera);
     }
-    // The lights of the world, the land grid and the marked cells go before the draws of the
+    // The lights of the world and the land grid go before the draws of the
     // world.
     if kind == SCENE_WORLD {
         crate::world_lights::send(mt);
         crate::land_grid::send(mt);
-        crate::map_casts::world_scene(mt);
     }
 }
 
@@ -2581,29 +2580,6 @@ pub unsafe fn consider(
     t.instances.insert(shape, instance);
     t.reach_queue.made(shape, id);
     t.pending = Some((shape, id));
-    // A shape that casts and that no map tile recorded (W437 (e')): the gap monitor.
-    let casts = class == CLASS_OBJECT || (class == CLASS_UNKNOWN && !skinned);
-    if casts && t.scene_kind == SCENE_WORLD {
-        let x: f32 = rd(shape, crate::gen::layouts::NiAVObject::worldTransform_translation);
-        let y: f32 = rd(shape, crate::gen::layouts::NiAVObject::worldTransform_translation + 4);
-        let from_file = crate::map_casts::from_game_file(shape);
-        if let Some((gaps, [cell_x, cell_y])) = crate::map_casts::note_world_instance(mt, x, y, from_file) {
-            // The first gaps of a run name their shape and its parents, to find the kind of
-            // shape that the tiles did not record.
-            if gaps <= 16 {
-                let mut names = vec![crate::animation::node_name(shape)];
-                let mut node: usize = rd(shape, PARENT);
-                while node != 0 && names.len() < 5 {
-                    names.push(crate::animation::node_name(node));
-                    node = rd(node, PARENT);
-                }
-                crate::log!(
-                    "map casts: gap {gaps} in cell {cell_x},{cell_y} at ({x:.0}, {y:.0}): instance {id} of class {class}, under {}",
-                    names.join(" < ")
-                );
-            }
-        }
-    }
 }
 
 /// Why the table does not take the shape yet, or [`None`] when it does. Each reason is a class

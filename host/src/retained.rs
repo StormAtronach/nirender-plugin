@@ -976,9 +976,6 @@ pub struct RetainedSet {
     /// `main_drawn` ([`RetainedSet::bound_lines`]). Off, the cull keeps nothing.
     keep_main_drawn: bool,
     main_drawn: Vec<u32>,
-    /// The marked cells of the plugin's last `MAP_MARKS` record (W437 (e')): the origin cell of
-    /// the grid and the mask of its 3 x 3 cells, or [`None`] for none.
-    map_marks: Option<([i32; 2], u32)>,
 }
 
 impl RetainedSet {
@@ -986,7 +983,6 @@ impl RetainedSet {
         RetainedSet {
             keep_main_drawn: false,
             main_drawn: Vec::new(),
-            map_marks: None,
             claimed: FxHashSet::default(),
             effect_chains: FxHashMap::default(),
             chains_before: FxHashMap::default(),
@@ -1807,16 +1803,6 @@ impl RetainedSet {
                 self.keep_world_light(key, crate::lights::PlacedLight::of_record(key, slot, values));
             }
         }
-    }
-
-    /// The marked cells of a `MAP_MARKS` record: its origin cell and its mask, 0 for none.
-    pub fn set_map_marks(&mut self, origin: [i32; 2], mask: u32) {
-        self.map_marks = (mask != 0).then_some((origin, mask));
-    }
-
-    /// The marked cells ([`crate::replay::Replay::marked_cells`]).
-    pub fn map_marks(&self) -> Option<([i32; 2], u32)> {
-        self.map_marks
     }
 
     /// The cast of the instance's slots into the sun's shadow map goes on or off

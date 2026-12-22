@@ -1382,7 +1382,6 @@ pub unsafe fn tee_frames(t: &MainThread, frames: u32) -> bool {
     crate::light_stream::reset(t);
     // The land grid goes again, so that the file has it before the next cell change.
     crate::land_grid::reset(t);
-    crate::map_casts::reset(t);
     crate::instance_stream::reset(t, "a capture file that holds takes its frames");
     true
 }
@@ -1402,7 +1401,6 @@ unsafe fn resend_all(t: &MainThread, why: &str) {
     crate::effect_chain::reset(t);
     crate::light_stream::reset(t);
     crate::land_grid::reset(t);
-    crate::map_casts::reset(t);
     crate::view_options::reset();
     crate::instance_stream::reset(t, why);
 }
@@ -2537,17 +2535,6 @@ pub unsafe fn land_grid(grid: Option<([i32; 2], &[u32])>) {
     };
     let _lock = crate::sync::device_lock();
     write(tag::LAND_GRID, &[words(&[first]), words(&rest)]);
-}
-
-/// The marked cells, or "none" for `None`. See [`tag::MAP_MARKS`].
-///
-/// # Safety
-///
-/// No condition of its own: the function reads no engine memory.
-pub unsafe fn map_marks(marks: Option<([i32; 2], u32)>) {
-    let ([x, y], mask) = marks.unwrap_or(([0, 0], 0));
-    let _lock = crate::sync::device_lock();
-    write(tag::MAP_MARKS, &[words(&[x as u32, y as u32, mask])]);
 }
 
 /// A material record. See [`tag::MATERIAL`].

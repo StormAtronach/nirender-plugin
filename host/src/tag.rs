@@ -153,7 +153,6 @@ pub fn least_length(tag: u32) -> usize {
         // The first word: 1 for a grid, 0 for none.
         LAND_GRID => 4,
         // The origin and the mask.
-        MAP_MARKS => 12,
         // The id and the state.
         INSTANCE_CAST => 8,
         _ => 0,
@@ -545,7 +544,6 @@ mod tests {
             INSTANCE_SHOWN,
             TEXTURE_COMPANIONS,
             LAND_GRID,
-            MAP_MARKS,
             INSTANCE_CAST,
         ] {
             assert!(least_length(tag) > 0, "tag {tag} has no least length");

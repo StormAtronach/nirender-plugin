@@ -67,14 +67,6 @@ pub trait Replay {
     fn cast_table(&mut self, _pass: &mut wgpu::RenderPass<'static>, _cast: &TableCast) -> CastCount {
         CastCount::default()
     }
-
-    /// The cells whose map tile recorded every shape that casts in them (W437 (e')): the origin
-    /// cell of the grid and a mask of its 3 x 3 cells, bit 3 * y + x from the origin. The
-    /// extension's casters of the loaded statics may skip a place in one of them, as the table
-    /// casts it. The default is [`None`]: no cell.
-    fn marked_cells(&self) -> Option<([i32; 2], u32)> {
-        None
-    }
 }
 
 /// One cast of the table into a cascade of the extension's sun shadow map ([`Replay::cast_table`]).
@@ -255,10 +247,6 @@ impl Replay for Replayer<'_> {
             Some(set) => crate::retained::cast_table(pass, self.renderer, set, cast),
             None => CastCount::default(),
         }
-    }
-
-    fn marked_cells(&self) -> Option<([i32; 2], u32)> {
-        self.table.as_deref().and_then(|set| set.map_marks())
     }
 
     fn replay(&mut self, pass: &mut wgpu::RenderPass<'static>, view: &ReplayView) {

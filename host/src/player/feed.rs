@@ -415,11 +415,8 @@ impl Player {
                     self.land_grid.take_slots(&mut self.renderer, self.land_blend);
                 }
             }
-            tag::MAP_MARKS if data.len() >= 12 => {
-                let origin = [word(data, 0) as i32, word(data, 4) as i32];
-                self.retained.set_map_marks(origin, word(data, 8));
-                self.renderer.counts.map_marks_records += 1;
-            }
+            // Retired: a capture of before 2026-12-22 can hold it.
+            tag::MAP_MARKS => {}
             tag::INSTANCE_CAST if data.len() >= 8 => {
                 let off = word(data, 4) != 0;
                 self.retained.set_cast(word(data, 0), !off);
