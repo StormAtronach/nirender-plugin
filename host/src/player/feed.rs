@@ -2,6 +2,7 @@
 //! the game (the shape, the instance and the held-shape records, the screen draws).
 
 use crate::objects::Create;
+use crate::player::{HeldGeometry, HeldPlace};
 use crate::stream_format::{
     HEADER_ABILITIES_AT, HEADER_ENVMAP_LIT, HEADER_HEIGHT_AT, HEADER_QUEUE_FLUSH, HEADER_WIDTH_AT, HEADER_WORLD_WALK,
 };
@@ -1537,13 +1538,7 @@ impl Player {
         if !self.extension.as_mut().is_some_and(|extension| extension.hold(&facts)) {
             return false;
         }
-        let topology = if strips.is_empty() {
-            wgpu::PrimitiveTopology::TriangleList
-        } else {
-            wgpu::PrimitiveTopology::TriangleStrip
-        };
         let parts = Geometry::parts(strips, entries, geometry_first).collect();
-        let maps = self.renderer.held_maps(m, layout.coordinates.len() as u32);
         self.stream.fog_range = fog_range;
         self.stream.sky = None;
         let mut lights = Vec::new();
@@ -1552,47 +1547,31 @@ impl Player {
             crate::uv_animation::compose(&mut data, &uv);
         }
         let origin = self.stream.origin.filter(|_| self.stream.shape.relative);
-        let held = HeldDraw {
-            facts,
+        let geometry = HeldGeometry {
             vertices,
             base_vertex,
             indexes,
             layout,
-            topology,
+            strips: !strips.is_empty(),
             parts,
-            data,
-            origin,
-            lights,
-            maps,
-            depth: [
-                (derived.depth[0] != 0) as u32,
-                (derived.depth[1] != 0) as u32,
-                derived.depth[2],
-            ],
-            cull: derived.cull,
-            stencil: derived.stencil,
         };
-        let in_place = self
-            .extension
-            .as_ref()
-            .is_some_and(|extension| extension.held_in_place(&held));
+        let held = self.held_draw(facts, geometry, m, derived, data, (origin, lights));
         // The draws of the flush of the engine's queue wait for the sorted blends (`draw`). A held
         // shape of the flush waits with them, or it goes before them: before the mask whose
         // stencil it tests, when a sort adjust node in MWSE's ordered mode draws both.
-        let of_flush = self.plan.world_begun && self.stream.shape_queued;
-        let in_queue = of_flush && self.extension.as_mut().is_some_and(|extension| extension.held_sorted(&held));
-        if in_queue || (of_flush && in_place) {
-            let facts = self.world_facts(false);
-            self.wait_for_sorted(crate::Waiting::Held(Box::new(held), Box::new(facts)));
-        } else if in_place {
-            let facts = self.world_facts(false);
-            self.items.push(Item::HeldHere(Box::new(held), Box::new(facts)));
-        } else {
-            self.renderer.counts.held_sorted_fallback +=
-                crate::engine::alpha::sorted_by_engine(held.facts.class, &derived.blends, derived.no_sorter) as u64;
-            self.taken.push(held);
+        let queued = self.plan.world_begun && self.stream.shape_queued;
+        let sorts = crate::engine::alpha::sorted_by_engine(held.facts.class, &derived.blends, derived.no_sorter);
+        match self.place_of_held(&held, queued, sorts) {
+            HeldPlace::Queue => {
+                let facts = self.world_facts(false);
+                self.wait_for_sorted(crate::Waiting::Held(Box::new(held), Box::new(facts)));
+            }
+            HeldPlace::Here => {
+                let facts = self.world_facts(false);
+                self.items.push(Item::HeldHere(Box::new(held), Box::new(facts)));
+            }
+            HeldPlace::End => self.taken.push(held),
         }
-        self.renderer.counts.held += 1;
         true
     }
 }

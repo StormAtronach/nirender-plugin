@@ -941,7 +941,7 @@ pub(crate) struct Counts {
     /// The shapes that the extension took ([`Extension::hold`]).
     pub(crate) held: u32,
     /// The held shapes that waited for a place in the sorted queue, instances and shapes of the
-    /// stream, and no flush of the frame came to it ([`Extension::held_sorted`]).
+    /// stream, and no flush of the frame came to it ([`Extension::held_in_order`]).
     pub(crate) held_sorted_lost: u64,
     /// The blended draws of the engine's path that waited for the flush of the sorted queue and
     /// found none in their picture: the next picture's start dropped them, and nothing drew

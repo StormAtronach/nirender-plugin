@@ -1128,17 +1128,20 @@ impl Player {
         self.give_held(facts, world_depth_now);
     }
 
-    /// Gives the extension the shapes that it took in the frame. See [`Extension::draw_held`].
+    /// Runs the extension's stages at the end of the world scene, with the shapes that it took
+    /// in the frame: one pass, and one copy of what the stages read. See [`Extension::world_end`].
     /// `world_depth_now`: the copy of the world depth is the depth as it is now.
     pub(crate) fn give_held(&mut self, facts: &WorldFacts, world_depth_now: bool) {
         let names = ("picture: held draws", "depth: held draws");
-        if self.taken.is_empty() && !self.extension.as_ref().is_some_and(|extension| extension.wants_held()) {
+        let Some(mut extension) = self.extension.take() else { return };
+        let stages = extension.world_end(&self.taken);
+        if stages.is_empty() {
+            self.extension = Some(extension);
             pass_report::note_skipped(names.0, "no shape held and no call wanted");
             pass_report::note_skipped(names.1, "no shape held and no call wanted");
             return;
         }
-        let Some(mut extension) = self.extension.take() else { return };
-        let reads = extension.reads(ReadingCall::Held(&self.taken));
+        let reads = stages.iter().fold(Reads::NONE, |reads, stage| reads.and(stage.reads));
         let read = self.reading_scene(facts, extension.as_mut(), reads, world_depth_now, names, true);
         let scene = read.scene(facts);
         let call = ExtensionPass {
@@ -1151,21 +1154,25 @@ impl Player {
         // The shapes go to the call out of the player, which the pass and the replayer borrow.
         let taken = std::mem::take(&mut self.taken);
         self.in_extension_pass(facts.target, call, |pass, replayer| {
-            extension.draw_held(&scene, pass, &taken, replayer)
+            for stage in &stages {
+                pass.push_debug_group(stage.name);
+                extension.draw_world_end(stage, &scene, pass, &taken, replayer);
+                pass.pop_debug_group();
+            }
         });
         self.taken = taken;
         self.extension = Some(extension);
     }
 
     /// Gives the extension held shapes in their place, from one copy of the picture. See
-    /// [`Extension::draw_held_in_place`].
+    /// [`Extension::draw_held_in_order`].
     pub(crate) fn give_held_here(&mut self, held: &[HeldDraw], facts: &WorldFacts) {
         let Some(mut extension) = self.extension.take() else { return };
         // Inside the sorted blends this is no item of its own: the run of draws before it ends here.
         self.end_run();
         let names = ("picture: a held draw in place", "depth: a held draw in place");
         pass_report::on_request(&[names.0, names.1]);
-        let reads = extension.reads(ReadingCall::HeldInPlace(held));
+        let reads = extension.reads(ReadingCall::HeldInOrder(held));
         let read = self.reading_scene(facts, extension.as_mut(), reads, false, names, true);
         let scene = read.scene(facts);
         let call = ExtensionPass {
@@ -1176,7 +1183,7 @@ impl Player {
             table: false,
         };
         self.in_extension_pass(facts.target, call, |pass, replayer| {
-            extension.draw_held_in_place(&scene, pass, held, replayer)
+            extension.draw_held_in_order(&scene, pass, held, replayer)
         });
         self.forget_bound();
         self.extension = Some(extension);

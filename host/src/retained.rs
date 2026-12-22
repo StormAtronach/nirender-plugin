@@ -25,6 +25,7 @@
 use super::*;
 use crate::engine::views::SavedPlace;
 use crate::objects::Create;
+use crate::player::{HeldGeometry, HeldPlace};
 
 mod cast;
 pub(crate) use cast::cast_table;
@@ -3939,32 +3940,16 @@ impl Player {
                     let mut data = s.held_record();
                     data.view = view;
                     data.projection = crate::depth::gpu_projection(&facts.projection);
-                    let draw = HeldDraw {
-                        facts: claim,
+                    let geometry = HeldGeometry {
                         vertices: bucket.vertices.clone(),
                         base_vertex: s.base_vertex,
                         indexes: bucket.indexes.clone(),
-                        maps: self.renderer.held_maps(m, layout.coordinates.len() as u32),
                         layout,
-                        topology: if key.topology == 5 {
-                            wgpu::PrimitiveTopology::TriangleStrip
-                        } else {
-                            wgpu::PrimitiveTopology::TriangleList
-                        },
+                        strips: key.topology == 5,
                         parts: s.ranges.clone(),
-                        data,
-                        origin,
-                        lights: Vec::new(),
-                        depth: [
-                            (derived.depth[0] != 0) as u32,
-                            (derived.depth[1] != 0) as u32,
-                            derived.depth[2],
-                        ],
-                        cull: derived.cull,
-                        stencil: derived.stencil,
                     };
+                    let draw = self.held_draw(claim, geometry, m, &derived, data, (origin, Vec::new()));
                     out.push((draw, id, s.sorted));
-                    self.renderer.counts.held += 1;
                 }
             }
             for slot in slots {
@@ -4071,27 +4056,20 @@ impl Player {
         // The held instances go where the stream's held shapes go: in place (after the
         // table's draws, its place in the frame [I: the engine's walk would place each one
         // among the game's draws]), at its place in the engine's sorted queue when it blends,
-        // the engine queued it and the extension asks for that ([`Extension::held_sorted`]),
+        // the engine queued it and the extension asks for that ([`Extension::held_in_order`]),
         // or with the others at the end of the world scene. The items run after the records
         // of the frame, so its places are known here; after a flush in the middle of the frame
         // (a read-back) they may not be, and the instance draws at the end of the world scene.
         for (h, id, sorted) in held {
-            let in_place = self.extension.as_ref().is_some_and(|extension| extension.held_in_place(&h));
             let queued = sorted
                 && self
                     .frame_sorted
                     .iter()
                     .any(|entry| matches!(entry.0, crate::Waiting::Table(place) if place == id));
-            // A shape in place that the engine queued has its place in the queue: a blended mask
-            // whose stencil it tests goes before it there.
-            let in_queue = queued && self.extension.as_mut().is_some_and(|extension| extension.held_sorted(&h));
-            if in_queue || (queued && in_place) {
-                self.held_sorted_wait.push((id, h, *facts));
-            } else if in_place {
-                self.give_held_here(core::slice::from_ref(&h), facts);
-            } else {
-                self.renderer.counts.held_sorted_fallback += sorted as u64;
-                self.taken.push(h);
+            match self.place_of_held(&h, queued, sorted) {
+                HeldPlace::Queue => self.held_sorted_wait.push((id, h, *facts)),
+                HeldPlace::Here => self.give_held_here(core::slice::from_ref(&h), facts),
+                HeldPlace::End => self.taken.push(h),
             }
         }
     }

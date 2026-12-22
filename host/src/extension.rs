@@ -122,12 +122,12 @@ pub struct SceneView<'a> {
     /// other calls.
     pub picture: Option<&'a wgpu::TextureView>,
     pub depth: Option<&'a wgpu::TextureView>,
-    /// For [`Extension::post`], [`Extension::draw_class`] and [`Extension::draw_held`]: the depth
+    /// For [`Extension::post`], [`Extension::draw_class`] and [`Extension::draw_world_end`]: the depth
     /// of what [`Extension::before_world`] drew, when it gave true in this frame (the renderer
     /// then clears the depth for the game). It has the projection of the extension, not that
     /// of the game.
     pub before_depth: Option<&'a wgpu::TextureView>,
-    /// For [`Extension::draw_held`], [`Extension::draw_held_in_place`] and [`Extension::post`]:
+    /// For [`Extension::draw_world_end`], [`Extension::draw_held_in_order`] and [`Extension::post`]:
     /// the lights of the frame, when the extension asked for them ([`FrameParameters::lights`])
     /// and the frame has a view of the world with lights.
     pub lights: Option<FrameLights<'a>>,
@@ -229,10 +229,11 @@ pub struct FrameParameters {
     /// game.
     pub class_plane: Option<(u32, [f64; 4])>,
     /// True when the extension takes draws of the world: the renderer calls [`Extension::hold`]
-    /// for each shape of the world, and gives the shapes it took to [`Extension::draw_held`].
+    /// for each shape of the world, and gives the shapes it took to
+    /// [`Extension::draw_world_end`], or to [`Extension::draw_held_in_order`].
     pub hold: bool,
     /// True when the extension uses the lights of the frame: [`SceneView::lights`] in
-    /// [`Extension::draw_held`], [`Extension::draw_held_in_place`] and [`Extension::post`].
+    /// [`Extension::draw_world_end`], [`Extension::draw_held_in_order`] and [`Extension::post`].
     pub lights: bool,
     /// True when a pixel of a draw that the extension shades takes its lights from the
     /// clusters of the frame (`cluster_lights` in the shader), with the mask of the lights
@@ -325,10 +326,8 @@ pub enum ReadingCall<'a> {
     Blend,
     /// [`Extension::draw_class`] for this class.
     Class(u32),
-    /// [`Extension::draw_held`] with these shapes.
-    Held(&'a [HeldDraw]),
-    /// [`Extension::draw_held_in_place`] with these shapes.
-    HeldInPlace(&'a [HeldDraw]),
+    /// [`Extension::draw_held_in_order`] with these shapes.
+    HeldInOrder(&'a [HeldDraw]),
     /// [`Extension::post`].
     Post,
 }
@@ -354,6 +353,24 @@ impl Reads {
         picture: false,
         depth: true,
     };
+
+    /// What the two read together: one set of copies serves both.
+    pub fn and(self, other: Reads) -> Reads {
+        Reads {
+            picture: self.picture || other.picture,
+            depth: self.depth || other.depth,
+        }
+    }
+}
+
+/// A stage of the extension at the end of the world scene ([`Extension::world_end`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WorldEndStage {
+    /// The extension's number of the stage.
+    pub id: u32,
+    /// Its name, for the debug group of its draws.
+    pub name: &'static str,
+    pub reads: Reads,
 }
 
 /// The most reach of a light in the clusters: one cell of the game.
@@ -587,7 +604,7 @@ pub struct HeldMap {
 
 /// A shape of the world of the game that the extension took ([`Extension::hold`]): in the main
 /// view, the renderer draws none of its passes, and the extension draws it in its own way in
-/// [`Extension::draw_held`]. It is never an instance of another draw.
+/// [`Extension::draw_world_end`] or [`Extension::draw_held_in_order`]. It is never an instance of another draw.
 #[derive(Clone)]
 pub struct HeldDraw {
     pub facts: DrawFacts,
@@ -1001,7 +1018,7 @@ pub trait Extension {
 
     /// Takes a shape of the world of the game away from the renderer, when
     /// [`FrameParameters::hold`] is true: the main view draws none of its passes, and the
-    /// extension gets it in `draw_held`. For a shape of the retained table, see
+    /// extension gets it in `draw_world_end` or `draw_held_in_order`. For a shape of the retained table, see
     /// [`Extension::claims`]. Called one time for each shape record into the back buffer in the
     /// scenes of the world (with a perspective projection), but not for the sky, the water
     /// plane of the game, a skinned shape, a particle system or lines. `facts` are those of
@@ -1014,22 +1031,30 @@ pub trait Extension {
     /// (`hold`): whose the shape is, not whether the extension is ready this frame. The
     /// retained table asks this once for each instance it takes in, and offers a claimed
     /// instance to `hold` in each frame it is in the main view: the extension draws a held
-    /// instance there (`draw_held` or `draw_held_in_place`), and not the table. The table draws
+    /// instance there (`draw_world_end` or `draw_held_in_order`), and not the table. The table draws
     /// it with the mesh's own look in a view into a texture and in another camera's view on
     /// the screen. Not asked for the sky, the water plane of the game or a skinned shape.
     fn claims(&self, _facts: &DrawFacts) -> bool {
         false
     }
 
-    /// The renderer calls this one time in a frame, at the end of the world scene of the
-    /// game, with the shapes that `hold` took in the frame: after `after_world` and `blend`,
-    /// before the draws of the game that blend (they come after the world scene) and its
-    /// water plane. The pass and the matrices are those of the game; `scene.picture` is the
-    /// picture of the frame before the call and `scene.depth` the depth of the game so far:
-    /// for a refraction. `scene.before_depth` is the depth of what `before_world` drew, when
-    /// it gave true. Called when a shape was held, or when `wants_held` says so.
-    fn draw_held(
+    /// The stages of the extension at the end of the world scene of the game, in the order that
+    /// they draw in, for the shapes `held` that `hold` took in the frame and that have no place
+    /// of their own ([`Extension::held_in_order`]). Asked one time in a frame, after
+    /// `after_world` and `blend`, before the draws of the game that blend (they come after the
+    /// world scene) and its water plane. No stage: no call and no copy.
+    fn world_end(&mut self, _held: &[HeldDraw]) -> Vec<WorldEndStage> {
+        Vec::new()
+    }
+
+    /// Draws `stage` of [`Extension::world_end`]. All stages of a frame draw in one pass, with
+    /// the pass and the matrices of the game, and share one copy of what they read together:
+    /// `scene.picture` is the picture of the frame before the first of them, so no stage sees
+    /// another there, and `scene.depth` the depth of the game so far. `scene.before_depth` is
+    /// the depth of what `before_world` drew, when it gave true.
+    fn draw_world_end(
         &mut self,
+        _stage: &WorldEndStage,
         _scene: &SceneView,
         _pass: &mut wgpu::RenderPass<'static>,
         _held: &[HeldDraw],
@@ -1037,50 +1062,37 @@ pub trait Extension {
     ) {
     }
 
-    /// True when the extension draws this held shape in its place in the order of the game,
-    /// in `draw_held_in_place`, and not in `draw_held`: for a shape whose look depends on the
-    /// draws around it, as one with a stencil test of its own. The engine sets the stencil
-    /// state of each shape as it draws it (`NiD3DRenderState::ApplyStencil`), so a mask is
-    /// the shapes before it in the order of the scene graph, and a shape after it can draw
-    /// over it through the same mask (a well: the mask of the opening, the water, then the
-    /// shaft through the opening).
-    fn held_in_place(&self, _held: &HeldDraw) -> bool {
+    /// True when the extension draws this held shape at its place in the order of the game, in
+    /// `draw_held_in_order`; false: at the end of the world scene, in `draw_world_end`. Asked
+    /// one time for each held shape in a frame.
+    ///
+    /// `queued`: the engine put the shape into its sorted queue in this frame, and its place is
+    /// there. A shape that blends then draws among the engine's blends, far to near, as the game
+    /// draws it. True means that it draws at that place, after the classes of draws of the
+    /// frame: an extension that needs to know of the shape before them notes it here.
+    ///
+    /// A shape not queued has its place among the draws of the scene, for a look that depends on
+    /// the draws around it, as one with a stencil test of its own. The engine sets the stencil
+    /// state of each shape as it draws it (`NiD3DRenderState::ApplyStencil`), so a mask is the
+    /// shapes before it in the order of the scene graph, and a shape after it can draw over it
+    /// through the same mask (a well: the mask of the opening, the water, then the shaft through
+    /// the opening).
+    fn held_in_order(&mut self, _held: &HeldDraw, _queued: bool) -> bool {
         false
     }
 
-    /// True when the extension draws this held shape at its place in the engine's sorted queue,
-    /// in `draw_held_in_place`, and not in `draw_held`: a shape that blends draws among the
-    /// engine's blends, far to near, as the game draws it. The renderer asks only for a shape
-    /// that the engine queued in this frame, so true means that it draws at that place, after
-    /// the classes of draws of the frame: an extension that needs to know of the shape before
-    /// them notes it here. A shape that the engine did not queue draws as in `draw_held`. A
-    /// shape that `held_in_place` named is drawn in its place: when the flush of the queue
-    /// draws it, that place is in the queue too.
-    fn held_sorted(&mut self, _held: &HeldDraw) -> bool {
-        false
-    }
-
-    /// The renderer calls this for each held shape that `held_in_place` named, at the place of
-    /// the shape in the order of the game: after the draws of the game before it, before
-    /// those after it. For an instance that `held_sorted` named, the place is that of the
-    /// instance in the engine's sorted queue. Shapes that follow each other in the queue, with no
-    /// other draw between them, come in one call: `scene.picture` does not have them. The pass,
-    /// `scene.picture` (a copy of the picture there), `scene.depth` and `scene.lights` are as for
-    /// `draw_held`.
-    fn draw_held_in_place(
+    /// The renderer calls this for the held shapes that `held_in_order` named, at their place in
+    /// the order of the game: after the draws of the game before it, before those after it.
+    /// Shapes that follow each other in the sorted queue, with no other draw between them, come
+    /// in one call: `scene.picture` does not have them. The pass, `scene.picture` (a copy of the
+    /// picture there), `scene.depth` and `scene.lights` are as for `draw_world_end`.
+    fn draw_held_in_order(
         &mut self,
         _scene: &SceneView,
         _pass: &mut wgpu::RenderPass<'static>,
         _held: &[HeldDraw],
         _replay: &mut dyn Replay,
     ) {
-    }
-
-    /// True when the extension wants its call `draw_held` in this frame without a held shape,
-    /// for draws of its own at that place in the frame: MGE XE draws the water among its
-    /// distant statics there. Asked at the end of the world scene, after `before_world`.
-    fn wants_held(&self) -> bool {
-        false
     }
 
     /// The renderer calls this after the world views of the game (at the start of its user

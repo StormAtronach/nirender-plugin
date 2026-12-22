@@ -375,7 +375,7 @@ enum Item {
     /// becomes the copy of the world depth that the post-processing reads.
     ShadowCastersDepth,
     /// A held shape that the extension draws in its place in the order of the game
-    /// ([`Extension::draw_held_in_place`]), with the facts of the world there.
+    /// ([`Extension::draw_held_in_order`]), with the facts of the world there.
     HeldHere(Box<HeldDraw>, Box<WorldFacts>),
 }
 
@@ -1168,10 +1168,10 @@ struct Player {
     /// The draws of the world scene that are not the sky and came before the sky (see
     /// `draw`): they go into the items after the start of the world.
     held_draws: Vec<Item>,
-    /// The shapes of the frame that the extension took, for [`Extension::draw_held`].
+    /// The shapes of the frame that the extension took, for [`Extension::draw_world_end`].
     taken: Vec<HeldDraw>,
     /// The held instances of blended slots that wait for their place in the engine's sorted
-    /// queue ([`Extension::held_sorted`]): the id of the instance, its draw and the facts of
+    /// queue ([`Extension::held_in_order`]): the id of the instance, its draw and the facts of
     /// the world where it was held.
     held_sorted_wait: Vec<(u32, HeldDraw, WorldFacts)>,
     /// The lights of all draws of the frame, in the order of the draws.
