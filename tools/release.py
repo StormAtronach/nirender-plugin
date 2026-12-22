@@ -648,12 +648,11 @@ def fill_tokens(notes, values):
     return notes
 
 
-def notes_problems(notes, gated, checked=True):
+def notes_problems(notes, gated):
     """What is missing from the notes: the Tested block's parts, the token `{sha256}` for the
     archive's checksum, the token `{checks}` for the line of the release checks, and the token
-    `{signature}` for the line of the signature. `checked` is false with --no-checks: the Tested
-    block can then have no gate result and no run folder."""
-    problems = tested_block_problems(notes, gated) if checked else []
+    `{signature}` for the line of the signature."""
+    problems = tested_block_problems(notes, gated)
     if SHA_TOKEN not in notes:
         problems.append("no %s token for the archive's SHA-256" % SHA_TOKEN)
     if CHECKS_TOKEN not in notes:
@@ -1706,7 +1705,8 @@ def main():
 
     assert os.path.isfile(args.notes), args.notes
     notes = open(args.notes, encoding="utf-8").read()
-    problems = notes_problems(notes, gated=not args.no_gate, checked=not args.no_checks)
+    # With --no-checks the notes are the owner's text as it is.
+    problems = [] if args.no_checks else notes_problems(notes, gated=not args.no_gate)
     if problems:
         stop("the notes (tools/notes-template.md): %s" % "; ".join(problems), args.dry_run)
     # The signature, before the build: the options, the key against release-signers, and (not in a dry run, which
