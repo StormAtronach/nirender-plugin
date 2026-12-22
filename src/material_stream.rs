@@ -405,7 +405,7 @@ pub unsafe fn drain_freed_textures(t: &MainThread) {
 /// by the start of a capture (`reset`) never got a `MATERIAL_GONE`, so it stays.
 ///
 /// A sent record also goes by its age (W720): when no instance names it and no note found its
-/// content for [`AGE_SWEEPS`] sweeps, it gets a `MATERIAL_GONE` and its handle
+/// content for `AGE_SWEEPS` sweeps, it gets a `MATERIAL_GONE` and its handle
 /// then ages as above. Without this, a record whose textures all stay loaded (the textures that
 /// many cells share) stays in the helper for the session after the last shape that drew it went
 /// (Q-BB, the held materials of the W65 walks). A later note of the content sends it again.
