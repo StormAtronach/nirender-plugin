@@ -5116,6 +5116,58 @@ mod made_levels_gpu_tests {
         }
     }
 
+    /// The cast of an instance that is off stays off when its slots are made again: the plugin
+    /// sends a change only. Here a geometry sent again and a texture that comes late, each of which
+    /// put a caster that the engine does not draw back into the shadow map. A record of the instance
+    /// sets the cast on, and an id that is deleted leaves no state for the next instance of it.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_cast_that_is_off_stays_off_when_the_slots_are_made_again() {
+        use crate::material::{BASE, WORDS};
+        let mut player = crate::Player::new(renderer());
+        let geometry = |revision: u32| {
+            let mut data = bytes_of_words(&[0x70, revision, 0, 0x102, 20, 3, 3, 0]);
+            data.extend(std::iter::repeat_n(0u8, 3 * 20));
+            data.extend([0u8, 0, 1, 0, 2, 0]);
+            data
+        };
+        player.feed(crate::tag::GEOMETRY, &geometry(1));
+        let mut material = [0u32; 1 + WORDS];
+        material[0] = 0x60;
+        material[1 + 8 + BASE * 5..][..5].copy_from_slice(&[5, 3, 3, 0, 1]);
+        player.feed(crate::tag::MATERIAL, &bytes_of_words(&material));
+        let mut instance = [0u32; 44];
+        instance[..5].copy_from_slice(&[1, 0, crate::retained::INSTANCE_BLOCK, 0x70, 0x60]);
+        for row in 0..3 {
+            instance[5 + row * 5] = 1.0f32.to_bits();
+        }
+        instance[43] = 1.0f32.to_bits();
+        let instance = bytes_of_words(&instance);
+        let off = bytes_of_words(&[1, 1]);
+
+        player.feed(crate::tag::INSTANCE, &instance);
+        assert_eq!(player.retained.cast_off_count(), 0);
+        player.feed(crate::tag::INSTANCE_CAST, &off);
+        assert_eq!(player.retained.cast_off_count(), 1);
+
+        player.feed(crate::tag::GEOMETRY, &geometry(2));
+        assert_eq!(player.retained.counts.refreshed, 1, "the geometry makes the slots again");
+        assert_eq!(player.retained.cast_off_count(), 1, "after a geometry sent again");
+        player.feed(crate::tag::TEXTURE, &record(5, 0, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+        assert_eq!(
+            player.retained.counts.refreshed_for_texture, 1,
+            "the texture makes them again"
+        );
+        assert_eq!(player.retained.cast_off_count(), 1, "after a late texture");
+
+        player.feed(crate::tag::INSTANCE, &instance);
+        assert_eq!(player.retained.cast_off_count(), 0, "its record sets the cast on");
+        player.feed(crate::tag::INSTANCE_CAST, &off);
+        player.feed(crate::tag::INSTANCE_DELETE, &bytes_of_words(&[1]));
+        player.feed(crate::tag::INSTANCE, &instance);
+        assert_eq!(player.retained.cast_off_count(), 0, "a deleted id leaves nothing");
+    }
+
     /// A texture that the game writes again gets no job.
     #[test]
     #[ignore = "needs a GPU"]

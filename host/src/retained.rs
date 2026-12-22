@@ -951,6 +951,10 @@ pub struct RetainedSet {
     place_copies: FxHashMap<u32, u32>,
     /// The instances that the extension claims ([`Slot::claim`]).
     claimed: FxHashSet<u32>,
+    /// The instances whose cast is off ([`tag::INSTANCE_CAST`]). The plugin sends a change only, so
+    /// the state outlives the slots: a slot made again (a late texture, a geometry sent again)
+    /// takes it from here.
+    cast_off: FxHashSet<u32>,
     /// The texture effects that move in the play, by the id of the chain, and the chain each had
     /// before its last record (for the null test of the live check).
     effect_chains: FxHashMap<u32, crate::effect_turn::Chain>,
@@ -984,6 +988,7 @@ impl RetainedSet {
             keep_main_drawn: false,
             main_drawn: Vec::new(),
             claimed: FxHashSet::default(),
+            cast_off: FxHashSet::default(),
             effect_chains: FxHashMap::default(),
             chains_before: FxHashMap::default(),
             effect_entries: Vec::new(),
@@ -1806,9 +1811,13 @@ impl RetainedSet {
     }
 
     /// The cast of the instance's slots into the sun's shadow map goes on or off
-    /// ([`tag::INSTANCE_CAST`]). An id with no slots changes nothing: its `INSTANCE` record sets
-    /// the cast on.
+    /// ([`tag::INSTANCE_CAST`]), and so for the slots that it gets later.
     pub fn set_cast(&mut self, id: u32, on: bool) {
+        if on {
+            self.cast_off.remove(&id);
+        } else {
+            self.cast_off.insert(id);
+        }
         let Some(slots) = self.instances.get(&id).map(|held| &held.slots) else {
             return;
         };
@@ -3407,10 +3416,11 @@ fn effect_stages(m: &material::Material) -> Option<[[u32; EFFECT_STAGE_WORDS]; 2
 
 impl Player {
     /// Removes an instance from the table, and the uses of the textures its slots pinned,
-    /// and its bones.
+    /// its bones, and the state of its cast.
     pub(super) fn retained_remove(&mut self, id: u32) {
         self.retained_remove_slots(id);
         self.retained.forget_bones(id);
+        self.retained.cast_off.remove(&id);
     }
 
     /// The slots that drew a stage from a slot of the frame (its pinned texture or sampler
@@ -3765,7 +3775,7 @@ impl Player {
                 no_lights: derived.no_lights,
                 claim,
                 held: false,
-                no_cast: false,
+                no_cast: set.cast_off.contains(&id),
                 uv_base: None,
                 effect_entries,
                 engine_run: [0; 2],
