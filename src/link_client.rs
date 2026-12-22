@@ -1127,7 +1127,8 @@ unsafe fn swap_buffers(_args: &[usize]) {
 /// active in the water walk (`StartAccumulating` 0x6F9170 takes the same camera again,
 /// 0x41C654). On the pixel shader path the water plane has the no-sorter bit (0x51C597) and
 /// draws in place; on the plain path, with the eye below the plane, it is a sorted blend
-/// (0x51C5EB). \[I\] This rule was not checked against the second case.
+/// (0x51C5EB). The rule holds there too (W148, checked in the game on 2026-12-22): blends
+/// under the plane are drawn over the water, and blends above it show only through the water.
 pub unsafe fn water_plane_display_skipped(t: &MainThread, shape: usize) -> bool {
     let roots = &state(t).roots;
     if roots.scene_kind != SCENE_WATER || object_class(shape, roots) != CLASS_WATER_PLANE {
