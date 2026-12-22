@@ -1690,6 +1690,7 @@ def main():
     ap.add_argument("--no-gate", action="store_true", help="skip the replay gate on the packed helper; the notes must then hold its result by hand")
     ap.add_argument("--sign-key", metavar="PUB", help="the PUBLIC file (.pub) of the release key: the Windows ssh-agent, which holds the key, "
                     "signs the archive and MANIFEST.txt; tools/release-signers must name the key")
+    ap.add_argument("--no-checks", action="store_true", help="skip checks.py, for a machine without its folders; the checks file says NOT RUN. The docs, Clippy and unit tests still run")
     ap.add_argument("--no-sign", action="store_true", help="a test build with no signature: the notes say that it is not signed")
     ap.add_argument("--ssh-keygen", default=SSH_KEYGEN, help="the ssh-keygen.exe of Windows' OpenSSH (its ssh-add.exe beside it)")
     args = ap.parse_args()
@@ -1806,8 +1807,11 @@ def main():
     # --no-build too: the build ids below prove the archive a build of the HEADs, so the checks
     # of the HEADs are the archive's.
     import checks
-    record.run("checks.py all --strict", [sys.executable, "-I", os.path.join(HERE, "checks.py"), "all", "--strict"], None,
-               lambda output, code: checks_numbers(output, code, checks.LISTS["all"]))
+    checks_command = [sys.executable, "-I", os.path.join(HERE, "checks.py"), "all", "--strict"]
+    if args.no_checks:
+        record.add("checks.py all --strict", command_text(checks_command, record.roots), "--no-checks", "the checks", NOT_RUN)
+    else:
+        record.run("checks.py all --strict", checks_command, None, lambda output, code: checks_numbers(output, code, checks.LISTS["all"]))
     record.run("docs.py", [sys.executable, "-I", os.path.join(HERE, "docs.py"), "--mge", args.mge], None, docs_numbers)
     baseline_commit = run(["git", "-C", PLUGIN, "log", "-1", "--format=%h %cs", "--", "tools/clippy.baseline"], capture=True).strip()
     record.run("clippy_baseline.py --check", [sys.executable, "-I", os.path.join(HERE, "clippy_baseline.py"), "--check", "--mge", args.mge], None,
