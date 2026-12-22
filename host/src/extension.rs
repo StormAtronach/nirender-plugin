@@ -453,6 +453,21 @@ impl DrawLights {
 }
 
 impl DrawFacts {
+    /// The facts of a draw: its class, the blend of its pass (on, and the two factors), its depth
+    /// write, and its `D3DMATERIAL8` as 17 floats. Not a particle system.
+    pub(crate) fn of(class: u32, blend: &[u32], depth_write: bool, material: &[f32]) -> DrawFacts {
+        DrawFacts {
+            class,
+            blend_enable: blend[0] != 0,
+            source_blend: blend[1],
+            destination_blend: blend[2],
+            depth_write,
+            specular_power: material[16],
+            emissive: core::array::from_fn(|i| material[12 + i]),
+            particles: false,
+        }
+    }
+
     /// The draw adds to the picture ([`crate::adds_to_picture`]): the fog makes it darker and
     /// adds no fog colour.
     pub fn adds_to_picture(&self) -> bool {

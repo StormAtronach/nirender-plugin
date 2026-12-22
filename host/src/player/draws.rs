@@ -431,14 +431,8 @@ impl Player {
             if let Some(extension) = self.extension.as_mut() {
                 let (first, count) = (draw_data.light_range[0] as usize, draw_data.light_range[1] as usize);
                 let facts = DrawFacts {
-                    class,
-                    blend_enable: key.blend[0] != 0,
-                    source_blend: key.blend[1],
-                    destination_blend: key.blend[2],
-                    depth_write: key.depth[1] != 0,
-                    specular_power: shape.material[16],
-                    emissive: shape.material[12..16].try_into().unwrap(),
                     particles,
+                    ..DrawFacts::of(class, &key.blend, key.depth[1] != 0, &shape.material)
                 };
                 draw_lights = extension.shade(&mut draw_data, &mut self.frame_lights[first..first + count], &facts);
                 shaded = true;

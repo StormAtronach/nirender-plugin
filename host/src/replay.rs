@@ -192,7 +192,7 @@ pub(crate) fn fog_view(
 ) -> Option<usize> {
     let group = views.open().filter(|_| in_target)?;
     let in_view = views.group(group)?.other_in_texture;
-    let of_world = !scene::sky_class(class) && class != scene::CLASS_WATER_PLANE;
+    let of_world = scene::world_class(class);
     let scene_fog = derived.fog && shape_fog.is_some() && derived.own_fog.is_none();
     (in_view && of_world && scene_fog).then_some(group)
 }

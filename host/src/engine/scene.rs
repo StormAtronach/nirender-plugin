@@ -77,6 +77,11 @@ pub(crate) fn sky_class(class: u32) -> bool {
     (CLASS_SKY_FIRST..=CLASS_SKY_LAST).contains(&class)
 }
 
+/// A class of a thing of the world: not of the sky, and not the water plane of the game.
+pub(crate) fn world_class(class: u32) -> bool {
+    !sky_class(class) && class != CLASS_WATER_PLANE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,5 +175,7 @@ mod tests {
     fn the_classes_of_the_sky() {
         assert!(sky_class(1) && sky_class(8));
         assert!(!sky_class(0) && !sky_class(9) && !sky_class(CLASS_WATER_PLANE));
+        assert!(world_class(0) && world_class(9) && world_class(CLASS_OBJECT));
+        assert!(!world_class(1) && !world_class(8) && !world_class(CLASS_WATER_PLANE));
     }
 }

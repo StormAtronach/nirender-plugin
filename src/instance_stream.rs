@@ -499,13 +499,6 @@ fn main_view_kind(kind: u32) -> bool {
     matches!(kind, SCENE_WORLD | SCENE_WATER)
 }
 
-/// A display in a scene of this kind and route joins the main view's list: the kind of
-/// [`main_view_kind`] into the back buffer ([`Route::Main`]). A world scene into a texture (the
-/// picture of a save) is not the main view.
-fn lists_main_view(kind: u32, route: Route) -> bool {
-    main_view_kind(kind) && route == Route::Main
-}
-
 static TABLES: MainCell<Option<Tables>> = MainCell::new(None);
 
 /// The table, for the state summary: the id, `sent` and light list of each instance, the mode
@@ -834,7 +827,7 @@ pub unsafe fn scene_begin(mt: &MainThread, kind: u32, camera: usize, route: Rout
         t.scene_route = route;
         // `view` is the slot + 1 (`view_open`), 0 for a scene that is not a view.
         t.scene_view = view.checked_sub(1).map(|slot| slot as u8);
-        if t.mode == Some(Mode::Gpu) && capture::recording() && lists_main_view(kind, route) {
+        if t.mode == Some(Mode::Gpu) && capture::recording() && route == Route::Main {
             t.shown.open = true;
         }
     }
@@ -2068,7 +2061,7 @@ fn show_in_view(instance: &mut Instance, view: Option<u8>, frame: u32, shown: Op
 /// list.
 fn note_display(t: &mut Tables, shape: usize) {
     let Some(instance) = t.instances.get_mut(&shape) else { return };
-    let shown = lists_main_view(t.scene_kind, t.scene_route).then_some(&mut t.shown);
+    let shown = (t.scene_route == Route::Main).then_some(&mut t.shown);
     let listed = instance.listed_send;
     show_in_view(instance, t.scene_view, t.frame, shown);
     if instance.listed_send != listed {
@@ -3099,7 +3092,7 @@ pub unsafe fn draw(
 /// while it was closed can get a second place from a display or a draw.
 unsafe fn write_place(mt: &MainThread, t: &mut Tables, shape: usize, id: u32, posed: bool, queued: bool) {
     if t.scene_route != Route::Places {
-        if !lists_main_view(t.scene_kind, t.scene_route) || !t.shown.open || !posed || !queued {
+        if t.scene_route != Route::Main || !t.shown.open || !posed || !queued {
             return;
         }
         let send = t.shown.send;
@@ -3625,7 +3618,7 @@ pub unsafe fn queued_now(mt: &MainThread, shape: usize) -> bool {
 pub unsafe fn flush_place(mt: &MainThread, shape: usize, own: bool) {
     let mut tables_open = tables(mt);
     let t = &mut *tables_open;
-    let listed = lists_main_view(t.scene_kind, t.scene_route) && t.shown.open;
+    let listed = t.scene_route == Route::Main && t.shown.open;
     let main_send = listed.then_some(t.shown.send);
     let Some(instance) = t.instances.get_mut(&shape) else { return };
     if let Some(send) = main_send {
@@ -3712,7 +3705,8 @@ impl FrameDisplays {
 
     fn count(&mut self, route: Route) {
         let index = match route {
-            Route::Main => 0,
+            // A display that goes back to the engine is of the main picture too.
+            Route::Main | Route::HandBack => 0,
             Route::Places => 1,
             Route::Engine(_) => 2,
         };
@@ -3743,8 +3737,14 @@ impl FrameDisplays {
 /// Where the engine's displays of retained shapes go in a scene.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Route {
-    /// The table's main view draws them: a scene into the back buffer.
+    /// The table's main view draws them, and each display joins its list: a scene of
+    /// [`main_view_kind`] into the back buffer. A world scene into a texture (the picture of a
+    /// save) is not the main view.
     Main,
+    /// The engine draws them at their places, as on Direct3D 9: a scene into the back buffer of
+    /// another kind (first person, a shadow scene, the interface, the splash). The helper draws no
+    /// table there.
+    HandBack,
     /// The helper draws each one at its place in a view of the scene's own: every display
     /// writes its place (`INSTANCE_WALK`), or its place in the flush of the queue. A scene
     /// into a rendered texture of the helper (a save's picture, a mod's mirror), or a scene of
@@ -3762,8 +3762,11 @@ pub fn route_of(kind: u32, back_buffer: bool, known_target: bool) -> Route {
     if let Some(index) = ENGINE_PATH_SCENES.iter().position(|&(scene, _)| scene == kind) {
         return Route::Engine(index);
     }
-    if back_buffer && kind != SCENE_OTHER {
+    if back_buffer && main_view_kind(kind) {
         return Route::Main;
+    }
+    if back_buffer && kind != SCENE_OTHER {
+        return Route::HandBack;
     }
     if !known_target {
         return Route::Engine(ENGINE_PATH_SCENES.len());
@@ -3815,11 +3818,8 @@ unsafe fn skipped_display_timed(mt: &MainThread, shape: usize, kind: u32) -> boo
             ENGINE_PATH_DISPLAYS.get(mt)[index] += 1;
             return false;
         }
-        // A scene into the back buffer of a kind outside the main view's list (first person, a
-        // shadow scene, the interface, the splash): the helper draws no table there, so the
-        // engine draws the shape at its place, into the scene's target, as on Direct3D 9. The
-        // mark stays, as on the engine's path. The count is by the scene's kind (W401).
-        if t.scene_route == Route::Main && !main_view_kind(t.scene_kind) {
+        // The mark stays, as on the engine's path. The count is by the scene's kind (W401).
+        if t.scene_route == Route::HandBack {
             crate::scene_kinds::hand_back(mt, t.scene_kind);
             return false;
         }
@@ -4400,7 +4400,9 @@ mod tests {
         assert_eq!(route_of(SCENE_WORLD, false, true), Route::Places);
         assert_eq!(route_of(SCENE_FIRST_PERSON, false, true), Route::Places);
         assert_eq!(route_of(SCENE_WORLD, true, true), Route::Main);
-        assert_eq!(route_of(SCENE_UI, true, true), Route::Main);
+        assert_eq!(route_of(SCENE_WATER, true, true), Route::Main);
+        assert_eq!(route_of(SCENE_UI, true, true), Route::HandBack);
+        assert_eq!(route_of(SCENE_FIRST_PERSON, true, true), Route::HandBack);
         // A mod's camera: into its texture, or into the back buffer (another root).
         assert_eq!(route_of(SCENE_OTHER, false, true), Route::Places);
         assert_eq!(route_of(SCENE_OTHER, true, true), Route::Places);
@@ -5671,12 +5673,11 @@ mod tests {
             SCENE_LOCAL_MAP,
         ] {
             assert!(!main_view_kind(kind), "kind {kind}");
-            assert!(!lists_main_view(kind, Route::Main), "kind {kind}");
+            assert_ne!(route_of(kind, true, true), Route::Main, "kind {kind}");
         }
-        assert!(lists_main_view(SCENE_WORLD, Route::Main));
-        assert!(lists_main_view(SCENE_WATER, Route::Main));
-        assert!(!lists_main_view(SCENE_WORLD, Route::Places));
-        assert!(!lists_main_view(SCENE_WORLD, Route::Engine(ENGINE_PATH_SCENES.len())));
+        assert_eq!(route_of(SCENE_WORLD, true, true), Route::Main);
+        assert_eq!(route_of(SCENE_WATER, true, true), Route::Main);
+        assert_eq!(route_of(SCENE_WORLD, false, true), Route::Places);
         let _turn = crate::main_thread::TestTurn::take();
         unsafe {
             let before = crate::shadow::main_thread_for_test();
@@ -5685,7 +5686,7 @@ mod tests {
             let test = ListTest::new(&mt, &[]);
             scene_begin(&mt, SCENE_WORLD, 0, Route::Places, 2);
             assert!(may_queue(&mt));
-            scene_begin(&mt, SCENE_FIRST_PERSON, 0, Route::Main, 0);
+            scene_begin(&mt, SCENE_FIRST_PERSON, 0, Route::HandBack, 0);
             assert!(!may_queue(&mt));
             scene_begin(&mt, SCENE_WATER, 0, Route::Main, 1);
             assert!(may_queue(&mt));
@@ -5784,7 +5785,7 @@ mod tests {
                 let test = ListTest::new(&mt, &[id]);
                 let a = test.shapes[0];
                 let _properties = new_sorted_blend(&mt, a);
-                scene_begin(&mt, kind, 0, Route::Main, 1);
+                scene_begin(&mt, kind, 0, route_of(kind, true, true), 1);
                 let records = tables(&mt).records;
                 capture::test_record_tags(true);
                 assert!(table_draw_from(&mt, a, id, true));
@@ -5802,7 +5803,7 @@ mod tests {
                     t.frame = t.frame.wrapping_add(1);
                 }
                 assert!(!queued_now(&mt, a), "kind {kind}");
-                scene_begin(&mt, kind, 0, Route::Main, 1);
+                scene_begin(&mt, kind, 0, route_of(kind, true, true), 1);
                 assert!(places(&capture::test_record_tags(true)).is_empty(), "kind {kind}");
                 note_queued(&mt, a);
                 assert!(queued_now(&mt, a), "kind {kind}");
@@ -5901,12 +5902,12 @@ mod tests {
             let _properties = new_sorted_blend(&mt, a);
             capture::test_record_tags(true);
             for kind in [SCENE_WORLD, SCENE_WATER] {
-                scene_begin(&mt, kind, 0, Route::Main, 1);
+                scene_begin(&mt, kind, 0, route_of(kind, true, true), 1);
                 assert!(table_draw(&mt, a, 87));
                 write_place(&mt, &mut tables(&mt), a, 87, false, true);
             }
             for kind in [SCENE_FIRST_PERSON, SCENE_UI] {
-                scene_begin(&mt, kind, 0, Route::Main, 0);
+                scene_begin(&mt, kind, 0, route_of(kind, true, true), 0);
                 assert!(table_draw_from(&mt, a, 87, true));
             }
             scene_begin(&mt, SCENE_WORLD, 0, Route::Engine(ENGINE_PATH_SCENES.len()), 3);
@@ -6056,7 +6057,7 @@ mod tests {
             mark(a, true);
             let handed_back = crate::scene_kinds::handed_back(&mt);
             for kind in [SCENE_FIRST_PERSON, SCENE_UI] {
-                scene_begin(&mt, kind, 0, Route::Main, 0);
+                scene_begin(&mt, kind, 0, route_of(kind, true, true), 0);
                 assert!(!skipped_display(&mt, a, DRAW_SHAPE), "kind {kind}");
                 assert_ne!(rd::<u16>(a, FLAGS) & RETAINED_BIT, 0, "kind {kind}");
             }

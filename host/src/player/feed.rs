@@ -1489,8 +1489,7 @@ impl Player {
             && self.stream.back_buffer
             && self.target.is_none()
             && scene::world_camera(self.plan.scene_kind)
-            && !scene::sky_class(class)
-            && class != scene::CLASS_WATER_PLANE
+            && scene::world_class(class)
             && flags & (8 | 64 | 128) == 0
             && self.stream.shape_bones.is_none()
             && !derived.passes.is_empty();
@@ -1534,16 +1533,7 @@ impl Player {
         );
         // A held shape is a draw of the world: a use of the made levels that it reads.
         self.renderer.note_uses(&pass);
-        let facts = DrawFacts {
-            class,
-            blend_enable: pass.blend[0] != 0,
-            source_blend: pass.blend[1],
-            destination_blend: pass.blend[2],
-            depth_write: derived.depth[1] != 0,
-            specular_power: shape.material[16],
-            emissive: shape.material[12..16].try_into().unwrap(),
-            particles: false,
-        };
+        let facts = DrawFacts::of(class, &pass.blend, derived.depth[1] != 0, &shape.material);
         if !self.extension.as_mut().is_some_and(|extension| extension.hold(&facts)) {
             return false;
         }

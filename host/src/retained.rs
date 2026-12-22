@@ -3552,10 +3552,7 @@ impl Player {
         // `hold_shape` gives them to `hold`; as there, not for the sky, the water plane of the
         // game or a skinned shape.
         let colours = material::d3d_material(&r.colours);
-        let claim = (!derived.passes.is_empty()
-            && r.flags & INSTANCE_SKINNED == 0
-            && !scene::sky_class(r.class)
-            && r.class != scene::CLASS_WATER_PLANE)
+        let claim = (!derived.passes.is_empty() && r.flags & INSTANCE_SKINNED == 0 && scene::world_class(r.class))
             .then(|| {
                 let p = Pass::new(
                     &derived,
@@ -3567,16 +3564,7 @@ impl Player {
                     // The claim is never for the sky (above).
                     None,
                 );
-                DrawFacts {
-                    class: r.class,
-                    blend_enable: p.blend[0] != 0,
-                    source_blend: p.blend[1],
-                    destination_blend: p.blend[2],
-                    depth_write: derived.depth[1] != 0,
-                    specular_power: colours[16],
-                    emissive: colours[12..16].try_into().unwrap(),
-                    particles: false,
-                }
+                DrawFacts::of(r.class, &p.blend, derived.depth[1] != 0, &colours)
             })
             .filter(|facts| self.extension.as_ref().is_some_and(|extension| extension.claims(facts)));
         let mut slots = Vec::new();
