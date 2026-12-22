@@ -703,7 +703,7 @@ fn box_text(cause: Cause, now: &str, program: &str, helper: u32, dump: Option<&s
     let suffix = helper_suffix(helper);
     let dump = dump.map_or_else(String::new, |dump| format!(", and the minidump {dump}"));
     format!(
-        "Numidium, the renderer of MGE XE ({program}), has stopped.\n\
+        "Numidium ({program}), has stopped.\n\
          It {}.\n\n\
          {now}\n\n\
          The folder of the game has the details: the logs nirender-host{suffix}.log and mgeXE.log (its lines \
@@ -716,7 +716,7 @@ fn box_text(cause: Cause, now: &str, program: &str, helper: u32, dump: Option<&s
 /// helper ran, so its logs and its minidump do not exist; the plugin's lines are in mgeXE.log.
 fn not_started_box_text(kind: NotStarted, now: &str, program: &str, windows_text: impl Fn(u32) -> String) -> String {
     format!(
-        "Numidium, the renderer of MGE XE ({program}), did not start.\n\
+        "Numidium ({program}), did not start.\n\
          {}\n\n\
          {now}\n\n\
          mgeXE.log in the folder of the game has the details (its lines that start with \"akulakhan.dll: \").",
@@ -736,7 +736,7 @@ mod tests {
         let now = now_line(None, Some("with no game loaded"));
         assert_eq!(
             not_started_box_text(NotStarted::NotCreated(32), &now, "numidium.exe", windows),
-            "Numidium, the renderer of MGE XE (numidium.exe), did not start.\n\
+            "Numidium (numidium.exe), did not start.\n\
              Windows could not start it: text of 32 (error 32). Another program can hold the file, a virus scanner for example.\n\n\
              No save was possible with no game loaded. Close this box: the game closes. Start it again.\n\n\
              mgeXE.log in the folder of the game has the details (its lines that start with \"akulakhan.dll: \")."
@@ -795,13 +795,13 @@ mod tests {
             Some("numidium.dmp"),
         );
         assert!(text.starts_with(
-            "Numidium, the renderer of MGE XE (numidium.exe), has stopped.\nIt stalled for 5 s (exit code 30).\n\n"
+            "Numidium (numidium.exe), has stopped.\nIt stalled for 5 s (exit code 30).\n\n"
         ));
         assert!(text.contains("The game was saved as \"MGE XE autosave 2026-10-27 12:00\". Close this box: the game closes. Start it again and load the save."));
         assert!(text.ends_with("(its lines that start with \"akulakhan.dll: \"), and the minidump numidium.dmp."));
         // The harness starts nirender-host.exe: the box names that program.
         let harness = box_text(Cause::Stalled(5), "", "nirender-host.exe", 0, Some("nirender-host.dmp"));
-        assert!(harness.starts_with("Numidium, the renderer of MGE XE (nirender-host.exe), has stopped."));
+        assert!(harness.starts_with("Numidium (nirender-host.exe), has stopped."));
         assert!(harness.ends_with("and the minidump nirender-host.dmp."));
         // The helper of the second restart: its own log and minidump.
         let second = box_text(

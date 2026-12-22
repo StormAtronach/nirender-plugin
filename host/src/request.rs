@@ -1035,7 +1035,7 @@ fn live_refusal_text(refusals: &[Refusal]) -> String {
         ""
     };
     format!(
-        "Numidium, the renderer of MGE XE, cannot use this graphics device.\n{}{advice}\n{}",
+        "Numidium cannot use this graphics device.\n{}{advice}\n{}",
         why.join("\n"),
         box_end()
     )
@@ -1064,7 +1064,7 @@ fn hang_place(backend: wgpu::Backends, step: u8) -> String {
 
 fn hang_refusal_text(place: &str) -> String {
     format!(
-        "Numidium, the renderer of MGE XE, cannot start on this graphics device.\n\
+        "Numidium cannot start on this graphics device.\n\
          The graphics driver gave no answer for {} s ({place}).\n\
          Close this box: the game closes. Update the graphics driver. {WITHOUT_MGE_XE}\n\
          nirender-host.log in the folder of the game has the details.",
@@ -1075,7 +1075,7 @@ fn hang_refusal_text(place: &str) -> String {
 /// How a player plays without MGE XE, the same in each box of a refusal at the start: the
 /// checkbox of MGEXEgui, not a hand edit of `[runtime] disabled` (the owner's D1200, D1201).
 /// MGEXEgui saves nothing while the game runs, so the text waits for the game to close.
-const WITHOUT_MGE_XE: &str = "You can play without MGE XE, with no distant land and no MGE XE graphics. After the game closes, start MGEXEgui.exe. On the In-Game tab, tick \"Disable MGE in-game\", then close MGEXEgui.exe.";
+const WITHOUT_MGE_XE: &str = "You can play without Numidium, with no distant land and none of its graphics. After the game closes, start MGEXEgui.exe. On the page \"Game and help\", open \"Fix a problem\" and tick \"Disable Numidium in-game\". Then click Save.";
 
 /// The last lines of the boxes of a refusal at the start: what the player does.
 fn box_end() -> String {
@@ -1096,7 +1096,7 @@ pub(crate) fn refuse_window(error: &str) -> ! {
 
 fn window_refusal_text(error: &str) -> String {
     format!(
-        "Numidium, the renderer of MGE XE, cannot open its window: {error}.\n{}",
+        "Numidium cannot open its window: {error}.\n{}",
         box_end()
     )
 }
@@ -1452,7 +1452,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines[0],
-            "Numidium, the renderer of MGE XE, cannot start on this graphics device."
+            "Numidium cannot start on this graphics device."
         );
         assert_eq!(lines[1], "The graphics driver gave no answer for 30 s (vulkan: the device).");
         assert!(lines[2].starts_with("Close this box: the game closes. Update the graphics driver. "));
@@ -1475,12 +1475,12 @@ mod tests {
             // The words are here in full, not by the constant: the test fails when they change.
             assert!(
                 text.contains(
-                    "After the game closes, start MGEXEgui.exe. On the In-Game tab, tick \"Disable MGE in-game\", then close MGEXEgui.exe."
+                    "After the game closes, start MGEXEgui.exe. On the page \"Game and help\", open \"Fix a problem\" and tick \"Disable Numidium in-game\". Then click Save."
                 ),
                 "{text}"
             );
             assert!(!text.contains("disabled = "), "{text}");
-            assert!(text.contains("with no distant land and no MGE XE graphics"), "{text}");
+            assert!(text.contains("with no distant land and none of its graphics"), "{text}");
             assert!(!text.contains("renderer_wgpu"), "{text}");
             assert!(!text.contains("Direct3D 9"), "{text}");
             assert!(
@@ -1574,7 +1574,7 @@ mod tests {
         ];
         let text = live_refusal_text(&refusals);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "Numidium, the renderer of MGE XE, cannot use this graphics device.");
+        assert_eq!(lines[0], "Numidium cannot use this graphics device.");
         assert_eq!(
             lines[1],
             "Vulkan did not load (wgpu: failed to create Vulkan backend: missing entry points)."
@@ -1636,7 +1636,7 @@ mod tests {
     #[test]
     fn the_box_of_a_window_that_cannot_be_made_names_the_error_and_the_way_back() {
         let text = window_refusal_text("the OS refused");
-        assert!(text.starts_with("Numidium, the renderer of MGE XE, cannot open its window: the OS refused.\n"));
+        assert!(text.starts_with("Numidium cannot open its window: the OS refused.\n"));
         assert!(text.ends_with(&box_end()));
     }
 
