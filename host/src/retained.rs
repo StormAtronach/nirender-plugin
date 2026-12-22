@@ -464,7 +464,7 @@ impl LandRole {
 }
 
 impl Slot {
-    /// The record of the slot as a held draw takes it ([`RetainedSet::retained_hold`]): the
+    /// The record of the slot as a held draw takes it (`RetainedSet::retained_hold`): the
     /// slot's own matrix, not the record's copy. The extension reads the matrix of a held draw
     /// (render-link `water/volume.rs` adds the draw's origin to it), and `rebase` moves only the
     /// slot's matrix, so the record's copy is stale after a rebase (W874, 1d0b0498).

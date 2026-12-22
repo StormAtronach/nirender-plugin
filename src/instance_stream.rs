@@ -2045,7 +2045,7 @@ pub(crate) unsafe fn under_billboard(shape: usize) -> bool {
 
 /// A display of the instance in the scene's view slot `view` ([`None`] for a scene that is not
 /// a view: it counts as view 0) in the frame `frame`. With `shown`, the display is in the main
-/// view's list ([`lists_main_view`]): the instance joins it. An instance under a billboard notes
+/// view's list (`lists_main_view`): the instance joins it. An instance under a billboard notes
 /// the views of the frame ([`BILLBOARD_IN_TWO_VIEWS`]).
 fn show_in_view(instance: &mut Instance, view: Option<u8>, frame: u32, shown: Option<&mut ShownList>) {
     instance.displayed_frame = frame;
@@ -2069,7 +2069,7 @@ fn show_in_view(instance: &mut Instance, view: Option<u8>, frame: u32, shown: Op
 }
 
 /// A display of the instance of `shape` in the scene in progress, by `draw` or by the display
-/// work ([`show_in_view`]): in a scene of [`lists_main_view`] the instance joins the main view's
+/// work ([`show_in_view`]): in a scene of `lists_main_view` the instance joins the main view's
 /// list.
 fn note_display(t: &mut Tables, shape: usize) {
     let Some(instance) = t.instances.get_mut(&shape) else { return };
@@ -3066,7 +3066,7 @@ pub unsafe fn draw(
 
 /// The place of a table draw (the first one, or one after a change), which does not go through
 /// `skipped_display`. In a scene of [`Route::Places`] every displayed shape has its place. In a
-/// scene of the main view's list ([`lists_main_view`]) a draw of the flush (`queued`) has its
+/// scene of the main view's list (`lists_main_view`) a draw of the flush (`queued`) has its
 /// place there, as `flush_place` gives it from the next display on: the helper does not draw a
 /// listed blend without one (W636). The helper draws a blend at each of its places, so this
 /// place goes only to a shape that has none in the send in progress, and `flush_place` adds
