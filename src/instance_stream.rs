@@ -923,9 +923,9 @@ fn cast_change(instance: &Instance, off: bool) -> Option<bool> {
 
 /// The work of [`reach_send`] for `instance` in `frame`, with the shape's world bound now.
 /// `transform` reads the shape's world transform now. `shades` is the answer for a skinned one: its
-/// shadow from a bound can be in the view. The bound of the last bones counts too: the helper
-/// casts that pose until other bones come, and an actor that walked away from it would leave its
-/// old shadow for the camera to find.
+/// shadow from a bound can be in the view. The bound of the last bones, or of the last place, counts
+/// too: the helper casts from there until a record comes, and what left it would leave its old
+/// shadow for the camera to find.
 fn reach_work(
     instance: &Instance,
     frame: u32,
@@ -945,7 +945,7 @@ fn reach_work(
             Reach::Out
         };
     }
-    if !within_reach(bound, eye, reach) {
+    if !within_reach(bound, eye, reach) && !within_reach(instance.bound, eye, reach) {
         return Reach::Out;
     }
     if instance.transform != transform() {
@@ -1173,6 +1173,10 @@ unsafe fn reach_walk(mt: &MainThread, renderer: usize, camera: usize, eye: [f32;
 /// (`display_work`): the matrix of the engine's conversion, the exact translation, and the
 /// record. False when the exact translation cannot be made: the instance keeps its old values,
 /// and its next display sends the move.
+///
+/// A land shape sends its geometry too. The engine keeps a pool of land shapes and fills one with
+/// the heights of another cell when the cells change, at a new place. With the move alone, the
+/// helper cast the heights of the old cell at the new place: a hill in the air.
 unsafe fn reach_move(mt: &MainThread, t: &mut Tables, renderer: usize, shape: usize) -> bool {
     let Some(exact) = crate::camera_space::exact_translation(mt, shape, 0) else {
         return false;
@@ -1180,6 +1184,13 @@ unsafe fn reach_move(mt: &MainThread, t: &mut Tables, renderer: usize, shape: us
     let Some(instance) = t.instances.get_mut(&shape) else {
         return false;
     };
+    let mut geometry = instance.geometry;
+    if instance.class == CLASS_LANDSCAPE {
+        geometry = crate::geometry_stream::note(mt, instance.kind, rd(shape, GEOMETRY_MODEL_DATA), 0, shape);
+        if geometry == 0 {
+            return false;
+        }
+    }
     let transform: [u32; TRANSFORM_WORDS] = rd(shape, WORLD);
     crate::ports::renderer_frame::write_world_matrix(renderer, shape + WORLD);
     let world = crate::shape_stream::current_world(renderer);
@@ -1188,7 +1199,9 @@ unsafe fn reach_move(mt: &MainThread, t: &mut Tables, renderer: usize, shape: us
     instance.stored = [transform[9], transform[10], transform[11]];
     instance.bound = rd(shape, WORLD_BOUND);
     let relative = crate::camera_space::own();
-    if instance.relative == relative {
+    // A move record carries the place only.
+    let same_geometry = core::mem::replace(&mut instance.geometry, geometry) == geometry;
+    if instance.relative == relative && same_geometry {
         send_move(instance, exact);
     } else {
         instance.relative = relative;
@@ -4934,7 +4947,11 @@ mod tests {
         still.transform = at;
         assert_eq!(reach_work(&still, frame, near, eye, reach, |_| false, || at), Reach::Current);
         assert_eq!(reach_work(&still, frame, near, eye, reach, |_| false, || moved), Reach::Move);
+        // Gone out of the reach: its last place in the helper was out too, or it still casts there.
+        still.bound = far;
         assert_eq!(reach_work(&still, frame, far, eye, reach, |_| false, || moved), Reach::Out);
+        still.bound = near;
+        assert_eq!(reach_work(&still, frame, far, eye, reach, |_| false, || moved), Reach::Move);
         still.displayed_frame = frame;
         assert_eq!(
             reach_work(&still, frame, near, eye, reach, |_| false, || moved),
