@@ -171,6 +171,9 @@ struct Instance {
     /// light of its own effect state at the last lights record.
     lights: Vec<u32>,
     ambient: u32,
+    /// The lights record goes at the next draw also with no change: after a reset or a change of
+    /// the mode, what the helper or the capture file holds is not known (W680).
+    lights_due: bool,
     /// The number of the main view's send that it joined last ([`ShownList::send`]); 0 before
     /// its first.
     listed_send: u32,
@@ -589,6 +592,25 @@ fn tables(mt: &MainThread) -> Open<'_, Tables> {
 }
 
 impl Instance {
+    /// The records of the instance go again at its next draw: the `INSTANCE` record and its lights.
+    fn records_again(&mut self) {
+        self.sent = false;
+        self.lights_due = true;
+    }
+
+    /// Notes the lights and the ambient light of a draw. True when their record must go: they
+    /// changed, or it is due ([`Instance::lights_due`]).
+    fn takes_lights(&mut self, lights: &[u32], ambient: u32) -> bool {
+        if !self.lights_due && self.lights == lights && self.ambient == ambient {
+            return false;
+        }
+        self.lights_due = false;
+        self.lights.clear();
+        self.lights.extend_from_slice(lights);
+        self.ambient = ambient;
+        true
+    }
+
     /// An instance of a shape at its first draw: no record of it went yet.
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -615,6 +637,7 @@ impl Instance {
             transform: [0; TRANSFORM_WORDS],
             lights: Vec::new(),
             ambient: 0xFF00_0000,
+            lights_due: false,
             listed_send: 0,
             under_billboard: false,
             views_frame: 0,
@@ -706,8 +729,7 @@ pub unsafe fn set_mode(mt: &MainThread, mode: Mode) -> Mode {
         // gpu `draw` marks a shape again at its next draw; in another mode the display
         // clears a stale mark (`skipped_display_timed`).
         for instance in t.instances.values_mut() {
-            instance.sent = false;
-            instance.lights.clear();
+            instance.records_again();
         }
     }
     before
@@ -752,8 +774,7 @@ pub unsafe fn reset(mt: &MainThread, cause: &str) {
     }
     t.generation = t.generation.wrapping_add(1);
     for instance in t.instances.values_mut() {
-        instance.sent = false;
-        instance.lights.clear();
+        instance.records_again();
     }
     // The LIGHT records go again (`light_stream::reset`): the lights are noted again too.
     t.light_noted.clear();
@@ -3041,10 +3062,7 @@ pub unsafe fn draw(
         // The helper draws the instance: the changes of its lights, and the main view's list.
         // From now on the engine does not display the shape (`skipped_display`).
         mark(shape, true);
-        if instance.lights != lights || instance.ambient != ambient {
-            instance.lights.clear();
-            instance.lights.extend_from_slice(lights);
-            instance.ambient = ambient;
+        if instance.takes_lights(lights, ambient) {
             capture::instance_lights(id, lights, ambient);
             t.light_records += 1;
         }
@@ -4104,11 +4122,8 @@ unsafe fn display_work(mt: &MainThread, shape: usize, kind: u32) -> bool {
     // lights each instance with its own, as the engine's light manager does for each draw,
     // without its gates (see `state_lights`).
     let ambient = crate::ports::light_manager::ambient_of_state(effect_state);
-    if instance.lights != keys || instance.ambient != ambient {
+    if instance.takes_lights(&keys, ambient) {
         capture::instance_lights(id, &keys, ambient);
-        instance.lights.clear();
-        instance.lights.extend_from_slice(&keys);
-        instance.ambient = ambient;
         t.light_records += 1;
     }
     t.scratch_keys = keys;
@@ -5364,6 +5379,26 @@ mod tests {
         let source = include_str!("instance_stream.rs");
         let call = concat!("capture::", "instance(&words");
         assert_eq!(source.matches(call).count(), 1, "one writer of the INSTANCE record");
+    }
+
+    /// W680: after a reset the lights record goes one time with no change, also for an instance
+    /// with no lights and for one whose list is now empty; a new instance sends only a change.
+    #[test]
+    fn the_lights_go_again_after_a_reset() {
+        let mut instance = Instance::new(1, CLASS_OBJECT, 1, 2, 0, false, false, false);
+        assert!(
+            !instance.takes_lights(&[], 0xFF00_0000),
+            "a new instance: what the helper starts with"
+        );
+        assert!(instance.takes_lights(&[], 0xFF10_2030), "the ambient light changed");
+        assert!(!instance.takes_lights(&[], 0xFF10_2030));
+        instance.records_again();
+        assert!(!instance.sent);
+        assert!(instance.takes_lights(&[], 0xFF10_2030), "the same values after a reset");
+        assert!(!instance.takes_lights(&[], 0xFF10_2030), "one time");
+        assert!(instance.takes_lights(&[7], 0xFF10_2030));
+        instance.records_again();
+        assert!(instance.takes_lights(&[], 0xFF10_2030), "the helper can hold the old list");
     }
 
     #[test]
