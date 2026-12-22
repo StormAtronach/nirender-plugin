@@ -1,7 +1,7 @@
 # Numidium
 
-Numidium is a new renderer for The Elder Scrolls III: Morrowind. It comes inside a test build of our fork of MGE
-XE G7. MGE XE G7 is a version of the Morrowind Graphics Extender (MGE XE). The game and its scripts stay the same,
+Numidium is a new renderer for The Elder Scrolls III: Morrowind. It is based on MGE XE,
+the Morrowind Graphics Extender, and it replaces it. The game and its scripts stay the same,
 and most mods work as before.
 
 Morrowind still runs the game: the world, the AI, the scripts and the Lua mods of MWSE. Numidium takes over the
@@ -70,12 +70,12 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
 - MGE XE's grass and water reflections, and the game's sky with the sun, the moons and the weathers.
 - The ponds and rivers of True Water, which comes with this build. True Water is a mod that puts water anywhere,
   for example a pond on a hill.
-- **Post shaders**, the effects on the whole picture. MGE XE's shaders run, and 3 new ones use several passes:
+- **Post shaders**, the effects on the whole picture. Numidium's shaders run, and 3 new ones use several passes:
   Bloom S_A, SSAO S_A and Depth of Field S_A. 26 shader packs port other mods' shaders.
 - No shimmer far from the world's centre, for example in province mods.
 - **The F10 overlay** shows the frame rate, the worst frames and the memory of the renderer, the GPU and the game.
 - An autosave and a new renderer when the renderer fails, for example after a driver reset. You play on. The Load
-  menu shows the autosave as "MGE XE autosave" with the date and the time. See
+  menu shows the autosave as "Numidium autosave" with the date and the time. See
   [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
 - F11 writes a capture of 3 frames for bug reports. Developers can play it again without the game.
 
@@ -133,14 +133,14 @@ Root Builder does and where to get it. Without Root Builder, or without a mod ma
 8. Leave `Water Volumes Kit.esm` off in the list of content files (`.esp` and `.esm`), unless another content file
    needs it. It holds True Water's water pieces for mod makers. True Water itself does not need it.
 9. Add `MGEXEgui.exe` as an executable in Mod Organizer 2. Take the file in the mod's `Root` folder.
-10. Start `MGEXEgui.exe` from Mod Organizer 2. On the Graphics tab, set the resolution and the monitor. See
-    [On the Graphics tab](docs/INSTALL.md#on-the-graphics-tab-of-mgexeguiexe).
-11. On the Distant Land tab, click "Distant land generator...", then "Save & Generate...". Do this one time,
-    before the first start of the game. The button saves the generator's settings and makes the distant land.
-12. Close `MGEXEgui.exe`. When it closes, it saves your other settings into `mgeXE.toml`.
+10. Start `MGEXEgui.exe` from Mod Organizer 2. It opens on the Distant land page. Pick your grass if you use any,
+    then click "Generate". Do this one time, before the first start of the game.
+11. On the Settings page, set the resolution and the monitor. See
+    [On the Settings page](docs/INSTALL.md#on-the-settings-page-of-mgexeguiexe).
+12. Click "Save" in the bar at the bottom, then close `MGEXEgui.exe`.
 13. Start `Morrowind.exe` from Mod Organizer 2. Always start `MGEXEgui.exe` and the game from Mod Organizer 2.
-14. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
-    shows "Last start: Numidium (wgpu)" and the time of that start.
+14. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. On the
+    Game and help page, "Fix a problem" shows "Last start: Numidium (wgpu)" and the time of that start.
 
 [The first start: the details](docs/INSTALL.md#the-first-start-the-details) has the other checks, and the line that
 names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-are) says where Root Builder puts
@@ -151,9 +151,9 @@ names the graphics API. [Where your files are](docs/INSTALL.md#where-your-files-
 - The sun shadow ends at the normal view range. The distant land and the distant statics take no sun shadow yet.
 - After you travel, the distant statics can appear as they load. Travel here means a door, a silt strider or boat
   trip, Recall, or `coc`, the console command that moves you to a cell. The trip does not wait for the distant
-  statics. A game load waits: the loading bar says "MGE XE distant land" and stays until the distant statics around
-  you are there, for at most 5 s. To turn that wait off, start `MGEXEgui.exe`, and on the Distant Land tab untick
-  "Wait on the loading screen for the distant land."
+  statics. A game load waits: the loading bar says "Loading distant land..." and stays until the distant statics around
+  you are there, for at most 5 s. To turn that wait off, start `MGEXEgui.exe`, open "Advanced options" on the
+  Distant land page, and untick "Wait on the loading screen for the distant land."
 - The game can crash or hang when it closes, after play has ended. The crash or hang does not change play.
 - **Memory use grows in long sessions.** The longer you play, and the more new land you visit, the more system
   memory and video memory the game uses. We measured one session of 8.5 hours on one PC: the test build of
@@ -190,7 +190,7 @@ The release notes have the full list.
 - When the renderer fails, the game saves an autosave first and starts a new renderer. After the fourth failure in a
   row, a message box says what happened, and the game closes. See
   [If the game or the renderer fails](docs/TROUBLESHOOTING.md#if-the-game-or-the-renderer-fails).
-- To play without MGE XE, see [Turn MGE XE off and on again](docs/TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).
+- To play without Numidium, see [Turn Numidium off and on again](docs/TROUBLESHOOTING.md#turn-numidium-off-and-on-again).
 - To report a problem, see [Report a problem](docs/TROUBLESHOOTING.md#report-a-problem).
 
 <!-- CREDITS: a "## Credits" heading and the owner's line (open with the owner; the proposal is with the

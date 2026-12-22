@@ -18,7 +18,7 @@ game-folder files into the Morrowind folder yourself.
 
 ### What is in the archive
 
-The main archive is a complete MGE XE G7 with the new renderer. It replaces your MGE XE. Install the whole archive,
+The main archive is the whole of Numidium. It replaces your MGE XE. Install the whole archive,
 because the renderer plugin (`akulakhan.dll`) and `numidium.exe` must come from the same archive. Its files go into
 two places.
 
@@ -27,18 +27,18 @@ The Morrowind folder, the one with `Morrowind.exe`, gets:
 - the five game-folder files: `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`;
 - the `mge3` folder;
 - the readme and license files, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt`, `MANIFEST.txt` (the list of the archive's
-  files), the `nirender docs` folder and the `MGE XE docs` folder (the docs of MGE XE and the shader packs). The
+  files), the `nirender docs` folder and the `MGE XE docs` folder (the docs of Numidium and the shader packs). The
   game does not need them. An install without a mod manager puts them into the Morrowind folder with the rest. The
   Mod Organizer 2 steps leave them out.
 
 `Data Files` gets:
 
-- the shaders of MGE XE: `shaders\core`, `shaders\XEshaders` and `shaders\core-mods`;
-- the textures of MGE XE, `textures\MGE`;
-- the meshes of MGE XE: the `_dist.nif` files in `meshes\x`, `meshes\f` and `meshes\i`;
+- the shaders of Numidium: `shaders\core`, `shaders\XEshaders` and `shaders\core-mods`;
+- the textures of Numidium, `textures\MGE`;
+- the meshes of Numidium: the `_dist.nif` files in `meshes\x`, `meshes\f` and `meshes\i`;
 - `XE Sky Variations.esp`;
 - the renderer plugin: `MWSE\lib\akulakhan.dll` and `MWSE\mods\nirender`;
-- the in-game settings menu of MGE XE, `MWSE\mods\MGE XE Options`;
+- the in-game settings menu of Numidium, `MWSE\mods\MGE XE Options`;
 - True Water: `MWSE\lib\watervolumes.dll`, `MWSE\mods\waterVolumes`, the `meshes\wv`, `meshes\wvs`, `meshes\wvm`
   and `meshes\wvb` folders, and `Water Volumes Kit.esm`. True Water's own readme is in the archive.
 
@@ -83,14 +83,14 @@ see [Uninstall](#uninstall).
 5. Check that `Data Files` has the renderer plugin. See [Check the install](#check-the-install).
 6. In the Data Files list of the Morrowind Launcher, leave `Water Volumes Kit.esm` off, unless another content file
    needs it.
-7. Start `MGEXEgui.exe` from the Morrowind folder. On the Graphics tab, set the resolution and the monitor. See
-   [On the Graphics tab](#on-the-graphics-tab-of-mgexeguiexe).
-8. On the Distant Land tab, click "Distant land generator...", then "Save & Generate...". Do this one time, before
-   the first start of the game. This saves the generator's settings and makes the distant land.
-9. Close `MGEXEgui.exe`. When it closes, it saves your other settings. See [Save the settings](#save-the-settings).
+7. Start `MGEXEgui.exe` from the Morrowind folder. It opens on the Distant land page. Pick your grass if
+   you use any, then click "Generate". Do this one time, before the first start of the game.
+8. On the Settings page, set the resolution and the monitor. See
+   [On the Settings page](#on-the-settings-page-of-mgexeguiexe).
+9. Click "Save" in the bar at the bottom, then close `MGEXEgui.exe`. See [Save the settings](#save-the-settings).
 10. Start `Morrowind.exe` from the Morrowind folder.
-11. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. The Graphics tab
-    shows "Last start: Numidium (wgpu)" and the time of that start.
+11. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. On the
+    Game and help page, "Fix a problem" shows "Last start: Numidium (wgpu)" and the time of that start.
 
 ## Check the install
 
@@ -108,12 +108,12 @@ grass or caustics shader: two water shader packs, two Watch the Skies packs, one
 and zesterer's shader ports (the light under the water and the water line). Four of these eight give no post
 shader.
 
-- Install each pack as its own mod, below the mod that it is for, and below MGE XE.
+- Install each pack as its own mod, below the mod that it is for, and below Numidium.
 - Use only one water pack and only one Watch the Skies pack.
 - `MGE XE docs\ports\README.md` names the mod for each pack.
 - Without its pack, that mod's post shader stays off on the new renderer. For example, Eternal Shine gives no glow
-  without "Eternal Shine - wgpu shaders". A mod's shader with the name of an MGE XE shader is different: without a
-  pack, MGE XE's own shader of that name runs. These names are Sunshafts, SSAO HQ, Eye Adaptation (HDR) and
+  without "Eternal Shine - wgpu shaders". A mod's shader with the name of a Numidium shader is different: without a
+  pack, Numidium's own shader of that name runs. These names are Sunshafts, SSAO HQ, Eye Adaptation (HDR) and
   Underwater Effects. Without "Enhanced Water Shader - wgpu shaders", Enhanced Water Shader 2.2
   gives the built-in water.
 
@@ -121,12 +121,13 @@ shader.
 
 ### Save the settings
 
-- "Save & Generate..." saves only the generator's settings.
-- `MGEXEgui.exe` saves the other settings when it closes. The "Save settings" button on the Config tab saves them
-  too. `MGEXEgui.exe` does not save when it closes while the game runs.
-- The game's own settings go into `Morrowind.ini`: Resolution, Refresh rate, Windowed mode, Monitor and FPS
-  limiter on the Graphics tab, and the "Morrowind.ini" and "Light attenuation" boxes of the In-Game tab. All other
-  settings go into `mgeXE.toml`.
+- "Generate" saves the settings of the generator, and then makes the distant land.
+- "Save" in the bar at the bottom saves your changes. The bar names the ones that are not saved yet, and "Undo"
+  goes back to your last save. If you close the window with changes, it asks you first.
+- Close the game before you save. `MGEXEgui.exe` cannot save while the game runs.
+- The game's own settings go into `Morrowind.ini`: Resolution, Refresh rate, Window, Monitor and FPS
+  limiter on the Settings page, and Morrowind's options and lights in "Camera and game options" on the Game and help
+  page. All other settings go into `mgeXE.toml`.
 - A new `mgeXE.toml` has every setting. It starts with the settings that we test with:
   - the distant land and the distant statics on;
   - the draw distance 7 cells;
@@ -139,12 +140,13 @@ shader.
 After the first time, the game makes the distant land again by itself at the start, when it is out of date. This
 happens when the load order, the generator's settings or the version of the data change. That start can take some
 minutes. The checkbox for this is
-"Automatically rebuild outdated distant land at game startup." on the Distant Land tab. It is on in a new
+"Automatically rebuild outdated distant land at game startup." in the advanced options of the Distant land page. It is on in a new
 `mgeXE.toml`. With an older file, tick it, or generate again in `MGEXEgui.exe` after you change your mods.
 
 ### The signs that the new renderer is in use
 
-- The Graphics tab of `MGEXEgui.exe` shows "Last start: Numidium (wgpu)" and the time of the last start.
+- "Fix a problem" on the Game and help page of `MGEXEgui.exe` shows "Last start: Numidium (wgpu)" and the time of
+  the last start.
 - `mgeXE.log` has the line `>> Using the wgpu renderer: no Direct3D device`.
 - `MWSE.log` has a line `[nirender] ... mode live`.
 - The file `nirender-host.log` is there.
@@ -158,16 +160,16 @@ Open `nirender-host.log`. Find the line that starts with `adapter:`. It names th
 
 ## Settings you can change
 
-### On the Graphics tab of MGEXEgui.exe
+### On the Settings page of MGEXEgui.exe
 
-- **Windowed mode.** Off gives fullscreen. On runs the game in a window. A fullscreen game is a borderless window on
+- **Window.** The choices are Borderless, Fullscreen and With a frame. A fullscreen game is a borderless window on
   its own monitor. Alt-Tab leaves it and comes back. A fullscreen game that is not the foreground window waits
   until you click it or Alt-Tab to it. With a game resolution below the monitor's, the renderer scales the picture
   to the whole monitor and keeps its aspect. Where the two aspects differ, black bars fill the rest.
-- **Borderless.** With Windowed mode on, the window has no border. It has the size of the resolution, and it goes
+- **Borderless.** The window has no frame. It has the size of the resolution, and it goes
   on the Monitor at the place that "Window location" sets. It fills the monitor only at the monitor's own
   resolution. It is on in a new install.
-- **Window location.** A grid of 9 arrow buttons on the Graphics tab. It puts the window at a corner, at the middle
+- **Window location.** A grid of 9 arrow buttons. It puts the window at a corner, at the middle
   of an edge, or at the centre of the monitor.
 - **Monitor.** This is the monitor for the game. Fullscreen covers it, and the borderless window goes on it. A
   window with a border is not moved to it.
@@ -175,8 +177,6 @@ Open `nirender-host.log`. Find the line that starts with `adapter:`. It names th
   the game's resolution during play. The picture scales into the window.
 - **VSync.** Off does not cap the frame rate. In the new renderer, On, x2, x3 and x4 all cap the frame rate at
   the screen's refresh rate. It is off in a new install.
-
-### On the Distant Land tab of MGEXEgui.exe
 
 - **Per-pixel lighting shader.** This gives per-pixel lighting instead of per-vertex lighting. It is on in a new
   install.
@@ -197,21 +197,22 @@ says which file to edit.
   renderer_backend = "dx12"
   ```
 - An old `mgeXE.toml` can have `renderer_wgpu = false`. This build ignores it, so it does not turn the renderer
-  off. `mgeXE.log` has a warning about the unknown key. MGE XE removes the key when it saves the file.
-- `disabled` turns all of MGE XE off. Change it only with the checkbox "Disable MGE in-game" of `MGEXEgui.exe`,
-  not by hand. See [Turn MGE XE off and on again](TROUBLESHOOTING.md#turn-mge-xe-off-and-on-again).
+  off. `mgeXE.log` has a warning about the unknown key. Numidium removes the key when it saves the file.
+- `disabled` turns all of Numidium off. Change it only with the checkbox "Disable Numidium in-game" of `MGEXEgui.exe`,
+  not by hand. See [Turn Numidium off and on again](TROUBLESHOOTING.md#turn-numidium-off-and-on-again).
 
 ### In the game
 
-Open the mod configuration menu, select "MGE XE", then "Open settings window".
+Open the Mod Configuration Menu (MCM) and select "Numidium". Its pages have the distances, the fog, the weather, the
+water, the light and the effects. You see each change at once.
 
-- The Rendering page has the shader list. Click a shader's name to switch it on or off.
+- The Effects page has the shader list. Click a shader's name to switch it on or off.
 - "Parameters" opens a shader's values. A change shows at once. Some shaders, such as Eternal Shine and Point Glow,
   keep their settings in the file `<shader name>.values.toml` beside the shader, and the settings come back at the
-  next start. Under Mod Organizer 2, the file is in its overwrite folder. The other values are not saved, and the
-  "Save" button does not save them either. The "(renderer)" rows open the renderer's own settings for water, lights,
+  next start. Under Mod Organizer 2, the file is in its overwrite folder. The other values are not saved, and
+  "Keep" does not save them either. The "(renderer)" rows open the renderer's own settings for water, lights,
   statics, shadow and grass. These are not saved either.
-- "Save" writes the menu's settings into `mgeXE.toml`.
+- "Keep" writes the menu's changes into `mgeXE.toml`. "Undo" puts back the values from before.
 
 Point Glow (in the pack "zesterer's shader ports - wgpu shaders") draws its halo at the light's position in the mesh.
 In some lamp meshes, that position is about 26 to 30 units above the flame, so the halo is not on the flame. Improved
@@ -229,7 +230,7 @@ Builder, the files move when the program closes.
 | `mgeXE.toml`, the settings file | the Morrowind folder | the `Root` folder of Overwrite, or the `Root` folder of the mod that you moved it into |
 | `mgeXE.log`, `MWSE.log`, `nirender-host.log` | the Morrowind folder | the `Root` folder of Overwrite |
 | `mgeXE-shaders.txt`, the result of each post shader | the Morrowind folder | the `Root` folder of Overwrite |
-| `mgeXE-last-start.toml`, the last start that the Graphics tab shows | the Morrowind folder | the `Root` folder of Overwrite |
+| `mgeXE-last-start.toml`, the last start that "Fix a problem" shows | the Morrowind folder | the `Root` folder of Overwrite |
 | `MWSE_MiniDump.dmp`, `numidium.dmp` (after a crash) | the Morrowind folder | the `Root` folder of Overwrite |
 | The `nirender-captures` folder (F11 captures) | the Morrowind folder | the `Root` folder of Overwrite |
 

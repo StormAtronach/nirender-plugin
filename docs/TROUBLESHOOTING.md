@@ -6,7 +6,7 @@ The install is in [the main page](../README.md#install-and-first-start) and in [
 ## If the game or the renderer fails
 
 - The renderer draws in its own program, `numidium.exe`. That program can crash, hang, stop answering, or lose its
-  graphics device, for example after a driver reset. Then the game saves first, as "MGE XE autosave" with the date
+  graphics device, for example after a driver reset. Then the game saves first, as "Numidium autosave" with the date
   and the time, and a new `numidium.exe` starts. A message on the screen says what happened, and you play on. The
   picture comes back when the new renderer has loaded the scene again.
 - The game starts a new renderer at most 3 times in a row. Each 5 minutes of play without a failure takes one
@@ -32,49 +32,50 @@ The install is in [the main page](../README.md#install-and-first-start) and in [
 When the renderer cannot be used, a message box at the start says why and what to do. Each item below starts with
 the first words of its box. The fixes:
 
-- **"Numidium, the renderer of MGE XE, is not in use in this session."** The game then runs as it does without MGE XE, on its own
-  Direct3D 8. You get no distant land and no MGE XE graphics. In `mgeXE.log`, a line starts with
+- **"Numidium is not in use in this session."** You can still play. The game then runs on its own
+  Direct3D 8. You get no distant land and no Numidium graphics. In `mgeXE.log`, a line starts with
   `!! wgpu renderer: not in use`. The next part of the box gives the cause:
-  - "A part of MGE XE is missing": `numidium.exe` or `MWSE.dll` is not in the Morrowind folder. A virus scanner can
+  - "A part of Numidium is missing": `numidium.exe` or `MWSE.dll` is not in the Morrowind folder. A virus scanner can
     take a program away, and an archive can be extracted only in part. Install the archive again.
   - "This MWSE.dll does not have MWSE's native interface": the `MWSE.dll` is not the archive's own. `mgeXE.log`
     says "MWSE has no native ABI of version 1". Put the archive's `MWSE.dll` back, and do not run
     `MWSE-Update.exe`.
-  - "MWSE is turned off in MGE XE's settings": "Disable MWSE support" is ticked on the In-Game tab of
-    `MGEXEgui.exe`. Then MGE XE does not load MWSE, so the game also runs without MWSE and its mods, and
-    `MWSE.log` says nothing. Close the game, untick the box, and close `MGEXEgui.exe` to save the change.
+  - "MWSE is turned off in Numidium's settings": "Disable MWSE support" is ticked in "Fix a problem" on the
+    Game and help page of `MGEXEgui.exe`. Then Numidium does not load MWSE, so the game also runs without MWSE and its mods, and
+    `MWSE.log` says nothing. Close the game, untick the box, and click "Save".
   - "MWSE refused a function that the renderer needs": `MWSE.log` says why.
   - "The plugin of Numidium (akulakhan.dll) did not start": `MWSE\lib\akulakhan.dll` is missing or does not load.
     See [Check the install](INSTALL.md#check-the-install).
   - "The plugin of Numidium (akulakhan.dll) refused": the box names the cause, and the lines of `mgeXE.log` that
     start with `akulakhan.dll:` have the details. Report the problem.
-- **"Numidium, the renderer of MGE XE, could not start: its plugin (akulakhan.dll) refused after it had changed
+- **"Numidium could not start: its plugin (akulakhan.dll) refused after it had changed
   the game's code."** The renderer found a change in the game's code that it does not know. It knows the changes of the
   Morrowind Code Patch 2.4 and 2.5 beta 19, with each of their options on or off. Another version of the Code
   Patch can make a change that the renderer does not know. So can another mod that writes into the game's renderer
   code, such as a DLL or a Lua script that writes into the game's memory. Mods that only use MWSE's Lua events and
   objects do not cause this. The game closes when you close the box. `mgeXE.log` has the reasons. When the change is
   in a part that a Code Patch option changes, `mgeXE.log` names that option. Report the problem. Until we know the
-  cause, play without MGE XE. See [Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
-- **"Numidium, the renderer of MGE XE, cannot use this graphics device."** The graphics card or its driver lacks a
+  cause, play without Numidium. See [Turn Numidium off and on again](#turn-numidium-off-and-on-again).
+- **"Numidium cannot use this graphics device."** The graphics card or its driver lacks a
   feature. The box names, for each graphics API, the card and what it lacks. When a graphics API did not load or
   names no card, the box tells you to update the graphics driver. The game closes when you close the box.
   `nirender-host.log` has the details.
-- **"Numidium, the renderer of MGE XE, cannot start on this graphics device."** The next line of the box says that the
+- **"Numidium cannot start on this graphics device."** The next line of the box says that the
   graphics driver gave no answer for 30 s, and names the graphics API and the step. This happens at the start. The
   game closes when you close the box. Update the graphics driver.
 
-## Turn MGE XE off and on again
+## Turn Numidium off and on again
 
-This turns off the new renderer and all of MGE XE. You get no distant land and no MGE XE graphics, and no message
+This turns off all of Numidium. You get no distant land and no Numidium graphics, and no message
 box at the start. After the first game load, a message in the game says that the renderer is not in use. To stop
 that message, put `"offNotice": false` into `Data Files\MWSE\config\nirender.json`. If the file is not there, make
 it with the text `{ "offNotice": false }`.
 
 1. Close the game.
-2. Start `MGEXEgui.exe`. On the In-Game tab, tick "Disable MGE in-game". Then close `MGEXEgui.exe` to save the change.
+2. Start `MGEXEgui.exe`. On the Game and help page, open "Fix a problem" and tick "Disable Numidium in-game".
+   Then click "Save".
 
-To turn MGE XE on again, close the game. Then untick the box in the same place and close `MGEXEgui.exe`.
+To turn Numidium on again, close the game. Then untick the box in the same place and click "Save".
 
 ## Some textures draw white
 
@@ -119,7 +120,7 @@ The F10 key is `overlayKey` in `Data Files\MWSE\config\nirender.json`. The value
 The new renderer runs only post shaders in `.wgsl` files, in `Data Files\shaders\XEshaders`. It skips a shader of
 the shader chain that has no `.wgsl` file, and `mgeXE.log` names it. Old shaders in `.fx` files do not run.
 
-- The nine stock shaders of MGE XE come as `.wgsl` files in the archive.
+- The nine stock shaders of Numidium come as `.wgsl` files in the archive.
 - 26 shader packs port the shaders of other mods. See [Shader packs](INSTALL.md#shader-packs).
 - `mgeXE-shaders.txt` says whether each post shader compiled. See
   [Where your files are](INSTALL.md#where-your-files-are).
@@ -145,5 +146,5 @@ Attach these files (see [Where your files are](INSTALL.md#where-your-files-are))
    large, put it on a file host and paste the link. Some menu pictures are not in the file, so a menu can have
    blank parts in it. The F11 key is `captureKey` in `Data Files\MWSE\config\nirender.json`.
 
-If the game does not start or shows nothing, send the same logs. Meanwhile, you can play without MGE XE. See
-[Turn MGE XE off and on again](#turn-mge-xe-off-and-on-again).
+If the game does not start or shows nothing, send the same logs. Meanwhile, you can play without Numidium. See
+[Turn Numidium off and on again](#turn-numidium-off-and-on-again).
