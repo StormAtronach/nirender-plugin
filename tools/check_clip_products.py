@@ -48,7 +48,8 @@ ALLOWED = {
     ("shaders/core/XE Common.wgsl", "relative * vec4f(world - u.eye.xyz, 1.0)"): (1, "clip_with itself: the position less the eye, with a matrix relative to the eye"),
     ("shaders/core/XE Mod Water Volume.wgsl", "s.world * vec4f(local, 1.0)"): (1, "model to world, with the matrix of the mesh (vs)"),
     ("shaders/core/XE Mod Water Volume.wgsl", "s.world * vec4f(position.xyz, 1.0)"): (1, "model to world, with the matrix of the mesh (vs_far)"),
-    ("renderer.rs", "draw.view * vec4f(in.world_position, 1.0)"): (3, "world to view for the depth of a draw, with the view of that draw (view_z, view_position)"),
+    ("shaders/core/XE Mod World.wgsl", "draw.view * vec4f(in.world_position, 1.0)"): (3, "world to view for the depth of a draw, with the view of that draw (view_z, view_position)"),
+    ("renderer/shadow_temporal.rs", "r.to_previous * vec4f(here.xyz, 1.0)"): (1, "a point in the space of the camera (view_point), to the screen of the frame before"),
 }
 
 # (file below mgeHost64/src, or shaders/... below assets/Data Files, value of `out.position = ...;` with the spaces collapsed): how many times, and why it is no world position.
@@ -206,8 +207,9 @@ def self_test():
         "shaders/core/XE Common.wgsl": "fn clip_with(relative: mat4x4f, world: vec3f) -> vec4f { return relative * vec4f(world - u.eye.xyz, 1.0); }\n",
         "shaders/core/XE Mod Water Volume.wgsl": "out.world = (s.world * vec4f(local, 1.0)).xyz;\nout.world = (s.world * vec4f(position.xyz, 1.0)).xyz;\n"
                                     "out.position = clip_with(s.clip, out.world);\n",
-        "renderer.rs": "let a = draw.view * vec4f(in.world_position, 1.0);\nlet b = (draw.view * vec4f(in.world_position, 1.0)).z;\n"
+        "shaders/core/XE Mod World.wgsl": "let a = draw.view * vec4f(in.world_position, 1.0);\nlet b = (draw.view * vec4f(in.world_position, 1.0)).z;\n"
                        "let c = (draw.view * vec4f(in.world_position, 1.0)).z;\n",
+        "renderer/shadow_temporal.rs": "let clip = r.to_previous * vec4f(here.xyz, 1.0);\n",
     }
     # Each position on ALLOWED_POSITIONS, as often as the list says.
     for (relative, value), (count, _) in ALLOWED_POSITIONS.items():
@@ -260,7 +262,7 @@ def self_test():
 
         # A product that is on the list loses its entry when it goes (the list is kept true), and one that comes twice is found.
         gone = dict(clean)
-        gone["renderer.rs"] = clean["renderer.rs"].replace("let a = draw.view * vec4f(in.world_position, 1.0);\n", "")
+        gone["shaders/core/XE Mod World.wgsl"] = clean["shaders/core/XE Mod World.wgsl"].replace("let a = draw.view * vec4f(in.world_position, 1.0);\n", "")
         bare = os.path.join(temp, "gone")
         tree(bare, gone)
         assert any("found 2 time(s)" in problem for problem in check_tree(bare)), check_tree(bare)

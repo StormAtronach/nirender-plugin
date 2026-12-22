@@ -1095,10 +1095,7 @@ pub(crate) fn refuse_window(error: &str) -> ! {
 }
 
 fn window_refusal_text(error: &str) -> String {
-    format!(
-        "Numidium cannot open its window: {error}.\n{}",
-        box_end()
-    )
+    format!("Numidium cannot open its window: {error}.\n{}", box_end())
 }
 
 #[cfg(test)]
@@ -1450,10 +1447,7 @@ mod tests {
         assert_eq!(hang_place(wgpu::Backends::VULKAN, 0), "before the first step of the request");
         let text = hang_refusal_text("vulkan: the device");
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines[0],
-            "Numidium cannot start on this graphics device."
-        );
+        assert_eq!(lines[0], "Numidium cannot start on this graphics device.");
         assert_eq!(lines[1], "The graphics driver gave no answer for 30 s (vulkan: the device).");
         assert!(lines[2].starts_with("Close this box: the game closes. Update the graphics driver. "));
         assert_eq!(lines.len(), 4);

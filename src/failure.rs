@@ -794,9 +794,7 @@ mod tests {
             0,
             Some("numidium.dmp"),
         );
-        assert!(text.starts_with(
-            "Numidium (numidium.exe) has stopped.\nIt stalled for 5 s (exit code 30).\n\n"
-        ));
+        assert!(text.starts_with("Numidium (numidium.exe) has stopped.\nIt stalled for 5 s (exit code 30).\n\n"));
         assert!(text.contains("The game was saved as \"Numidium autosave 2026-10-27 12:00\". Close this box: the game closes. Start it again and load the save."));
         assert!(text.ends_with("(its lines that start with \"akulakhan.dll: \"), and the minidump numidium.dmp."));
         // The harness starts nirender-host.exe: the box names that program.

@@ -316,6 +316,10 @@ The instruments and the tests:
   with `NIRENDER_MAP_DOORS`.
 - `NIRENDER_MAP_TILES_HOLD=<N>`: a map tile completes only N Presents after it opened, so that
   a save or a purge soon after a cell cross finds open tiles.
+- `NIRENDER_REACH_FRAMES=<n>`: the number of walks in which the plugin visits its whole table of
+  shapes once, 1 to 64, default 8. With 1, each walk visits everything (`src/reach_queue.rs`).
+- `NIRENDER_SLOW_FRAME_MS=<ms>`: the helper logs where the time went for each frame that takes
+  this long or longer, default 33.
 - `NIRENDER_MCPATCH=<folders>` and `NIRENDER_VANILLA_EXE=<path>`: the inputs of the unit
   test that checks every Morrowind Code Patch record inside a ported function
   (`src/install.rs`); without them the test uses the paths of this machine.
