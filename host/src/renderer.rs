@@ -1110,6 +1110,7 @@ impl Renderer {
             index_pool: pool::Pool::new("game indexes", wgpu::BufferUsages::INDEX, INDEX_CHUNK),
             influences,
             pbr: crate::switches::switches().pbr == Some(true),
+            pbr_smoothness: false,
             retired: Vec::new(),
             retired_indexes: Vec::new(),
             retired_influences: Vec::new(),
@@ -2583,7 +2584,10 @@ impl Renderer {
             self.counts.pbr_refused += 1;
             return None;
         }
-        let mut flags = flags & (3 | crate::draw_bits::PBR_LAYOUT_BITS);
+        let mut flags = flags & 3;
+        if self.pbr_smoothness {
+            flags |= crate::draw_bits::PBR_SMOOTHNESS;
+        }
         if normal != 0 {
             flags |= crate::PBR_NORMAL;
         }

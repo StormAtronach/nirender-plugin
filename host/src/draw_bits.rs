@@ -16,8 +16,6 @@
 //! ([`PER_PIXEL_BIT`], [`SHADED_BIT`]). The extension's bits are [`EXTENSION_OWN`]. Every bit of
 //! `light_range.w` is this crate's.
 
-use crate::stream_records::{PBR_BLUE_UNUSED, PBR_GREEN_SMOOTHNESS};
-
 /// The word of a draw's record that holds a bit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Word {
@@ -227,16 +225,14 @@ pub const UNDER_WATER_BITS: u32 = UNDER_WATER_BIT | UNDER_WATER_PAIR_BIT;
 pub const KEEPS_ABOVE_1_BITS: u32 = PER_PIXEL_BIT | SKY_BITS | CLOUDS_HOOK_BIT;
 
 /// Bit 4 of `pbr.z` of a draw with [`PBR_BIT`]: the draw has a normal map in `pbr.x`. Bits 1 and 2
-/// are the plugin's flags: 1 the normal map has a height in its alpha, 2 the spec map is a PBR map;
-/// [`PBR_LAYOUT_BITS`] too.
+/// are the plugin's flags: 1 the normal map has a height in its alpha, 2 the spec map is a PBR map.
 pub const PBR_NORMAL: u32 = 4;
-/// The plugin's flags of `pbr.z` that say what the channels of the spec map hold (`pbr_layout` of
-/// the shader).
-pub(crate) const PBR_LAYOUT_BITS: u32 = PBR_GREEN_SMOOTHNESS | PBR_BLUE_UNUSED;
-const _: () = assert!((PBR_NORMAL | 3) & PBR_LAYOUT_BITS == 0);
+/// Bit 8 of `pbr.z`: the green of the spec map is the smoothness and its blue is not the ambient
+/// occlusion (`pbr_layout` of the shader).
+pub(crate) const PBR_SMOOTHNESS: u32 = 8;
 
 /// The masks and the other flags that [`wgsl`] names besides [`BITS`].
-const MASKS: [(&str, u32); 9] = [
+const MASKS: [(&str, u32); 8] = [
     ("SHADE_BITS", SHADE_BITS),
     ("LIGHT_FACT_BITS", LIGHT_FACT_BITS),
     ("EXTENSION_OWN", EXTENSION_OWN),
@@ -244,8 +240,7 @@ const MASKS: [(&str, u32); 9] = [
     ("UNDER_WATER_BITS", UNDER_WATER_BITS),
     ("KEEPS_ABOVE_1_BITS", KEEPS_ABOVE_1_BITS),
     ("PBR_NORMAL", PBR_NORMAL),
-    ("PBR_GREEN_SMOOTHNESS", PBR_GREEN_SMOOTHNESS),
-    ("PBR_BLUE_UNUSED", PBR_BLUE_UNUSED),
+    ("PBR_SMOOTHNESS", PBR_SMOOTHNESS),
 ];
 
 /// Each bit is one bit, and no two bits of one word share it.

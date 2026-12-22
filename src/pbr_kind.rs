@@ -4,8 +4,7 @@
 //! colour); a PBR map holds a different number in each channel. Its blue is the ambient occlusion,
 //! which is near 1 on most surfaces, so its mean blue is above its mean red and green. In 31 old
 //! maps of 12 mods that never is so; of 4,341 PBR maps of two sets, 51 fail the rule, most of them
-//! leaves and skies with black empty parts (2026-12-22). A file of the set (`pbr_maps::Layout::listed`) takes its textures out of the
-//! question.
+//! leaves and skies with black empty parts (2026-12-22): those textures keep the light of the game.
 
 /// How much the mean blue of a PBR map is above its mean red and its mean green.
 const BLUE_ABOVE: f32 = 0.05;

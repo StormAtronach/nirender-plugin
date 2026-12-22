@@ -51,78 +51,9 @@ pub const fn role_flag(map: usize) -> u32 {
 /// unless a pack gives one, and a pack gives `X_nh.dds` with it, which the search tries first.
 const SEARCH_ORDER: [usize; 2] = [SPEC, NORMAL];
 
-/// How the maps of a texture are named and what the channels of its spec map hold.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Layout {
-    /// The ends of the names of the maps without `.dds`, by map, in the order of the search, with
-    /// their flags.
-    ends: [Vec<(String, u32)>; 2],
-    /// A file of a texture set names the texture, so its spec map is a PBR map without a look at
-    /// its texels ([`crate::pbr_kind`]).
-    listed: bool,
-}
-
-/// The answer of `MGE_PbrSet`: `Answer` of `pbr_sets.rs` in mge-config. The ends of the names are
-/// closed by a zero; an empty one is none.
-#[repr(C)]
-#[derive(Default)]
-struct SetAnswer {
-    flags: u32,
-    normal: [[u8; 16]; 2],
-    spec: [u8; 16],
-}
-
-impl Layout {
-    /// The layout of a texture that no set names: that of most PBR packs.
-    fn standard() -> Layout {
-        Layout::of(0, &["_nh", "_n"], "_spec", false)
-    }
-
-    fn of(flags: u32, normal: &[&str], spec: &str, listed: bool) -> Layout {
-        let height = |end: &str| if end == "_nh" { FLAG_HEIGHT } else { 0 };
-        let normal = normal.iter().map(|end| (end.to_string(), height(end))).collect();
-        Layout {
-            ends: [normal, vec![(spec.to_string(), FLAG_SPEC_PBR | flags)]],
-            listed,
-        }
-    }
-
-    fn of_answer(answer: &SetAnswer) -> Layout {
-        fn end(bytes: &[u8]) -> &str {
-            let length = bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len());
-            core::str::from_utf8(&bytes[..length]).unwrap_or("")
-        }
-        let normal: Vec<&str> = answer
-            .normal
-            .iter()
-            .map(|bytes| end(bytes))
-            .filter(|end| !end.is_empty())
-            .collect();
-        let flags = answer.flags & (crate::link::PBR_GREEN_SMOOTHNESS | crate::link::PBR_BLUE_UNUSED);
-        Layout::of(flags, &normal, end(&answer.spec), true)
-    }
-}
-
-/// The layout of the maps of the texture `base`: that of the set that names it (`MGE_PbrSet` of
-/// the d3d8.dll of MGE XE), else the standard one.
-#[cfg(not(test))]
-fn layout_of(base: &str) -> Layout {
-    type Ask = unsafe extern "C" fn(*const core::ffi::c_char, *mut SetAnswer, u32) -> u32;
-    let (Some(ask), Ok(name)) = (mge_function(c"MGE_PbrSet"), CString::new(base)) else {
-        return Layout::standard();
-    };
-    let mut answer = SetAnswer::default();
-    // SAFETY: the function has this form (d3d8/src/lib.rs `mge_pbr_set`), and it checks the size.
-    let known = unsafe {
-        let ask: Ask = core::mem::transmute(ask);
-        ask(name.as_ptr(), &mut answer, core::mem::size_of::<SetAnswer>() as u32)
-    };
-    if known != 0 {
-        Layout::of_answer(&answer)
-    } else {
-        Layout::standard()
-    }
-}
+/// The ends of the names of the maps, in the order of their search, with their flags.
+const NORMAL_ENDS: [(&str, u32); 2] = [("_nh.dds", FLAG_HEIGHT), ("_n.dds", 0)];
+const SPEC_ENDS: [(&str, u32); 1] = [("_spec.dds", FLAG_SPEC_PBR)];
 
 /// The switch, read once: 0 not read yet, 1 off, 2 on.
 static SWITCH: AtomicU8 = AtomicU8::new(0);
@@ -132,24 +63,15 @@ static SWITCH: AtomicU8 = AtomicU8::new(0);
 /// False without that function: the d3d8.dll of this repository, or one of another version.
 #[cfg(not(test))]
 fn setting() -> bool {
-    // SAFETY: the function takes nothing and gives a number (d3d8/cpp/main.cpp).
-    mge_function(c"MGE_PbrMaterials").is_some_and(|ask| unsafe {
-        core::mem::transmute::<*mut core::ffi::c_void, unsafe extern "C" fn() -> u32>(ask)() != 0
-    })
-}
-
-/// A function of the d3d8.dll in the folder of the game, which stays loaded.
-#[cfg(not(test))]
-fn mge_function(name: &CStr) -> Option<*mut core::ffi::c_void> {
-    // SAFETY: the module is loaded for the whole session, and the name is a C string.
-    let found = unsafe {
+    // SAFETY: the function of the module takes nothing and gives a number, and the module stays.
+    unsafe {
         let module = crate::link_client::host_module();
         if module == 0 {
-            return None;
+            return false;
         }
-        crate::win::GetProcAddress(module as *mut core::ffi::c_void, name.as_ptr().cast())
-    };
-    (!found.is_null()).then_some(found)
+        let answer = crate::win::GetProcAddress(module as *mut core::ffi::c_void, c"MGE_PbrMaterials".as_ptr().cast());
+        !answer.is_null() && core::mem::transmute::<*mut core::ffi::c_void, unsafe extern "C" fn() -> u32>(answer)() != 0
+    }
 }
 #[cfg(test)]
 fn setting() -> bool {
@@ -179,10 +101,10 @@ pub fn stem(name: &str) -> &str {
 }
 
 /// The names that the search of a map of the texture `base` tries, in order, with their flags.
-pub fn candidates(base: &str, map: usize, layout: &Layout) -> Vec<(String, u32)> {
+pub fn candidates(base: &str, map: usize) -> Vec<(String, u32)> {
+    let ends: &[(&str, u32)] = if map == NORMAL { &NORMAL_ENDS } else { &SPEC_ENDS };
     let stem = stem(base);
-    let ends = layout.ends[map].iter();
-    ends.map(|(end, flags)| (format!("{stem}{end}.dds"), *flags)).collect()
+    ends.iter().map(|(end, flags)| (format!("{stem}{end}"), *flags)).collect()
 }
 
 /// The first file of the search of a map that opens, with its flags.
@@ -191,8 +113,8 @@ pub fn candidates(base: &str, map: usize, layout: &Layout) -> Vec<(String, u32)>
 ///
 /// As [`crate::ports::texture_link::file_opens_named`].
 #[cfg(not(test))]
-unsafe fn first_that_opens(base: &str, map: usize, layout: &Layout) -> Option<(CString, u32)> {
-    candidates(base, map, layout).into_iter().find_map(|(name, flags)| {
+unsafe fn first_that_opens(base: &str, map: usize) -> Option<(CString, u32)> {
+    candidates(base, map).into_iter().find_map(|(name, flags)| {
         let name = CString::new(name).ok()?;
         crate::ports::texture_link::file_opens_named(&name).then_some((name, flags))
     })
@@ -226,8 +148,7 @@ unsafe fn name_at(at: usize) -> Option<String> {
 /// `texture` is a live `NiSourceTexture`; on a thread of the game, without the device lock.
 #[cfg(not(test))]
 pub unsafe fn file_of(texture: usize, map: usize) -> Option<(CString, u32)> {
-    let base = base_name(texture)?;
-    first_that_opens(&base, map, &layout_of(&base))
+    first_that_opens(&base_name(texture)?, map)
 }
 
 /// Reads the file `name` of the map `map` and gives `write` its record, with the map's role flag
@@ -331,10 +252,9 @@ pub unsafe fn drain(_t: &MainThread) {
 unsafe fn attach(handle: usize, base: &str) {
     let mut maps = [0u32; 2];
     let mut flags = 0;
-    let layout = layout_of(base);
     for map in SEARCH_ORDER {
         let made = &mut maps[map];
-        let Some((name, map_flags)) = first_that_opens(base, map, &layout) else {
+        let Some((name, map_flags)) = first_that_opens(base, map) else {
             if map == SPEC {
                 break;
             }
@@ -342,7 +262,7 @@ unsafe fn attach(handle: usize, base: &str) {
         };
         let mut old_kind = false;
         let read = read_named(&name, map, |description| {
-            old_kind = map == SPEC && !layout.listed && !is_pbr_map(description);
+            old_kind = map == SPEC && !is_pbr_map(description);
             if !old_kind {
                 *made = crate::link_client::texture_create(description) as u32;
             }
@@ -403,7 +323,6 @@ unsafe fn attach(handle: usize, base: &str) {
 /// `map` describes pixels that live now.
 #[cfg(not(test))]
 unsafe fn is_pbr_map(map: &crate::link::TextureV1) -> bool {
-    // The largest level ends where the next one starts; a map with one level has its own size.
     let (width, height) = (map.width as usize, map.height as usize);
     let blocks = width.div_ceil(4) * height.div_ceil(4);
     let bytes = match &map.d3d_format.to_le_bytes() {
@@ -452,7 +371,7 @@ mod tests {
 
     #[test]
     fn the_search_tries_the_height_map_first_then_the_normal_map() {
-        let names = candidates("textures\\tx_rock.tga", NORMAL, &Layout::standard());
+        let names = candidates("textures\\tx_rock.tga", NORMAL);
         assert_eq!(
             names,
             [
@@ -461,7 +380,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            candidates("textures\\tx_rock.dds", SPEC, &Layout::standard()),
+            candidates("textures\\tx_rock.dds", SPEC),
             [("textures\\tx_rock_spec.dds".to_string(), FLAG_SPEC_PBR)]
         );
     }
@@ -472,15 +391,9 @@ mod tests {
     #[test]
     fn a_base_texture_that_ends_in_n_has_maps_of_its_own() {
         let base = "textures\\tx_b_n_argonian_f_n.dds";
-        assert_eq!(
-            candidates(base, NORMAL, &Layout::standard())[0].0,
-            "textures\\tx_b_n_argonian_f_n_nh.dds"
-        );
-        assert_eq!(
-            candidates(base, SPEC, &Layout::standard())[0].0,
-            "textures\\tx_b_n_argonian_f_n_spec.dds"
-        );
-        let other = candidates("textures\\tx_b_n_argonian_f.dds", NORMAL, &Layout::standard());
+        assert_eq!(candidates(base, NORMAL)[0].0, "textures\\tx_b_n_argonian_f_n_nh.dds");
+        assert_eq!(candidates(base, SPEC)[0].0, "textures\\tx_b_n_argonian_f_n_spec.dds");
+        let other = candidates("textures\\tx_b_n_argonian_f.dds", NORMAL);
         assert_eq!(other.iter().position(|(name, _)| name == base), Some(1));
         assert_eq!(other[0].0, "textures\\tx_b_n_argonian_f_nh.dds");
         assert_eq!(SEARCH_ORDER, [SPEC, NORMAL]);
@@ -502,31 +415,5 @@ mod tests {
         SWITCH.store(1, Relaxed);
         assert!(report_line().is_empty());
         SWITCH.store(0, Relaxed);
-    }
-
-    /// A set gives the ends of the names and the flags of the layout; a bit that is not of the
-    /// layout does not pass.
-    #[test]
-    fn a_set_names_the_maps_and_the_layout_of_its_textures() {
-        let mut answer = SetAnswer {
-            flags: 8 | 4,
-            ..SetAnswer::default()
-        };
-        answer.normal[0][..2].copy_from_slice(b"_n");
-        answer.spec[..4].copy_from_slice(b"_pbr");
-        let layout = Layout::of_answer(&answer);
-        assert!(layout.listed && !Layout::standard().listed);
-        assert_eq!(
-            candidates("textures\\a.dds", NORMAL, &layout),
-            [("textures\\a_n.dds".to_string(), 0)]
-        );
-        assert_eq!(
-            candidates("textures\\a.dds", SPEC, &layout),
-            [(
-                "textures\\a_pbr.dds".to_string(),
-                FLAG_SPEC_PBR | crate::link::PBR_GREEN_SMOOTHNESS
-            )]
-        );
-        assert_eq!(core::mem::size_of::<SetAnswer>(), 52);
     }
 }

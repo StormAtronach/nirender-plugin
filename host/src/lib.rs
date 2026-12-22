@@ -981,6 +981,9 @@ struct Renderer {
     /// them, those draws take [`PBR_BIT`], and the geometries get tangents. Off: the records are
     /// ignored, and no draw has the bit.
     pbr: bool,
+    /// The green of the spec maps is the smoothness ([`ExtensionSettings::pbr_smoothness`]): their
+    /// draws take [`draw_bits::PBR_SMOOTHNESS`].
+    pbr_smoothness: bool,
     /// The number of the frame, 1 for the first: a geometry keeps the frame of its last draw
     /// (`Geometry::drawn_in`).
     geometry_frame: u32,

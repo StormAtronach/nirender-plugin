@@ -803,7 +803,7 @@ struct Out {{
             .collect()
     }
 
-    /// A texel of a spec map comes out in the one layout of the shader for each set of flags
+    /// A texel of a spec map comes out in the one layout of the shader for each layout
     /// (`pbr_layout` of `shader.wgsl`, as it is). Needs a GPU.
     #[test]
     #[ignore = "needs a GPU"]
@@ -813,9 +813,9 @@ struct Out {{
         let layout = &shader[shader.find(begin).unwrap()..shader.find(end).unwrap()];
         let text = format!(
             "{}{layout}
-@group(0) @binding(0) var<storage, read_write> out: array<vec4f, 4>;
+@group(0) @binding(0) var<storage, read_write> out: array<vec4f, 2>;
 @compute @workgroup_size(1) fn cs() {{
-    for (var i = 0u; i < 4u; i++) {{
+    for (var i = 0u; i < 2u; i++) {{
         out[i] = pbr_layout(vec4f(0.125, 0.25, 0.5, 0.75), 7u | (i * 8u));
     }}
 }}
@@ -838,7 +838,7 @@ struct Out {{
         let buffer = |usage| {
             device.counted_buffer(&wgpu::BufferDescriptor {
                 label: Some("spec layout test"),
-                size: 64,
+                size: 32,
                 usage,
                 mapped_at_creation: false,
             })
@@ -860,15 +860,15 @@ struct Out {{
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, 64);
+        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, 32);
         queue.submit([encoder.finish()]);
         read.slice(..)
             .map_async(wgpu::MapMode::Read, |mapped| mapped.expect("the map"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("the poll");
         let bytes = read.slice(..).get_mapped_range().expect("the range").to_vec();
         let texels: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
-        // As it is, green turned, blue left out, both.
-        let wanted = [[0.25, 0.5], [0.75, 0.5], [0.25, 1.0], [0.75, 1.0]];
+        // As it is; the green turned and the blue left out.
+        let wanted = [[0.25, 0.5], [0.75, 1.0]];
         for (texel, [green, blue]) in texels.iter().zip(wanted) {
             assert_eq!(*texel, [0.125, green, blue, 0.75]);
         }

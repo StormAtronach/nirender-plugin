@@ -712,6 +712,9 @@ pub struct ExtensionSettings {
     /// The PBR maps of the textures light them (`render.pbr_materials`, W755).
     /// `MGE_XE_PBR` overrides it for a test.
     pub pbr_materials: bool,
+    /// The green of the spec maps is the smoothness, and their blue is not the ambient occlusion
+    /// (`render.pbr_green`); false: the roughness and the ambient occlusion.
+    pub pbr_smoothness: bool,
 }
 
 impl Default for ExtensionSettings {
@@ -728,6 +731,7 @@ impl Default for ExtensionSettings {
             samples: 1,
             tone_at_end: false,
             pbr_materials: false,
+            pbr_smoothness: false,
         }
     }
 }

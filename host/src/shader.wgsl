@@ -1031,16 +1031,12 @@ fn pbr_spec() -> vec4f {
     return pbr_layout(pbr_map(draws[record].pbr.y), draws[record].pbr.z);
 }
 // PBR LAYOUT BEGIN
-// A texel of a spec map in the layout of `pbr_spec`. `how`: the flags of the map's texture set.
+// A texel of a spec map in the layout of `pbr_spec`. `how`: the flags of the draw (`pbr.z`).
 fn pbr_layout(texel: vec4f, how: u32) -> vec4f {
-    var maps = texel;
-    if (how & PBR_GREEN_SMOOTHNESS) != 0u {
-        maps.g = 1.0 - maps.g;
+    if (how & PBR_SMOOTHNESS) != 0u {
+        return vec4f(texel.r, 1.0 - texel.g, 1.0, texel.a);
     }
-    if (how & PBR_BLUE_UNUSED) != 0u {
-        maps.b = 1.0;
-    }
-    return maps;
+    return texel;
 }
 // PBR LAYOUT END
 // The normal of a PBR draw at the pixel: `normal` (of length 1, in the space of the world

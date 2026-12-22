@@ -257,8 +257,7 @@ pub mod tag {
     pub const INSTANCE_SHOWN: u32 = 49;
     /// The PBR maps of a texture (W755, `pbr_maps`, only with the PBR maps on): the
     /// handle of the texture, the handle of its normal map, the handle of its spec map (0 for
-    /// none), and the flags (`pbr_maps::FLAG_*`: `FLAG_HEIGHT` 1, `FLAG_SPEC_PBR` 2;
-    /// [`super::PBR_GREEN_SMOOTHNESS`], [`super::PBR_BLUE_UNUSED`]). It follows
+    /// none), and the flags (`pbr_maps::FLAG_*`: `FLAG_HEIGHT` 1, `FLAG_SPEC_PBR` 2). It follows
     /// the TEXTURE records of the three. The maps go with their texture: each map has its own
     /// [`TEXTURE_GONE`].
     pub const TEXTURE_COMPANIONS: u32 = 50;
@@ -469,13 +468,6 @@ pub const TEXTURE_NORMAL_MAP: u32 = 0x2;
 /// The texture is a spec map of a PBR pack (`_spec`): the helper makes its missing mip levels
 /// from the stored values of each channel (W755).
 pub const TEXTURE_SPEC_MAP: u32 = 0x4;
-/// A flag of a [`tag::TEXTURE_COMPANIONS`] record: the green of the spec map is the smoothness, not
-/// the roughness. The values of these two are those of `pbr_sets.rs` of mge-config; 4 is the
-/// helper's own bit (`PBR_NORMAL`).
-pub const PBR_GREEN_SMOOTHNESS: u32 = 8;
-/// A flag of a [`tag::TEXTURE_COMPANIONS`] record: the blue of the spec map is not the ambient
-/// occlusion.
-pub const PBR_BLUE_UNUSED: u32 = 16;
 
 /// The kinds of a scene. A scene is the time between `BeginPaint` and `EndPaint` of the
 /// renderer. [`SCENE_OTHER`]: a scene of a camera the plugin does not name, or of the world
