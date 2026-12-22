@@ -56,7 +56,7 @@ onFrame = function()
         answer(nil, "with no game loaded")
         return
     end
-    local name = string.format("MGE XE autosave %s", os.date("%Y-%m-%d %H:%M"))
+    local name = string.format("Numidium autosave %s", os.date("%Y-%m-%d %H:%M"))
     failure.tries = failure.tries + 1
     if tes3.saveGame({ file = FILE, name = name }) then
         mwse.log("[nirender] the game is saved as %s (\"%s\"), try %d", FILE, name, failure.tries)
