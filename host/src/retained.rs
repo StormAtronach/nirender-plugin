@@ -14,7 +14,7 @@
 //! and the second half of the water-plane split, `Player::replay_blended`) do not draw the
 //! table: the mirror asks for the sky, and a sky instance draws at its place and never enters
 //! the table. The table's blends follow the water-plane split with scene slots of their own
-//! ([`SplitSlot`], `Player::split_slots`): on the far side before the class's call and on the
+//! ([`SplitSlot`], `Player::split_slots`): on the far side before the water's call and on the
 //! camera's side after it, as the engine path's blends do (W746).
 //! The values of the view (its matrices, the fog, the ambient light, the pixel step, the
 //! clip plane) are in a `Scene` uniform with a dynamic offset: the record of a retained
@@ -25,7 +25,7 @@
 use super::*;
 use crate::engine::views::SavedPlace;
 use crate::objects::Create;
-use crate::player::{HeldGeometry, HeldPlace};
+use crate::player::{HeldGeometry, HeldPlace, SplitSlot, SPLIT_FAR};
 
 mod cast;
 pub(crate) use cast::cast_table;
@@ -1411,7 +1411,7 @@ impl RetainedSet {
     }
 
     /// The origin that the positions of the lights of the set are relative to.
-    fn light_origin(&self) -> Option<[f64; 3]> {
+    pub(crate) fn light_origin(&self) -> Option<[f64; 3]> {
         self.relative.then_some(self.origin)
     }
 
@@ -2429,18 +2429,6 @@ pub struct RetainedView {
     pub land: bool,
 }
 
-/// The scene slot of one side of the water plane for the table's draws that blend and write no
-/// depth ([`PipelineKey::translucent`]), as the engine path draws them (`Player::issue`): on the far
-/// side before the class's call, on the camera's side after it. The other draws of the view keep
-/// the view's own slot.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SplitSlot {
-    pub slot: u32,
-    /// Only the draws that blend and write no depth: a draw again of entries that drew before
-    /// (the camera's side after the call), or ahead of their turn (the far side before it).
-    pub only: bool,
-}
-
 /// The slots of an instance that a run of the table's entries draws ([`RetainedSet::entries_of`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EntryFilter {
@@ -2465,15 +2453,6 @@ impl EntryFilter {
         EntryFilter { held, sorted: false }
     }
 }
-
-/// Entries of the table drawn on the far side before the class's call, with their view: the
-/// camera's side draws them again after it (`Player::split_table_behind`).
-pub(crate) type SplitRun = (RetainedView, Vec<(u64, u32, u32, u32)>);
-
-/// The far side of the class's plane: the side of the split before the class's call.
-pub(crate) const SPLIT_FAR: usize = 0;
-/// The camera's side of the class's plane: the side of the split after the class's call.
-pub(crate) const SPLIT_NEAR: usize = 1;
 
 /// A texture with a slot of the arrays that stays from frame to frame ([`Renderer::pin_texture`]):
 /// its slot is its index plus 1. `uses` counts the stages of the retained slots that name it;
@@ -3207,7 +3186,7 @@ impl RetainedSet {
 
     /// The bucket of an entry of an order blends and writes no depth
     /// ([`PipelineKey::translucent`]): the water-plane split draws it on each side in its turn.
-    fn translucent(&self, entry: &(u64, u32, u32, u32)) -> bool {
+    pub(crate) fn translucent(&self, entry: &(u64, u32, u32, u32)) -> bool {
         self.buckets
             .get(entry.1 as usize)
             .is_some_and(|bucket| bucket.key.translucent())
@@ -3217,7 +3196,7 @@ impl RetainedSet {
     /// order of its slots. A skinned slot without its bones is always left out. Returns the
     /// number of its slots that a run of the sorted blends leaves out because the table does not
     /// sort them: those drew with the other draws of the table.
-    fn entries_of(&self, id: u32, filter: EntryFilter, entries: &mut Vec<(u64, u32, u32, u32)>) -> u32 {
+    pub(crate) fn entries_of(&self, id: u32, filter: EntryFilter, entries: &mut Vec<(u64, u32, u32, u32)>) -> u32 {
         let mut not_sorted = 0;
         for &slot in self.slots_of(id).map(Vec::as_slice).unwrap_or(&[]) {
             let Some(s) = self.slots[slot as usize].as_ref() else {
@@ -4341,7 +4320,7 @@ impl Player {
     /// Draws a run of the table's entries into the pass, with `view`: the view of the main pass
     /// for the sorted blends, or that of a view of its own. Nothing without entries or without
     /// a view.
-    fn draw_sorted_run(&mut self, view: Option<RetainedView>, entries: Vec<(u64, u32, u32, u32)>) {
+    pub(crate) fn draw_sorted_run(&mut self, view: Option<RetainedView>, entries: Vec<(u64, u32, u32, u32)>) {
         if entries.is_empty() {
             return;
         }
@@ -4350,128 +4329,6 @@ impl Player {
         self.end_run();
         self.draw_retained_view(&v, Some(&entries), "retained sorted blends");
         self.forget_bound();
-    }
-
-    /// A run of the table's sorted blends at the flush of the engine's queue, with the
-    /// water-plane split of the main view: on the far side before the class's call (kept for
-    /// the camera's side after it), on the camera's side after it. A view of its own has no split.
-    fn draw_sorted_split(&mut self, view: Option<RetainedView>, entries: Vec<(u64, u32, u32, u32)>) {
-        let main = view.is_some_and(|v| v.scene_slot == 0);
-        let split = if main { self.split_now(false) } else { None };
-        let view = view.map(|v| RetainedView {
-            split: split.map(|(_, split)| split),
-            ..v
-        });
-        if let (Some((SPLIT_FAR, _)), Some(view)) = (split, view) {
-            self.keep_for_camera_side(view, &entries);
-        }
-        self.draw_sorted_run(view, entries);
-    }
-
-    /// The scene slots of the water-plane split in this picture: [`SPLIT_FAR`] the far side of
-    /// the class's plane, [`SPLIT_NEAR`] the camera's side. Each is a copy of the main view's
-    /// scene with the plane in the space of the table's instances. Both are taken together at
-    /// the first use, so a draw on the far side always has its draw on the camera's side. [`None`]
-    /// without a class plane in the frame, or when the slots of the frame are full: the table's
-    /// blends then draw as without a split (counted, and the first time in the log).
-    fn split_slots(&mut self) -> Option<[u32; 2]> {
-        if let Some(slots) = self.split_slots {
-            return Some(slots);
-        }
-        let class_plane = self.split.or(self.plane_ahead)?;
-        let used = self.renderer.scene_slots_used;
-        let far = engine::views::take_slot(&mut self.renderer.scene_slots_used, SCENE_SLOTS);
-        let near = engine::views::take_slot(&mut self.renderer.scene_slots_used, SCENE_SLOTS);
-        let (Some(far), Some(near)) = (far, near) else {
-            self.renderer.scene_slots_used = used;
-            if self.renderer.counts.split_slots_dropped == 0 {
-                println!(
-                    "split: the scene slots of the frame are full: the table's blends draw without the water plane's split (frame {})",
-                    self.renderer.counts.frames
-                );
-            }
-            self.renderer.counts.split_slots_dropped += 1;
-            return None;
-        };
-        for (slot, plane) in [(far, class_plane.map(|v| -v)), (near, class_plane)] {
-            let mut scene = self.renderer.scene_main;
-            scene.clip_plane = plane_of_draw(plane, self.retained.light_origin());
-            self.renderer.write_scene(slot, &scene);
-        }
-        let slots = [far, near];
-        self.split_slots = Some(slots);
-        Some(slots)
-    }
-
-    /// The side of the class's plane that the world's blends take now, as `Player::issue` takes
-    /// it for the engine path: [`SPLIT_NEAR`] after the class's call, [`SPLIT_FAR`] before it in
-    /// a frame whose items have the call; and its split for the main view.
-    fn split_now(&mut self, only: bool) -> Option<(usize, SplitSlot)> {
-        let side = match (self.split, self.plane_ahead) {
-            (Some(_), _) => SPLIT_NEAR,
-            (None, Some(_)) => SPLIT_FAR,
-            (None, None) => return None,
-        };
-        let slots = self.split_slots()?;
-        Some((side, SplitSlot { slot: slots[side], only }))
-    }
-
-    /// Keeps the entries of `entries` that blend and write no depth, drawn with `view` on the far
-    /// side before the class's call, for their draw on the camera's side after it.
-    fn keep_for_camera_side(&mut self, view: RetainedView, entries: &[(u64, u32, u32, u32)]) {
-        let kept: Vec<_> = entries
-            .iter()
-            .copied()
-            .filter(|entry| self.retained.translucent(entry))
-            .collect();
-        if !kept.is_empty() {
-            self.split_kept.push((view, kept));
-        }
-    }
-
-    /// Draws a run of the table's entries with the split slot of `side`, only the draws that blend
-    /// and write no depth.
-    fn draw_split_only(&mut self, view: RetainedView, entries: Vec<(u64, u32, u32, u32)>, side: usize) {
-        let Some(slots) = self.split_slots() else { return };
-        let split = SplitSlot {
-            slot: slots[side],
-            only: true,
-        };
-        self.draw_sorted_run(
-            Some(RetainedView {
-                split: Some(split),
-                ..view
-            }),
-            entries,
-        );
-    }
-
-    /// The table's part of the water-plane split at the class's call, before it: the blends of the
-    /// flushes still to come draw on the far side now, as `replay_blended(drawn..)` does for the
-    /// engine path; their own turn draws them on the camera's side. A place whose held draw waits
-    /// for it goes to the extension, not here.
-    pub(crate) fn split_table_ahead(&mut self) {
-        let Some(view) = self.retained.sorted_view else { return };
-        let mut entries = Vec::new();
-        for (waiting, _) in &self.frame_sorted {
-            if let crate::Waiting::Table(id) = *waiting {
-                if !self.held_sorted_wait.iter().any(|held| held.0 == id) {
-                    self.retained.entries_of(id, EntryFilter::PLACED, &mut entries);
-                }
-            }
-        }
-        entries.retain(|entry| self.retained.translucent(entry));
-        if !entries.is_empty() {
-            self.draw_split_only(view, entries, SPLIT_FAR);
-        }
-    }
-
-    /// The table's part of the water-plane split at the class's call, after it: the blends that
-    /// drew on the far side before the call draw again on the camera's side, in their order.
-    pub(crate) fn split_table_behind(&mut self) {
-        for (view, entries) in core::mem::take(&mut self.split_kept) {
-            self.draw_split_only(view, entries, SPLIT_NEAR);
-        }
     }
 
     /// Draws the places of a view of its own ([`Item::ViewPlaces`], [`Item::ViewSorted`]):

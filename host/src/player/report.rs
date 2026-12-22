@@ -410,7 +410,7 @@ impl Player {
                 );
             }
             let copies: f64 = of(stamps::StampKind::Outside).map(|(_, _, time, _)| time).sum();
-            println!("gpu copies and resolves: {:.3} ms (one made inside a part, for a class of draws or the held draws, is in that part's time too)", ms(copies));
+            println!("gpu copies and resolves: {:.3} ms (one made inside a part, for the water plane or the held draws, is in that part's time too)", ms(copies));
             for (name, _, time, count) in of(stamps::StampKind::Outside) {
                 println!(
                     "  {:7.3} ms  {name} ({:.2} for each frame)",

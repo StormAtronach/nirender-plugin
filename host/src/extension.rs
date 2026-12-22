@@ -122,7 +122,7 @@ pub struct SceneView<'a> {
     /// other calls.
     pub picture: Option<&'a wgpu::TextureView>,
     pub depth: Option<&'a wgpu::TextureView>,
-    /// For [`Extension::post`], [`Extension::draw_class`] and [`Extension::draw_world_end`]: the depth
+    /// For [`Extension::post`], [`Extension::draw_water_plane`] and [`Extension::draw_world_end`]: the depth
     /// of what [`Extension::before_world`] drew, when it gave true in this frame (the renderer
     /// then clears the depth for the game). It has the projection of the extension, not that
     /// of the game.
@@ -214,20 +214,15 @@ pub struct FrameParameters {
     pub particles: bool,
     /// True when the extension wants the call [`Extension::blend`] in this frame.
     pub blend: bool,
-    /// The classes of the game (MGE_LINK_CLASS_*, one bit for each) whose draws into the
-    /// back buffer the extension takes: see [`Extension::draw_class`].
-    pub watched: u32,
+    /// The extension draws its water in place of the water plane of the game
+    /// (`CLASS_WATER_PLANE`): see [`Extension::draw_water_plane`]. [`None`]: the game's plane
+    /// draws.
+    pub water_plane: Option<WaterPlane>,
+    /// The draws of the glare of the sun (`CLASS_SUN_GLARE`) into the back buffer are left out,
+    /// with nothing in their place: MGE XE's post shader draws a sun of its own.
+    pub hide_sun_glare: bool,
     /// True when the extension wants the call [`Extension::post`] in this frame.
     pub post: bool,
-    /// A class in `watched` and a plane for its call, `[a, b, c, d]` in the space of the
-    /// world of the game, with the camera on the side where `a * x + b * y + c * z + d >= 0`:
-    /// a surface of water. The world draws that blend and write no depth (particles, glows,
-    /// smoke) go into the picture on the other side of the plane before the call (so that the
-    /// picture of the call has them, for a refraction), and on the side of the camera after
-    /// the call, over what the call drew: each of them, whether the game sends it before or
-    /// after the call. [`None`]: the draws that blend come in their place in the order of the
-    /// game.
-    pub class_plane: Option<(u32, [f64; 4])>,
     /// True when the extension takes draws of the world: the renderer calls [`Extension::hold`]
     /// for each shape of the world, and gives the shapes it took to
     /// [`Extension::draw_world_end`], or to [`Extension::draw_held_in_order`].
@@ -318,14 +313,27 @@ pub struct FrameLights<'a> {
     pub count: u32,
 }
 
+/// The water that an extension draws in place of the game's plane ([`FrameParameters::water_plane`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct WaterPlane {
+    /// The plane of the surface, `[a, b, c, d]` in the space of the world of the game, with the
+    /// camera on the side where `a * x + b * y + c * z + d >= 0`. The world draws that blend and
+    /// write no depth (particles, glows, smoke) go into the picture on the other side of the
+    /// plane before the call (so that the picture of the call has them, for a refraction), and
+    /// on the side of the camera after the call, over what the call drew: each of them, whether
+    /// the game sends it before or after the call. [`None`]: the draws that blend come in their
+    /// place in the order of the game.
+    pub split: Option<[f64; 4]>,
+}
+
 /// A call of the extension that can read the picture of the frame and the depth of the game
 /// ([`SceneView::picture`], [`SceneView::depth`]). See [`Extension::reads`].
 #[derive(Clone, Copy)]
 pub enum ReadingCall<'a> {
     /// `Extension::blend`: only the picture counts (its depth is an argument).
     Blend,
-    /// [`Extension::draw_class`] for this class.
-    Class(u32),
+    /// [`Extension::draw_water_plane`].
+    WaterPlane,
     /// [`Extension::draw_held_in_order`] with these shapes.
     HeldInOrder(&'a [HeldDraw]),
     /// [`Extension::post`].
@@ -998,23 +1006,15 @@ pub trait Extension {
     /// the matrices are those of the game. MGE XE draws its grass here.
     fn after_world(&mut self, _scene: &SceneView, _pass: &mut wgpu::RenderPass<'static>, _replay: &mut dyn Replay) {}
 
-    /// The renderer calls this at the first draw of a frame into the back buffer of a class
-    /// in [`FrameParameters::watched`], in place of the draws of that class: none of them is
-    /// drawn. The pass and the matrices are those of that draw. A frame with no draw of the
-    /// class gets the call too, before the sorted blends or at the world's end, with the
-    /// matrices of the world (the engine culls a plane out of the view). `scene.picture` is the
-    /// picture of the frame before the call and `scene.depth` is the depth of the game so
-    /// far: for a refraction. `scene.before_depth` is the depth of what `before_world` drew,
-    /// when it gave true. MGE XE draws its water in place of the water plane of the game
-    /// (class 10).
-    fn draw_class(
-        &mut self,
-        _class: u32,
-        _scene: &SceneView,
-        _pass: &mut wgpu::RenderPass<'static>,
-        _replay: &mut dyn Replay,
-    ) {
-    }
+    /// The renderer calls this at the first draw of the game's water plane into the back buffer,
+    /// when [`FrameParameters::water_plane`] is given, in place of the draws of the plane: none
+    /// of them is drawn. The pass and the matrices are those of that draw. A frame with no such
+    /// draw gets the call too, before the sorted blends or at the world's end, with the matrices
+    /// of the world (the engine culls a plane out of the view). `scene.picture` is the picture
+    /// of the frame before the call and `scene.depth` is the depth of the game so far: for a
+    /// refraction. `scene.before_depth` is the depth of what `before_world` drew, when it gave
+    /// true.
+    fn draw_water_plane(&mut self, _scene: &SceneView, _pass: &mut wgpu::RenderPass<'static>, _replay: &mut dyn Replay) {}
 
     /// Takes a shape of the world of the game away from the renderer, when
     /// [`FrameParameters::hold`] is true: the main view draws none of its passes, and the
@@ -1068,7 +1068,7 @@ pub trait Extension {
     ///
     /// `queued`: the engine put the shape into its sorted queue in this frame, and its place is
     /// there. A shape that blends then draws among the engine's blends, far to near, as the game
-    /// draws it. True means that it draws at that place, after the classes of draws of the
+    /// draws it. True means that it draws at that place, after the water plane of the
     /// frame: an extension that needs to know of the shape before them notes it here.
     ///
     /// A shape not queued has its place among the draws of the scene, for a look that depends on

@@ -1,5 +1,5 @@
 //! The items of a frame: their run, the steps of the plan, the world's start and end,
-//! the parts the extension draws (the replaced classes, the held draws, the post).
+//! the parts the extension draws (the held draws, the post).
 
 use crate::engine::views::PlaceList;
 use crate::lights::LightHandles;
@@ -37,22 +37,22 @@ fn place_lists(items: &[Item]) -> Vec<PlaceList> {
 }
 
 /// A call of the extension in the pass of the frame ([`Player::in_extension_pass`]).
-struct ExtensionPass {
+pub(crate) struct ExtensionPass {
     /// The name of the call's GPU span, when it has one of its own.
-    span: Option<&'static str>,
+    pub(crate) span: Option<&'static str>,
     /// The debug group of the call in the pass.
-    group: &'static str,
+    pub(crate) group: &'static str,
     /// The slot of the call's CPU time in [`Counts::times`].
-    time: usize,
+    pub(crate) time: usize,
     /// The replayer has the clamp of the scene, in a pass on the game's targets.
-    clamp: bool,
+    pub(crate) clamp: bool,
     /// The replayer has the table ([`Replayer::table`]).
-    table: bool,
+    pub(crate) table: bool,
 }
 
 /// What a call of the extension that reads the frame has ([`Player::reading_scene`]): the device
 /// for its scene, and the copies and lights that its scene points to.
-struct SceneReads {
+pub(crate) struct SceneReads {
     device: Rc<wgpu::Device>,
     queue: wgpu::Queue,
     commands: Rc<FrameCommands>,
@@ -64,7 +64,7 @@ struct SceneReads {
 
 impl SceneReads {
     /// The scene of the call: that of `facts`, with what it reads.
-    fn scene<'a>(&'a self, facts: &WorldFacts) -> SceneView<'a> {
+    pub(crate) fn scene<'a>(&'a self, facts: &WorldFacts) -> SceneView<'a> {
         let mut scene = facts.view(&self.device, &self.queue, &self.commands);
         scene.picture = self.picture.as_ref();
         scene.depth = self.depth.as_ref();
@@ -138,12 +138,11 @@ impl Player {
     }
 
     pub(crate) fn run_items_inner(&mut self, items: Vec<Item>) {
-        self.plane_ahead = self
+        self.water_plane.ahead = self
             .parameters
             .as_ref()
-            .and_then(|p| p.class_plane)
-            .filter(|(class, _)| items.iter().any(|item| matches!(item, Item::Replace(c, ..) if c == class)))
-            .map(|(_, plane)| plane);
+            .and_then(|p| p.water_plane?.split)
+            .filter(|_| items.iter().any(|item| matches!(item, Item::WaterPlane(..))));
         // A split flush did these already when a texture run went ahead of the world's start.
         if let Some(facts) = items.iter().find_map(|item| {
             if let Item::WorldStart(facts) = item {
@@ -305,7 +304,7 @@ impl Player {
                 Item::ViewPlaces(group, _) | Item::ViewSorted(group) => Some(self.view_group_name(*group)),
                 Item::SortedBlends(_) => Some(MAIN_VIEW_SORTED),
                 Item::MainView(_) => Some(MAIN_VIEW_OPAQUE),
-                Item::Replace(..) => Some("a class of draws (extension: water)"),
+                Item::WaterPlane(..) => Some("the water plane (extension)"),
                 Item::HeldHere(..) => Some("a held draw in place (extension)"),
                 Item::Target(_) | Item::Clear(..) | Item::Viewport(_) => group.as_ref().map(|(name, _)| *name),
                 Item::WorldStart(_)
@@ -387,7 +386,7 @@ impl Player {
                     });
                 }
                 Item::HeldHere(held, facts) => self.give_held_here(core::slice::from_ref(&*held), &facts),
-                Item::Replace(class, facts, drawn) => self.replace_class(class, &facts, drawn),
+                Item::WaterPlane(facts, drawn) => self.draw_water_plane(&facts, drawn),
                 Item::Post(facts) => self.post_process(&facts),
                 Item::FirstPersonDepth(projection) => self.merge_first_person_depth(&projection),
                 Item::ShadowCastersDepth => self.copy_shadow_casters_depth(),
@@ -534,7 +533,7 @@ impl Player {
                 self.world_end_facts = Some(facts);
                 self.items.push(Item::WorldEnd(Box::new(facts)));
             }
-            plan::Step::MissingClasses => self.replace_missing_classes(),
+            plan::Step::MissingWaterPlane => self.missing_water_plane(),
             plan::Step::Post => self.post_item(),
             plan::Step::FirstPersonEnd => {
                 if self.first_person_drawn && self.parameters.as_ref().is_some_and(|p| p.post) {
@@ -547,22 +546,6 @@ impl Player {
                 }
             }
             plan::Step::NewPicture => self.picture_start(),
-        }
-    }
-
-    /// The call of each class that the extension takes and that no draw of the world camera's
-    /// scenes brought in this frame, with the camera of the world's end: the engine culls its
-    /// water plane when the plane is out of the view (high above the sea), and the water of
-    /// the extension must still draw. The Direct3D 9 path of MGE XE does the same at the end
-    /// of the scene after the world (`renderStageWater` when `waterDrawn` is false).
-    pub(crate) fn replace_missing_classes(&mut self) {
-        let missing = self.takes & !self.replaced;
-        let Some(facts) = self.world_end_facts.filter(|_| missing != 0 && self.drawing()) else {
-            return;
-        };
-        for class in (0..32).filter(|class| missing & (1 << class) != 0) {
-            self.replaced |= 1 << class;
-            self.items.push(Item::Replace(class, Box::new(facts), self.world_draws.len()));
         }
     }
 
@@ -689,10 +672,7 @@ impl Player {
         self.retained
             .keep_main_drawn(parameters.debug_lines.contains(debug_lines::LineSources::BOUNDS));
         self.parameters = Some(parameters);
-        self.takes = self
-            .parameters
-            .as_ref()
-            .map_or(0, |p| p.watched & (1 << scene::CLASS_WATER_PLANE));
+        self.takes = self.water_plane_takes();
         let shadows = |p: &FrameParameters| (p.shadow_reach, p.shadow_sweep, p.actor_shadow_distance);
         (self.shadow_reach, self.shadow_sweep, self.actor_shadow_distance) =
             self.parameters.as_ref().map_or((0.0, [0.0; 3], 0.0), shadows);
@@ -729,10 +709,14 @@ impl Player {
         if clear_depth {
             // The depth of the draws of the extension, for its post-processing and for the
             // draws that it makes with the held shapes.
-            if self.parameters.as_ref().is_some_and(|p| p.post || p.hold || p.watched != 0) {
+            if self
+                .parameters
+                .as_ref()
+                .is_some_and(|p| p.post || p.hold || p.water_plane.is_some())
+            {
                 self.before_depth_kept = self.copy_depth(2, BEFORE_DEPTH).is_some();
             } else {
-                pass_report::note_skipped(BEFORE_DEPTH, "no post chain, no held shapes and no watched class read it");
+                pass_report::note_skipped(BEFORE_DEPTH, "no post chain, no held shapes and no water plane read it");
             }
             // The draws of the game start with a depth target of their own.
             let clear = Some(depth::clear(1.0));
@@ -1193,7 +1177,7 @@ impl Player {
     /// open), with a replayer of the frame's world draws into `target`. The call has the debug
     /// group and the CPU time slot of `pass`, and its GPU span when `pass.span` names one. [`None`]
     /// when no pass could begin; else the call's answer and its CPU time.
-    fn in_extension_pass<R>(
+    pub(crate) fn in_extension_pass<R>(
         &mut self,
         target: u32,
         pass: ExtensionPass,
@@ -1230,7 +1214,7 @@ impl Player {
     /// The scene of a call of the extension that reads the frame ([`Extension::reads`]): the
     /// copies of the picture and of the depth ([`Player::copy_for`]), the depth before the world
     /// when it was kept, and with `lights` the extension's lights of the frame.
-    fn reading_scene(
+    pub(crate) fn reading_scene(
         &mut self,
         facts: &WorldFacts,
         extension: &mut dyn Extension,
@@ -1657,91 +1641,6 @@ impl Player {
         // multisampled target: it gets the picture of the back buffer first.
         self.load_color();
         self.open_pass(None, None, None);
-    }
-
-    /// Gives the extension its call in place of the draws of a class. See
-    /// [`Extension::draw_class`]. `drawn` is the number of world draws before the call. With
-    /// a plane for the class ([`FrameParameters::class_plane`]): the world draws that blend,
-    /// write no depth and come after the call go into the picture first, on the far side of
-    /// the plane (those before the call are there already, on that side only); after the
-    /// call each of them that came before it goes on the side of the camera, over the call's
-    /// drawing. The table's blends take the same split (`split_table_ahead`, `split_table_behind`).
-    pub(crate) fn replace_class(&mut self, class: u32, facts: &WorldFacts, drawn: usize) {
-        let Some(mut extension) = self.extension.take() else { return };
-        let plane = self
-            .parameters
-            .as_ref()
-            .and_then(|p| p.class_plane)
-            .filter(|(c, _)| *c == class)
-            .map(|(_, plane)| plane);
-        let drawn = drawn.min(self.world_draws.len());
-        if let Some(plane) = plane {
-            self.replay_blended(drawn.., plane.map(|v| -v), facts.target_size);
-            self.split_table_ahead();
-            self.plane_ahead = None;
-            self.split = Some(plane);
-        }
-        let names = ("picture: a class of draws", "depth: a class of draws");
-        pass_report::on_request(&[names.0, names.1]);
-        let reads = extension.reads(ReadingCall::Class(class));
-        let read = self.reading_scene(facts, extension.as_mut(), reads, false, names, false);
-        let scene = read.scene(facts);
-        let call = ExtensionPass {
-            span: None,
-            group: "extension: a class of draws",
-            time: TIME_EXT_CLASS,
-            clamp: true,
-            table: false,
-        };
-        self.in_extension_pass(facts.target, call, |pass, replayer| {
-            extension.draw_class(class, &scene, pass, replayer)
-        });
-        if let Some(plane) = plane {
-            // The table's blends from before the call go after the engine path's: the two keep
-            // their own orders, not one order between them.
-            self.replay_blended(..drawn, plane, facts.target_size);
-            self.split_table_behind();
-        }
-        self.extension = Some(extension);
-    }
-
-    /// Draws the world draws in `range` that blend and write no depth again, into the pass,
-    /// only where they are on the positive side of `plane`.
-    pub(crate) fn replay_blended(
-        &mut self,
-        range: impl std::slice::SliceIndex<[Rc<Draw>], Output = [Rc<Draw>]>,
-        plane: [f64; 4],
-        target_size: (u32, u32),
-    ) {
-        self.begin_pass();
-        let Some(pass) = self.pass.as_mut() else { return };
-        let world = std::mem::take(&mut self.world_draws);
-        let samples = self.pass_samples;
-        let mut replayer = Replayer {
-            renderer: &mut self.renderer,
-            target: pass_target(self.pass_target.is_some()),
-            kept: &world[range],
-            instances: &self.frame_instances,
-            clamp: None,
-            table: None,
-        };
-        replayer.replay(
-            pass,
-            &ReplayView {
-                world: None,
-                view: None,
-                projection: None,
-                target_size,
-                samples,
-                flip_cull: false,
-                clip_plane: Some(plane),
-                opaque_only: false,
-                translucent_only: true,
-                force_depth_test: false,
-                classes: ReplayView::WORLD,
-            },
-        );
-        self.world_draws = world;
     }
 }
 

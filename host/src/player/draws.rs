@@ -9,15 +9,10 @@ impl Player {
         let view_range = draw.fog_view.and_then(|group| self.view_fog_range(group));
         let renderer = &mut self.renderer;
         let clock = ticks::Clock::now();
-        // A world draw that blends and writes no depth (not the sky), with the call of a
-        // class with a plane in the frame: on the far side before the call, on the side of
-        // the camera after it. The call draws the other side again. A draw that writes depth
-        // needs no split: the depth test of the call keeps it in front where it is.
-        let side = match (self.split, self.plane_ahead) {
-            (Some(plane), _) => Some(plane),
-            (None, Some(plane)) => Some(plane.map(|v| -v)),
-            (None, None) => None,
-        };
+        // A world draw that blends and writes no depth (not the sky) takes the side of the
+        // water plane that draws now; the water's call draws the other side again. A draw that
+        // writes depth needs no split: the depth test of the call keeps it in front where it is.
+        let side = self.water_plane.side().map(|(_, plane)| plane);
         let split = draw.world && draw.translucent() && ReplayView::WORLD & (1 << draw.class.min(31)) != 0;
         // The instances of the frame come after the segment of the retained instances.
         let mut instances = (renderer.retained_instances as u32 + draw.instances.0, draw.instances.1);
@@ -332,17 +327,12 @@ impl Player {
         for step in steps {
             self.plan_step(step);
         }
-        // A draw of a class that the extension takes: the extension draws at the first one.
         let class = self.stream.object_class;
-        let (watched, shade, fog_range, sky, clouds) = self.parameters.as_ref().map_or((0, false, None, None, false), |p| {
-            (p.watched, p.shade, p.fog_range, p.sky, p.clouds)
-        });
-        if in_back_buffer && class < 32 && watched & (1 << class) != 0 {
-            if self.replaced & (1 << class) == 0 {
-                self.replaced |= 1 << class;
-                let facts = self.world_facts(false);
-                self.items.push(Item::Replace(class, Box::new(facts), self.world_draws.len()));
-            }
+        let (shade, fog_range, sky, clouds) = self
+            .parameters
+            .as_ref()
+            .map_or((false, None, None, false), |p| (p.shade, p.fog_range, p.sky, p.clouds));
+        if in_back_buffer && self.extension_takes_draw(class) {
             return;
         }
         let renderer = &mut self.renderer;

@@ -1910,12 +1910,12 @@ mod tests {
         let known = [
             ("player/draws.rs", "data.clip_plane = plane_of_draw(plane, draw.origin);"),
             ("replay.rs", "data.clip_plane = plane_of_draw(plane, kept.origin);"),
-            ("player/items.rs", "clip_plane: Some(plane),"),
+            ("player/water_plane.rs", "clip_plane: Some(plane),"),
             ("retained.rs", "clip_plane: [0.0; 4],"),
             // W746: the scene slots of the water-plane split. Their table draws take the key with
             // the plane (`id_with_scene_plane` in `draw_retained`); slot 0 keeps a plane of 0.
             (
-                "retained.rs",
+                "player/water_plane.rs",
                 "scene.clip_plane = plane_of_draw(plane, self.retained.light_origin());",
             ),
         ];

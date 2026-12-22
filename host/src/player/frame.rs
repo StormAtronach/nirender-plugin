@@ -2,6 +2,7 @@
 //! and the pictures. The struct is in lib.rs; the other concerns are beside this file.
 
 use crate::objects::CreateView;
+use crate::player::WaterPlaneState;
 use crate::*;
 
 impl Player {
@@ -108,22 +109,18 @@ impl Player {
             particle_answers_last: Default::default(),
             plan: plan::Plan::default(),
             frame_sorted: Vec::new(),
-            replaced: 0,
             world_end_facts: None,
             table_cast_ran: false,
             takes: 0,
             shadow_reach: 0.0,
             shadow_sweep: [0.0; 3],
             actor_shadow_distance: 0.0,
-            plane_ahead: None,
-            split_slots: None,
-            split_kept: Vec::new(),
+            water_plane: Default::default(),
             world_prepared: false,
             view_world_begun: false,
             view_sky_seen: false,
             view_scene_draws: [0; 2],
             view_early_draws: 0,
-            split: None,
             world_matrices: None,
             world_start_view: None,
             world_sun: None,
@@ -520,13 +517,9 @@ impl Player {
         self.renderer.counts.places_sorted_lost += lost.tables;
         self.held_sorted_wait.clear();
         self.frame_sorted.clear();
-        self.replaced = 0;
         self.world_end_facts = None;
         self.table_cast_ran = false;
-        self.plane_ahead = None;
-        self.split = None;
-        self.split_slots = None;
-        self.split_kept.clear();
+        self.water_plane = WaterPlaneState::default();
         self.phase_world = false;
         self.phase_posted = false;
         self.world_matrices = None;
@@ -1062,13 +1055,13 @@ mod tests {
             ("taken", player.taken.len().to_string()),
             ("held_sorted_wait", player.held_sorted_wait.len().to_string()),
             ("frame_sorted", player.frame_sorted.len().to_string()),
-            ("replaced", player.replaced.to_string()),
             ("world_end_facts", player.world_end_facts.is_some().to_string()),
             ("table_cast_ran", player.table_cast_ran.to_string()),
-            ("plane_ahead", format!("{:?}", player.plane_ahead)),
-            ("split", format!("{:?}", player.split)),
-            ("split_slots", format!("{:?}", player.split_slots)),
-            ("split_kept", player.split_kept.len().to_string()),
+            ("water_plane.sent", player.water_plane.sent.to_string()),
+            ("water_plane.ahead", format!("{:?}", player.water_plane.ahead)),
+            ("water_plane.drawn", format!("{:?}", player.water_plane.drawn)),
+            ("water_plane.slots", format!("{:?}", player.water_plane.slots)),
+            ("water_plane.kept", player.water_plane.kept.len().to_string()),
             ("phase_world", player.phase_world.to_string()),
             ("phase_posted", player.phase_posted.to_string()),
             ("world_matrices", format!("{:?}", player.world_matrices)),
@@ -1132,12 +1125,12 @@ mod tests {
         player.world_prepared = true;
         player.held_draws.push(crate::Item::SortedBlends(9));
         player.frame_sorted.push((crate::Waiting::Table(7), 0));
-        player.replaced = 5;
+        player.water_plane.sent = true;
         player.world_end_facts = Some(player.world_facts(false));
         player.table_cast_ran = true;
-        player.plane_ahead = Some([1.0, 2.0, 3.0, 4.0]);
-        player.split = Some([5.0, 6.0, 7.0, 8.0]);
-        player.split_slots = Some([2, 3]);
+        player.water_plane.ahead = Some([1.0, 2.0, 3.0, 4.0]);
+        player.water_plane.drawn = Some([5.0, 6.0, 7.0, 8.0]);
+        player.water_plane.slots = Some([2, 3]);
         let view = crate::retained::RetainedView {
             scene_slot: 0,
             classes: !0,
@@ -1149,7 +1142,7 @@ mod tests {
             split: None,
             land: false,
         };
-        player.split_kept.push((view, vec![(0, 0, 0, 0)]));
+        player.water_plane.kept.push((view, vec![(0, 0, 0, 0)]));
         player.phase_world = true;
         player.phase_posted = true;
         player.world_matrices = Some(([2.0; 16], [3.0; 16]));
@@ -1198,9 +1191,9 @@ mod tests {
 
         let lost = player.renderer.counts.places_sorted_lost;
         assert!(player.read_pixels(0).is_some(), "the read of the back buffer");
-        // The read runs every item, and each run of the items sets `plane_ahead` from the frame
+        // The read runs every item, and each run of the items sets `water_plane.ahead` from the frame
         // (`run_items_inner`): fill it again, so that only the new picture can reset it.
-        player.plane_ahead = Some([1.0, 2.0, 3.0, 4.0]);
+        player.water_plane.ahead = Some([1.0, 2.0, 3.0, 4.0]);
         begin_world_scene(&mut player);
         assert_eq!(
             differing(&picture_state(&player), &new_picture),

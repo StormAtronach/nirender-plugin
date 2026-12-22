@@ -16,7 +16,7 @@
 //! must come before it, the flush runs every item.
 //!
 //! The extension's items that get the replay of the world's draws (the world's start and end,
-//! a replaced class, a held draw in place) read every texture that a draw or a slot of the table
+//! the water plane, a held draw in place) read every texture that a draw or a slot of the table
 //! binds. A texture run that goes ahead of the world's start gets that start's rebase and effect
 //! turn first, as in the order of the stream.
 
@@ -365,7 +365,7 @@ impl Player {
             },
             // The table's main view in a world begun earlier: the extension holds its shapes
             // there (`retained_hold`), as at the world's start.
-            Item::WorldEnd(_) | Item::Replace(..) | Item::MainView(_) => fixed(replayed()),
+            Item::WorldEnd(_) | Item::WaterPlane(..) | Item::MainView(_) => fixed(replayed()),
             // These get no replay (extension.rs:707): they read the frame's targets and the
             // extension's own textures.
             // The parts of the full tier read the extension's own textures, and the replay is not

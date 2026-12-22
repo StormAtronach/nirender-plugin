@@ -363,9 +363,9 @@ enum Item {
     ViewPlaces(usize, usize),
     /// The places of a view of its own in the flush of the engine's queue: the group.
     ViewSorted(usize),
-    /// The extension draws in place of the draws of this class. The number of world draws
-    /// before this item: those after it are not in the picture yet.
-    Replace(u32, Box<WorldFacts>, usize),
+    /// The extension draws its water in place of the water plane of the game. The number of world
+    /// draws before this item: those after it are not in the picture yet.
+    WaterPlane(Box<WorldFacts>, usize),
     /// The post-processing of the extension, after the world views.
     Post(Box<WorldFacts>),
     /// The depth of the first-person scene goes into the depth of the world for the
@@ -1201,10 +1201,8 @@ struct Player {
     /// table's blends in the engine's queue: they wait for the item `SortedBlends` and keep
     /// their order of arrival (the draw or the place, the generation).
     frame_sorted: Vec<(Waiting, u32)>,
-    /// The classes that the extension took in this frame, one bit for each.
-    replaced: u32,
     /// The facts of the world at its end in this frame: the camera of the world for the call
-    /// of a class that no draw brought (`replace_missing_classes`).
+    /// of the water plane when no draw brought it (`missing_water_plane`).
     world_end_facts: Option<WorldFacts>,
     /// The extension's call at the start of the world ran in this picture, with the table for
     /// its shadow casts: bones and moves that come after it reach the casts of the next picture
@@ -1221,17 +1219,8 @@ struct Player {
     /// same policy and in the same place.
     pub(crate) shadow_sweep: [f32; 3],
     pub(crate) actor_shadow_distance: f32,
-    /// The plane of [`FrameParameters::class_plane`] when its call is in the items of the
-    /// frame: before the call the world draws that blend and write no depth are drawn only
-    /// on its far side, and after it (`split`) only on the side of the camera.
-    plane_ahead: Option<[f64; 4]>,
-    /// The scene slots of the water-plane split for the table: the far side and the camera's
-    /// side, taken together at their first use in the picture ([`Player::split_slots`]).
-    split_slots: Option<[u32; 2]>,
-    /// The table's entries that blend and write no depth, drawn on the far side before the
-    /// class's call, with their view: [`Player::replace_class`] draws them again on the
-    /// camera's side after the call.
-    split_kept: Vec<retained::SplitRun>,
+    /// The water plane of the picture: its call, and the split of the blends at it.
+    water_plane: player::WaterPlaneState,
     /// A split flush did the world's start's [`Player::prepare_world`] before a texture run
     /// that went ahead of it: the run of the held world start does not do it again.
     world_prepared: bool,
@@ -1247,7 +1236,6 @@ struct Player {
     /// The draws of the world of the scene in progress that reached the target before its world
     /// began ([`Player::is_early_world_draw`]).
     view_early_draws: u32,
-    split: Option<[f64; 4]>,
     /// The view and the projection of the last world draw of the frame: the matrices of
     /// the world for a call after the world views, when the stream has those of the user
     /// interface.
@@ -1275,7 +1263,7 @@ struct Player {
     viewport: Option<([f32; 4], [f32; 2])>,
     before: Option<(wgpu::Texture, wgpu::TextureView)>,
     before_kept: bool,
-    /// The picture and the depth of the frame before a call of [`Extension::draw_class`].
+    /// The picture and the depth of the frame before a call of the extension that reads them.
     picture_copy: Option<(wgpu::Texture, wgpu::TextureView)>,
     depth_copy: Option<DepthTarget>,
     /// The copies of the colour and the depth of a rendered texture that the post chain of a

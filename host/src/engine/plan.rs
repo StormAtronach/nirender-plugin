@@ -34,8 +34,9 @@ pub(crate) enum Step {
     /// copy that the post-processing reads.
     ShadowCastersEnd,
     /// The scenes of the world camera are done (the world and the water scene): the
-    /// extension's classes that no draw brought get their call here, once in a frame.
-    MissingClasses,
+    /// extension's water gets its call here when no draw of the game's plane brought it, once in
+    /// a frame.
+    MissingWaterPlane,
     /// A read of the back buffer ended the last picture, and this world scene starts another
     /// before the Present: the player starts its state of a picture (the plan reset itself).
     NewPicture,
@@ -70,7 +71,7 @@ pub(crate) struct Plan {
     /// The world ended with the engine's sorted queue open: the table's blends wait for the
     /// scene that flushes it (R19).
     queue_open: bool,
-    /// [`Step::MissingClasses`] was given in this frame.
+    /// [`Step::MissingWaterPlane`] was given in this frame.
     classes_checked: bool,
     /// The game cleared the depth after the world's end ([`Plan::depth_clear`]).
     depth_cleared_after_world: bool,
@@ -139,7 +140,7 @@ impl Plan {
         self.view = view;
         if self.world_ended && !self.classes_checked && (kind == scene::SCENE_FIRST_PERSON || kind == scene::SCENE_UI) {
             self.classes_checked = true;
-            steps.push(Step::MissingClasses);
+            steps.push(Step::MissingWaterPlane);
         }
         if self.queue_open && (kind == scene::SCENE_FIRST_PERSON || kind == scene::SCENE_UI) {
             steps.push(self.sorted_blends());
@@ -192,7 +193,7 @@ impl Plan {
         }
         if self.world_ended && !self.classes_checked {
             self.classes_checked = true;
-            steps.push(Step::MissingClasses);
+            steps.push(Step::MissingWaterPlane);
         }
         if self.world_ended && self.queue_open && !scene::world_camera(self.scene_kind) {
             steps.push(self.sorted_blends());
@@ -480,7 +481,7 @@ mod tests {
         plan.scene_end(true, true, true, true, false);
         assert_eq!(
             plan.scene_begin(SCENE_FIRST_PERSON),
-            vec![Step::MissingClasses, Step::SortedBlends(0)]
+            vec![Step::MissingWaterPlane, Step::SortedBlends(0)]
         );
         assert_eq!(plan.scene_end(true, true, true, false, false), vec![Step::FirstPersonEnd]);
         assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::Post]);
@@ -490,7 +491,7 @@ mod tests {
     /// camera: at the first-person scene, or at the interface without one; not before the
     /// world ended.
     #[test]
-    fn the_missing_classes_come_once_after_the_world_camera() {
+    fn the_missing_water_plane_comes_once_after_the_world_camera() {
         let mut plan = Plan::default();
         assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::Post]);
         plan.scene_end(true, true, true, false, false);
@@ -498,7 +499,7 @@ mod tests {
         world_scene(&mut plan);
         plan.scene_begin(SCENE_WATER);
         plan.scene_end(true, true, true, false, false);
-        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingClasses, Step::Post]);
+        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingWaterPlane, Step::Post]);
         plan.scene_end(true, true, true, false, false);
         assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::Post]);
     }
@@ -528,14 +529,14 @@ mod tests {
         assert_eq!(plan.scene_end(true, true, true, false, false), vec![Step::ShadowCastersEnd]);
     }
 
-    /// A clear of the depth after the world gives the missing classes before it, once; the
+    /// A clear of the depth after the world gives the missing water plane before it, once; the
     /// scene after it gives them no more. Before the world ended a clear gives nothing.
     #[test]
-    fn the_missing_classes_come_before_a_depth_clear_after_the_world() {
+    fn the_missing_water_plane_comes_before_a_depth_clear_after_the_world() {
         let mut plan = Plan::default();
         assert_eq!(plan.depth_clear(), vec![]);
         world_scene(&mut plan);
-        assert_eq!(plan.depth_clear(), vec![Step::MissingClasses]);
+        assert_eq!(plan.depth_clear(), vec![Step::MissingWaterPlane]);
         assert_eq!(plan.depth_clear(), vec![]);
         assert_eq!(plan.scene_begin(SCENE_FIRST_PERSON), vec![]);
     }
@@ -552,7 +553,7 @@ mod tests {
         );
         // A clear in a scene of the world camera does not take them.
         plan.scene_begin(SCENE_WATER);
-        assert_eq!(plan.depth_clear(), vec![Step::MissingClasses]);
+        assert_eq!(plan.depth_clear(), vec![Step::MissingWaterPlane]);
         plan.scene_end(true, true, true, true, false);
         // A clear between the scenes, before the first person: they go before it, once.
         assert_eq!(plan.depth_clear(), vec![Step::SortedBlends(0)]);
@@ -692,7 +693,7 @@ mod tests {
         assert_eq!(plan.queue_flushed(true), vec![Step::SortedBlends(0)]);
         assert_eq!(plan.scene_end(true, true, true, false, true), vec![]);
         // The queue was flushed: the first-person scene gives no sorted-blends item.
-        assert_eq!(plan.scene_begin(SCENE_FIRST_PERSON), vec![Step::MissingClasses]);
+        assert_eq!(plan.scene_begin(SCENE_FIRST_PERSON), vec![Step::MissingWaterPlane]);
     }
 
     /// A flush outside a world view (the first person, a rendered texture, before the world)
@@ -758,7 +759,7 @@ mod tests {
         world_scene(&mut main);
         assert_eq!(
             main.scene_begin_view(SCENE_UI, ViewKind::Main, false),
-            vec![Step::MissingClasses]
+            vec![Step::MissingWaterPlane]
         );
         main.scene_end(true, false, true, false, false);
         assert_eq!(main.scene_begin_view(SCENE_UI, ViewKind::Main, true), vec![Step::Post]);
@@ -789,7 +790,7 @@ mod tests {
         assert_eq!(target.depth_clear(), vec![]);
         assert_eq!(
             main.scene_begin(SCENE_FIRST_PERSON),
-            vec![Step::MissingClasses, Step::SortedBlends(0)]
+            vec![Step::MissingWaterPlane, Step::SortedBlends(0)]
         );
     }
 
@@ -815,7 +816,7 @@ mod tests {
     fn a_back_buffer_read_ends_the_picture_and_the_next_world_scene_starts_the_world() {
         let mut plan = Plan::default();
         world_scene(&mut plan);
-        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingClasses, Step::Post]);
+        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingWaterPlane, Step::Post]);
         plan.scene_end(true, true, true, false, false);
         plan.back_buffer_read();
         second_world_scene(&mut plan);
@@ -835,7 +836,7 @@ mod tests {
         plan.scene_end(true, true, true, false, false);
         plan.back_buffer_read();
         second_world_scene(&mut plan);
-        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingClasses, Step::Post]);
+        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingWaterPlane, Step::Post]);
         assert!(plan.take_post(true, true), "the second picture has no post");
     }
 
@@ -867,7 +868,7 @@ mod tests {
         let mut plan = Plan::default();
         world_scene(&mut plan);
         plan.back_buffer_read();
-        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingClasses, Step::Post]);
+        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingWaterPlane, Step::Post]);
         assert!(plan.take_post(true, true));
         // The next frame's start clears the mark: its world scene starts no second picture.
         plan.frame_start();
@@ -972,7 +973,7 @@ mod tests {
             vec![Step::ReleaseHeld, Step::EndWorld]
         );
         assert!(plan.world_begun && plan.world_ended);
-        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingClasses, Step::Post]);
+        assert_eq!(plan.scene_begin(SCENE_UI), vec![Step::MissingWaterPlane, Step::Post]);
     }
 
     #[test]

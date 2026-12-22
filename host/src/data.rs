@@ -365,7 +365,7 @@ pub(crate) const TIME_NAMES: [&str; TIME_COUNT] = [
     "extension: frame",
     "extension: before the world",
     "extension: after the world and blend",
-    "extension: a class of draws",
+    "extension: the water plane, the end of the world, held draws",
     "extension: post-processing",
     "end of the frame and submit",
     "wait for a picture of the window",
