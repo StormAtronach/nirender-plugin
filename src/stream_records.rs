@@ -178,7 +178,7 @@ pub mod tag {
     pub const INSTANCE_PARTICLES: u32 = 35;
     /// The gamma ramp of the device (`SetGammaRamp`, a `D3DGAMMARAMP`): 256 u16 values each
     /// for red, green and blue. A state: written again after the header of a stream and of a
-    /// file (see `capture::gamma_ramp`; the helper's `gamma.rs`).
+    /// file (see `capture::gamma_ramp`; the helper's `output_pass.rs`).
     pub const GAMMA_RAMP: u32 = 36;
     /// A texture or a level surface of the own device was freed: its handle. Its last
     /// `Release` sends it (`own_host`), on any thread. The address can come back for a later

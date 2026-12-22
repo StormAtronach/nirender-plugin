@@ -524,9 +524,9 @@ struct App {
     player: Option<Player>,
     /// The debug overlay: a panel on the picture of the window, when the game asks.
     overlay: Option<super::overlay::Overlay>,
-    /// The output pass (`gamma.rs`): the back buffer into the window, through the gamma ramp of
+    /// The output pass (`output_pass.rs`): the back buffer into the window, through the gamma ramp of
     /// the device. Made with the player.
-    gamma: Option<super::gamma::Gamma>,
+    gamma: Option<super::output_pass::Gamma>,
     /// The back buffer into the window: exact at the window's size, else scaled with its aspect.
     to_window: super::window_pass::ToWindow,
     depth: Option<Rc<wgpu::TextureView>>,
@@ -1023,7 +1023,7 @@ fn acquire(
 
 /// Writes the game's new ramp into the table of the output pass: the ramp, or the identity when
 /// the game's ramp is the identity.
-fn take_gamma_ramp(gamma: &mut Option<super::gamma::Gamma>, player: &Player) {
+fn take_gamma_ramp(gamma: &mut Option<super::output_pass::Gamma>, player: &Player) {
     if let Some(gamma) = gamma.as_ref() {
         gamma.set(&player.renderer.queue, player.gamma_ramp.as_deref());
     }
@@ -1229,7 +1229,7 @@ impl App {
         });
         // The request refused a window without RENDER_ATTACHMENT (`request::window_lacks`).
         self.overlay = Some(super::overlay::Overlay::new(&renderer.device, renderer.output_format));
-        self.gamma = Some(super::gamma::Gamma::new(&renderer.device, renderer.output_format, true));
+        self.gamma = Some(super::output_pass::Gamma::new(&renderer.device, renderer.output_format, true));
         let mut player = Player::new(renderer);
         // The abilities of the stream are in its head: the player reads them as a replay does.
         player.feed(super::tag::HEADER, &self.header);

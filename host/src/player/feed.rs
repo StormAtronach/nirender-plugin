@@ -149,7 +149,7 @@ impl Player {
             tag::MARK => self.mark(&String::from_utf8_lossy(data)),
             tag::OVERLAY => self.overlay_record = Some(data.to_vec()),
             tag::GAMMA_RAMP => {
-                self.gamma_ramp = gamma::read_ramp(data).filter(|ramp| !gamma::is_identity(ramp));
+                self.gamma_ramp = output_pass::read_ramp(data).filter(|ramp| !output_pass::is_identity(ramp));
                 self.gamma_new = true;
                 match self.gamma_ramp.as_ref() {
                     Some(ramp) => println!(

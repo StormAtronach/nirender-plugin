@@ -3,7 +3,7 @@
 //! covers its monitor without a change of the display mode, and a lower fullscreen size fills
 //! it as Direct3D 9's change of the mode did). [`fit`] gives the rectangle; [`Scale`] draws
 //! the back buffer into it with a linear filter, through the table of the output pass
-//! (`gamma.rs`). A window of the picture's size takes the output pass itself ([`exact`]).
+//! (`output_pass.rs`). A window of the picture's size takes the output pass itself ([`exact`]).
 
 use super::*;
 use crate::objects::Create;
@@ -49,7 +49,7 @@ struct Quad {{ @builtin(position) position: vec4f, @location(0) at: vec2f }}
     return sdr(textureSample(picture, linear, in.at), in.position);
 }}
 ",
-        gamma::SDR_WGSL
+        output_pass::SDR_WGSL
     )
 }
 
@@ -66,7 +66,7 @@ pub(crate) struct Scale {
 
 impl Scale {
     /// The draw into targets of `output_format`, with the dither of the output pass
-    /// ([`gamma::Gamma::dither`]).
+    /// ([`output_pass::Gamma::dither`]).
     pub(crate) fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat, dither: bool) -> Scale {
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -126,7 +126,7 @@ impl Scale {
                 module: &module,
                 entry_point: Some("fs"),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &gamma::sdr_constants(dither, output_format),
+                    constants: &output_pass::sdr_constants(dither, output_format),
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
@@ -223,7 +223,7 @@ impl Scale {
 pub(crate) fn exact(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    output: &gamma::Gamma,
+    output: &output_pass::Gamma,
     back_buffer: &wgpu::Texture,
     window: &wgpu::Texture,
     window_view: &wgpu::TextureView,
@@ -245,7 +245,7 @@ impl ToWindow {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        output: &gamma::Gamma,
+        output: &output_pass::Gamma,
         back_buffer: &wgpu::Texture,
         window: &wgpu::Texture,
         window_view: &wgpu::TextureView,
@@ -272,7 +272,7 @@ impl ToWindow {
             crate::pass_report::note_skipped(SCALED, "the window has the picture's size");
             return exact(device, encoder, output, back_buffer, window, window_view);
         }
-        crate::pass_report::note_skipped(gamma::NAME, "the scaled picture takes its table");
+        crate::pass_report::note_skipped(output_pass::NAME, "the scaled picture takes its table");
         let scale = self
             .scale
             .get_or_insert_with(|| Scale::new(device, window.format(), output.dither()));

@@ -39,7 +39,7 @@ pub mod debug_lines;
 pub mod depth;
 mod depth_merge;
 pub mod draw_bits;
-mod gamma;
+mod output_pass;
 pub(crate) use draw_bits::{
     ADDS_BIT, FLAT_BIT, PER_PIXEL_BIT, SKY_DRAW_BIT, STENCIL_TEST_BIT, WORLD_LIGHTS_BIT, WORLD_SPACE_LIGHTS_BIT,
 };
@@ -1103,8 +1103,8 @@ struct Player {
     /// The texture of `color`, for a read of its pixels. It stays after the frame.
     back_buffer: Option<wgpu::Texture>,
     /// The 8-bit point: each read of the back buffer's pixels reads it through this pass
-    /// ([`gamma::EightBitPoint`]). Shared with the readers of the live mode and of a replay.
-    point: Rc<gamma::EightBitPoint>,
+    /// ([`output_pass::EightBitPoint`]). Shared with the readers of the live mode and of a replay.
+    point: Rc<output_pass::EightBitPoint>,
     /// The copy of the picture for the reading calls, through the store of "mge"
     /// ([`picture::StoredCopy`], `Player::copy_picture`).
     stored_copy: picture::StoredCopy,
@@ -1148,7 +1148,7 @@ struct Player {
     /// on or off, with the numbers of the game process.
     overlay_record: Option<Vec<u8>>,
     /// The gamma ramp of the device when it is not the identity, for the window of the live
-    /// mode (`gamma.rs`), and true until the window takes a new ramp.
+    /// mode (`output_pass.rs`), and true until the window takes a new ramp.
     gamma_ramp: Option<Vec<u16>>,
     gamma_new: bool,
     /// A picture file for a frame with a draw of the film player (`--shot-film`, at a fixed

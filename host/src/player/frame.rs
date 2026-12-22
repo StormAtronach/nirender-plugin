@@ -6,7 +6,7 @@ use crate::*;
 
 impl Player {
     pub(crate) fn new(renderer: Renderer) -> Player {
-        let point = Rc::new(gamma::EightBitPoint::new(&renderer.device, renderer.texture_format));
+        let point = Rc::new(output_pass::EightBitPoint::new(&renderer.device, renderer.texture_format));
         let stored_copy = picture::StoredCopy::new(&renderer.device);
         let scene_clamp = scene_clamp::SceneClamp::new(&renderer.device, renderer.scene_format, renderer.depth_format);
         Player {
@@ -599,7 +599,7 @@ impl Player {
     }
 
     /// The commands that copy the back buffer into `last_picture`. Its reader, the gamma pass of
-    /// the window, clamps each channel to 0..1 before the ramp (`gamma::Gamma::draw`), so values
+    /// the window, clamps each channel to 0..1 before the ramp (`output_pass::Gamma::draw`), so values
     /// above 1 of the float scene need no clamp before the copy (W766).
     pub(crate) fn keep_picture(&mut self) -> Option<wgpu::CommandBuffer> {
         let source = self.back_buffer.as_ref()?;
@@ -609,7 +609,7 @@ impl Player {
             .as_ref()
             .is_none_or(|kept| (kept.width(), kept.height()) != (width, height))
         {
-            // The gamma pass of the window reads it as a texture (`gamma::Gamma::draw`).
+            // The gamma pass of the window reads it as a texture (`output_pass::Gamma::draw`).
             let usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
             self.last_picture = Some(target_texture(&self.renderer.device, width, height, source.format(), usage));
         }
@@ -637,7 +637,7 @@ impl Player {
     }
 
     /// The pixels of a rendered texture, or of the back buffer through the 8-bit point
-    /// ([`gamma::EightBitPoint`]) with the handle 0: the width,
+    /// ([`output_pass::EightBitPoint`]) with the handle 0: the width,
     /// the height and 4 bytes for each pixel, blue first. A rendered texture gives them at the
     /// size that the game asked for, also when the texture is smaller ([`target_size`]).
     pub(crate) fn read_pixels(&mut self, handle: u32) -> Option<(u32, u32, Vec<u8>)> {
