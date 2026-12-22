@@ -196,6 +196,8 @@ The run:
   Direct3D 12 card has. `downlevel`: wgpu's downlevel limits, which the live start refuses
   with the lacks named. The log says `MGE_XE_OLD_GPU=<profile>`. Not emulated: the
   sample counts of multisampling and the formats' capabilities stay those of the real card.
+- `MGE_XE_GPU=integrated`: on a computer with two graphics chips the helper takes the one that
+  saves power. `dedicated`, or no value, takes the fast one.
 - `MGE_XE_MEMORY_MINUTES=<n>`: the helper's log gets a memory report at the first frame and
   then every n minutes, as `memory:` lines: the GPU memory of wgpu's allocator by the kind of
   object (the label, its numbers as `#`), the counts of wgpu's objects, the size of each

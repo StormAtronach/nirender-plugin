@@ -106,6 +106,9 @@ pub(crate) struct Switches {
     /// `MGE_XE_OLD_GPU=least|downlevel`: the adapter taken as an old graphics card in the
     /// request ([`crate::request::OldGpu`]); unset, the adapter as it is.
     pub(crate) old_gpu: Option<crate::request::OldGpu>,
+    /// `MGE_XE_GPU=integrated`: the graphics card that saves power, on a computer that has two, for
+    /// a test; `dedicated` or unset: the fast one.
+    pub(crate) integrated_gpu: bool,
     /// `MGE_XE_MEMORY_MINUTES=<n>`: in the live mode the log gets the memory report
     /// ([`crate::gpu::memory_lines`]) at the first frame and then every n minutes; 0 or unset:
     /// none. For a long run (risk 43).
@@ -176,6 +179,7 @@ impl Switches {
                     crate::request::OldGpu::Downlevel
                 }
             }),
+            integrated_gpu: read.choice("MGE_XE_GPU", &["integrated", "dedicated"]) == Some("integrated"),
             memory_minutes: read.number("MGE_XE_MEMORY_MINUTES").unwrap_or(0),
             gpu_budget_mib: read.parsed("MGE_XE_GPU_BUDGET_MB", "a number of MiB above 0", |v| {
                 v.trim().parse::<u64>().ok().filter(|mib| *mib > 0)

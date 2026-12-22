@@ -657,7 +657,11 @@ fn try_backend(
 
     let step = step_begins(backend, RequestStep::Adapter);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
+        power_preference: if switches().integrated_gpu {
+            wgpu::PowerPreference::LowPower
+        } else {
+            wgpu::PowerPreference::HighPerformance
+        },
         compatible_surface: surface.as_ref(),
         force_fallback_adapter: false,
         ..Default::default()
