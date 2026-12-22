@@ -229,6 +229,14 @@ impl Cause {
             Cause::TooOld | Cause::NotStarted(_) => false,
         }
     }
+
+    /// True when the next helper starts with Direct3D 12 (W884): this one lost its device before
+    /// it showed a frame, so the same start would lose it again. The helper's own way to the other
+    /// backend is over by then: it ends when the driver gives the device. With Direct3D 12 in use
+    /// already, this changes nothing.
+    pub fn asks_for_dx12(self, showed_a_frame: bool) -> bool {
+        self == Cause::LostDevice && !showed_a_frame
+    }
 }
 
 /// What the plugin does at a failure.
@@ -919,6 +927,16 @@ mod tests {
             assert!(Cause::of_exit_code(code, 5).restarts(), "{code}");
         }
         assert!(!Cause::of_exit_code(32, 5).restarts());
+    }
+
+    #[test]
+    fn only_a_device_lost_before_the_first_frame_asks_for_direct3d_12() {
+        assert!(Cause::of_exit_code(34, 0).asks_for_dx12(false));
+        // A loss in play (a driver update, a hang) can come with each backend.
+        assert!(!Cause::of_exit_code(34, 5).asks_for_dx12(true));
+        for code in [0, 30, 31, 32, 33, 0xc000_0409] {
+            assert!(!Cause::of_exit_code(code, 0).asks_for_dx12(false), "{code}");
+        }
     }
 
     #[test]

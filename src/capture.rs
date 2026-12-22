@@ -3181,13 +3181,18 @@ pub(crate) fn frame_end_records(start: i64, end: i64, shown: Option<&[u32]>, ret
 /// announced a refusal still runs: the stop waits for its end.
 #[cfg(not(test))]
 unsafe fn check_the_host(lock: &DeviceLock) -> bool {
-    // The allowance word names the watchdog's limit in the box of a stall.
+    // The allowance word names the watchdog's limit in the box of a stall. The time of the last
+    // frame that the helper showed is 0 before its first one.
     let words = state(lock).and_then(|s| match s.out.as_ref() {
-        Some(Sink::Ring(ring)) => Some((ring.head_word(crate::stream_format::RING_ALLOWANCE), ring.announced_refusal())),
+        Some(Sink::Ring(ring)) => Some((
+            ring.head_word(crate::stream_format::RING_ALLOWANCE),
+            ring.counter(crate::stream_format::RING_DONE_TIME).load(Ordering::Acquire) != 0,
+            ring.announced_refusal(),
+        )),
         _ => None,
     });
-    let (allowance, refusal) = words.unwrap_or((0, None));
-    if crate::own_device::check_host(allowance) {
+    let (allowance, showed_a_frame, refusal) = words.unwrap_or((0, false, None));
+    if crate::own_device::check_host(allowance, showed_a_frame) {
         host_gone(lock);
         return false;
     }

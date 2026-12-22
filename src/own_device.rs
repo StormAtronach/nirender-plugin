@@ -121,7 +121,7 @@ pub fn game_window() -> usize {
 /// program lost does not end it: the host program says so in a message (`capture.rs`).
 /// Returns true when the host program has ended: the stream then ends. `allowance` is the
 /// host program's allowance word (`stream_format::RING_ALLOWANCE`), for the box of a stall.
-pub unsafe fn check_host(allowance: u32) -> bool {
+pub unsafe fn check_host(allowance: u32, showed_a_frame: bool) -> bool {
     let process = HOST_PROCESS.load(Ordering::Relaxed);
     // WAIT_OBJECT_0: the process has ended.
     if process == 0 || WaitForSingleObject(process, 0) != 0 {
@@ -147,7 +147,14 @@ pub unsafe fn check_host(allowance: u32) -> bool {
         );
         return true;
     }
-    crate::failure::found(crate::failure::Cause::of_exit_code(code, allowance));
+    let cause = crate::failure::Cause::of_exit_code(code, allowance);
+    if cause.asks_for_dx12(showed_a_frame) && !DX12_AFTER_A_LOSS.swap(true, Ordering::Relaxed) {
+        crate::log!(
+            "own device: {} lost its graphics device before its first frame: it starts with Direct3D 12 from now on, for this session",
+            host_program()
+        );
+    }
+    crate::failure::found(cause);
     true
 }
 
@@ -771,7 +778,12 @@ unsafe fn start_stream(s: &State, restart: u32) -> bool {
     // A second start of the stream finds the same program: the first name stays.
     let _ = HOST_PROGRAM.set(file_name_of(&program));
     let mut command = format!("\"{program}\" --live {name} --embed");
-    if let Some(backend) = crate::switches::choice("NIRENDER_BACKEND", &["vulkan", "dx12"]) {
+    let backend = if DX12_AFTER_A_LOSS.load(Ordering::Relaxed) {
+        Some("dx12")
+    } else {
+        crate::switches::choice("NIRENDER_BACKEND", &["vulkan", "dx12"])
+    };
+    if let Some(backend) = backend {
         command.push_str(&format!(" --backend {backend}"));
     }
     // More arguments for the host program, for a test.
@@ -828,6 +840,11 @@ unsafe fn start_stream(s: &State, restart: u32) -> bool {
     );
     true
 }
+
+/// A helper of this session lost its graphics device before its first frame
+/// (`failure::Cause::asks_for_dx12`): each later one gets `--backend dx12`, which wins over the
+/// settings file. The file stays as the player wrote it.
+static DX12_AFTER_A_LOSS: AtomicBool = AtomicBool::new(false);
 
 /// The name of the ring of the stream: `nirender-<pid>`, and `nirender-<pid>-<n>` for the n-th
 /// restart. The reply, the tiles and the messages of the stream take it in their names.
