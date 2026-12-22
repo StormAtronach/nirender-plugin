@@ -286,9 +286,36 @@ def metadata(mge):
     return json.loads(result.stdout)
 
 
-def reachable(meta, roots):
+def built_crates(mge, roots):
+    """The (name, version) of the crates in the normal build of the roots, from `cargo tree -e normal`. The metadata
+    merges the features of the tests' crates into the shipped ones, so it alone also names crates that only a test
+    build has (W786). One call for all the roots, as xtask builds them: a feature that one program turns on is then
+    on in the other too."""
+    cargo = os.path.join(os.path.expanduser("~"), ".cargo", "bin", "cargo.exe")
+    command = [cargo if os.path.isfile(cargo) else "cargo", "tree", "--locked", "-e", "normal", "--target", TARGET, "--prefix", "none", "--no-dedupe", "-f", "{p}"]
+    for root in roots:
+        command += ["-p", root]
+    result = subprocess.run(command, cwd=mge, capture_output=True, text=True, encoding="utf-8")
+    if result.returncode != 0:
+        raise SystemExit("cargo tree failed in %s:\n%s" % (mge, result.stderr))
+    return tree_crates(result.stdout)
+
+
+def tree_crates(text):
+    """The (name, version) of each line of `cargo tree --prefix none -f {p}`: "name v1.2.3", then a source."""
+    found = set()
+    for line in text.splitlines():
+        if line.strip():
+            name, version = line.split()[:2]
+            if not version.startswith("v"):
+                raise SystemExit("a line of cargo tree has no version: %r" % line)
+            found.add((name, version[1:]))
+    return found
+
+
+def reachable(meta, roots, built=None):
     """The packages that the programs of the roots are built from: the normal dependencies,
-    followed from the roots; workspace members left out."""
+    followed from the roots; workspace members left out. With `built` (`built_crates`), only those."""
     by_id = {p["id"]: p for p in meta["packages"]}
     normal = {}
     for node in meta["resolve"]["nodes"]:
@@ -305,7 +332,10 @@ def reachable(meta, roots):
             continue
         seen.add(pid)
         stack.extend(normal.get(pid, []))
-    return sorted((by_id[pid] for pid in seen if by_id[pid]["source"]), key=lambda p: (p["name"].lower(), p["version"]))
+    crates = [by_id[pid] for pid in seen if by_id[pid]["source"]]
+    if built is not None:
+        crates = [p for p in crates if (p["name"], p["version"]) in built]
+    return sorted(crates, key=lambda p: (p["name"].lower(), p["version"]))
 
 
 def license_files(folder):
@@ -359,9 +389,9 @@ def source_of(package):
     return where
 
 
-def notices(meta, roots, fixed=()):
+def notices(meta, roots, fixed=(), built=None):
     """The text of the notices file: the crates of `roots`, then the fixed entries `fixed` (`shader_sources`)."""
-    packages = reachable(meta, roots)
+    packages = reachable(meta, roots, built)
     texts = {}  # the hash of a text: (its number, the text)
 
     def number_of(text):
@@ -481,6 +511,11 @@ def self_test():
         assert "two-files 1.0.0\n  license: MIT OR Apache-2.0\n  authors: A. Author\n  from: registry+x\n  texts: 1, 2 (LICENSE-APACHE, LICENSE-MIT)" in text, text
         assert "Copyright (c) B. Author" in text and "the mit text of two-files" in text, text
         assert text == notices(meta, ["app"]), "the output is not deterministic"
+        # W786: a crate that only the merged features of a test build bring in is not in the tree of the normal build.
+        built = tree_crates("app v1.0.0 (C:\\x\\app)\ntwo-files v1.0.0\nno-file v1.0.0 (https://x.org/y#abc)\ntwo-files v1.0.0\n")
+        assert built == {("app", "1.0.0"), ("two-files", "1.0.0"), ("no-file", "1.0.0")}, built
+        less = notices(meta, ["app"], built=built)
+        assert "2 crates, " in less and "apache-only" not in less, less
 
         # A git crate names the repository and the commit of its source; the crate's own other URL follows.
         fork = "git+https://github.com/M0Rf30/egui?rev=919318047be52750242306255afcc20126c56cd9#919318047be52750242306255afcc20126c56cd9"
@@ -561,7 +596,7 @@ def main():
     if not args.out:
         ap.error("--out is required")
     roots = args.root or ["mgeHost64", "MGEXEgui"]
-    text = notices(metadata(args.mge), roots, shader_sources(mge=args.mge))
+    text = notices(metadata(args.mge), roots, shader_sources(mge=args.mge), built_crates(args.mge, roots))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8", newline="\n") as out:
         out.write(text)
