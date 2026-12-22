@@ -1057,6 +1057,7 @@ impl Renderer {
             pinned_textures: Vec::new(),
             pinned_free: Vec::new(),
             pinned_index: FxHashMap::default(),
+            pinned_idle: Default::default(),
             pinned_in_frame: 0,
             pinned_samplers: Vec::new(),
             pinned_samplers_in_frame: 0,
@@ -2677,7 +2678,8 @@ impl Renderer {
             // The address can come back for another texture: its material marks it again.
             self.bump_textures.remove(&handle);
             // The arrays stay from frame to frame: a slot of the frame's own part lets the
-            // texture go. A pinned slot goes with its last use (`unpin_texture`).
+            // texture go. A pinned slot goes with its last use, or here when it has none.
+            self.free_idle_slot(handle);
             if let Some(&slot) = self.frame_texture_slots.get(&handle) {
                 if slot as usize > self.pinned_in_frame {
                     self.frame_texture_views[slot as usize] = self.white.clone();
@@ -5147,6 +5149,86 @@ mod made_levels_gpu_tests {
             assert_eq!(player.retained.counts.refreshed_for_texture, made as u64, "made {made}");
             assert_eq!(pinned(&player, level_0), made, "made {made}");
         }
+    }
+
+    /// W720: an instance whose material names another texture at each step, as a flipbook does.
+    /// The first turn puts each picture into the arrays; the turns after it change no array, so
+    /// no group of them is made again. A picture that the game lets go leaves its slot.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_flipbook_changes_no_array_after_its_first_turn() {
+        use crate::material::{BASE, WORDS};
+        const PICTURES: std::ops::Range<u32> = 5..15;
+        let mut player = crate::Player::new(renderer());
+        let mut geometry = bytes_of_words(&[0x70, 1, 0, 0x102, 20, 3, 3, 0]);
+        geometry.extend(std::iter::repeat_n(0u8, 3 * 20));
+        geometry.extend([0u8, 0, 1, 0, 2, 0]);
+        player.feed(crate::tag::GEOMETRY, &geometry);
+        for picture in PICTURES {
+            let texture = record(picture, made_levels::TEXTURE_DYNAMIC, 64, 64, DXT5, &checker(DXT5, 64, 64));
+            player.feed(crate::tag::TEXTURE, &texture);
+            let mut material = [0u32; 1 + WORDS];
+            material[0] = 0x60 + picture;
+            material[1 + 8 + BASE * 5..][..5].copy_from_slice(&[picture, 3, 3, 0, 1]);
+            player.feed(crate::tag::MATERIAL, &bytes_of_words(&material));
+        }
+        let turn = |player: &mut crate::Player| {
+            player.renderer.array_groups_dropped = false;
+            for picture in PICTURES {
+                let mut instance = [0u32; 44];
+                instance[..5].copy_from_slice(&[1, 0, crate::retained::INSTANCE_BLOCK, 0x70, 0x60 + picture]);
+                for row in 0..3 {
+                    instance[5 + row * 5] = 1.0f32.to_bits();
+                }
+                instance[43] = 1.0f32.to_bits();
+                player.feed(crate::tag::INSTANCE, &bytes_of_words(&instance));
+            }
+            player.renderer.array_groups_dropped
+        };
+        assert!(turn(&mut player), "the first turn fills the arrays");
+        // The arrays of the next frame hold the new slots.
+        if player.renderer.begin_frame_arrays() {
+            player.renderer.pin_into_frame();
+        }
+        assert!(!turn(&mut player), "the second turn");
+        assert!(!turn(&mut player), "the third turn");
+        assert_eq!(player.renderer.counts.textures_unpinned, 0);
+
+        // The game lets a picture go that nothing uses now, then the picture in use.
+        let last = PICTURES.end - 1;
+        for (picture, kept) in [(PICTURES.start, false), (last, true)] {
+            let view = player.renderer.textures[&picture].clone();
+            player.renderer.gone_textures.push((picture, view));
+            player.renderer.drop_gone_textures();
+            assert_eq!(player.renderer.is_pinned(picture), kept, "picture {picture}");
+        }
+    }
+
+    /// The slots kept with no use have a bound, and the oldest goes first.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_slots_kept_with_no_use_have_a_bound() {
+        let mut renderer = renderer();
+        let bound = crate::retained::IDLE_SLOTS as u32;
+        for handle in 1..=bound + 2 {
+            renderer.texture(&record(
+                handle,
+                made_levels::TEXTURE_DYNAMIC,
+                4,
+                4,
+                DXT1,
+                &checker(DXT1, 4, 4),
+            ));
+            assert_ne!(renderer.pin_texture(handle), 0);
+        }
+        for handle in 1..=bound + 2 {
+            renderer.unpin_texture(handle);
+        }
+        assert_eq!(renderer.pinned_idle.len() as u32, bound);
+        assert!(!renderer.is_pinned(1) && !renderer.is_pinned(2) && renderer.is_pinned(3));
+        // A slot taken again is not among them.
+        renderer.pin_texture(3);
+        assert_eq!(renderer.pinned_idle.len() as u32, bound - 1);
     }
 
     /// The cast of an instance that is off stays off when its slots are made again: the plugin

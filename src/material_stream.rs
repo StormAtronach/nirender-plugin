@@ -61,8 +61,8 @@ struct Handle {
     /// The record went (`MATERIAL_GONE`), with a freed texture or by its age: [`GONE_UNAGED`]
     /// until a sweep notes the frame, then the frame of that sweep; 0 while it is not gone.
     gone_since: u32,
-    /// A note found this content since the last sweep ([`sweep`]).
-    noted: bool,
+    /// The sweeps since a note found this content or an instance named it ([`sweep`]).
+    idle_sweeps: u8,
     /// The record went by its age ([`sweep`]) and no note sent it again yet.
     aged: bool,
 }
@@ -73,6 +73,11 @@ const GONE_UNAGED: u32 = u32::MAX;
 /// The frames between two sweeps of the handles ([`sweep`]), and the least age of a gone
 /// handle that leaves the table.
 pub const SWEEP_FRAMES: u32 = 1024;
+/// The sweeps after which a sent record that nothing notes or names goes by its age. A flipbook
+/// (`NiFlipController`) is a content for each of its pictures, noted one time in each turn: this
+/// is longer than a turn (257 pictures at 15 a second are about 2500 frames at 144 a second), so
+/// a turn sends no record again (W720).
+const AGE_SWEEPS: u8 = 8;
 /// The handles the sweeps took out of the table.
 static SWEPT: MainCell<u64> = MainCell::new(0);
 
@@ -315,7 +320,7 @@ fn handle_of(t: &MainThread, first: u32, check: u32) -> (u32, bool) {
         match table.get_mut(&handle) {
             Some(h) if h.check == check => {
                 h.gone_since = 0;
-                h.noted = true;
+                h.idle_sweeps = 0;
                 if core::mem::take(&mut h.aged) {
                     let mut age = AGE.get(t);
                     age.sent_again += 1;
@@ -334,7 +339,7 @@ fn handle_of(t: &MainThread, first: u32, check: u32) -> (u32, bool) {
                         check,
                         sent: true,
                         gone_since: 0,
-                        noted: true,
+                        idle_sweeps: 0,
                         aged: false,
                     },
                 );
@@ -400,7 +405,7 @@ pub unsafe fn drain_freed_textures(t: &MainThread) {
 /// by the start of a capture (`reset`) never got a `MATERIAL_GONE`, so it stays.
 ///
 /// A sent record also goes by its age (W720): when no instance names it and no note found its
-/// content since the last sweep, 1024 to 2048 frames, it gets a `MATERIAL_GONE` and its handle
+/// content for [`AGE_SWEEPS`] sweeps, it gets a `MATERIAL_GONE` and its handle
 /// then ages as above. Without this, a record whose textures all stay loaded (the textures that
 /// many cells share) stays in the helper for the session after the last shape that drew it went
 /// (Q-BB, the held materials of the W65 walks). A later note of the content sends it again.
@@ -466,9 +471,10 @@ fn sweep_table(table: &mut HashMap<u32, Handle>, in_use: &HashSet<u32>, frame: u
     let before = table.len();
     let mut aged = Vec::new();
     table.retain(|handle, h| {
-        let noted = core::mem::take(&mut h.noted);
         if h.sent {
-            if age && !noted && !in_use.contains(handle) {
+            let idle = if in_use.contains(handle) { 0 } else { h.idle_sweeps };
+            h.idle_sweeps = idle.saturating_add(1);
+            if age && idle >= AGE_SWEEPS {
                 h.sent = false;
                 h.gone_since = GONE_UNAGED;
                 h.aged = true;
@@ -1132,7 +1138,7 @@ mod tests {
             check: 1,
             sent,
             gone_since,
-            noted: false,
+            idle_sweeps: AGE_SWEEPS,
             aged: false,
         }
     }
@@ -1154,21 +1160,44 @@ mod tests {
         assert!(table.contains_key(&2) && table.contains_key(&3) && table.contains_key(&4));
     }
 
+    /// W720: a picture of a flipbook is noted one time in each turn. With a turn of several
+    /// sweeps no picture goes by its age; when the notes end, it goes after the whole age.
+    #[test]
+    fn a_picture_of_a_long_flipbook_keeps_its_record_from_turn_to_turn() {
+        let mut table: HashMap<u32, Handle> = HashMap::default();
+        table.insert(1, handle(true, 0));
+        let nothing = HashSet::default();
+        let mut frame = 0;
+        let mut sweeps = |table: &mut HashMap<u32, Handle>, count: u8| {
+            (0..count)
+                .map(|_| {
+                    frame += SWEEP_FRAMES;
+                    sweep_table(table, &nothing, frame, true).1.len()
+                })
+                .sum::<usize>()
+        };
+        for _turn in 0..5 {
+            table.get_mut(&1).unwrap().idle_sweeps = 0;
+            assert_eq!(sweeps(&mut table, AGE_SWEEPS), 0);
+        }
+        assert_eq!(sweeps(&mut table, 1), 1);
+    }
+
     #[test]
     fn a_sent_record_goes_by_its_age_only_when_no_instance_names_it_and_no_note_found_it() {
         let mut table: HashMap<u32, Handle> = HashMap::default();
-        // 1 was noted before the first sweep; 2 is named by an instance; 3 is noted again
-        // between the sweeps; 4 was not noted since the sweep before.
+        // 1 was noted one sweep after 4 was; 2 is named by an instance; 3 is noted again between
+        // the sweeps; 4 was not noted for the whole age.
         for id in 1..=3 {
             let mut noted = handle(true, 0);
-            noted.noted = true;
+            noted.idle_sweeps = AGE_SWEEPS - 1;
             table.insert(id, noted);
         }
         table.insert(4, handle(true, 0));
         let in_use: HashSet<u32> = [2u32].into_iter().collect();
 
         assert_eq!(sweep_table(&mut table, &in_use, SWEEP_FRAMES, true), (0, vec![4]));
-        table.get_mut(&3).unwrap().noted = true;
+        table.get_mut(&3).unwrap().idle_sweeps = 0;
         assert_eq!(sweep_table(&mut table, &in_use, 2 * SWEEP_FRAMES, true), (0, vec![1]));
         assert!(table.values().filter(|h| h.sent).count() == 2 && table[&2].sent && table[&3].sent);
         assert!(table[&1].aged && table[&1].gone_since == GONE_UNAGED);
@@ -1212,9 +1241,11 @@ mod tests {
         unsafe { send(&t, handle, &words) };
         assert_eq!(listed(&t, handle), 1);
 
-        // The first sweep clears the note of the send; the second finds no note: the record goes.
-        unsafe { sweep(&t, &in_use, SWEEP_FRAMES) };
-        unsafe { sweep(&t, &in_use, 2 * SWEEP_FRAMES) };
+        // The sweeps of the whole age, and the one that finds the record that old: it goes.
+        for n in 1..=u32::from(AGE_SWEEPS) + 1 {
+            // SAFETY: as above.
+            unsafe { sweep(&t, &in_use, n * SWEEP_FRAMES) };
+        }
         let tags = crate::capture::test_record_tags(true);
         assert!(tags.contains(&(crate::capture::tag::MATERIAL_GONE, handle)), "{tags:?}");
         assert_eq!(listed(&t, handle), 0);

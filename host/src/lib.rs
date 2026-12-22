@@ -862,6 +862,8 @@ struct Renderer {
     pinned_free: Vec<usize>,
     /// The slot of each pinned texture's handle.
     pinned_index: FxHashMap<u32, usize>,
+    /// The slots that keep their texture with no use, from the oldest (`Renderer::unpin_texture`).
+    pinned_idle: std::collections::VecDeque<usize>,
     /// The pinned entries at the start of the arrays of the frame in progress.
     pinned_in_frame: usize,
     pinned_samplers: Vec<([u32; 5], Rc<wgpu::Sampler>)>,

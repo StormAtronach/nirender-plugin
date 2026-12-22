@@ -2451,7 +2451,8 @@ impl EntryFilter {
 
 /// A texture with a slot of the arrays that stays from frame to frame ([`Renderer::pin_texture`]):
 /// its slot is its index plus 1. `uses` counts the stages of the retained slots that name it;
-/// a free entry has the handle 0 and the white view.
+/// a free entry has the handle 0 and the white view. An entry with a handle and no use keeps its
+/// texture for a later use ([`IDLE_SLOTS`]).
 pub struct PinnedTexture {
     pub handle: u32,
     pub view: Rc<wgpu::TextureView>,
@@ -2492,6 +2493,12 @@ impl Player {
     }
 }
 
+/// The most slots that keep their texture after its last use, while the game holds the texture. A
+/// flipbook gives back a picture and takes the next one at each step: with the slots kept, a turn
+/// after the first changes no array, so no group of the arrays is made again (W720). The longest
+/// flipbooks seen have 192 and 257 pictures.
+pub(crate) const IDLE_SLOTS: usize = 512;
+
 impl Renderer {
     /// A slot of the arrays of the frame that a texture keeps from frame to frame, for the
     /// records of the retained instances: one more use of it. 0 for no texture or no room.
@@ -2507,8 +2514,20 @@ impl Renderer {
             return 0;
         }
         if let Some(&index) = self.pinned_index.get(&handle) {
-            self.pinned_textures[index].uses += 1;
+            let pinned = &mut self.pinned_textures[index];
+            pinned.uses += 1;
+            if pinned.uses == 1 {
+                self.pinned_idle.retain(|&idle| idle != index);
+            }
             return index as u32 + 1;
+        }
+        // A full room takes the oldest slot that nothing uses.
+        if self.pinned_free.is_empty()
+            && self.pinned_textures.len() + 1 >= self.array_cap.saturating_sub(crate::FRAME_RESERVE)
+        {
+            if let Some(index) = self.pinned_idle.pop_front() {
+                self.free_slot(index);
+            }
         }
         let view = match self.textures.get(&handle) {
             Some(view) => view.clone(),
@@ -2576,7 +2595,35 @@ impl Renderer {
         if pinned.uses != 0 {
             return;
         }
-        pinned.handle = 0;
+        // A texture that the game let go, and a rendered one, keep no slot.
+        if !self.textures.contains_key(&handle) || self.targets.contains_key(&handle) {
+            self.free_slot(index);
+            return;
+        }
+        self.pinned_idle.push_back(index);
+        if self.pinned_idle.len() > IDLE_SLOTS {
+            if let Some(oldest) = self.pinned_idle.pop_front() {
+                self.free_slot(oldest);
+            }
+        }
+    }
+
+    /// The slot of a texture that the game let go becomes free, when nothing uses it.
+    pub(crate) fn free_idle_slot(&mut self, handle: u32) {
+        let Some(&index) = self.pinned_index.get(&handle) else {
+            return;
+        };
+        if self.pinned_textures[index].uses == 0 {
+            self.pinned_idle.retain(|&idle| idle != index);
+            self.free_slot(index);
+        }
+    }
+
+    /// Makes a slot with no use free: its texture goes from the arrays now. The caller took it
+    /// out of `pinned_idle`.
+    fn free_slot(&mut self, index: usize) {
+        let pinned = &mut self.pinned_textures[index];
+        let handle = std::mem::take(&mut pinned.handle);
         pinned.view = self.white.clone();
         self.pinned_index.remove(&handle);
         // The arrays stay from frame to frame: the slot lets the texture go now.
