@@ -621,7 +621,7 @@ pub(crate) struct Counts {
     /// Freed textures whose handle had a new texture by the start of the next frame: the new
     /// one stays.
     pub(crate) textures_gone_replaced: u64,
-    /// The `TEXTURE_COMPANIONS` records (W755): taken with the switch `MGE_XE_PBR`, ignored
+    /// The `TEXTURE_COMPANIONS` records (W755): taken with the PBR maps on, ignored
     /// without it, and taken for a base that a slot of the table had pinned already (such a slot
     /// has no PBR maps until its instance is made again).
     pub(crate) pbr_records: u64,

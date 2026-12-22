@@ -8,7 +8,7 @@
 //!
 //! - The tangents come from the positions, the normals and coordinate set 0 of the vertices, and
 //!   from the triangles of the index list or of the strips, once, when the geometry record
-//!   arrives (`Renderer::geometry`), while the switch `MGE_XE_PBR` is on.
+//!   arrives (`Renderer::geometry`), while the PBR maps are on (`Renderer::pbr`).
 //! - The method is the Mikkelsen tangent space (`bevy_mikktspace`). A sum of the tangents of
 //!   each vertex's triangles gave the same picture of the seyda-day h1 trunk, at most 2 levels
 //!   apart (W767 C1), and was removed.

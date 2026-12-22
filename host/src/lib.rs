@@ -965,8 +965,8 @@ struct Renderer {
     /// The textures freed in this frame, with their view at the free: they go at the start of
     /// the next frame (`Renderer::drop_gone_textures`).
     gone_textures: Vec<(u32, Rc<wgpu::TextureView>)>,
-    /// The PBR maps of the base textures (`tag::TEXTURE_COMPANIONS`, W755), only with the switch
-    /// `MGE_XE_PBR`: by the base's handle, the handle of its normal map (0 for none), the handle
+    /// The PBR maps of the base textures (`tag::TEXTURE_COMPANIONS`, W755), only with
+    /// [`Renderer::pbr`]: by the base's handle, the handle of its normal map (0 for none), the handle
     /// of its spec map, and the plugin's flags. An entry goes with the base's `TEXTURE_GONE`.
     pub(crate) companions: FxHashMap<u32, [u32; 3]>,
     vertex_pool: pool::Pool,
@@ -976,8 +976,11 @@ struct Renderer {
     /// The bone influences of the shapes that the game skins in software.
     influences: influences::Influences,
     retired_influences: Vec<influences::ListRange>,
-    /// Whether the geometries get tangents: the switch `MGE_XE_PBR`.
-    make_tangents: bool,
+    /// The PBR maps light their textures ([`ExtensionSettings::pbr_materials`], `MGE_XE_PBR` over
+    /// it; `Player::take_settings`): the records of the maps go into the draws whose base map has
+    /// them, those draws take [`PBR_BIT`], and the geometries get tangents. Off: the records are
+    /// ignored, and no draw has the bit.
+    pbr: bool,
     /// The number of the frame, 1 for the first: a geometry keeps the frame of its last draw
     /// (`Geometry::drawn_in`).
     geometry_frame: u32,

@@ -109,7 +109,7 @@ bits! {
     /// test; the fog, the finish and the draw's state stay as they are. No other draw's shader has
     /// the function's code.
     PARTICLE_HOOK_BIT = 1 << 11, Counts, Helper, true;
-    /// Set only with the switch `MGE_XE_PBR` (W755): stage 0 of a lit draw multiplies (MODULATE)
+    /// Set only with the PBR maps on (W755): stage 0 of a lit draw multiplies (MODULATE)
     /// the texture by the light, and that texture has a spec map (`tag::TEXTURE_COMPANIONS`). The
     /// record's `pbr` names the slots of the maps ([`crate::data::DrawData::pbr`]). The fragment
     /// stage reads the maps before its branches (`pbr_read` in `shader.wgsl`), and the extension's

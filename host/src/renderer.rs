@@ -1109,7 +1109,7 @@ impl Renderer {
             ),
             index_pool: pool::Pool::new("game indexes", wgpu::BufferUsages::INDEX, INDEX_CHUNK),
             influences,
-            make_tangents: crate::switches::switches().pbr,
+            pbr: crate::switches::switches().pbr == Some(true),
             retired: Vec::new(),
             retired_indexes: Vec::new(),
             retired_influences: Vec::new(),
@@ -2413,7 +2413,7 @@ impl Renderer {
     }
 
     /// The packed tangents of a geometry's vertices (W767), one for each vertex, with
-    /// `MGE_XE_PBR=1` and a layout with a normal and a coordinate set; else [`None`].
+    /// [`Renderer::pbr`] and a layout with a normal and a coordinate set; else [`None`].
     #[allow(clippy::too_many_arguments)]
     fn vertex_tangents(
         &mut self,
@@ -2425,7 +2425,7 @@ impl Renderer {
         entries: u32,
         strips: &[u16],
     ) -> Option<Vec<u32>> {
-        if !self.make_tangents {
+        if !self.pbr {
             return None;
         }
         let layout = crate::tangents::Layout::of(fvf, stride)?;
@@ -2552,11 +2552,11 @@ impl Renderer {
         }
     }
 
-    /// The record `TEXTURE_COMPANIONS` (W755): the PBR maps of a base texture. Without the switch
-    /// `MGE_XE_PBR` the record is ignored, so the draws are those of a stream without it.
+    /// The record `TEXTURE_COMPANIONS` (W755): the PBR maps of a base texture. Without
+    /// [`Renderer::pbr`] the record is ignored, so the draws are those of a stream without it.
     /// `base_pinned`: a slot of the table had pinned the base already (a count).
     pub(crate) fn texture_companions(&mut self, base: u32, maps: [u32; 3], base_pinned: bool) {
-        if !crate::switches::switches().pbr {
+        if !self.pbr {
             self.counts.pbr_records_ignored += 1;
             return;
         }
@@ -2591,7 +2591,7 @@ impl Renderer {
     }
 
     /// Writes the PBR maps of stage 0's texture `base` (W755) into a draw's record `data`: none
-    /// without the table of the maps (the switch `MGE_XE_PBR`), with `on` false, or when the draw
+    /// without the table of the maps ([`Renderer::pbr`]), with `on` false, or when the draw
     /// has none ([`Renderer::pbr_maps`]). `slots` gives the slots of the handles of the normal
     /// and the spec map: those that decide (0: none) and those that the record names. A spec map
     /// without a slot (a full room gives slot 0, the white texture) gives no PBR light; a normal
@@ -2639,10 +2639,10 @@ impl Renderer {
         data.flags[0] != 0 && data.flags[1] != 0 && data.counts[1] >= 1 && multiplies
     }
 
-    /// The report's line of the PBR maps (W755): with the switch `MGE_XE_PBR`, or when records of
-    /// the maps came without it (a capture made with the switch).
+    /// The report's line of the PBR maps (W755): with [`Renderer::pbr`], or when records of
+    /// the maps came without it (a capture made with the maps on).
     pub(crate) fn pbr_line(&self) -> Option<String> {
-        let wanted = crate::switches::switches().pbr || self.counts.pbr_records_ignored != 0;
+        let wanted = self.pbr || self.counts.pbr_records_ignored != 0;
         wanted.then(|| {
             format!(
                 "pbr: {} bases with maps; records {} taken, {} ignored, {} after a pin; draws {} with the maps, {} refused",
@@ -5668,7 +5668,7 @@ mod tangent_pool_tests {
             1,
         )
         .expect("a device");
-        renderer.make_tangents = true;
+        renderer.pbr = true;
         renderer
     }
 
@@ -5856,7 +5856,7 @@ mod tangent_pool_tests {
             assert_eq!(game_parts(&renderer, 1), moved);
 
             // The null: with PBR off no geometry gets tangents, and the pool keeps the game's stride.
-            renderer.make_tangents = false;
+            renderer.pbr = false;
             assert!(!renderer.geometry(&record(2, PLAIN, 32, &first, None)));
             assert_eq!((renderer.geometries[&2].fvf, renderer.geometries[&2].stride), (PLAIN, 32));
         }

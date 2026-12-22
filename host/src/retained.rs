@@ -2480,6 +2480,7 @@ impl Player {
         self.renderer.anisotropy = settings.anisotropy;
         self.renderer.sky_map_filter = settings.sky_map_filter;
         self.renderer.tone_at_end = settings.tone_at_end;
+        self.renderer.pbr = crate::switches::switches().pbr.unwrap_or(settings.pbr_materials);
         self.land_blend = settings.land_blend;
         self.take_table_order(settings.table_order);
         if crate::switches::switches().made_levels_ms.is_none() {

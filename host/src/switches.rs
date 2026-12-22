@@ -29,10 +29,9 @@ pub(crate) struct Switches {
     /// no set of the world's lights (no light events of MWSE) keeps the draws' own lights.
     /// `engine`: the lights the engine chose for the draw's node, for the A/B.
     pub(crate) world_lights: bool,
-    /// `MGE_XE_PBR=1`: the PBR maps of a texture (`tag::TEXTURE_COMPANIONS`, W755) go into the
-    /// draws whose base map has them, and those draws take [`crate::PBR_BIT`]. Off by default:
-    /// the helper then ignores the record, and no draw has the bit.
-    pub(crate) pbr: bool,
+    /// `MGE_XE_PBR=1` or `0`: the PBR maps on or off, over the setting
+    /// ([`crate::ExtensionSettings::pbr_materials`]).
+    pub(crate) pbr: Option<bool>,
     /// `MGE_XE_MADE_LEVELS=budget|all` (W762): `budget` keeps the block budget of each frame
     /// also in a replay, `all` makes all the queued levels in each frame also in the live game
     /// (`made_levels::MadeLevels::drain`, the arm "all at once" of the design's 4.6). Unset,
@@ -125,7 +124,7 @@ impl Switches {
             cores_to_scheduler: read.on("MGE_XE_CORES") == Some(false),
             clusters: read.on("MGE_XE_CLUSTERS"),
             world_lights: read.choice("MGE_XE_LIGHTS", &["world", "engine"]) != Some("engine"),
-            pbr: read.on("MGE_XE_PBR") == Some(true),
+            pbr: read.on("MGE_XE_PBR"),
             made_levels_all: read.choice("MGE_XE_MADE_LEVELS", &["budget", "all"]).map(|arm| arm == "all"),
             made_levels_ms: read.parsed("MGE_XE_MADE_LEVELS_MS", "a number of ms above 0", |value| {
                 value.parse::<f64>().ok().filter(|ms| ms.is_finite() && *ms > 0.0)

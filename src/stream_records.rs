@@ -255,7 +255,7 @@ pub mod tag {
     /// It goes before `FRAME_END`, and before the `READ_PIXELS` record of a read of the back
     /// buffer (`instance_stream::send_shown_list`).
     pub const INSTANCE_SHOWN: u32 = 49;
-    /// The PBR maps of a texture (W755, `pbr_maps`, only with the switch `MGE_XE_PBR` on): the
+    /// The PBR maps of a texture (W755, `pbr_maps`, only with the PBR maps on): the
     /// handle of the texture, the handle of its normal map, the handle of its spec map (0 for
     /// none), and the flags (`pbr_maps::FLAG_*`: `FLAG_HEIGHT` 1, `FLAG_SPEC_PBR` 2). It follows
     /// the TEXTURE records of the three. The maps go with their texture: each map has its own

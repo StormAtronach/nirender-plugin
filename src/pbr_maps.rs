@@ -1,4 +1,4 @@
-//! The PBR maps of a texture (W755, the switch `MGE_XE_PBR`): its normal map and its spec map,
+//! The PBR maps of a texture (W755, `render.pbr_materials` of mgeXE.toml): its normal map and its spec map,
 //! found by the name of its file, as the PBR texture packs name them and as OpenMW finds them. A
 //! pack changes no NIF: `textures\rock.dds` has `textures\rock_nh.dds` (a normal map with a height
 //! in its alpha) or `textures\rock_n.dds`, and `textures\rock_SPEC.dds` (red metal, green
@@ -14,7 +14,7 @@
 //! A texture made on the main thread (the port of `NiDX8SourceTextureData_static::Create`) gets
 //! its maps at once. A texture that the cell worker makes goes into a queue: the game function
 //! holds its critical section there, and the main thread reads the maps at its next drain of the
-//! worker's events. With the switch off nothing here runs: no file is opened, and the stream and
+//! worker's events. With the maps off nothing here runs: no file is opened, and the stream and
 //! the capture files are as before.
 
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
@@ -58,11 +58,31 @@ const SPEC_ENDS: [(&str, u32); 1] = [("_spec.dds", FLAG_SPEC_PBR)];
 /// The switch, read once: 0 not read yet, 1 off, 2 on.
 static SWITCH: AtomicU8 = AtomicU8::new(0);
 
-/// True when the switch `MGE_XE_PBR` is `1`.
+/// The player's setting `render.pbr_materials`, from `MGE_PbrMaterials` of the d3d8.dll of MGE XE.
+/// It has read its settings when it was loaded, so the answer is there before the first texture.
+/// False without that function: the d3d8.dll of this repository, or one of another version.
+#[cfg(not(test))]
+fn setting() -> bool {
+    // SAFETY: the function of the module takes nothing and gives a number, and the module stays.
+    unsafe {
+        let module = crate::link_client::host_module();
+        if module == 0 {
+            return false;
+        }
+        let answer = crate::win::GetProcAddress(module as *mut core::ffi::c_void, c"MGE_PbrMaterials".as_ptr().cast());
+        !answer.is_null() && core::mem::transmute::<*mut core::ffi::c_void, unsafe extern "C" fn() -> u32>(answer)() != 0
+    }
+}
+#[cfg(test)]
+fn setting() -> bool {
+    false
+}
+
+/// True when the PBR maps are on: `MGE_XE_PBR` (1 or 0) when it is set, else the setting.
 pub fn on() -> bool {
     match SWITCH.load(Relaxed) {
         0 => {
-            let on = crate::switches::on("MGE_XE_PBR") == Some(true);
+            let on = crate::switches::on("MGE_XE_PBR").unwrap_or_else(setting);
             SWITCH.store(if on { 2 } else { 1 }, Relaxed);
             on
         }

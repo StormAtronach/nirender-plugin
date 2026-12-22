@@ -382,7 +382,8 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
   driver gave no answer" and the exit code 21): the plugin's limit of 60 s then ends a hang at
   the start, with the exit code 31.
 - `MGE_XE_CORES=0`: the threads of the helper are left to the scheduler.
-- `MGE_XE_PBR=1`: PBR lighting (W755), off by default. The plugin reads the PBR maps of each
+- `MGE_XE_PBR=1` or `0`: PBR lighting (W755) on or off, over `render.pbr_materials` of mgeXE.toml
+  (off by default). The plugin reads the PBR maps of each
   texture with a file (`<name>_nh.dds` or `<name>_n.dds`, and `<name>_spec.dds`, as the PBR
   texture packs name them; `src/pbr_maps.rs`) and sends them in `TEXTURE_COMPANIONS` records.
   The helper lights a draw whose base texture has a spec map with the PBR path of the extension

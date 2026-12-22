@@ -709,6 +709,9 @@ pub struct ExtensionSettings {
     /// before a draw that reads it. False ("mge"): every draw stores 0..1. The world shader's
     /// text ([`ShaderText::tone_at_end`]) and the clamp of the scene take it.
     pub tone_at_end: bool,
+    /// The PBR maps of the textures light them (`render.pbr_materials`, W755).
+    /// `MGE_XE_PBR` overrides it for a test.
+    pub pbr_materials: bool,
 }
 
 impl Default for ExtensionSettings {
@@ -724,6 +727,7 @@ impl Default for ExtensionSettings {
             texture_slots: 0,
             samples: 1,
             tone_at_end: false,
+            pbr_materials: false,
         }
     }
 }
