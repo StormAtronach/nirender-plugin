@@ -292,7 +292,7 @@ impl ActorShadows {
         })
     }
 
-    /// [`ActorShadows::in_view`] for the world camera of the last world scene ([`note_camera`]).
+    /// `ActorShadows::in_view` for the world camera of the last world scene ([`note_camera`]).
     pub fn in_world_view(&self, t: &MainThread, bound: [f32; 4]) -> bool {
         let camera = &*CAMERA.get(t);
         self.in_view(&camera.planes, camera.position, bound)

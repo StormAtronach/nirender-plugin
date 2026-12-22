@@ -15,7 +15,7 @@
 //!
 //! The device has the recorder of `device` on it, as a device of Direct3D has. Every call
 //! gets the one answer of [`answer`], in two ways: from the recorder through [`route`] while
-//! the link is on, and from the device's own methods ([`base_call`]) when the link is off.
+//! the link is on, and from the device's own methods (`base_call`) when the link is off.
 
 use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 
@@ -1021,7 +1021,7 @@ const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 
 /// The device's answer to a call. Returns [`None`] for a method that needs nothing here.
 ///
-/// The one router of the device calls: the methods of the device ([`base_call`]) and, while
+/// The one router of the device calls: the methods of the device (`base_call`) and, while
 /// the link is on, the device hook ([`route`]) answer here. `a` are the arguments without the
 /// device; `slot` is the place of the method in `IDirect3DDevice8` (`d3d::DEVICE_*` / 4).
 pub unsafe fn answer(slot: usize, a: &[u32]) -> Option<u32> {
@@ -1237,7 +1237,7 @@ pub unsafe fn answer(slot: usize, a: &[u32]) -> Option<u32> {
 /// the call of a port or of other code (game code outside the renderer, a game function that
 /// another mod changed, a patch). The call gets [`answer`]; a method with no answer is taken
 /// and not done (`own_host::take`). Returns [`None`] when the link is off: the call goes on to
-/// the device's methods, which answer the same way ([`base_call`]).
+/// the device's methods, which answer the same way (`base_call`).
 pub unsafe fn route(slot: usize, args: &[u32]) -> Option<u32> {
     use crate::d3d::*;
     if !crate::link_client::link_on() || !crate::own_host::active() || !present() {

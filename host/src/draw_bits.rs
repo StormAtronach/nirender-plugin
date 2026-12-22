@@ -86,7 +86,7 @@ bits! {
     /// colour is not kept between 0 and 1 between the stages. Without it the vertex stage
     /// lights the draw with the draw's own list (`shader.wgsl`, the vertex stage), and a draw of
     /// the world keeps its own lights in that list and adds the world's point lights that reach
-    /// it ([`crate::lights::world_lights_in_reach`]), but not a draw with
+    /// it (`crate::lights::world_lights_in_reach`), but not a draw with
     /// [`crate::DrawLights::OwnOnly`].
     PER_PIXEL_BIT = 128, Counts, Extension, true;
     /// The other half of [`UNDER_WATER_BITS`]; not a fact of the stage key (render-link).
@@ -151,7 +151,7 @@ bits! {
     RETAINED_LIGHTS_BIT = 8, LightRange, Helper, false;
     /// A material with flat shading (NiShadeProperty off): the shader takes the lit colour and
     /// the normal of the first vertex of each triangle, as Direct3D 8 does
-    /// ([`crate::flat_shading_bit`]).
+    /// (`crate::flat_shading_bit`).
     FLAT_BIT = 16, LightRange, Helper, true;
     /// The draw may take the point lights of the world in the cluster of its pixel
     /// (`MGE_XE_LIGHTS=world`, `world_lights_here` in the shader). A lit draw of the world of the
@@ -161,7 +161,7 @@ bits! {
     /// and adds no fog colour (`fogged` in the shader).
     ADDS_BIT = 64, LightRange, Helper, true;
     /// With [`WORLD_LIGHTS_BIT`]: the draw is in the world's own space
-    /// ([`crate::lights::DrawSpace::World`]), so the world's lights take the origin of the
+    /// (`crate::lights::DrawSpace::World`), so the world's lights take the origin of the
     /// retained set (`clusters.origin`, `world_light` in the shader) in place of the translation
     /// to the camera.
     WORLD_SPACE_LIGHTS_BIT = 128, LightRange, Helper, false;

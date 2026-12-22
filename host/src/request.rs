@@ -189,7 +189,7 @@ fn array_pair_text(stage: usize) -> String {
 
 /// The source of the world shader with the text of an extension (its sky and draw parts), in the
 /// form of the texture tier `tier`: the binding arrays' `enable` directive on tier A, then
-/// `shader.wgsl`, the textures and their reads ([`texture_access_wgsl`]), the bits of the draw's
+/// `shader.wgsl`, the textures and their reads (`texture_access_wgsl`), the bits of the draw's
 /// flag words ([`crate::draw_bits::wgsl`], for the shader
 /// and the extension), the depth functions after its `enable` directives, the cone of a spot light
 /// ([`crate::spot::WGSL`], for the shader and the extension), the ground blend

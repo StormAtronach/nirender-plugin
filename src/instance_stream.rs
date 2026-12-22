@@ -3727,7 +3727,7 @@ impl FrameDisplays {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Route {
     /// The table's main view draws them, and each display joins its list: a scene of
-    /// [`main_view_kind`] into the back buffer. A world scene into a texture (the picture of a
+    /// `main_view_kind` into the back buffer. A world scene into a texture (the picture of a
     /// save) is not the main view.
     Main,
     /// The engine draws them at their places, as on Direct3D 9: a scene into the back buffer of

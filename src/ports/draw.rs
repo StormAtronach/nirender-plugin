@@ -1378,7 +1378,7 @@ unsafe fn end_batch_draw(this: usize, geom_buffer: usize) {
 static BATCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static BATCHED_OBJECTS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// One line for the log: the `EndBatch` calls that had batched objects ([`BATCHES`]).
+/// One line for the log: the `EndBatch` calls that had batched objects (`BATCHES`).
 pub fn end_batch_report() -> String {
     use core::sync::atomic::Ordering::Relaxed;
     format!(
@@ -1389,7 +1389,7 @@ pub fn end_batch_report() -> String {
 }
 
 /// 0x6AE090 `NiDX8Renderer::EndBatch`: draws the batched objects with one set-up of the
-/// pass, then frees the list. A list with objects is counted ([`BATCHES`]): none of its draws
+/// pass, then frees the list. A list with objects is counted (`BATCHES`): none of its draws
 /// gets to the helper.
 ///
 /// # Safety

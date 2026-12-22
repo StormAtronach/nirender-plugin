@@ -273,7 +273,7 @@ pub fn world_matrix(t: &MainThread, index: u32) -> [u32; 16] {
 /// never off; only the Lua tools turn it off, for a picture of the game's own code.
 static LINK_ON: AtomicBool = AtomicBool::new(false);
 
-/// True when the link is on ([`LINK_ON`]).
+/// True when the link is on (`LINK_ON`).
 #[inline]
 pub fn link_on() -> bool {
     LINK_ON.load(Ordering::Relaxed)
@@ -1542,7 +1542,7 @@ pub unsafe fn connect() -> Result<String, String> {
     ))
 }
 
-/// Turns the link on or off ([`LINK_ON`]), with the source textures through the link
+/// Turns the link on or off (`LINK_ON`), with the source textures through the link
 /// ([`set_link_textures`]). Returns false, with no change, when the ports are not connected.
 ///
 /// The link going off sends the device nothing (the resync of the device kinds is gone): a
