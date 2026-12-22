@@ -4142,8 +4142,8 @@ unsafe fn display_work(mt: &MainThread, shape: usize, kind: u32) -> bool {
 /// for the picture's scene and one for the world scene in the back buffer, and the helper takes
 /// the latest. The table's shapes count only a difference (`scene_mixed`).
 ///
-/// The fog colour is the scene's (`shape_stream::scene_fog_color_of`): MGE XE's for a scene
-/// that it gives one, which it writes into the cell's property only later, at the scene's view.
+/// The fog colour is the cell property's: MGE XE wrote its own there at the scene's start, for a
+/// scene that it gives one.
 /// The fog range is the one of the scene's camera, `frustum` (`SceneV2::frustum`): the renderer
 /// takes it only at the end of `SetCameraData`, so its render state has the camera before here.
 pub unsafe fn world_scene(mt: &MainThread, camera_root: usize, frustum: &[f32; 6]) {
@@ -4168,7 +4168,7 @@ pub unsafe fn world_scene(mt: &MainThread, camera_root: usize, frustum: &[f32; 6
     } else {
         None
     };
-    let fog_color = (cell_fog != 0).then(|| crate::shape_stream::scene_fog_color_of(cell_fog));
+    let fog_color = (cell_fog != 0).then(|| rd(cell_fog, crate::gen::layouts::NiFogProperty::color));
     t.values_scene = t.scene_serial;
     t.scene_frame = frame;
     t.scene_values = (ambient, fog);

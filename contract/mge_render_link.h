@@ -175,10 +175,6 @@
 // the scene. Without the bit, no such event follows.
 #define MGE_LINK_SCENE_WALK_DUE 0x00000100u
 
-// Bits of `mgeFlags` of a scene (stream format 10).
-// MGE XE gives the scene's draws the fog colour `mgeFogColor` (the scattering of the sky).
-#define MGE_LINK_SCENE_MGE_FOG_COLOR 0x00000001u
-
 // Flags of a texture description.
 // The game can change the pixels of the texture later.
 #define MGE_LINK_TEXTURE_DYNAMIC 0x00000001u
@@ -284,13 +280,9 @@ typedef struct MgeLinkSceneV2 {
     // MGE_StreamSceneBegin (its field of view). The client fills it after that call: the host
     // reads it as 0 there.
     float frustum[6];
-    // MGE XE fills these two in MGE_StreamSceneBegin; the client sets them to 0 before it.
-    // With MGE_LINK_SCENE_MGE_FOG_COLOR in `mgeFlags`, `mgeFogColor` is the fog colour that MGE
-    // XE gives the scene's draws: it writes it into the game's fog property
-    // (`TES3::DataHandler::sgFogProperty`) at the scene's view transform, in the property's
-    // format. Without the bit, MGE XE does not change the fog colour of the scene.
-    uint32_t mgeFogColor;
-    uint32_t mgeFlags;
+    // 0. MGE XE writes the fog colour that it gives the scene's draws into the game's fog
+    // property (`TES3::DataHandler::sgFogProperty`) in MGE_StreamSceneBegin, before any read.
+    uint32_t reserved[2];
 } MgeLinkSceneV2;
 
 typedef struct MgeLinkDrawV1 {
@@ -352,7 +344,7 @@ extern "C" {
 // from patches of its own in the engine's code.
 // A camera's Click starts, before its view transform goes to the device. MGE XE reads the
 // camera object that `scene->camera` names (the same process); the eye is `cameraOrigin`.
-// MGE XE writes `mgeFogColor` and `mgeFlags`.
+// MGE XE sets the camera's field of view and the cell's fog colour in it.
 void __cdecl MGE_StreamSceneBegin(MgeLinkSceneV2* scene);
 
 // The plugin's lines in MGE XE's log (mgeXE.log): d3d8.dll writes each line of `text` (a text

@@ -76,11 +76,8 @@ pub struct SceneV2 {
     /// far, as the renderer takes them for the projection (after MGE XE's change of the field of
     /// view). The engine's projection of a camera is always a perspective.
     pub frustum: [f32; 6],
-    /// The fog colour that MGE XE gives the scene's draws, with [`SCENE_MGE_FOG_COLOR`] in
-    /// `mge_flags`: MGE XE fills both in `MGE_StreamSceneBegin` (the scattering of the sky),
-    /// in the format of the fog property's colour.
-    pub mge_fog_color: u32,
-    pub mge_flags: u32,
+    /// 0 (it was MGE XE's fog colour of the scene, which now goes into the fog property alone).
+    pub reserved: [u32; 2],
 }
 
 #[repr(C)]
@@ -126,8 +123,7 @@ const _: () = {
     assert!(core::mem::offset_of!(SceneV2, view) == 48);
     assert!(core::mem::offset_of!(SceneV2, repeat_walk) == 52);
     assert!(core::mem::offset_of!(SceneV2, frustum) == 56);
-    assert!(core::mem::offset_of!(SceneV2, mge_fog_color) == 80);
-    assert!(core::mem::offset_of!(SceneV2, mge_flags) == 84);
+    assert!(core::mem::offset_of!(SceneV2, reserved) == 80);
     assert!(size_of::<DrawV1>() == 28);
     assert!(size_of::<TextureV1>() == 52);
 };

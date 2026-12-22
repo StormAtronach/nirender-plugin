@@ -456,10 +456,6 @@ pub const SCENE_WORLD_CAMERA: u32 = 0x40;
 /// a later scene of the same camera flushes it (`ports::base::main_queue_open`).
 pub const SCENE_END_QUEUE_OPEN: u32 = 0x1;
 
-/// The bit of `SceneV2::mge_flags`: MGE XE gives the scene's draws the fog colour
-/// `SceneV2::mge_fog_color`.
-pub const SCENE_MGE_FOG_COLOR: u32 = 0x1;
-
 /// The bits of `SceneV1::repeat_walk` (the word at offset 52 of a scene record, stream format 7)
 /// that hold the first slot of a repeat plus 1.
 pub const SCENE_REPEAT_MASK: u32 = 0xFF;
