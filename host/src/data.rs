@@ -1031,7 +1031,11 @@ pub(crate) const RECORDS_AT_FIRST: usize = 4096;
 
 /// The automatic room of the texture arrays (the extension's `texture_slots` 0): at most the
 /// adapter's room. A larger room costs time in the bind groups of each frame.
-pub(crate) const AUTO_TEXTURE_SLOTS: u32 = 16384;
+///
+/// The textures and the samplers of the arrays together take 16384 places: Intel's Vulkan driver
+/// loses the device with "Out of memory" at a layout of more (W884, UHD Graphics, 101.6790),
+/// although its limits allow them.
+pub(crate) const AUTO_TEXTURE_SLOTS: u32 = 16384 - SAMPLER_CAP;
 
 /// The least room of the texture arrays (the renderer needs it to start).
 pub(crate) const MIN_TEXTURE_SLOTS: u32 = 256;
