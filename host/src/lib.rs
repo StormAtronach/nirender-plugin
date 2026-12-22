@@ -195,7 +195,7 @@ struct WorldFacts {
     depth_format: wgpu::TextureFormat,
     /// The number of the frame ([`SceneView::frame`]).
     frame: u64,
-    /// The session's tone mode ([`SceneView::tone_at_end`]; [`Renderer`]'s `tone_at_end`).
+    /// The frame's tone mode ([`SceneView::tone_at_end`]; [`Renderer`]'s `tone_at_end`).
     tone_at_end: bool,
     /// The view of the call ([`SceneView::view_key`]).
     view_key: ViewKey,
@@ -759,8 +759,9 @@ struct Renderer {
     /// extension's settings (`graphics.sky_map_filter`), in the game and in a replay.
     sky_map_filter: SkyMapFilter,
     /// The extension tones the scene at the end of the frame ([`ExtensionSettings::tone_at_end`], W766
-    /// commit 6): a constant of the session, set once where the extension joins the player. Every
-    /// [`SceneView`] carries it, and the clamp of the scene is off with it.
+    /// commit 6): set where the extension joins the player, and by a new text of the world shader
+    /// ([`Extension::world_shader_changed`]), so between two frames only. Every [`SceneView`]
+    /// carries it, and the clamp of the scene is off with it.
     tone_at_end: bool,
     /// The samples for each pixel of the targets of the frame ([`ExtensionSettings::samples`], cut to
     /// what the adapter has), and the pipelines of the resolves with more than one.

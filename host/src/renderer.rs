@@ -3132,6 +3132,8 @@ impl Renderer {
     /// before: the next draws build theirs from the new module. The fault of the new module, if
     /// any, waits in `self.world.fault` for [`Renderer::settle_world_shader`].
     fn switch_world_shader(&mut self, text: &ShaderText) {
+        // The tone mode is a part of the text: the next frame's views and clamps have it too.
+        self.tone_at_end = text.tone_at_end;
         let source = world_source_of(&text.extension_text(), self.tier);
         let (shader, fault) = world_module(&self.maker.device, &source);
         self.maker.vertex = shader.clone();
@@ -3819,6 +3821,7 @@ mod world_fallback_tests {
     struct Texts {
         fallbacks: Vec<ShaderText>,
         built_in: Option<ShaderText>,
+        changed: Option<ShaderText>,
         asked: Vec<u32>,
         building: Vec<u32>,
         held: Vec<u32>,
@@ -3828,6 +3831,10 @@ mod world_fallback_tests {
     impl Extension for Texts {
         fn before_world(&mut self, _: &SceneView, _: &mut wgpu::RenderPass<'static>, _: &mut dyn Replay) -> bool {
             false
+        }
+
+        fn world_shader_changed(&mut self) -> Option<ShaderText> {
+            self.changed.take()
         }
 
         fn shader_fallback(&mut self, attempt: u32, _error: &str) -> Option<ShaderText> {
@@ -3960,6 +3967,28 @@ mod world_fallback_tests {
         };
         renderer.settle_world_shader(Some(&mut extension));
         assert!(renderer.pipeline(other).is_some());
+    }
+
+    /// The text that an extension changes to brings its tone mode, between two frames. The null:
+    /// a settle without a change keeps the mode.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn world_fallback_a_changed_text_brings_its_tone_mode() {
+        let mut renderer = renderer_of(&plain("start"));
+        let mut extension = Texts::default();
+        renderer.settle_world_shader(Some(&mut extension));
+        assert!(!renderer.tone_at_end);
+        for tone_at_end in [true, false] {
+            extension.changed = Some(ShaderText {
+                tone_at_end,
+                ..plain("of the tone")
+            });
+            renderer.settle_world_shader(Some(&mut extension));
+            assert_eq!(renderer.tone_at_end, tone_at_end);
+            assert!(renderer.world.held && !renderer.world.exhausted);
+            renderer.settle_world_shader(Some(&mut extension));
+            assert_eq!(renderer.tone_at_end, tone_at_end);
+        }
     }
 
     /// With no extension the first settle keeps a failed key as it is, as before W317.

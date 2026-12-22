@@ -75,7 +75,9 @@ pub struct SceneView<'a> {
     /// what the adapter has): a pipeline that draws into the pass of the game takes
     /// `multisample`. A pass on a texture of the extension has 1.
     pub samples: u32,
-    /// [`ExtensionSettings::tone_at_end`] of the session (W766 commit 6), the same in every view: a
+    /// The tone mode of the frame (W766 commit 6), the same in every view:
+    /// [`ExtensionSettings::tone_at_end`], then that of the last text of
+    /// [`Extension::world_shader_changed`]. A
     /// pipeline whose store keeps its values above 1 in a global tone mode sets the override
     /// constant `mge_xe_keeps_above_1` of [`crate::request::store_keeping_wgsl`] from it when it
     /// is made.
@@ -910,7 +912,9 @@ pub trait Extension {
     /// A new text for the world shader that the extension wants from the next frame on, or
     /// [`None`]: a core mod that failed in one of the extension's own shaders is dropped from the
     /// world shader too. Asked at the start of each frame; the renderer tries the text as the
-    /// first one ([`Extension::world_shader_held`] with `attempt` 0 when it holds).
+    /// first one ([`Extension::world_shader_held`] with `attempt` 0 when it holds). The frame has
+    /// the text's tone mode ([`ShaderText::tone_at_end`]): an extension that changes it makes its
+    /// own pipelines with [`crate::keeps_above_1_constant`] again in [`Extension::frame`].
     fn world_shader_changed(&mut self) -> Option<ShaderText> {
         None
     }
