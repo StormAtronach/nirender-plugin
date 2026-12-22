@@ -803,6 +803,77 @@ struct Out {{
             .collect()
     }
 
+    /// A texel of a spec map comes out in the one layout of the shader for each set of flags
+    /// (`pbr_layout` of `shader.wgsl`, as it is). Needs a GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_spec_map_of_each_layout_reads_as_roughness_and_occlusion() {
+        let shader = include_str!("shader.wgsl");
+        let (begin, end) = ("// PBR LAYOUT BEGIN", "// PBR LAYOUT END");
+        let layout = &shader[shader.find(begin).unwrap()..shader.find(end).unwrap()];
+        let text = format!(
+            "{}{layout}
+@group(0) @binding(0) var<storage, read_write> out: array<vec4f, 4>;
+@compute @workgroup_size(1) fn cs() {{
+    for (var i = 0u; i < 4u; i++) {{
+        out[i] = pbr_layout(vec4f(0.125, 0.25, 0.5, 0.75), 7u | (i * 8u));
+    }}
+}}
+",
+            crate::draw_bits::wgsl()
+        );
+        let (device, queue, _) = device_on(wgpu::Backends::all()).expect("an adapter");
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("spec layout test"),
+            source: wgpu::ShaderSource::Wgsl(text.into()),
+        });
+        let pipeline = device.counted_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("spec layout test"),
+            layout: None,
+            module: &module,
+            entry_point: Some("cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let buffer = |usage| {
+            device.counted_buffer(&wgpu::BufferDescriptor {
+                label: Some("spec layout test"),
+                size: 64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("spec layout test"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: out.as_entire_binding(),
+            }],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, 64);
+        queue.submit([encoder.finish()]);
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |mapped| mapped.expect("the map"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the poll");
+        let bytes = read.slice(..).get_mapped_range().expect("the range").to_vec();
+        let texels: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
+        // As it is, green turned, blue left out, both.
+        let wanted = [[0.25, 0.5], [0.75, 0.5], [0.25, 1.0], [0.75, 1.0]];
+        for (texel, [green, blue]) in texels.iter().zip(wanted) {
+            assert_eq!(*texel, [0.125, green, blue, 0.75]);
+        }
+    }
+
     /// The tangent of the first corner as the helper makes it (Mikkelsen) and the shader reads
     /// it: the packed word, unpacked as `unpack4x8snorm` does.
     fn helper_tangent(quad: &[FrameVertex; 4]) -> [f32; 4] {

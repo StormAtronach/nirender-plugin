@@ -1025,11 +1025,24 @@ fn pbr_map(slot: u32) -> vec4f {
 fn pbr_base() -> vec4f {
     return pbr_map(draws[record].stages[0].slots.x);
 }
-// The texel of the spec map of a PBR draw. The convention of the PBR texture packs: r the metal
-// part, g the roughness before its square, b the ambient occlusion, a 1 - the subsurface part.
+// The texel of the spec map of a PBR draw: r the metal part, g the roughness before its square,
+// b the ambient occlusion, a 1 - the subsurface part, for a map of each layout.
 fn pbr_spec() -> vec4f {
-    return pbr_map(draws[record].pbr.y);
+    return pbr_layout(pbr_map(draws[record].pbr.y), draws[record].pbr.z);
 }
+// PBR LAYOUT BEGIN
+// A texel of a spec map in the layout of `pbr_spec`. `how`: the flags of the map's texture set.
+fn pbr_layout(texel: vec4f, how: u32) -> vec4f {
+    var maps = texel;
+    if (how & PBR_GREEN_SMOOTHNESS) != 0u {
+        maps.g = 1.0 - maps.g;
+    }
+    if (how & PBR_BLUE_UNUSED) != 0u {
+        maps.b = 1.0;
+    }
+    return maps;
+}
+// PBR LAYOUT END
 // The normal of a PBR draw at the pixel: `normal` (of length 1, in the space of the world
 // position) turned by the normal map. The frame of the map comes from the tangents of the
 // vertices (W767) when the geometry has them and stage 0 reads coordinate set 0 as it is: the

@@ -2583,7 +2583,7 @@ impl Renderer {
             self.counts.pbr_refused += 1;
             return None;
         }
-        let mut flags = flags & 3;
+        let mut flags = flags & (3 | crate::draw_bits::PBR_LAYOUT_BITS);
         if normal != 0 {
             flags |= crate::PBR_NORMAL;
         }

@@ -82,6 +82,7 @@ pub mod mwse_native;
 pub mod overlay;
 pub mod pacing;
 pub mod parent_chain;
+pub mod pbr_kind;
 pub mod pbr_maps;
 #[cfg(feature = "rig")]
 pub mod perf;
