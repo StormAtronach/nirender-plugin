@@ -11,10 +11,12 @@
 //!   (its label), and the counts of wgpu's objects, for a long run (risk 43, the growth of the
 //!   helper's memory; `MGE_XE_MEMORY_MINUTES`). The renderer adds the lines of the grow-only
 //!   buffers and of the game's textures by size (`grow_only_line`, `texture_sizes_line`, W719).
-//! - `memory_budget` is the one reader of the Vulkan budget, for this crate and the helper,
+//! - `memory_budget` is the one reader of the memory budget, for this crate and the helper,
 //!   with `MGE_XE_GPU_BUDGET_MB` in place of the driver's budget when it is set (W719).
 
 use crate::objects::Create;
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -617,8 +619,7 @@ pub fn exit_now(code: u32) -> ! {
 
 /// The budget and the use of this process, in bytes, of the largest device-local memory heap of
 /// the GPU: the driver's (`driver_memory_budget`), with the budget of `MGE_XE_GPU_BUDGET_MB` in
-/// its place when the switch is set (`apply_budget_switch`). [`None`] on another backend than
-/// Vulkan, or without the extension. The one reader of the budget for this crate and the helper
+/// its place when the switch is set (`apply_budget_switch`). [`None`] when the driver gives none. The one reader of the budget for this crate and the helper
 /// (render-link's statics and views).
 pub fn memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
     apply_budget_switch(driver_memory_budget(device), crate::switches().gpu_budget_mib)
@@ -652,10 +653,45 @@ pub(crate) fn budget_line(real: Option<(u64, u64)>, switch_mib: Option<u64>) -> 
     }
 }
 
-/// The driver's budget and use of this process of the largest device-local memory heap of the
-/// GPU, from `VK_EXT_memory_budget`, which wgpu turns on when the driver has it. [`None`] on
-/// another backend than Vulkan, or without the extension.
+/// The driver's budget and use of this process of the GPU's own memory: from Vulkan, or from
+/// Windows on Direct3D 12.
 pub(crate) fn driver_memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
+    vulkan_memory_budget(device).or_else(|| dx12_memory_budget(device))
+}
+
+/// The budget and the use of the local memory of the GPU, from DXGI. [`None`] on another backend
+/// than Direct3D 12.
+fn dx12_memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
+    use windows::Win32::Graphics::Dxgi;
+    // The adapter by its LUID, kept: the budget is read twice a second and more. Never released: at
+    // the end of the process DXGI is gone before the values of a thread, and a release then raises
+    // an exception.
+    type Kept = ((u32, i32), ManuallyDrop<Dxgi::IDXGIAdapter3>);
+    thread_local!(static ADAPTER: RefCell<Option<Kept>> = const { RefCell::new(None) });
+    // SAFETY: the guard keeps the device alive, and the calls only read.
+    let luid = unsafe { device.as_hal::<wgpu::hal::api::Dx12>()?.raw_device().GetAdapterLuid() };
+    let key = (luid.LowPart, luid.HighPart);
+    ADAPTER.with_borrow_mut(|kept| {
+        if kept.as_ref().is_none_or(|(of, _)| *of != key) {
+            // SAFETY: calls of DXGI with a LUID that Direct3D 12 gave.
+            let adapter = unsafe {
+                Dxgi::CreateDXGIFactory1::<Dxgi::IDXGIFactory4>()
+                    .and_then(|factory| factory.EnumAdapterByLuid::<Dxgi::IDXGIAdapter3>(luid))
+            };
+            *kept = Some((key, ManuallyDrop::new(adapter.ok()?)));
+        }
+        let (_, adapter) = kept.as_ref()?;
+        let mut info = Dxgi::DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: `info` is the structure that the call fills.
+        unsafe { adapter.QueryVideoMemoryInfo(0, Dxgi::DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok()?;
+        (info.Budget > 0).then_some((info.Budget, info.CurrentUsage))
+    })
+}
+
+/// The budget and the use of the largest device-local memory heap of the GPU, from
+/// `VK_EXT_memory_budget`, which wgpu turns on when the driver has it. [`None`] on another
+/// backend than Vulkan, or without the extension.
+fn vulkan_memory_budget(device: &wgpu::Device) -> Option<(u64, u64)> {
     use ash::vk;
     // SAFETY: the guard keeps the device alive, and the calls only read the properties of its
     // physical device.
@@ -1158,6 +1194,20 @@ mod submission_tests {
 
     /// A real device: after a submit, `last_submission` has an index, and a wait for it with a time
     /// limit ends. Needs a GPU: `cargo test -p nirender-host -- --ignored submission`.
+    #[test]
+    #[ignore = "needs a GPU with Direct3D 12"]
+    fn direct3d_12_gives_a_memory_budget() {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::DX12;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let (budget, used) = super::driver_memory_budget(&device).expect("a budget");
+        assert!(budget > 256 << 20 && used < budget, "budget {budget}, used {used}");
+    }
+
     #[test]
     #[ignore = "needs a GPU"]
     fn the_last_submission_can_be_waited_for() {

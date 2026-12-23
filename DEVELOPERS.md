@@ -204,9 +204,9 @@ The run:
   grow-only buffer with its peak need since the last report, and the game's textures by their
   larger side; 0 or unset, none. For a long run (risk 43).
 - `MGE_XE_GPU_BUDGET_MB=<n>`: the helper takes n MiB as the budget of GPU memory in place of the
-  driver's Vulkan budget, for the check of a small card on a large one (W719). The use stays the
+  driver's budget, for the check of a small card on a large one (W719). The use stays the
   driver's. Everything that reads the budget takes it: the statics' cap, the views and the made
-  levels. Without a Vulkan budget (Direct3D 12, or a driver without `VK_EXT_memory_budget`) it
+  levels. Without a budget (a Vulkan driver without `VK_EXT_memory_budget`) it
   does nothing. The log says `gpu budget:` at the start.
 - `MGE_XE_BOX_SECONDS=<n>`: a message box of the plugin, of the helper or of MGE XE's
   d3d8.dll closes itself after n seconds, and its text is in that part's log as `box:` lines

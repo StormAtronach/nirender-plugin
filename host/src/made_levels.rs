@@ -211,9 +211,9 @@ pub(crate) enum CapSource {
     /// [`MadeLevels::fixed_cap`]: a replay (so that its picture does not depend on the free
     /// memory of the device), or a test.
     Fixed,
-    /// The Vulkan budget of the largest device-local heap, less its use, under [`TEMPORARY_CAP`].
-    VulkanBudget,
-    /// [`TEMPORARY_CAP`]: the Vulkan budget less its use is larger, or the device gives no budget.
+    /// The budget of the GPU's own memory, less its use, under [`TEMPORARY_CAP`].
+    Budget,
+    /// [`TEMPORARY_CAP`]: the memory budget less its use is larger, or the device gives no budget.
     #[default]
     Fallback,
 }
@@ -222,8 +222,8 @@ impl CapSource {
     fn text(self) -> &'static str {
         match self {
             CapSource::Fixed => "fixed",
-            CapSource::VulkanBudget => "the Vulkan budget less its use",
-            CapSource::Fallback => "1 GB, the Vulkan budget less its use is larger or not known",
+            CapSource::Budget => "the memory budget less its use",
+            CapSource::Fallback => "1 GB, the memory budget less its use is larger or not known",
         }
     }
 }
@@ -947,14 +947,14 @@ impl MadeLevels {
     }
 
     /// The cap of this frame's temporaries and its source: the fixed cap, else the lower of
-    /// [`TEMPORARY_CAP`] and the Vulkan budget less its use. Read once in a frame with work.
+    /// [`TEMPORARY_CAP`] and the memory budget less its use. Read once in a frame with work.
     fn frame_cap(&self, device: &wgpu::Device) -> (u64, CapSource) {
         if let Some(cap) = self.fixed_cap {
             return (cap, CapSource::Fixed);
         }
         match crate::gpu::memory_budget(device) {
             Some((budget, used)) if budget.saturating_sub(used) < TEMPORARY_CAP => {
-                (budget.saturating_sub(used), CapSource::VulkanBudget)
+                (budget.saturating_sub(used), CapSource::Budget)
             }
             _ => (TEMPORARY_CAP, CapSource::Fallback),
         }

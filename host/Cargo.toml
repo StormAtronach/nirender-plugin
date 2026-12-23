@@ -50,6 +50,8 @@ range-alloc = "0.1.5"
 rustc-hash = "2"
 # `counters`: the counts of wgpu's objects for the memory report (`gpu::memory_lines`).
 wgpu = { version = "31", features = ["static-dxc", "counters"] }
+# The memory budget on Direct3D 12 (`gpu::memory_budget`); the version of wgpu-hal's own.
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi"] }
 winit = "0.30"
 
 [dev-dependencies]

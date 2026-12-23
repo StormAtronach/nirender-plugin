@@ -5659,19 +5659,19 @@ mod made_levels_gpu_tests {
                 .collect();
             (facts, levels)
         };
-        // The live rule (no fixed cap): the lower of 1 GB and the Vulkan budget less its use.
+        // The live rule (no fixed cap): the lower of 1 GB and the memory budget less its use.
         let mut live = renderer();
         live.texture(&record(1, 0, 64, 64, DXT1, &noise(DXT1, 64, 64)));
         run_all(&mut live);
         let budget = crate::gpu::memory_budget(&live.device);
         let counts = &live.made_levels.counts;
         println!(
-            "the live cap: {} bytes, {:?}; the Vulkan budget and use {budget:?}",
+            "the live cap: {} bytes, {:?}; the memory budget and use {budget:?}",
             counts.cap, counts.cap_source
         );
         let want_live = match budget {
             Some((budget, used)) if budget - used < made_levels::TEMPORARY_CAP => {
-                (budget - used, made_levels::CapSource::VulkanBudget)
+                (budget - used, made_levels::CapSource::Budget)
             }
             _ => (made_levels::TEMPORARY_CAP, made_levels::CapSource::Fallback),
         };

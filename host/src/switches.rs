@@ -115,7 +115,7 @@ pub(crate) struct Switches {
     pub(crate) memory_minutes: u32,
     /// `MGE_XE_GPU_BUDGET_MB=<n>`: the budget of GPU memory is n MiB in place of the driver's,
     /// for the check of a small card on a large one (W719); the use stays the driver's
-    /// ([`crate::gpu::apply_budget_switch`]). Without a Vulkan budget it does nothing.
+    /// ([`crate::gpu::apply_budget_switch`]). Without a memory budget it does nothing.
     pub(crate) gpu_budget_mib: Option<u64>,
 }
 
