@@ -284,7 +284,7 @@ impl Gamma {
 
     /// Writes the ramp into the table, or the identity for [`None`] (the game's ramp went back
     /// to the identity). The write lands before the command buffers of the next submit.
-    pub(crate) fn set(&self, queue: &wgpu::Queue, ramp: Option<&[u16]>) {
+    pub(crate) fn set(&self, queue: &crate::queue::Queue, ramp: Option<&[u16]>) {
         let values = match ramp {
             Some(ramp) => ramp.iter().take(RAMP_VALUES).map(|&value| value as f32 / 65535.0).collect(),
             None => identity_ramp(),
@@ -534,7 +534,7 @@ mod tests {
 
     /// A GPU device for the tests of the pass, with the limits of `MGE_XE_OLD_GPU` when it is set
     /// (verdict 1150 C2: the tests run with `MGE_XE_OLD_GPU=downlevel` too).
-    fn test_device() -> (wgpu::Device, wgpu::Queue) {
+    fn test_device() -> (wgpu::Device, crate::queue::Queue) {
         let instance = wgpu::Instance::default();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
@@ -545,7 +545,9 @@ mod tests {
             required_limits,
             ..Default::default()
         };
-        pollster::block_on(adapter.request_device(&descriptor)).expect("a device")
+        pollster::block_on(adapter.request_device(&descriptor))
+            .map(crate::queue::Queue::pair)
+            .expect("a device")
     }
 
     /// The f16 of `level / 255`: the value of an 8-bit level in the float scene.
@@ -582,7 +584,7 @@ mod tests {
     /// gives the levels of its pixels row by row.
     fn read_levels(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         mut encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
     ) -> Vec<[u32; 4]> {
@@ -632,7 +634,7 @@ mod tests {
     /// row by row.
     fn through_pass(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         scene: &wgpu::Texture,
         ramp: Option<&[u16]>,
         dither: bool,
@@ -658,7 +660,7 @@ mod tests {
     /// `format` (Rgba8Unorm or Rgb10a2Unorm), and gives the levels of its pixels row by row.
     fn draw_scene(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         size: (u32, u32),
         texel: impl Fn(u32, u32) -> [half::f16; 4],
         ramp: Option<&[u16]>,

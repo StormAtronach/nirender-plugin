@@ -418,7 +418,9 @@ mod tests {
             },
             ..Default::default()
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).expect("a device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("the land read"),

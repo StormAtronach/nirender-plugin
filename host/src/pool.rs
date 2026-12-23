@@ -34,7 +34,7 @@ pub struct Pool {
 }
 
 /// Writes `bytes` at `at`, with zeros after them up to `size` (a multiple of 4).
-fn write_padded(queue: &wgpu::Queue, buffer: &wgpu::Buffer, at: u64, bytes: &[u8], size: u64) {
+fn write_padded(queue: &crate::queue::Queue, buffer: &wgpu::Buffer, at: u64, bytes: &[u8], size: u64) {
     if bytes.len() as u64 == size {
         queue.write_buffer(buffer, at, bytes);
     } else {
@@ -94,7 +94,7 @@ impl Pool {
 
     /// Takes a range for `bytes` at an offset that is a multiple of `align` and of 4, writes
     /// the bytes there, and returns the range. A new chunk when no chunk has room.
-    pub fn take(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], align: u64) -> Range {
+    pub fn take(&mut self, device: &wgpu::Device, queue: &crate::queue::Queue, bytes: &[u8], align: u64) -> Range {
         let align = alignment(align);
         let size = (bytes.len() as u64).next_multiple_of(4).max(4);
         let (size_units, align_units) = (chunk_units(size), chunk_units(align));
@@ -134,7 +134,7 @@ impl Pool {
 
     /// Writes `bytes` into a range it took before, when they take the same room. False, and
     /// nothing written, when they do not.
-    pub fn rewrite(queue: &wgpu::Queue, range: &Range, bytes: &[u8]) -> bool {
+    pub fn rewrite(queue: &crate::queue::Queue, range: &Range, bytes: &[u8]) -> bool {
         if (bytes.len() as u64).next_multiple_of(4).max(4) != range.size {
             return false;
         }

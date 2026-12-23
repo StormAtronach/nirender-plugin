@@ -315,7 +315,7 @@ pub(crate) fn frame_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
 
 /// The shadow map of a frame whose extension gives none: 1 texel at depth 1 in each layer, so
 /// that every compare passes (no shadow).
-pub fn no_shadow_map(device: &wgpu::Device, queue: &wgpu::Queue) -> Rc<wgpu::TextureView> {
+pub fn no_shadow_map(device: &wgpu::Device, queue: &crate::queue::Queue) -> Rc<wgpu::TextureView> {
     let size = wgpu::Extent3d {
         width: 1,
         height: 1,
@@ -532,7 +532,7 @@ pub(crate) struct Timing {
 }
 
 /// Only with `MGE_XE_GPU_TIME=1`: the stamps cost time at the end of each frame.
-pub(crate) fn make_timing(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Timing> {
+pub(crate) fn make_timing(device: &wgpu::Device, queue: &crate::queue::Queue) -> Option<Timing> {
     if !switches().gpu_time {
         return None;
     }
@@ -540,7 +540,7 @@ pub(crate) fn make_timing(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<
 }
 
 /// The stamps of `device`, or [`None`] when the adapter cannot write them.
-fn timing_of(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Timing> {
+fn timing_of(device: &wgpu::Device, queue: &crate::queue::Queue) -> Option<Timing> {
     if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
         return None;
     }

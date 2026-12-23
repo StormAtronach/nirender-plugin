@@ -988,7 +988,7 @@ impl MadeLevels {
     }
 
     /// The time stamps at the first frame with work: on, or off with the reason.
-    fn make_clock(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    fn make_clock(&mut self, device: &wgpu::Device, queue: &crate::queue::Queue) {
         if matches!(self.clock, Clock::Untried) {
             self.clock = match clock::GpuClock::new(device, queue) {
                 Some(clock) => Clock::On(clock),
@@ -1192,7 +1192,7 @@ impl MadeLevels {
     pub(crate) fn run(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         encoder: &mut wgpu::CommandEncoder,
         frame: u32,
     ) -> Vec<Done> {

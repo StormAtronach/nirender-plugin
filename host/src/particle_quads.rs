@@ -270,7 +270,7 @@ impl ParticleQuads {
 
     /// Writes the staged particles and records the compute passes of the jobs that wait, into
     /// the frame's commands. Before the draws of the run that uses them.
-    pub(crate) fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, commands: &FrameCommands) {
+    pub(crate) fn flush(&mut self, device: &wgpu::Device, queue: &crate::queue::Queue, commands: &FrameCommands) {
         if self.jobs.is_empty() {
             return;
         }

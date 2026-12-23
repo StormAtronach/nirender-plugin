@@ -257,7 +257,7 @@ pub(crate) struct GpuClock {
 impl GpuClock {
     /// The clock of `device`, or [`None`] without stamps in an encoder
     /// (`TIMESTAMP_QUERY_INSIDE_ENCODERS`; the helper asks for it where the adapter has it).
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<GpuClock> {
+    pub(crate) fn new(device: &wgpu::Device, queue: &crate::queue::Queue) -> Option<GpuClock> {
         let needed = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         if !device.features().contains(needed) {
             return None;

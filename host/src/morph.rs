@@ -189,7 +189,7 @@ impl Morphs {
     pub(crate) fn put_targets(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         handle: u32,
         unique: u32,
         count: u32,
@@ -342,7 +342,7 @@ impl Morphs {
 
     /// Records the compute pass of the frame's jobs into the frame's commands, before the
     /// draws, and starts the next frame's list.
-    pub(crate) fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, commands: &FrameCommands) {
+    pub(crate) fn flush(&mut self, device: &wgpu::Device, queue: &crate::queue::Queue, commands: &FrameCommands) {
         if self.jobs.is_empty() {
             return;
         }

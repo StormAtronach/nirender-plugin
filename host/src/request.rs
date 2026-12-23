@@ -311,7 +311,7 @@ pub(crate) struct Request {
     pub info: wgpu::AdapterInfo,
     pub surface: Option<wgpu::Surface<'static>>,
     pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    pub queue: crate::queue::Queue,
     /// The format of the output: the wanted one, or a format of the surface without sRGB. The
     /// window's picture has it, and so do the replay's pictures.
     pub output_format: wgpu::TextureFormat,
@@ -608,6 +608,9 @@ fn try_backend(
     // The arguments of the indirect draws are this program's own: no validation of them
     // by a compute pass (`WGPU_VALIDATION_INDIRECT_CALL=1` puts it back).
     descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
+    // No names of the objects for the graphics debuggers: on Direct3D 12 they cost time in each
+    // frame also with no debugger there (`WGPU_DISCARD_HAL_LABELS=0` puts them back).
+    descriptor.flags.insert(wgpu::InstanceFlags::DISCARD_HAL_LABELS);
     descriptor.flags = descriptor.flags.with_env();
     descriptor.backend_options = backend_options();
     let step = step_begins(backend, RequestStep::Instance);
@@ -840,6 +843,7 @@ fn try_backend(
     step.end();
     let (device, queue) =
         made.map_err(|error| refuse(name.clone(), format!("the driver did not make the device ({error})")))?;
+    let queue = crate::queue::Queue::new(&device, queue);
     println!(
         "{}",
         crate::gpu::budget_line(crate::gpu::driver_memory_budget(&device), switches().gpu_budget_mib)
@@ -1169,8 +1173,9 @@ mod tests {
         let instance = wgpu::Instance::default();
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
         let format = wgpu::TextureFormat::Rgba16Float;
         let extent = wgpu::Extent3d {
             width: 4,
@@ -1787,7 +1792,9 @@ mod tests {
             required_limits: fixed_limits(),
             ..Default::default()
         };
-        let (device, _queue) = pollster::block_on(adapter.request_device(&descriptor)).expect("a device");
+        let (device, _queue) = pollster::block_on(adapter.request_device(&descriptor))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
         let source = world_shader_source(&crate::extension::extension_shaders(None), TextureTier::C);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let _module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1894,7 +1901,9 @@ mod tests {
             },
             ..Default::default()
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).expect("a device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("the overflow record"),

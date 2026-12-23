@@ -228,7 +228,12 @@ impl WorldFacts {
         [self.frustum[4], self.frustum[5]]
     }
 
-    fn view<'a>(&self, device: &'a wgpu::Device, queue: &'a wgpu::Queue, commands: &'a FrameCommands) -> SceneView<'a> {
+    fn view<'a>(
+        &self,
+        device: &'a wgpu::Device,
+        queue: &'a crate::queue::Queue,
+        commands: &'a FrameCommands,
+    ) -> SceneView<'a> {
         SceneView {
             device,
             queue,
@@ -630,6 +635,7 @@ pub mod objects;
 mod overlay;
 pub mod pass_report;
 mod pool;
+pub mod queue;
 pub mod ranges;
 mod tangents;
 mod ticks;
@@ -784,7 +790,7 @@ struct Renderer {
     /// The spheres that the line source `bounds` drew in the last frame, and the instances that
     /// the main view drew (`RetainedSet::bound_lines`).
     bound_lines: [u32; 2],
-    queue: wgpu::Queue,
+    queue: crate::queue::Queue,
     shader: wgpu::ShaderModule,
     /// Where the world shader's text stands: the text of a core mod that fails in the driver
     /// gives way to another (W317).

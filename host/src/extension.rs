@@ -39,7 +39,7 @@ impl FrameCommands {
 
     /// Sends the command buffers that wait, then `buffer`, to the GPU at once: for work whose
     /// results the caller waits for (time stamps).
-    pub fn submit_now(&self, queue: &wgpu::Queue, buffer: wgpu::CommandBuffer) {
+    pub fn submit_now(&self, queue: &crate::queue::Queue, buffer: wgpu::CommandBuffer) {
         crate::gpu::submit(queue, self.take().into_iter().chain([buffer]));
     }
 
@@ -54,7 +54,7 @@ impl FrameCommands {
 /// position as a row vector (`position * view * projection`).
 pub struct SceneView<'a> {
     pub device: &'a wgpu::Device,
-    pub queue: &'a wgpu::Queue,
+    pub queue: &'a crate::queue::Queue,
     /// For the command buffers of the extension: [`FrameCommands::defer`].
     pub commands: &'a FrameCommands,
     /// The format of the colour target of the pass: the scene format, or for a view into a

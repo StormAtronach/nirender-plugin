@@ -130,7 +130,7 @@ impl Influences {
 
     /// Takes a range for the entries, and writes them. Returns the range, and its first entry
     /// as the vertices name it. The entries of a list come in whole numbers of [`ENTRY_BYTES`].
-    pub(crate) fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, entries: &[u8]) -> (ListRange, u32) {
+    pub(crate) fn put(&mut self, device: &wgpu::Device, queue: &crate::queue::Queue, entries: &[u8]) -> (ListRange, u32) {
         let (range, first, grew) = self.space.put(entries);
         if grew {
             self.buffer = make_buffer(device, self.space.bytes.len() as u64);

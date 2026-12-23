@@ -349,7 +349,7 @@ impl Clusters {
     pub(crate) fn build(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         lights: &[LightData],
         view: Option<([f32; 16], [f32; 16], [f32; 2])>,
         size: (u32, u32),
@@ -431,7 +431,7 @@ impl Clusters {
     pub(crate) fn build_world(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         lights: &[LightData],
         slots: &[u32],
         view: Option<([f32; 16], [f32; 16], [f32; 2])>,
@@ -493,7 +493,7 @@ impl Clusters {
     fn write(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         table: &[[u32; 2]],
         indexes: &[u32],
         data: &ClusterData,
@@ -776,7 +776,7 @@ impl ExtensionLights {
     pub(crate) fn build(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         frame_lights: &[LightData],
         world: Option<WorldPointLights>,
         view: [f32; 16],

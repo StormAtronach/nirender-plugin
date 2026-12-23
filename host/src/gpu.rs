@@ -140,7 +140,7 @@ pub fn guarded<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option
 /// failed (wgpu 31): wgpu gives that error to the handler of [`watch`] as well, so it counts in
 /// [`errors`] once, and the index of the last submit stays.
 pub fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(
-    queue: &wgpu::Queue,
+    queue: &crate::queue::Queue,
     buffers: I,
 ) -> Option<wgpu::SubmissionIndex> {
     let index = queue.submit(buffers);
@@ -996,8 +996,9 @@ mod memory_tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
         let _buffer = device.counted_buffer(&wgpu::BufferDescriptor {
             label: Some("memory test pool 7"),
             size: 4 << 20,
@@ -1163,8 +1164,9 @@ mod submission_tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
         let first = submit(&queue, [device.create_command_encoder(&Default::default()).finish()]).expect("the submit runs");
         let wait_for = |index: Option<wgpu::SubmissionIndex>| {
             device.poll(wgpu::PollType::Wait {
@@ -1193,8 +1195,9 @@ mod kept_view_tests {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
-        let (device, _queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
         let depth = || {
             crate::objects::Create::counted_texture(
                 &device,

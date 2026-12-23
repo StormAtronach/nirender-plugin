@@ -54,7 +54,7 @@ pub(crate) struct ExtensionPass {
 /// for its scene, and the copies and lights that its scene points to.
 pub(crate) struct SceneReads {
     device: Rc<wgpu::Device>,
-    queue: wgpu::Queue,
+    queue: crate::queue::Queue,
     commands: Rc<FrameCommands>,
     picture: Option<wgpu::TextureView>,
     depth: Option<wgpu::TextureView>,

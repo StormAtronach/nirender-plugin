@@ -223,7 +223,7 @@ impl LinePass {
     pub(crate) fn draw(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         list: &LineList,

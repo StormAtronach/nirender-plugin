@@ -307,7 +307,7 @@ pub trait Create {
     fn counted_texture(&self, descriptor: &wgpu::TextureDescriptor) -> wgpu::Texture;
     fn counted_texture_with_data(
         &self,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         descriptor: &wgpu::TextureDescriptor,
         order: wgpu::util::TextureDataOrder,
         data: &[u8],
@@ -353,7 +353,7 @@ impl Create for wgpu::Device {
     #[track_caller]
     fn counted_texture_with_data(
         &self,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         descriptor: &wgpu::TextureDescriptor,
         order: wgpu::util::TextureDataOrder,
         data: &[u8],

@@ -432,15 +432,16 @@ mod gpu_tests {
 
     /// A device on one backend, with the instance flags of the renderer: no validation of the
     /// arguments of indirect draws by a compute pass (`request.rs`).
-    fn device_on(backend: wgpu::Backends) -> Option<(wgpu::Device, wgpu::Queue, String)> {
+    fn device_on(backend: wgpu::Backends) -> Option<(wgpu::Device, crate::queue::Queue, String)> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backend;
         descriptor.flags.remove(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL);
         let instance = wgpu::Instance::new(descriptor);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         let name = format!("{:?} {}", adapter.get_info().backend, adapter.get_info().name);
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
         Some((device, queue, name))
     }
 
@@ -466,7 +467,7 @@ mod gpu_tests {
     /// 256 bytes), and gives the bytes.
     fn submit_and_read(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        queue: &crate::queue::Queue,
         mut encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
     ) -> Vec<u8> {
