@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static REVERSED: AtomicBool = AtomicBool::new(false);
 static CLIP_CONTROL: AtomicBool = AtomicBool::new(false);
-static FAR_BLENDS: AtomicBool = AtomicBool::new(false);
+static FAR_BLENDS: AtomicBool = AtomicBool::new(true);
 
 /// Sets the convention once, when the renderer makes its device: reversed with a float depth.
 pub fn set_reversed(on: bool) {
@@ -36,21 +36,20 @@ pub fn set_clip_control(on: bool) {
 }
 
 /// Draws the blends past the far plane of the game, or cuts them there as the engine's
-/// projection does (W886; off until its test in the game). Gives the state in force: off on a
-/// device without the feature.
+/// projection does (W886; on at the start). Gives the state in force: off on a device without the
+/// feature.
 ///
 /// The means is the unclipped depth of the pipeline ([`draws_past_far`]), not a farther far
 /// plane: a solid draw past the view range would put its depth there, and the blend into the
 /// distant land then paints the land over each sorted blend in front of it.
 pub fn set_far_blends(on: bool) -> bool {
-    let on = on && CLIP_CONTROL.load(Ordering::Relaxed);
     FAR_BLENDS.store(on, Ordering::Relaxed);
-    on
+    far_blends()
 }
 
 /// True while the blends go past the far plane ([`set_far_blends`]).
 pub(crate) fn far_blends() -> bool {
-    FAR_BLENDS.load(Ordering::Relaxed)
+    FAR_BLENDS.load(Ordering::Relaxed) && CLIP_CONTROL.load(Ordering::Relaxed)
 }
 
 /// The distant land for the test of `fs_past_far` in the shader: the depth terms of the land's

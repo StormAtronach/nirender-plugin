@@ -63,6 +63,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use crate::data::{DrawData, PipelineKey, STAGES, TARGET_SCENE, TARGET_TEXTURE};
+use crate::depth;
 
 /// The most stage keys of a session; a draw of a key past them takes the uber-shader.
 pub(crate) const MAX_KEYS: usize = 256;
@@ -625,6 +626,15 @@ fn pipeline_from_words(words: &[u32]) -> Option<PipelineKey> {
     })
 }
 
+/// The key of a pipeline of the list as a draw has it now: the list does not say whether the draw
+/// goes past the far plane ([`depth::draws_past_far`]).
+fn as_drawn(key: PipelineKey) -> PipelineKey {
+    PipelineKey {
+        past_far: depth::draws_past_far(key.blend, key.depth),
+        ..key
+    }
+}
+
 /// A pipeline of the list (`stages` 0) with its stage key; [`None`] for a pipeline of the
 /// uber-shader.
 type Listed = (PipelineKey, Option<StageKey>);
@@ -1038,6 +1048,7 @@ impl StageShaders {
     /// Sends a pipeline of the uber-shader of the list to the thread, once; false when the thread
     /// is gone. Its first draw takes it ([`StageShaders::uber_pipeline`]).
     fn send_uber(&mut self, key: PipelineKey) -> bool {
+        let key = as_drawn(key);
         if self.uber_set.contains(&key) || self.uber_drawn.contains(&key) {
             return true;
         }
@@ -1164,7 +1175,7 @@ impl StageShaders {
                     continue;
                 }
             };
-            let key = PipelineKey { stages: id, ..pipeline };
+            let key = as_drawn(PipelineKey { stages: id, ..pipeline });
             if id == 0 || self.pending.contains(&key) {
                 continue;
             }
