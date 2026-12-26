@@ -52,6 +52,7 @@ mod line_pass;
 mod live;
 pub mod matrix;
 mod multisample;
+mod normal_pass;
 mod picture;
 pub mod spot;
 mod window_pass;
@@ -262,6 +263,7 @@ impl WorldFacts {
             picture: None,
             depth: None,
             before_depth: None,
+            normals: None,
             lights: None,
         }
     }
@@ -1312,6 +1314,10 @@ struct Player {
     /// renderer clears the depth after them.
     before_depth: Option<DepthTarget>,
     before_depth_kept: bool,
+    /// The table's main view of the picture, for the pass of its normals, and the targets of that
+    /// pass ([`normal_pass`]).
+    main_view: Option<retained::RetainedView>,
+    normal_targets: Option<normal_pass::NormalTargets>,
     /// The counts at the last mark. See [`tag::MARK`].
     mark_times: [u64; TIME_COUNT],
     mark_frames: u32,

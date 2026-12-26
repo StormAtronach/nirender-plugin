@@ -149,6 +149,8 @@ impl Player {
             shadow_casters_drawn: false,
             before_depth: None,
             before_depth_kept: false,
+            main_view: None,
+            normal_targets: None,
             mark_times: [0; TIME_COUNT],
             mark_frames: 0,
             mark_draws: 0,
@@ -529,6 +531,7 @@ impl Player {
         self.first_person_drawn = false;
         self.shadow_casters_drawn = false;
         self.before_depth_kept = false;
+        self.main_view = None;
         self.before_kept = false;
     }
 
@@ -1071,13 +1074,14 @@ mod tests {
             ("first_person_drawn", player.first_person_drawn.to_string()),
             ("shadow_casters_drawn", player.shadow_casters_drawn.to_string()),
             ("before_depth_kept", player.before_depth_kept.to_string()),
+            ("main_view", player.main_view.is_some().to_string()),
             ("before_kept", player.before_kept.to_string()),
         ]
     }
 
     /// The fields of [`picture_state`] that [`dirty`] fills: all but `taken` and
     /// `held_sorted_wait`, which hold shapes of an extension.
-    const FILLED: usize = 21;
+    const FILLED: usize = 22;
 
     /// Gives each field of the picture's state that a test can fill a value that a new picture
     /// does not have.
@@ -1145,6 +1149,7 @@ mod tests {
             land: false,
         };
         player.water_plane.kept.push((view, vec![(0, 0, 0, 0)]));
+        player.main_view = Some(view);
         player.phase_world = true;
         player.phase_posted = true;
         player.world_matrices = Some(([2.0; 16], [3.0; 16]));

@@ -1410,11 +1410,41 @@ fn fs_depth_solid() {}
 // that this stage cannot judge writes none: the main view then draws it as without the pass.
 @fragment
 fn fs_depth_tested(stage_in: StageOut) {
-    let inp = pixel_in(stage_in);
-    let texels = stage_texels(inp);
-    if !alpha_known_early() || !passes_early_alpha_test(inp, texels) || behind_clip_plane(inp) {
+    if !shows_before_light(pixel_in(stage_in)) {
         discard;
     }
+}
+
+// The pixel passes the alpha test and the clip plane of its draw, as far as this is known before the
+// light.
+fn shows_before_light(inp: VertexOut) -> bool {
+    let texels = stage_texels(inp);
+    return alpha_known_early() && passes_early_alpha_test(inp, texels) && !behind_clip_plane(inp);
+}
+
+// The normals of the world for the post chain (`normal_pass.rs`): the normal of the model, 0 without
+// one, and the distance along the view axis.
+fn normal_and_distance(inp: VertexOut) -> vec4f {
+    let size = length(inp.world_normal);
+    return vec4f(select(vec3f(0.0), inp.world_normal / max(size, 1e-20), size > 1e-6), 1.0 / inp.clip.w);
+}
+
+@fragment
+fn fs_normal_solid(stage_in: StageOut) -> @location(0) vec4f {
+    let inp = pixel_in(stage_in);
+    if behind_clip_plane(inp) {
+        discard;
+    }
+    return normal_and_distance(inp);
+}
+
+@fragment
+fn fs_normal_tested(stage_in: StageOut) -> @location(0) vec4f {
+    let inp = pixel_in(stage_in);
+    if !shows_before_light(inp) {
+        discard;
+    }
+    return normal_and_distance(inp);
 }
 
 // The pixel is behind the clip plane of its draw. A sky draw has a direction in `world_position`,

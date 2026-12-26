@@ -1234,7 +1234,7 @@ impl StageShaders {
         while let Ok(Done { key, pipeline }) = done.try_recv() {
             self.pending.remove(&key);
             let of_list = self.list_pending.remove(&key);
-            // The list does not keep the pipelines of the depth pass: a draw waits for none.
+            // The list does not keep the pipelines of the other parts: a draw waits for none.
             if key.part != crate::data::DrawPart::Picture {
                 match pipeline {
                     Some(pipeline) => {
@@ -1317,8 +1317,8 @@ impl StageShaders {
             self.failed_pipelines.insert(key.stages);
             if key.part != crate::data::DrawPart::Picture {
                 println!(
-                    "stage shaders: the depth pipeline of stage key {} failed; its draws stay out of the depth pass",
-                    key.stages
+                    "stage shaders: the {:?} pipeline of stage key {} failed; its draws stay out of that pass",
+                    key.part, key.stages
                 );
                 return;
             }
@@ -1392,9 +1392,10 @@ impl StageShaders {
         maker.make(key, module, constants_slice(&constants))
     }
 
-    /// The pipeline of a draw in the depth pass, or None: the draw then stays out of the pass, which
-    /// changes no pixel, so the frame's thread never makes one in a live session.
-    pub(crate) fn depth_pipeline(
+    /// The pipeline of a part of a draw that is not its picture (the depth pass, the normals), or None:
+    /// the draw then stays out of that pass. That changes no pixel of the picture before the post
+    /// chain, so the frame's thread never makes one in a live session.
+    pub(crate) fn part_pipeline(
         &mut self,
         key: PipelineKey,
         maker: &crate::renderer::PipelineMaker,
@@ -1426,7 +1427,7 @@ impl StageShaders {
     }
 
     /// The stage shaders are on (`MGE_XE_STAGE_SHADERS`): the thread of the pipelines can make those
-    /// of the depth pass.
+    /// of the other parts ([`StageShaders::part_pipeline`]).
     pub(crate) fn on(&self) -> bool {
         self.on
     }

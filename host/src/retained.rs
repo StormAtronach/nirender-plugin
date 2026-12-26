@@ -927,8 +927,9 @@ pub struct RetainedSet {
     /// bucket, the key of the draw in it, the slot. Kept between the views so that a view
     /// does not allocate.
     order: Vec<(u64, u32, u32, u32)>,
-    /// The entries of `order` in the depth pass ([`table_order::DepthRole`]): those with no alpha
-    /// test, and those with one; and the instances of more than one pass whose first pass is in it.
+    /// The entries of `order` in the depth pass ([`table_order::DepthRole`]), then those in the pass of
+    /// the normals ([`crate::normal_pass`]): those with no alpha test, and those with one; and the
+    /// instances of more than one pass whose first pass is in the depth pass.
     depth_solid: Vec<(u64, u32, u32, u32)>,
     depth_tested: Vec<(u64, u32, u32, u32)>,
     depth_grounds: FxHashSet<u32>,
@@ -2422,6 +2423,16 @@ pub(crate) fn place_begins_world(class: Option<u32>) -> bool {
     class.is_some_and(|class| !crate::engine::scene::sky_class(class))
 }
 
+/// The place of a pipeline among those of the depth pass or of the normals: its stage key, then its
+/// vertices and its faces.
+fn pipeline_rank(key: &PipelineKey) -> u64 {
+    u64::from(key.stages) << 40
+        | u64::from(key.fvf & 0xFFFF) << 24
+        | u64::from(key.stride & 0xFF) << 16
+        | u64::from(key.topology & 0xFF) << 8
+        | u64::from(key.cull & 0xFF)
+}
+
 /// The `D3DRS_FILLMODE` of a wireframe ([`PipelineKey::fill`]).
 const WIREFRAME_FILL: u32 = 2;
 
@@ -3022,7 +3033,23 @@ pub(crate) fn draw_retained(
     set.counts.joins.ticks += clock.elapsed();
 }
 
-/// Draws `order` for [`draw_retained`]: the draws themselves, or their part in the depth pass.
+/// Draws the normals of the main view of the picture ([`crate::normal_pass`]): the solid draws that
+/// [`draw_retained`] listed for it, into the pass in `pass_slot`.
+pub(crate) fn draw_retained_normals(
+    pass_slot: &mut Option<wgpu::RenderPass<'static>>,
+    renderer: &mut Renderer,
+    set: &mut RetainedSet,
+    args: &mut Vec<IndirectArgs>,
+    view: &RetainedView,
+) {
+    set.collect_normal_pass();
+    let (solid, tested) = (core::mem::take(&mut set.depth_solid), core::mem::take(&mut set.depth_tested));
+    draw_entries(pass_slot, renderer, set, args, view, &solid, DrawPart::NormalSolid, None);
+    draw_entries(pass_slot, renderer, set, args, view, &tested, DrawPart::NormalTested, None);
+    (set.depth_solid, set.depth_tested) = (solid, tested);
+}
+
+/// Draws `order` for [`draw_retained`]: the draws themselves, or another part of them.
 #[allow(clippy::too_many_arguments)]
 fn draw_entries(
     pass_slot: &mut Option<wgpu::RenderPass<'static>>,
@@ -3103,12 +3130,12 @@ fn draw_entries(
         let mut key = bucket.key;
         key.samples = view.samples;
         key.target = pass_target(view.target.is_some());
-        if part != DrawPart::Picture {
+        if let Some(color_write) = part.color_write() {
             key.part = part;
-            key.color_write = 0;
+            key.color_write = color_write;
             key.blend = [0; 3];
         }
-        if part == DrawPart::DepthSolid {
+        if part.without_stages() {
             key.stages = 0;
         }
         if view.force_depth_test {
@@ -3196,7 +3223,7 @@ fn draw_entries(
         if bound.key != Some(key) {
             let pipeline = match part {
                 DrawPart::Picture => renderer.pipeline(key),
-                DrawPart::DepthSolid | DrawPart::DepthTested => renderer.depth_pipeline(key),
+                _ => renderer.part_pipeline(key),
             };
             let Some(pipeline) = pipeline else {
                 args.truncate(start);
@@ -3386,13 +3413,6 @@ impl RetainedSet {
     /// Lists the draws of `order` that the depth pass takes ([`table_order::DepthRole`]), those of one
     /// pipeline together, so that few calls draw them: the pass may have any order.
     fn collect_depth_pass(&mut self) {
-        let rank = |key: &PipelineKey| {
-            u64::from(key.stages) << 40
-                | u64::from(key.fvf & 0xFFFF) << 24
-                | u64::from(key.stride & 0xFF) << 16
-                | u64::from(key.topology & 0xFF) << 8
-                | u64::from(key.cull & 0xFF)
-        };
         self.depth_solid.clear();
         self.depth_tested.clear();
         self.depth_grounds.clear();
@@ -3403,9 +3423,9 @@ impl RetainedSet {
             let key = &self.buckets[entry.1 as usize].key;
             let facts = table_order::PassFacts::of(key);
             match facts.depth_role(key.fill != WIREFRAME_FILL, self.depth_grounds.contains(&s.id)) {
-                DepthRole::Takes if s.alpha_test => self.depth_tested.push((rank(key), entry.1, entry.2, entry.3)),
+                DepthRole::Takes if s.alpha_test => self.depth_tested.push((pipeline_rank(key), entry.1, entry.2, entry.3)),
                 DepthRole::Takes => {
-                    self.depth_solid.push((rank(key), entry.1, entry.2, entry.3));
+                    self.depth_solid.push((pipeline_rank(key), entry.1, entry.2, entry.3));
                     if self.instances.get(&s.id).is_some_and(|held| held.slots.len() > 1) {
                         self.depth_grounds.insert(s.id);
                     }
@@ -3417,14 +3437,44 @@ impl RetainedSet {
                 }
             }
         }
+        self.sort_part_lists();
+        self.counts.depth_solid += self.depth_solid.len() as u64;
+        self.counts.depth_tested += self.depth_tested.len() as u64;
+    }
+
+    /// Lists the draws of `order` that the pass of the normals takes ([`crate::normal_pass`]), in the
+    /// place of those of the depth pass: each filled draw that writes its depth and does not blend.
+    /// The nearest one stays, so the order does not matter.
+    fn collect_normal_pass(&mut self) {
+        self.depth_solid.clear();
+        self.depth_tested.clear();
+        for entry in &self.order {
+            let Some(s) = self.slots[entry.3 as usize].as_ref() else {
+                continue;
+            };
+            let key = &self.buckets[entry.1 as usize].key;
+            let writes_depth = key.depth[0] != 0 && key.depth[1] != 0;
+            if !writes_depth || key.blend[0] != 0 || key.stencil[0] != 0 || key.fill == WIREFRAME_FILL {
+                continue;
+            }
+            let list = if s.alpha_test {
+                &mut self.depth_tested
+            } else {
+                &mut self.depth_solid
+            };
+            list.push((pipeline_rank(key), entry.1, entry.2, entry.3));
+        }
+        self.sort_part_lists();
+    }
+
+    /// Brings the draws of one pipeline together in the lists of the depth pass or of the normals.
+    fn sort_part_lists(&mut self) {
         // The solid draws share one pixel stage for all stage keys.
         for entry in &mut self.depth_solid {
             entry.0 &= (1 << 40) - 1;
         }
         self.depth_solid.sort_unstable();
         self.depth_tested.sort_unstable();
-        self.counts.depth_solid += self.depth_solid.len() as u64;
-        self.counts.depth_tested += self.depth_tested.len() as u64;
     }
 
     /// Writes the key of each entry of `order` for the order of the switch
@@ -4168,6 +4218,7 @@ impl Player {
             land: self.land_grid.active(),
         };
         self.draw_retained_view(&view, None, "retained instances");
+        self.main_view = Some(view);
         self.forget_bound();
         if let Some((SPLIT_FAR, _)) = split {
             let drawn = core::mem::take(&mut self.retained.order);

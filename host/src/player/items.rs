@@ -1567,14 +1567,17 @@ impl Player {
         let world_depth_kept = self.world_depth_view().is_some();
         let names = ("picture: the post chain", "depth: the post chain");
         let read = self.reading_scene(facts, extension.as_mut(), reads, world_depth_kept, names, true);
-        let scene = read.scene(facts);
+        let mut scene = read.scene(facts);
         let (device, queue) = (read.device.clone(), read.queue.clone());
         // The extension writes the picture with one sample: the back buffer, which the pass
         // resolved into, with more than one sample; `color` is it with one.
         let picture_target = self.back_view.clone().or_else(|| self.color.clone());
+        let mut normals = None;
         if picture_target.is_some() && self.encoder.is_some() {
             self.close_pass();
+            normals = self.draw_normals(facts.target_size);
         }
+        scene.normals = normals.as_ref();
         if let (Some(color), Some(encoder)) = (picture_target, self.encoder.as_mut()) {
             let clock = ticks::Clock::now();
             let at = stamp(&self.renderer.stamps, encoder, StampKind::Part, POST_CHAIN);

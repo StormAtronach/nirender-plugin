@@ -448,6 +448,26 @@ pub(crate) enum DrawPart {
     DepthSolid,
     /// The same for a draw with an alpha test.
     DepthTested,
+    /// The normal of the model ([`crate::normal_pass`]): a draw with no alpha test.
+    NormalSolid,
+    /// The same for a draw with an alpha test.
+    NormalTested,
+}
+
+impl DrawPart {
+    /// The part reads nothing of the draw's stages, so all stage keys share its pixel stage.
+    pub(crate) fn without_stages(self) -> bool {
+        matches!(self, DrawPart::DepthSolid | DrawPart::NormalSolid)
+    }
+
+    /// The colour channels that the part writes, or [`None`] for those of the draw.
+    pub(crate) fn color_write(self) -> Option<u32> {
+        match self {
+            DrawPart::Picture => None,
+            DrawPart::DepthSolid | DrawPart::DepthTested => Some(0),
+            DrawPart::NormalSolid | DrawPart::NormalTested => Some(0xF),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

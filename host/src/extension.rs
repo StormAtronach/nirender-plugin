@@ -129,6 +129,12 @@ pub struct SceneView<'a> {
     /// then clears the depth for the game). It has the projection of the extension, not that
     /// of the game.
     pub before_depth: Option<&'a wgpu::TextureView>,
+    /// For [`Extension::post`] of the main view, when the extension asked for them
+    /// ([`FrameParameters::normals`]): the normals of the solid draws of the table, in the space of
+    /// the world and of length 1, and in w the distance along the view axis. A reader takes a pixel
+    /// whose distance is that of the picture; else a thing that is not in the pass is in front. The
+    /// normal is 0 where nothing drew, and for a model without normals.
+    pub normals: Option<&'a wgpu::TextureView>,
     /// For [`Extension::draw_world_end`], [`Extension::draw_held_in_order`] and [`Extension::post`]:
     /// the lights of the frame, when the extension asked for them ([`FrameParameters::lights`])
     /// and the frame has a view of the world with lights.
@@ -232,6 +238,9 @@ pub struct FrameParameters {
     /// True when the extension uses the lights of the frame: [`SceneView::lights`] in
     /// [`Extension::draw_world_end`], [`Extension::draw_held_in_order`] and [`Extension::post`].
     pub lights: bool,
+    /// True when [`Extension::post`] reads [`SceneView::normals`] in this frame: the solid draws of
+    /// the table draw one more time for them.
+    pub normals: bool,
     /// True when a pixel of a draw that the extension shades takes its lights from the
     /// clusters of the frame (`cluster_lights` in the shader), with the mask of the lights
     /// of the draw: the same picture as the lights of the draw. `MGE_XE_CLUSTERS` (0 or 1)

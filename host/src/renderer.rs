@@ -2922,15 +2922,21 @@ impl Renderer {
         })
     }
 
-    /// The pipeline of a draw in the depth pass ([`crate::stage_shaders::StageShaders::depth_pipeline`]).
-    pub(crate) fn depth_pipeline(&mut self, key: PipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
-        self.stage_shaders.depth_pipeline(key, &self.maker, &mut self.pipelines)
+    /// The pipeline of a part of a draw that is not its picture
+    /// ([`crate::stage_shaders::StageShaders::part_pipeline`]).
+    pub(crate) fn part_pipeline(&mut self, key: PipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
+        self.stage_shaders.part_pipeline(key, &self.maker, &mut self.pipelines)
     }
 
     /// The main view of the table has a depth pass before it. A debug view shows what each draw
     /// does, so it has none.
     pub(crate) fn depth_pass(&self) -> bool {
-        self.debug_variant == 0 && self.stage_shaders.on() && switches().depth_pass
+        self.debug_variant == 0 && self.has_part_pipelines() && switches().depth_pass
+    }
+
+    /// The pipelines of [`Renderer::part_pipeline`] can be made.
+    pub(crate) fn has_part_pipelines(&self) -> bool {
+        self.stage_shaders.on()
     }
 
     fn pipeline_of(&mut self, key: PipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
@@ -3503,6 +3509,8 @@ impl PipelineMaker {
                 entry_point: Some(match key.part {
                     DrawPart::DepthSolid => "fs_depth_solid",
                     DrawPart::DepthTested => "fs_depth_tested",
+                    DrawPart::NormalSolid => "fs_normal_solid",
+                    DrawPart::NormalTested => "fs_normal_tested",
                     DrawPart::Picture if self.planted || self.fault_key == Some(key) => "fs_core_mod_fault_plant",
                     DrawPart::Picture if key.past_far => "fs_past_far",
                     DrawPart::Picture => "fs",
@@ -3512,7 +3520,10 @@ impl PipelineMaker {
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format_of(key.target, self.scene_format, self.texture_format),
+                    format: match key.part {
+                        DrawPart::NormalSolid | DrawPart::NormalTested => crate::normal_pass::FORMAT,
+                        _ => target_format_of(key.target, self.scene_format, self.texture_format),
+                    },
                     blend,
                     write_mask: wgpu::ColorWrites::from_bits_truncate(key.color_write),
                 })],
