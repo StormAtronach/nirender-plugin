@@ -125,8 +125,9 @@ impl TextureTier {
 /// shader through them: the read of each stage at its coordinate (`stage_read_0` to
 /// `stage_read_7`), the first stage's texture (`first_map_size`, `first_map_levels`,
 /// `first_map_level`, `first_map_grad`), and the texture in a slot with the first stage's sampler
-/// (`slot_map_grad`: the PBR maps of W755 and the land textures of W811). `shader.wgsl` reads the
-/// textures through these functions only.
+/// (`slot_map_grad`: the PBR maps of W755 and the land textures of W811), and the first stage's
+/// texture by the slots that `vs_cast` gives (`cast_map`). `shader.wgsl` reads the textures
+/// through these functions only.
 /// - Tier A: the binding arrays of the frame; a stage names its slots in its record (x the
 ///   texture, y the sampler; the slot 0 is white and plain).
 /// - Tier C: 8 textures (`t0` to `t7`, bindings 0 to 7) and 8 samplers (`s0` to `s7`, bindings 8
@@ -139,13 +140,14 @@ pub(crate) fn texture_access_wgsl(tier: TextureTier) -> String {
         TextureTier::A => array_pair_text(stage),
         TextureTier::C => format!("t{stage}, s{stage}"),
     };
-    let (mut out, first_texture, slot_pair) = match tier {
+    let (mut out, first_texture, slot_pair, cast_pair) = match tier {
         TextureTier::A => (
             "@group(1) @binding(0) var textures: binding_array<texture_2d<f32>>;\n\
              @group(1) @binding(1) var samplers: binding_array<sampler>;\n"
                 .to_string(),
             "textures[draws[record].stages[0].slots.x]",
             "textures[slot], samplers[draws[record].stages[0].slots.y]",
+            "textures[slots.x], samplers[slots.y]",
         ),
         TextureTier::C => {
             let mut fixed = String::new();
@@ -155,7 +157,7 @@ pub(crate) fn texture_access_wgsl(tier: TextureTier) -> String {
             for stage in 0..STAGES {
                 fixed += &format!("@group(1) @binding({}) var s{stage}: sampler;\n", STAGES + stage);
             }
-            (fixed, "t0", "t0, s0")
+            (fixed, "t0", "t0, s0", "t0, s0")
         }
     };
     for stage in 0..STAGES {
@@ -170,7 +172,8 @@ pub(crate) fn texture_access_wgsl(tier: TextureTier) -> String {
          fn first_map_levels() -> u32 {{ return textureNumLevels({first_texture}); }}\n\
          fn first_map_level(uv: vec2f, level: f32) -> vec4f {{ return textureSampleLevel({first}, uv, level); }}\n\
          fn first_map_grad(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {{ return textureSampleGrad({first}, uv, dx, dy); }}\n\
-         fn slot_map_grad(slot: u32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {{ return textureSampleGrad({slot_pair}, uv, dx, dy); }}\n"
+         fn slot_map_grad(slot: u32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {{ return textureSampleGrad({slot_pair}, uv, dx, dy); }}\n\
+         fn cast_map(slots: vec2u, uv: vec2f) -> vec4f {{ return textureSample({cast_pair}, uv); }}\n"
     );
     out
 }

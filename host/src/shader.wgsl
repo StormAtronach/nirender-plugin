@@ -1449,10 +1449,48 @@ const CAST_ALPHA_LEAST: f32 = 180.0 / 255.0;
 // draws (W866 4.0).
 struct CastOut {
     @builtin(position) clip: vec4f,
-    @location(1) coordinate0: vec4f,
+    // The coordinate of the first stage, and the divisor of a projected one (`divided` is 1).
+    @location(1) coordinate: vec3f,
     // The alpha of the diffuse colour, as `vs` gives it to the stages.
     @location(2) diffuse_alpha: f32,
     @location(3) @interpolate(flat) record: u32,
+    // How a pixel gets its alpha: CAST_ALPHA_*.
+    @location(4) @interpolate(flat) alpha_kind: u32,
+    // The function of the alpha test (0: none) and its reference.
+    @location(5) @interpolate(flat) alpha_test: vec2u,
+    // The texture and the sampler of the first stage.
+    @location(6) @interpolate(flat) slots: vec2u,
+    @location(7) @interpolate(flat) divided: u32,
+}
+
+// The alpha of a cast pixel: the result of the whole first stage, the texel's alpha, or the
+// texel's alpha times the diffuse colour's.
+const CAST_ALPHA_STAGE: u32 = 0u;
+const CAST_ALPHA_TEXEL: u32 = 1u;
+const CAST_ALPHA_PRODUCT: u32 = 2u;
+
+// The shortest way to the alpha of the first stage of the draw in `record`: `stage_step` gives
+// the same value. The codes are D3DTOP_* and D3DTA_*, as in `operation` and `argument`.
+fn cast_alpha_kind() -> u32 {
+    if stage_count() == 0u {
+        return CAST_ALPHA_STAGE;
+    }
+    let color = stage_color(0u).x;
+    if color == 22u || color == 23u {
+        // A bump stage gives the alpha of the stage before it.
+        return CAST_ALPHA_STAGE;
+    }
+    let alpha = stage_alpha(0u);
+    let texel_first = alpha.y == 2u;
+    let texel_second = alpha.z == 2u;
+    if (alpha.x == 2u && texel_first) || (alpha.x == 3u && texel_second) {
+        return CAST_ALPHA_TEXEL;
+    }
+    // The current colour of the first stage (code 1) is the diffuse one (code 0).
+    if alpha.x == 4u && ((texel_first && alpha.z <= 1u) || (texel_second && alpha.y <= 1u)) {
+        return CAST_ALPHA_PRODUCT;
+    }
+    return CAST_ALPHA_STAGE;
 }
 
 // The place of a vertex in the space of the table, as `vs` makes it for a table draw: the
@@ -1512,7 +1550,17 @@ fn vs_cast(in: VertexIn) -> CastOut {
     // Stage 0 only: an alpha-tested draw takes its alpha from its first stage. The stage's
     // coordinate needs no normal for the coordinates of the model.
     let uvs = array<vec2f, 4>(in.uv0, in.uv1, in.uv2, in.uv3);
-    out.coordinate0 = stage_coordinate(0u, uvs, view_position.xyz, vec3f(0.0, 0.0, 1.0), world_position.xyz, vec3f(0.0, 0.0, 1.0));
+    let coordinate = stage_coordinate(0u, uvs, view_position.xyz, vec3f(0.0, 0.0, 1.0), world_position.xyz, vec3f(0.0, 0.0, 1.0));
+    out.coordinate = vec3f(coordinate.xy, 1.0);
+    // A projected coordinate: the pixel divides it, as `final_coordinate` does.
+    let how = draws[record].stages[0].coordinate;
+    if how.w != 0u && how.z >= 2u {
+        out.coordinate.z = coordinate[min(how.z, 4u) - 1u];
+        out.divided = 1u;
+    }
+    out.alpha_kind = cast_alpha_kind();
+    out.alpha_test = vec2u(draw_alpha_test(), draws[record].more.w);
+    out.slots = draws[record].stages[0].slots.xy;
     // The alpha of the colour that `vs` gives the stages: the vertex colour's without light,
     // else the diffuse source's.
     var vertex_alpha = 1.0;
@@ -1528,19 +1576,26 @@ fn vs_cast(in: VertexIn) -> CastOut {
 
 // A cast with the draw's alpha test, on the result of its first stage: a pixel that fails it
 // is discarded. A cast writes the depth only (a cast with no alpha test has no fragment stage).
+// The crowns of trees put many layers of these pixels on a texel when the sun is low, so the
+// usual pixel reads its texture and nothing else: what it needs of the record comes from
+// `vs_cast`. The records of the draws are read for CAST_ALPHA_STAGE only.
 @fragment
 fn fs_cast_alpha(in: CastOut) {
-    record = in.record;
-    let uv = final_coordinate(0u, in.coordinate0);
-    let texel = stage_read_0(uv);
-    let diffuse = vec4f(1.0, 1.0, 1.0, in.diffuse_alpha);
-    var alpha = in.diffuse_alpha;
-    if stage_count() > 0u {
-        alpha = stage_step(stage_color(0u), stage_alpha(0u), texel, diffuse, diffuse).a;
+    let uv = select(in.coordinate.xy, in.coordinate.xy / in.coordinate.z, in.divided != 0u);
+    let texel = cast_map(in.slots, uv);
+    var alpha = texel.a;
+    if in.alpha_kind == CAST_ALPHA_PRODUCT {
+        alpha = clamp(alpha * in.diffuse_alpha, 0.0, 1.0);
+    } else if in.alpha_kind == CAST_ALPHA_STAGE {
+        record = in.record;
+        let diffuse = vec4f(1.0, 1.0, 1.0, in.diffuse_alpha);
+        alpha = in.diffuse_alpha;
+        if stage_count() > 0u {
+            alpha = stage_step(stage_color(0u), stage_alpha(0u), texel, diffuse, diffuse).a;
+        }
     }
-    let test = draw_alpha_test();
-    if test != 0u {
-        if !compare(test, floor(alpha * 255.0 + 0.5), f32(draws[record].more.w)) {
+    if in.alpha_test.x != 0u {
+        if !compare(in.alpha_test.x, floor(alpha * 255.0 + 0.5), f32(in.alpha_test.y)) {
             discard;
         }
     } else if alpha < CAST_ALPHA_LEAST {
