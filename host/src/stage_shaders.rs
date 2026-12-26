@@ -112,6 +112,7 @@ const UBER: PipelineKey = PipelineKey {
     stages: 0,
     debug: 0,
     past_far: false,
+    part: crate::data::DrawPart::Picture,
 };
 /// The base of a key of [`UBER_SET`] that draws into a texture of the game: one sample.
 const TEXTURE: PipelineKey = PipelineKey {
@@ -623,6 +624,7 @@ fn pipeline_from_words(words: &[u32]) -> Option<PipelineKey> {
         // The list keeps no variant.
         debug: 0,
         past_far: false,
+        part: crate::data::DrawPart::Picture,
     })
 }
 
@@ -1232,6 +1234,16 @@ impl StageShaders {
         while let Ok(Done { key, pipeline }) = done.try_recv() {
             self.pending.remove(&key);
             let of_list = self.list_pending.remove(&key);
+            // The list does not keep the pipelines of the depth pass: a draw waits for none.
+            if key.part != crate::data::DrawPart::Picture {
+                match pipeline {
+                    Some(pipeline) => {
+                        pipelines.insert(key, std::rc::Rc::new(pipeline));
+                    }
+                    None => failed.push(key),
+                }
+                continue;
+            }
             // A key of the uber set waits for its first draw ([`StageShaders::uber_pipeline`]). When the frame thread
             // made it first, the thread's copy is not needed.
             if key.stages == 0 {
@@ -1303,6 +1315,13 @@ impl StageShaders {
         let id = self.module_of(&key);
         if self.failed.insert(key) && !self.failed_sources.contains(&id) {
             self.failed_pipelines.insert(key.stages);
+            if key.part != crate::data::DrawPart::Picture {
+                println!(
+                    "stage shaders: the depth pipeline of stage key {} failed; its draws stay out of the depth pass",
+                    key.stages
+                );
+                return;
+            }
             println!(
                 "stage shaders: the pipeline of stage key {} failed; the uber-shader draws it",
                 key.stages
@@ -1338,24 +1357,7 @@ impl StageShaders {
             return None;
         }
         if self.sync {
-            let id = self.module_of(&key);
-            if !self.modules.contains_key(&id) {
-                let module = match self.source_of(id) {
-                    Ok(source) => maker.module("stage shaders", &source),
-                    Err(refusal) => {
-                        self.note_refusal(id, key.stages, &refusal);
-                        None
-                    }
-                };
-                self.modules.insert(id, module);
-            }
-            let constants = self.constants_of(&key);
-            let pipeline = self
-                .modules
-                .get(&id)
-                .and_then(|module| module.as_ref())
-                .and_then(|module| maker.make(key, module, constants_slice(&constants)));
-            let Some(pipeline) = pipeline else {
+            let Some(pipeline) = self.make_now(key, maker) else {
                 self.note_failed_pipeline(key);
                 self.count_uber_draw(&key);
                 return None;
@@ -1370,6 +1372,63 @@ impl StageShaders {
         }
         self.count_uber_draw(&key);
         None
+    }
+
+    /// Makes the pipeline of a key at once, with its module at the module's first key: for a replay.
+    fn make_now(&mut self, key: PipelineKey, maker: &crate::renderer::PipelineMaker) -> Option<wgpu::RenderPipeline> {
+        let id = self.module_of(&key);
+        if !self.modules.contains_key(&id) {
+            let module = match self.source_of(id) {
+                Ok(source) => maker.module("stage shaders", &source),
+                Err(refusal) => {
+                    self.note_refusal(id, key.stages, &refusal);
+                    None
+                }
+            };
+            self.modules.insert(id, module);
+        }
+        let constants = self.constants_of(&key);
+        let module = self.modules.get(&id)?.as_ref()?;
+        maker.make(key, module, constants_slice(&constants))
+    }
+
+    /// The pipeline of a draw in the depth pass, or None: the draw then stays out of the pass, which
+    /// changes no pixel, so the frame's thread never makes one in a live session.
+    pub(crate) fn depth_pipeline(
+        &mut self,
+        key: PipelineKey,
+        maker: &crate::renderer::PipelineMaker,
+        pipelines: &mut rustc_hash::FxHashMap<PipelineKey, std::rc::Rc<wgpu::RenderPipeline>>,
+    ) -> Option<std::rc::Rc<wgpu::RenderPipeline>> {
+        if let Some(pipeline) = pipelines.get(&key) {
+            return Some(pipeline.clone());
+        }
+        if self.failed.contains(&key) || self.pending.contains(&key) {
+            return None;
+        }
+        if !self.sync {
+            if !self.send(key) {
+                self.note_failed_pipeline(key);
+            }
+            return None;
+        }
+        match self.make_now(key, maker) {
+            Some(pipeline) => {
+                let pipeline = std::rc::Rc::new(pipeline);
+                pipelines.insert(key, pipeline.clone());
+                Some(pipeline)
+            }
+            None => {
+                self.note_failed_pipeline(key);
+                None
+            }
+        }
+    }
+
+    /// The stage shaders are on (`MGE_XE_STAGE_SHADERS`): the thread of the pipelines can make those
+    /// of the depth pass.
+    pub(crate) fn on(&self) -> bool {
+        self.on
     }
 
     /// The fault of a replay, or None. A replay makes each pipeline at its first use, so there every draw with
@@ -2173,16 +2232,19 @@ mod tests {
         );
     }
 
-    /// `fs` uses the texels in their reads and in the calls of the stage step only (the loop and the written
-    /// steps).
+    /// The pixel stages use the texels in their reads (`stage_texels`) and in the calls of the stage step only
+    /// (the loops and the written steps of `fs_body` and of `alpha_of_stages`, which names them `read`).
     #[test]
     fn fs_reads_the_texels_only_in_the_reads_and_the_stage_steps() {
         let shader = include_str!("shader.wgsl");
-        let fs_start = shader.find("\nfn fs_body(").expect("fs_body");
-        let fs = &shader[fs_start..fs_start + shader[fs_start..].find("\n}\n").expect("the end of fs")];
+        let function = |name: &str| {
+            let start = shader.find(&format!("\nfn {name}(")).expect(name);
+            &shader[start..start + shader[start..].find("\n}\n").expect("the end of the function")]
+        };
+        let text = ["stage_texels", "alpha_of_stages", "fs_body"].map(function).concat();
         let reads: Vec<String> = (0..STAGES).map(|stage| format!("    texels[{stage}] = ")).collect();
         let mut read_lines = 0;
-        for line in fs.lines().filter(|line| line.contains("texels[")) {
+        for line in text.lines().filter(|line| line.contains("texels[") || line.contains("read[")) {
             if reads.iter().any(|read| line.starts_with(read.as_str())) {
                 read_lines += 1;
             } else {
@@ -2245,6 +2307,7 @@ mod tests {
             stages: 0,
             debug: 0,
             past_far: false,
+            part: crate::data::DrawPart::Picture,
         };
         let words = pipeline_words(&pipeline);
         assert_eq!(pipeline_from_words(&words), Some(pipeline));
@@ -2462,6 +2525,7 @@ mod tests {
             stages,
             debug,
             past_far: false,
+            part: crate::data::DrawPart::Picture,
         }
     }
 

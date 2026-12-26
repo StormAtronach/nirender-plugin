@@ -1109,6 +1109,7 @@ mod tests {
                 stages: 0,
                 debug: 0,
                 past_far: false,
+                part: crate::data::DrawPart::Picture,
             },
             stencil_reference: 0,
             data: bytemuck::Zeroable::zeroed(),

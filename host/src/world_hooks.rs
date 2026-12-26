@@ -25,7 +25,7 @@ impl Hook {
 }
 
 /// The hooks of the world shader, with their defaults.
-pub(crate) const HOOKS: [Hook; 7] = [
+pub(crate) const HOOKS: [Hook; 8] = [
     // The sky: the position of a vertex of the sky, and the colour that the extension adds to it.
     Hook {
         name: "extension_sky_position",
@@ -42,6 +42,13 @@ pub(crate) const HOOKS: [Hook; 7] = [
         name: "extension_shade",
         signature: "(in: VertexOut) -> vec4f",
         default: "return in.vertex_color;",
+    },
+    // The alpha of `extension_shade` before the light: read only where the text says that its light
+    // keeps the alpha ([`crate::extension::SHADE_KEEPS_ALPHA_CONST`]).
+    Hook {
+        name: "extension_shade_alpha",
+        signature: "(in: VertexOut) -> f32",
+        default: "return in.vertex_color.a;",
     },
     Hook {
         name: "extension_finish",

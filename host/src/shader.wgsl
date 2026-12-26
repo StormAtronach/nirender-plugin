@@ -570,7 +570,7 @@ struct VertexOut {
 // colour of 1; W755 C2, W761). The centroid keeps each colour in the range of its vertices and
 // clamps nothing, so a lit colour above 1 at a vertex stays as it is.
 struct StageOut {
-    @builtin(position) clip: vec4f,
+    @invariant @builtin(position) clip: vec4f,
     @location(0) @interpolate(perspective, centroid) color: vec4f,
     @location(1) coordinate0: vec4f,
     @location(2) coordinate1: vec4f,
@@ -1318,14 +1318,42 @@ fn fs(stage_in: StageOut) -> @location(0) vec4f {
     return mge_xe_store(fs_body(stage_in));
 }
 
-fn fs_body(stage_in: StageOut) -> vec4f {
-    let in = vertex_out(stage_in);
-    record = in.record;
-    var inp = in;
+// The alpha after the texture stages, from the alpha of the diffuse colour: no stage takes its
+// alpha from a colour.
+fn alpha_of_stages(diffuse_alpha: f32, texels: array<vec4f, 8>) -> f32 {
+    let diffuse = vec4f(1.0, 1.0, 1.0, diffuse_alpha);
+    var read = texels;
+    var current = diffuse;
+    if FIXED {
+        if FIXED_COUNT > 0u { current = stage_step(stage_color(0u), stage_alpha(0u), read[0], diffuse, current); }
+        if FIXED_COUNT > 1u { current = stage_step(stage_color(1u), stage_alpha(1u), read[1], diffuse, current); }
+        if FIXED_COUNT > 2u { current = stage_step(stage_color(2u), stage_alpha(2u), read[2], diffuse, current); }
+        if FIXED_COUNT > 3u { current = stage_step(stage_color(3u), stage_alpha(3u), read[3], diffuse, current); }
+        if FIXED_COUNT > 4u { current = stage_step(stage_color(4u), stage_alpha(4u), read[4], diffuse, current); }
+        if FIXED_COUNT > 5u { current = stage_step(stage_color(5u), stage_alpha(5u), read[5], diffuse, current); }
+        if FIXED_COUNT > 6u { current = stage_step(stage_color(6u), stage_alpha(6u), read[6], diffuse, current); }
+        if FIXED_COUNT > 7u { current = stage_step(stage_color(7u), stage_alpha(7u), read[7], diffuse, current); }
+    } else {
+        for (var i = 0u; i < stage_count(); i++) {
+            current = stage_step(stage_color(i), stage_alpha(i), read[i], diffuse, current);
+        }
+    }
+    return current.a;
+}
+
+// The input of a pixel: a flat-shaded draw has the colour and the normal of its first vertex.
+fn pixel_in(stage_in: StageOut) -> VertexOut {
+    var inp = vertex_out(stage_in);
+    record = inp.record;
     if draw_flat() {
         inp.color = inp.color_flat;
         inp.world_normal = inp.world_normal_flat;
     }
+    return inp;
+}
+
+// The texels of the draw's stages.
+fn stage_texels(inp: VertexOut) -> array<vec4f, 8> {
     // A texture read must not be in a branch, so each stage reads its texture first. The
     // gradients of the first stage's coordinate are made here for the same reason.
     first_stage_dx = dpdx(final_coordinate(0u, inp.coordinate0));
@@ -1348,6 +1376,57 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     // stage 0 there, and no stage uses that texel.
     texels[6] = stage_texel(6u, bump_light(5u, texels[5], stage_read_6(final_coordinate(6u, inp.coordinate6) + bump_move(5u, texels[5]))));
     texels[7] = stage_texel(7u, bump_light(6u, texels[6], stage_read_7(final_coordinate(7u, inp.coordinate7) + bump_move(6u, texels[6]))));
+    return texels;
+}
+
+// The alpha test of a draw, on the alpha before the light: the test passes, or it is not known yet.
+// The light of the extension changes the colour only (MGE_XE_SHADE_KEEPS_ALPHA), so a pixel that
+// the test throws away needs no light and no shadow.
+fn passes_early_alpha_test(inp: VertexOut, texels: array<vec4f, 8>) -> bool {
+    if draw_alpha_test() == 0u || !alpha_known_early() {
+        return true;
+    }
+    var alpha = inp.color.a;
+    if (draw_counts_w() & SHADED_BIT) != 0u {
+        alpha = extension_shade_alpha(inp);
+    }
+    return compare(draw_alpha_test(), floor(alpha_of_stages(alpha, texels) * 255.0 + 0.5), f32(draws[record].more.w));
+}
+
+// Whether the alpha of the draw is known before its light. A particle, the clouds and the sky
+// take their alpha from the extension.
+fn alpha_known_early() -> bool {
+    if (draw_counts_w() & (PARTICLE_HOOK_BIT | CLOUDS_HOOK_BIT | SKY_BITS)) != 0u {
+        return false;
+    }
+    return (draw_counts_w() & SHADED_BIT) == 0u || MGE_XE_SHADE_KEEPS_ALPHA;
+}
+
+// The depth pass before the main view (`table_order::DepthRole`): a solid draw writes its depth.
+@fragment
+fn fs_depth_solid() {}
+
+// The depth pass: a draw with an alpha test writes the depth of the pixels that `fs` keeps. A pixel
+// that this stage cannot judge writes none: the main view then draws it as without the pass.
+@fragment
+fn fs_depth_tested(stage_in: StageOut) {
+    let inp = pixel_in(stage_in);
+    let texels = stage_texels(inp);
+    if !alpha_known_early() || !passes_early_alpha_test(inp, texels) || behind_clip_plane(inp) {
+        discard;
+    }
+}
+
+// The pixel is behind the clip plane of its draw. A sky draw has a direction in `world_position`,
+// and is above the water in any case.
+fn behind_clip_plane(inp: VertexOut) -> bool {
+    let clip_plane = draw_clip_plane();
+    return (draw_counts_w() & SKY_BITS) == 0u && draw_has_plane(clip_plane) && dot(inp.world_position, clip_plane.xyz) + clip_plane.w < 0.0;
+}
+
+fn fs_body(stage_in: StageOut) -> vec4f {
+    let inp = pixel_in(stage_in);
+    let texels = stage_texels(inp);
 
     if (draw_counts_w() & SKY_DOME_BIT) != 0u {
         if DEBUG_VIEW == VIEW_FOG {
@@ -1368,12 +1447,10 @@ fn fs_body(stage_in: StageOut) -> vec4f {
         }
         return cloud;
     }
-    // A sky draw has a direction in `world_position`, and is above the water in any case.
-    let clip_plane = draw_clip_plane();
-    if (draw_counts_w() & SKY_BITS) == 0u && draw_has_plane(clip_plane) && dot(inp.world_position, clip_plane.xyz) + clip_plane.w < 0.0 {
+    let shaded = (draw_counts_w() & SHADED_BIT) != 0u;
+    if behind_clip_plane(inp) || (shaded && !passes_early_alpha_test(inp, texels)) {
         discard;
     }
-    let shaded = (draw_counts_w() & SHADED_BIT) != 0u;
     var diffuse = inp.color;
     if shaded {
         diffuse = extension_shade(inp);

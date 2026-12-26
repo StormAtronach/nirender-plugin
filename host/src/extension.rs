@@ -850,6 +850,9 @@ pub trait Extension {
     ///   The shader's `fn fogged(color: vec3f, clear: f32) -> vec3f` gives the fog of the
     ///   draw: toward the fog colour, or darker with no fog colour for a draw that adds to
     ///   the picture ([`DrawFacts::adds_to_picture`]).
+    /// - Optional: `fn extension_shade_alpha(in: VertexOut) -> f32`, with the line
+    ///   `const MGE_XE_SHADE_KEEPS_ALPHA: bool = true;`: the alpha that `extension_shade` gives the
+    ///   pixel, made without the light. The alpha test then comes before `extension_shade`.
     /// - Optional: `fn extension_no_lights_shade(vertex_color: vec4f, color: vec4f) -> vec4f`:
     ///   in the vertex stage, the colour of a draw with [`crate::NO_LIGHTS_BIT`] that is not
     ///   flat-shaded, which `extension_shade` then takes. Without it the vertex stage's colour
@@ -1198,6 +1201,12 @@ pub(crate) fn tone_at_end_wgsl(tone_at_end: bool) -> String {
 
 /// The start of the line of [`tone_at_end_wgsl`]; a text without it gets the line of "mge".
 pub(crate) const TONE_AT_END_CONST: &str = "const MGE_XE_TONE_AT_END: bool = ";
+
+/// The start of the line of an extension's text that says whether `extension_shade_alpha` gives the
+/// alpha of `extension_shade`; a text without it gets the line with false. With true, a pixel that the
+/// alpha test throws away gets no light, and the draws with an alpha test join the depth pass
+/// ([`crate::table_order::DepthRole`]).
+pub(crate) const SHADE_KEEPS_ALPHA_CONST: &str = "const MGE_XE_SHADE_KEEPS_ALPHA: bool = ";
 
 /// The WGSL of the extension at the end of the shader: its sky functions and its draw
 /// functions ([`ShaderText::extension_text`]).

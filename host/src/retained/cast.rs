@@ -333,6 +333,7 @@ mod tests {
             stages: 0,
             debug: 0,
             past_far: false,
+            part: crate::data::DrawPart::Picture,
         }
     }
 

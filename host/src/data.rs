@@ -437,6 +437,19 @@ pub(crate) fn pass_target(in_texture: bool) -> u32 {
     }
 }
 
+/// What the pipeline of a draw writes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(crate) enum DrawPart {
+    /// The colour and the depth: the draw itself.
+    #[default]
+    Picture,
+    /// The depth only, before the main view ([`crate::table_order::DepthRole`]): a draw with no
+    /// alpha test.
+    DepthSolid,
+    /// The same for a draw with an alpha test.
+    DepthTested,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct PipelineKey {
     pub(crate) fvf: u32,
@@ -467,6 +480,8 @@ pub(crate) struct PipelineKey {
     /// The draw goes past the far plane of the game ([`crate::depth::draws_past_far`]).
     /// [`Renderer::pipeline`] sets it, as `debug`.
     pub(crate) past_far: bool,
+    /// What the pipeline writes. A key that the table or the list keeps has [`DrawPart::Picture`].
+    pub(crate) part: DrawPart,
 }
 
 impl PipelineKey {
@@ -500,6 +515,7 @@ impl PipelineKey {
             stages: 0,
             debug: 0,
             past_far: false,
+            part: DrawPart::Picture,
         }
     }
 

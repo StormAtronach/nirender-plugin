@@ -23,6 +23,7 @@
 //! lights the retained instances use (flag 8): a light that changes is written once.
 
 use super::*;
+use crate::data::DrawPart;
 use crate::engine::views::SavedPlace;
 use crate::objects::Create;
 use crate::player::{HeldGeometry, HeldPlace, SplitSlot, SPLIT_FAR};
@@ -46,6 +47,7 @@ pub const RETAINED_LIGHTS_AT_FIRST: usize = 1024;
 pub use crate::stream_records::instance::BLOCK as INSTANCE_BLOCK;
 use crate::stream_records::instance::SORTED_BLEND as INSTANCE_SORTED_BLEND;
 use crate::stream_records::shape::SKINNED as INSTANCE_SKINNED;
+use crate::table_order::DepthRole;
 /// The bytes of one bone of an `INSTANCE_BONES` record: the matrix of the rotation and the
 /// scale (9 floats, by columns) and the exact translation in the world (3 doubles).
 pub const BONE_BYTES: usize = 9 * 4 + 3 * 8;
@@ -583,6 +585,11 @@ pub struct RetainedCounts {
     /// The order of the main view's unsorted draws: its groups and its bound instances
     /// ([`table_order`]).
     pub order: table_order::OrderCounts,
+    /// The depth pass before the main view: its draws with and without an alpha test, and the views
+    /// that a draw ended early ([`table_order::DepthRole::Ends`]).
+    pub depth_solid: u64,
+    pub depth_tested: u64,
+    pub depth_ended: u64,
     /// The entries of the texture effects written ([`RetainedSet::turn_effects`]), the seconds
     /// of that, and the seconds of the upload of the table.
     pub entry_writes: u64,
@@ -920,6 +927,11 @@ pub struct RetainedSet {
     /// bucket, the key of the draw in it, the slot. Kept between the views so that a view
     /// does not allocate.
     order: Vec<(u64, u32, u32, u32)>,
+    /// The entries of `order` in the depth pass ([`table_order::DepthRole`]): those with no alpha
+    /// test, and those with one; and the instances of more than one pass whose first pass is in it.
+    depth_solid: Vec<(u64, u32, u32, u32)>,
+    depth_tested: Vec<(u64, u32, u32, u32)>,
+    depth_grounds: FxHashSet<u32>,
     /// The lists of the keys of `order` ([`table_order::keys`]), kept between the views.
     order_buffers: table_order::Buffers,
     /// The order of the table's unsorted draws, taken one time when the renderer is made
@@ -1013,6 +1025,9 @@ impl RetainedSet {
             cast_groups: Vec::new(),
             cast_group_table: BucketTable::new(),
             order: Vec::new(),
+            depth_solid: Vec::new(),
+            depth_tested: Vec::new(),
+            depth_grounds: FxHashSet::default(),
             order_buffers: Default::default(),
             table_order: Default::default(),
             frame_digest: None,
@@ -2407,6 +2422,9 @@ pub(crate) fn place_begins_world(class: Option<u32>) -> bool {
     class.is_some_and(|class| !crate::engine::scene::sky_class(class))
 }
 
+/// The `D3DRS_FILLMODE` of a wireframe ([`PipelineKey::fill`]).
+const WIREFRAME_FILL: u32 = 2;
+
 /// How a view changes the keys and the matrices of the retained draws.
 #[derive(Clone, Copy)]
 pub struct RetainedView {
@@ -2979,27 +2997,49 @@ pub(crate) fn draw_retained(
     args: &mut Vec<IndirectArgs>,
     view: &RetainedView,
     entries: Option<&[(u64, u32, u32, u32)]>,
-    mut scene_hook: Option<&mut SceneHook>,
+    scene_hook: Option<&mut SceneHook>,
 ) {
     if set.instances.is_empty() || pass_slot.is_none() {
         return;
     }
     set.counts.views += 1;
     let clock = crate::ticks::Clock::now();
+    if let Some(entries) = entries {
+        draw_entries(pass_slot, renderer, set, args, view, entries, DrawPart::Picture, scene_hook);
+    } else {
+        set.collect_order(view);
+        if renderer.depth_pass() {
+            set.collect_depth_pass();
+            let (solid, tested) = (core::mem::take(&mut set.depth_solid), core::mem::take(&mut set.depth_tested));
+            draw_entries(pass_slot, renderer, set, args, view, &solid, DrawPart::DepthSolid, None);
+            draw_entries(pass_slot, renderer, set, args, view, &tested, DrawPart::DepthTested, None);
+            (set.depth_solid, set.depth_tested) = (solid, tested);
+        }
+        let order = core::mem::take(&mut set.order);
+        draw_entries(pass_slot, renderer, set, args, view, &order, DrawPart::Picture, scene_hook);
+        set.order = order;
+    }
+    set.counts.joins.ticks += clock.elapsed();
+}
+
+/// Draws `order` for [`draw_retained`]: the draws themselves, or their part in the depth pass.
+#[allow(clippy::too_many_arguments)]
+fn draw_entries(
+    pass_slot: &mut Option<wgpu::RenderPass<'static>>,
+    renderer: &mut Renderer,
+    set: &mut RetainedSet,
+    args: &mut Vec<IndirectArgs>,
+    view: &RetainedView,
+    order: &[(u64, u32, u32, u32)],
+    part: DrawPart,
+    mut scene_hook: Option<&mut SceneHook>,
+) {
     let mut probe = JoinProbe::default();
     let mut bound = BoundDraw::default();
     let mut run = CallRun::default();
     let mut arrays_bound = false;
     let mut stages_bound: Option<Rc<wgpu::BindGroup>> = None;
     let mut shared_bound = false;
-    let main_order = match entries {
-        Some(_) => Vec::new(),
-        None => {
-            set.collect_order(view);
-            core::mem::take(&mut set.order)
-        }
-    };
-    let order = entries.unwrap_or(&main_order);
     let mut at = 0;
     while at < order.len() {
         let b = order[at].1 as usize;
@@ -3063,6 +3103,14 @@ pub(crate) fn draw_retained(
         let mut key = bucket.key;
         key.samples = view.samples;
         key.target = pass_target(view.target.is_some());
+        if part != DrawPart::Picture {
+            key.part = part;
+            key.color_write = 0;
+            key.blend = [0; 3];
+        }
+        if part == DrawPart::DepthSolid {
+            key.stages = 0;
+        }
         if view.force_depth_test {
             key.depth = [1, key.depth[1], 4];
         }
@@ -3146,7 +3194,11 @@ pub(crate) fn draw_retained(
             renderer.draw_run(pass, call);
         }
         if bound.key != Some(key) {
-            let Some(pipeline) = renderer.pipeline(key) else {
+            let pipeline = match part {
+                DrawPart::Picture => renderer.pipeline(key),
+                DrawPart::DepthSolid | DrawPart::DepthTested => renderer.depth_pipeline(key),
+            };
+            let Some(pipeline) = pipeline else {
                 args.truncate(start);
                 probe.end(&mut set.counts.joins);
                 continue;
@@ -3217,10 +3269,6 @@ pub(crate) fn draw_retained(
         renderer.draw_run(pass, call);
     }
     probe.end(&mut set.counts.joins);
-    if entries.is_none() {
-        set.order = main_order;
-    }
-    set.counts.joins.ticks += clock.elapsed();
 }
 
 impl RetainedSet {
@@ -3333,6 +3381,50 @@ impl RetainedSet {
         self.order.sort_unstable();
         self.add_to_digest(view.land);
         self.sorted_view = Some(*view);
+    }
+
+    /// Lists the draws of `order` that the depth pass takes ([`table_order::DepthRole`]), those of one
+    /// pipeline together, so that few calls draw them: the pass may have any order.
+    fn collect_depth_pass(&mut self) {
+        let rank = |key: &PipelineKey| {
+            u64::from(key.stages) << 40
+                | u64::from(key.fvf & 0xFFFF) << 24
+                | u64::from(key.stride & 0xFF) << 16
+                | u64::from(key.topology & 0xFF) << 8
+                | u64::from(key.cull & 0xFF)
+        };
+        self.depth_solid.clear();
+        self.depth_tested.clear();
+        self.depth_grounds.clear();
+        for entry in &self.order {
+            let Some(s) = self.slots[entry.3 as usize].as_ref() else {
+                continue;
+            };
+            let key = &self.buckets[entry.1 as usize].key;
+            let facts = table_order::PassFacts::of(key);
+            match facts.depth_role(key.fill != WIREFRAME_FILL, self.depth_grounds.contains(&s.id)) {
+                DepthRole::Takes if s.alpha_test => self.depth_tested.push((rank(key), entry.1, entry.2, entry.3)),
+                DepthRole::Takes => {
+                    self.depth_solid.push((rank(key), entry.1, entry.2, entry.3));
+                    if self.instances.get(&s.id).is_some_and(|held| held.slots.len() > 1) {
+                        self.depth_grounds.insert(s.id);
+                    }
+                }
+                DepthRole::Waits => {}
+                DepthRole::Ends => {
+                    self.counts.depth_ended += 1;
+                    break;
+                }
+            }
+        }
+        // The solid draws share one pixel stage for all stage keys.
+        for entry in &mut self.depth_solid {
+            entry.0 &= (1 << 40) - 1;
+        }
+        self.depth_solid.sort_unstable();
+        self.depth_tested.sort_unstable();
+        self.counts.depth_solid += self.depth_solid.len() as u64;
+        self.counts.depth_tested += self.depth_tested.len() as u64;
     }
 
     /// Writes the key of each entry of `order` for the order of the switch
@@ -4663,6 +4755,7 @@ mod list_tests {
             stages: 0,
             debug: 0,
             past_far: false,
+            part: crate::data::DrawPart::Picture,
         };
         let mut textures = [0; STAGES];
         textures[0] = texture;
@@ -4777,6 +4870,7 @@ mod list_tests {
             stages: 0,
             debug: 0,
             past_far: false,
+            part: crate::data::DrawPart::Picture,
         }
     }
 
@@ -6700,6 +6794,7 @@ mod join_tests {
             stages: 0,
             debug: 0,
             past_far: false,
+            part: crate::data::DrawPart::Picture,
         }
     }
 

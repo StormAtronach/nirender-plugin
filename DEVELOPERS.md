@@ -480,6 +480,8 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
     the frame, so it is in no part and not in the frame's sum. Its line is `gpu of the parts
     before the frame: <name> X ms (N times), ...; T timed frames`: X is the mean of each time
     the span ran, N the times in timed frames, and T the timed frames. A reader divides by T.
+- `MGE_XE_DEPTH_PASS=0`: no depth pass before the table's main view (`DepthRole` in
+  `host/src/table_order.rs`). The picture is the same with and without it.
 - `MGE_XE_STAGE_SHADERS=0`: no fragment shader for each stage state of the draws
   (`host/src/stage_shaders.rs`); the world shader's own `fs` (the uber-shader) draws every
   draw. On by default; the A/B and the look test of W293 compare the two.

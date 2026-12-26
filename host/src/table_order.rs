@@ -85,6 +85,53 @@ impl PassFacts {
     }
 }
 
+/// The part of a draw of the main view in the depth pass before it.
+///
+/// The depth pass draws the depth of the solid draws, and then the main view draws every draw in the
+/// engine's order as without the pass: only the pixels that a nearer solid draw covers fail the
+/// depth test earlier. The picture is the same to the bit, also where two draws have one depth:
+/// - A pixel P that the pass makes fail has a solid pixel S of a later draw in front of it (an
+///   earlier S hid it already). In the picture S covers P, or a draw T hid S: T is nearer and
+///   writes depth. T came after P, or P failed at T. So T covers P in S's place, if T is opaque.
+/// - A blend that writes depth is a T that shows P through it. A stencil test counts the pixels
+///   that fail. A draw that writes depth without a test against it can put the depth back. The
+///   pass takes no draw from the first of these on ([`DepthRole::Ends`]).
+/// - A tie: the test is "less or equal", so all draws at the nearest depth draw in their order.
+///
+/// So any draw may be left out of the pass, and the pass may have any order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DepthRole {
+    /// In the pass: opaque, with depth test and write.
+    Takes,
+    /// Not in the pass; later draws may be.
+    Waits,
+    /// No draw from this one on is in the pass.
+    Ends,
+}
+
+impl PassFacts {
+    /// The part of this pass in the depth pass. `filled`: no wireframe (a line has another depth than
+    /// the triangle). `on_solid`: the first pass of its instance is in the depth pass and covers all
+    /// the pixels of this one.
+    pub(crate) fn depth_role(&self, filled: bool, on_solid: bool) -> DepthRole {
+        if Facts::of(1, core::iter::once(*self)).bound_kind().is_none() {
+            // With "less", the first draw of a tie shows, not the last.
+            return if filled && self.depth[2] == 4 {
+                DepthRole::Takes
+            } else {
+                DepthRole::Waits
+            };
+        }
+        if self.stencil {
+            return DepthRole::Ends;
+        }
+        if self.depth[1] == 0 || (on_solid && self.depth[2] == 4) {
+            return DepthRole::Waits;
+        }
+        DepthRole::Ends
+    }
+}
+
 /// The kinds of a bound instance, in the order of the test: the first fact that fails. An
 /// instance with more than one pass is "passes" whatever its passes blend (the landscape's
 /// shapes with texture layers); "blend" is an instance of one pass whose pipeline blends (a
@@ -995,6 +1042,155 @@ mod tests {
         assert_eq!(
             TableOrder::pick(Some(Engine), None),
             (Engine, "the switch MGE_XE_TABLE_ORDER")
+        );
+    }
+
+    /// A draw of the model of one pixel for the depth pass.
+    #[derive(Clone, Copy, Debug)]
+    struct ModelDraw {
+        facts: PassFacts,
+        depth: u32,
+        filled: bool,
+        /// The alpha test keeps the pixel.
+        kept: bool,
+        /// A later pass of the instance of the draw before it, at its depth.
+        later_pass: bool,
+    }
+
+    /// The colour of the model's pixel after the draws: the draws that show, from the back. `pass`: with
+    /// the depth pass of [`PassFacts::depth_role`] before them.
+    fn model_pixel(draws: &[ModelDraw], pass: bool) -> (Vec<usize>, bool) {
+        let (mut depth, mut count, mut colour, mut taken) = (9u32, 0u32, Vec::new(), false);
+        let mut on_solid = false;
+        for draw in draws.iter().filter(|_| pass) {
+            on_solid &= draw.later_pass;
+            match draw.facts.depth_role(draw.filled, on_solid) {
+                DepthRole::Takes => {
+                    on_solid |= draw.kept;
+                    if draw.kept && draw.depth < depth {
+                        depth = draw.depth;
+                        taken = true;
+                    }
+                }
+                DepthRole::Waits => {}
+                DepthRole::Ends => break,
+            }
+        }
+        for (index, draw) in draws.iter().enumerate().filter(|(_, draw)| draw.kept) {
+            let passes = match draw.facts.depth[2] {
+                2 => draw.depth < depth,
+                4 => draw.depth <= depth,
+                5 => draw.depth > depth,
+                _ => true,
+            };
+            if draw.facts.stencil && count % 2 == 1 {
+                continue;
+            }
+            if !passes {
+                count += u32::from(draw.facts.stencil);
+                continue;
+            }
+            if draw.facts.depth[1] != 0 {
+                depth = draw.depth;
+            }
+            if !draw.facts.blend && draw.facts.colours == 7 {
+                colour.clear();
+            }
+            colour.push(index);
+        }
+        (colour, taken)
+    }
+
+    /// The depth pass changes no picture (the proof is at [`DepthRole`]): 200 000 random orders of up to seven
+    /// draws on one pixel show the same draws with and without it. The model can show a fault: without
+    /// [`DepthRole::Ends`] the orders with a blend that writes depth differ.
+    #[test]
+    fn the_depth_pass_keeps_the_picture_of_every_order() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) % below
+        };
+        let mut taken = 0;
+        for _ in 0..200_000 {
+            let mut draws: Vec<ModelDraw> = Vec::new();
+            for _ in 0..2 + next(6) {
+                let later_pass = !draws.is_empty() && next(5) == 0;
+                let mut facts = PassFacts {
+                    blend: next(3) == 0,
+                    depth: [1, u32::from(next(4) != 0), [4, 4, 4, 4, 2, 5, 8][next(7) as usize]],
+                    stencil: next(12) == 0,
+                    colours: if next(10) == 0 { 3 } else { 7 },
+                };
+                if next(2) == 0 {
+                    facts = PassFacts {
+                        blend: false,
+                        depth: [1, 1, 4],
+                        stencil: false,
+                        colours: 7,
+                    };
+                }
+                draws.push(ModelDraw {
+                    facts,
+                    depth: if later_pass {
+                        draws[draws.len() - 1].depth
+                    } else {
+                        next(4) as u32
+                    },
+                    filled: next(8) != 0,
+                    kept: later_pass || next(5) != 0,
+                    later_pass,
+                });
+            }
+            let (with, takes) = model_pixel(&draws, true);
+            assert_eq!(with, model_pixel(&draws, false).0, "{draws:?}");
+            taken += u32::from(takes);
+        }
+        assert!(taken > 100_000, "the pass took a draw in {taken} orders only");
+    }
+
+    #[test]
+    fn the_depth_pass_takes_solid_draws_and_ends_at_what_shows_through() {
+        let solid = PassFacts {
+            blend: false,
+            depth: [1, 1, 4],
+            stencil: false,
+            colours: 7,
+        };
+        assert_eq!(solid.depth_role(true, false), DepthRole::Takes);
+        // A wireframe, "less", and a blend with no depth write: later draws may still be in the pass.
+        assert_eq!(solid.depth_role(false, false), DepthRole::Waits);
+        assert_eq!(
+            PassFacts {
+                depth: [1, 1, 2],
+                ..solid
+            }
+            .depth_role(true, false),
+            DepthRole::Waits
+        );
+        let blend = PassFacts {
+            blend: true,
+            depth: [1, 0, 4],
+            ..solid
+        };
+        assert_eq!(blend.depth_role(true, false), DepthRole::Waits);
+        // A blend that writes depth ends the pass, but on its own solid first pass.
+        let writes = PassFacts {
+            depth: [1, 1, 4],
+            ..blend
+        };
+        assert_eq!(writes.depth_role(true, false), DepthRole::Ends);
+        assert_eq!(writes.depth_role(true, true), DepthRole::Waits);
+        assert_eq!(PassFacts { stencil: true, ..solid }.depth_role(true, true), DepthRole::Ends);
+        assert_eq!(
+            PassFacts {
+                depth: [1, 1, 8],
+                ..solid
+            }
+            .depth_role(true, false),
+            DepthRole::Ends
         );
     }
 }

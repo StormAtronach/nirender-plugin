@@ -72,6 +72,9 @@ pub(crate) struct Switches {
     /// ([`crate::ExtensionSettings::table_order`]); unset, or with a value that is not known, [`None`].
     /// The player prints the route line when it takes the order (`Player::take_table_order`).
     pub(crate) table_order: Option<crate::table_order::TableOrder>,
+    /// `MGE_XE_DEPTH_PASS=0`: no depth pass before the table's main view
+    /// ([`crate::table_order::DepthRole`]). On by default; the picture is the same with and without it.
+    pub(crate) depth_pass: bool,
     /// `MGE_XE_FRAME_LATENCY=<n>` (1 to 3): the frames that may wait for the GPU, over the
     /// setting of the extension ([`crate::ExtensionSettings::frame_latency`]): for an A/B of the
     /// mouse's lag.
@@ -143,6 +146,7 @@ impl Switches {
             table_order: read
                 .choice("MGE_XE_TABLE_ORDER", &crate::table_order::TableOrder::NAMES)
                 .map(|name| crate::table_order::TableOrder::of(Some(name))),
+            depth_pass: read.on("MGE_XE_DEPTH_PASS") != Some(false),
             frame_latency: read.number::<u32>("MGE_XE_FRAME_LATENCY").map(|n| n.clamp(1, 3)),
             wait_yields: read.number::<u32>("MGE_XE_WAIT_YIELDS"),
             wake_batch: crate::stream_format::wake_batch_of(read.parsed_or(

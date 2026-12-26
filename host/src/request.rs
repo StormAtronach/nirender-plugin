@@ -208,6 +208,11 @@ pub fn world_shader_source(extension_text: &str, tier: TextureTier) -> String {
     } else {
         format!("{}{extension}", crate::extension::tone_at_end_wgsl(false))
     };
+    let extension = if extension.contains(crate::extension::SHADE_KEEPS_ALPHA_CONST) {
+        extension
+    } else {
+        format!("{}false;\n{extension}", crate::extension::SHADE_KEEPS_ALPHA_CONST)
+    };
     let defaults = crate::world_hooks::missing_defaults(&extension);
     // The binding arrays are an extension of WGSL that the shader must enable before any other item.
     let enable = if tier == TextureTier::A {

@@ -159,6 +159,14 @@ impl Player {
             c.queued_places, c.queued_unknown, c.queued_outside, c.queued_not_sorted, c.sorted_without_place, c.sorted_without_place_no_places, c.queued_late_places, c.blends_before_clear
         );
         println!("{}", self.retained.counts.order.line(self.retained.table_order));
+        let retained = &self.retained.counts;
+        let frames = retained.order.frames.max(1) as f64;
+        println!(
+            "depth pass: a frame of the main view as a mean: {:.1} draws with no alpha test, {:.1} with one; {} views where a draw ended the pass early",
+            retained.depth_solid as f64 / frames,
+            retained.depth_tested as f64 / frames,
+            retained.depth_ended
+        );
         println!(
             "views of their own: {} views drawn (a save's picture, a mod's camera), {} places drawn in them, {} of an instance with no slot to draw, {} not drawn because their scene has no view, {} of an instance not known; {} views not drawn because the scene slots were full; {} views of another camera with the last frame's shade",
             c.views, c.view_places, c.view_places_empty, c.view_places_no_view, c.view_unknown, c.views_dropped, c.view_shade_late
@@ -418,6 +426,7 @@ impl Player {
                 }
             }
             println!("{}", before_line(&named, c.gpu_frames));
+            println!("{}", whole_line(&named, c.gpu_frame, c.gpu_frames));
             println!(
                 "gpu named spans: at most {} in a timed frame, room for {}; {} spans found no free pair and are not timed",
                 c.gpu_named_most,
@@ -572,6 +581,24 @@ fn before_line(named: &[(&'static str, stamps::StampKind, f64, u64)], timed_fram
     format!("gpu of the parts before the frame: {parts}; {timed_frames} timed frames")
 }
 
+/// The line of the whole GPU time of a frame: `frame` (nanoseconds, the sum that [`gpu_line`]
+/// calls "the frame") has none of the spans of kind [`stamps::StampKind::Before`], and under
+/// leaves the shadow map alone can be a third of a frame.
+fn whole_line(named: &[(&'static str, stamps::StampKind, f64, u64)], frame: f64, timed_frames: u32) -> String {
+    let before: f64 = named
+        .iter()
+        .filter(|(_, kind, _, _)| *kind == stamps::StampKind::Before)
+        .map(|(_, _, time, _)| time)
+        .sum();
+    let ms = |time: f64| time / 1e6 / timed_frames.max(1) as f64;
+    format!(
+        "gpu of the whole frame: {:.3} ms, {:.3} ms the frame and {:.3} ms the parts before it, for each of {timed_frames} timed frames",
+        ms(frame + before),
+        ms(frame),
+        ms(before)
+    )
+}
+
 /// The GPU totals of [`Counts`] for a mark ([`data::GpuMark`]).
 fn gpu_mark(c: &Counts) -> crate::data::GpuMark {
     crate::data::GpuMark {
@@ -689,6 +716,11 @@ mod gpu_line_tests {
         assert_eq!(
             before_line(&named[1..2], 30),
             "gpu of the parts before the frame: none; 30 timed frames"
+        );
+        // 43.5 ms of shadow map and 6 ms of reflection, over all 30 frames.
+        assert_eq!(
+            super::whole_line(&named, 300.0e6, 30),
+            "gpu of the whole frame: 11.650 ms, 10.000 ms the frame and 1.650 ms the parts before it, for each of 30 timed frames"
         );
     }
 }

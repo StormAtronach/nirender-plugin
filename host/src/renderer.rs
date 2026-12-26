@@ -3,6 +3,7 @@
 //! struct is in lib.rs.
 
 use super::*;
+use crate::data::DrawPart;
 use crate::objects::{Create, CreateView};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2921,6 +2922,17 @@ impl Renderer {
         })
     }
 
+    /// The pipeline of a draw in the depth pass ([`crate::stage_shaders::StageShaders::depth_pipeline`]).
+    pub(crate) fn depth_pipeline(&mut self, key: PipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
+        self.stage_shaders.depth_pipeline(key, &self.maker, &mut self.pipelines)
+    }
+
+    /// The main view of the table has a depth pass before it. A debug view shows what each draw
+    /// does, so it has none.
+    pub(crate) fn depth_pass(&self) -> bool {
+        self.debug_variant == 0 && self.stage_shaders.on() && switches().depth_pass
+    }
+
     fn pipeline_of(&mut self, key: PipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
         // A stage key's own pipeline, or the uber-shader's while it is not made or when it failed.
         if key.stages != 0 {
@@ -3488,12 +3500,12 @@ impl PipelineMaker {
             },
             fragment: Some(wgpu::FragmentState {
                 module: fragment,
-                entry_point: Some(if self.planted || self.fault_key == Some(key) {
-                    "fs_core_mod_fault_plant"
-                } else if key.past_far {
-                    "fs_past_far"
-                } else {
-                    "fs"
+                entry_point: Some(match key.part {
+                    DrawPart::DepthSolid => "fs_depth_solid",
+                    DrawPart::DepthTested => "fs_depth_tested",
+                    DrawPart::Picture if self.planted || self.fault_key == Some(key) => "fs_core_mod_fault_plant",
+                    DrawPart::Picture if key.past_far => "fs_past_far",
+                    DrawPart::Picture => "fs",
                 }),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants,
