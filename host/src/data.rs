@@ -464,6 +464,9 @@ pub(crate) struct PipelineKey {
     /// 0 in normal play. [`Renderer::pipeline`] sets it from the frame, where the draw is drawn,
     /// so a key that the table keeps has 0.
     pub(crate) debug: u32,
+    /// The draw goes past the far plane of the game ([`crate::depth::draws_past_far`]).
+    /// [`Renderer::pipeline`] sets it, as `debug`.
+    pub(crate) past_far: bool,
 }
 
 impl PipelineKey {
@@ -496,6 +499,7 @@ impl PipelineKey {
             target: TARGET_SCENE,
             stages: 0,
             debug: 0,
+            past_far: false,
         }
     }
 

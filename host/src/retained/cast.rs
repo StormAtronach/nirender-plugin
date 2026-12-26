@@ -332,6 +332,7 @@ mod tests {
             target: TARGET_SCENE,
             stages: 0,
             debug: 0,
+            past_far: false,
         }
     }
 

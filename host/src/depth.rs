@@ -16,6 +16,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static REVERSED: AtomicBool = AtomicBool::new(false);
+static CLIP_CONTROL: AtomicBool = AtomicBool::new(false);
+static FAR_BLENDS: AtomicBool = AtomicBool::new(false);
 
 /// Sets the convention once, when the renderer makes its device: reversed with a float depth.
 pub fn set_reversed(on: bool) {
@@ -25,6 +27,48 @@ pub fn set_reversed(on: bool) {
 /// True when the depth of the world view is reversed: near 1, far 0.
 pub fn reversed() -> bool {
     REVERSED.load(Ordering::Relaxed)
+}
+
+/// Sets once, when the renderer makes its device, whether a pipeline can leave the depth
+/// unclipped (`wgpu::Features::DEPTH_CLIP_CONTROL`).
+pub fn set_clip_control(on: bool) {
+    CLIP_CONTROL.store(on, Ordering::Relaxed);
+}
+
+/// Draws the blends past the far plane of the game, or cuts them there as the engine's
+/// projection does (W886; off until its test in the game). Gives the state in force: off on a
+/// device without the feature.
+///
+/// The means is the unclipped depth of the pipeline ([`draws_past_far`]), not a farther far
+/// plane: a solid draw past the view range would put its depth there, and the blend into the
+/// distant land then paints the land over each sorted blend in front of it.
+pub fn set_far_blends(on: bool) -> bool {
+    let on = on && CLIP_CONTROL.load(Ordering::Relaxed);
+    FAR_BLENDS.store(on, Ordering::Relaxed);
+    on
+}
+
+/// True while the blends go past the far plane ([`set_far_blends`]).
+pub(crate) fn far_blends() -> bool {
+    FAR_BLENDS.load(Ordering::Relaxed)
+}
+
+/// The distant land for the test of `fs_past_far` in the shader: the depth terms of the land's
+/// projection, the far plane of the game's `projection`, and the convention of the depth.
+pub(crate) fn far_land(land: [f32; 2], projection: &[f32; 16]) -> [f32; 4] {
+    let far = projection[14] / (1.0 - projection[10]);
+    [land[0], land[1], far, if reversed() { 2.0 } else { 1.0 }]
+}
+
+/// True when a draw with this blend and depth state (as `PipelineKey` has them) goes past the
+/// far plane: a blend with the depth test on that writes no depth. Its depth past the plane is
+/// that of the plane, so it shows where the game drew nothing solid.
+pub(crate) fn draws_past_far(blend: [u32; 3], depth: [u32; 3]) -> bool {
+    far_blends() && is_far_blend(blend, depth)
+}
+
+fn is_far_blend(blend: [u32; 3], depth: [u32; 3]) -> bool {
+    blend[0] != 0 && depth[0] != 0 && depth[1] == 0
 }
 
 /// A projection with the layout of Direct3D as the GPU takes it: the depth column (places 2,
@@ -133,6 +177,26 @@ fn depth_at_distance(z: f32, t: vec2f) -> f32 {{
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_far_land_has_the_far_plane_of_the_game() {
+        let (near, far) = (1.0f32, 7168.0f32);
+        let mut p = [0.0f32; 16];
+        p[10] = far / (far - near);
+        p[14] = -near * far / (far - near);
+        let land = super::far_land([0.25, 0.5], &p);
+        assert_eq!(land[..2], [0.25, 0.5]);
+        assert!((land[2] - far).abs() < 10.0, "{}", land[2]);
+    }
+
+    #[test]
+    fn a_blend_with_the_test_and_no_write_goes_past_the_far_plane() {
+        let (blend, solid) = ([1, 5, 6], [0, 2, 1]);
+        assert!(super::is_far_blend(blend, [1, 0, 4]));
+        assert!(!super::is_far_blend(blend, [1, 1, 4]), "it writes its depth");
+        assert!(!super::is_far_blend(blend, [0, 0, 4]), "no test: nothing to compare");
+        assert!(!super::is_far_blend(solid, [1, 0, 4]));
+    }
+
     #[test]
     fn the_reversed_terms_decode_the_reversed_depth_of_a_distance() {
         let (near, far) = (1.0f32, 7170.75f32);

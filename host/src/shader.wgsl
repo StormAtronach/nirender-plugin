@@ -114,6 +114,9 @@ struct Frame {
 // depth 1 everywhere without one.
 @group(0) @binding(16) var extension_shadow_map: texture_depth_2d_array;
 @group(0) @binding(17) var extension_shadow_sampler: sampler_comparison;
+// The depth of what the extension drew before the world (the distant land), with its own
+// projection: only `fs_past_far` reads it.
+@group(0) @binding(18) var far_land_depth: texture_depth_2d;
 
 // The clusters of the lights of the frame: a grid of tiles of the screen by slices of
 // depth, each with the lights whose sphere touches it, as indexes into `lights`.
@@ -174,6 +177,9 @@ struct Scene {
     ambient_scale: vec4f,
     // x: 1 when the view takes the point lights of the world (`world_lights_here`).
     world_lights: vec4u,
+    // The distant land for `fs_past_far`: the depth terms of its projection, the far plane of
+    // the game, and 1 with a plain depth or 2 with a reversed one. w 0: no land to test.
+    far_land: vec4f,
 }
 @group(0) @binding(10) var<uniform> scene: Scene;
 // The texture matrix of each texture effect of the table, one for each effect, whatever number
@@ -1276,6 +1282,37 @@ fn stage_step(color: vec4u, alpha: vec3u, texel: vec4f, diffuse: vec4f, current:
 // (`mge_xe_store`, W766), after every hook of an extension or a mod. In a global tone mode
 // (`MGE_XE_TONE_AT_END`, W766 commit 6) the store of the world shader keeps the values above 1 of
 // the draws of the list of the design's 3.2 (`KEEPS_ABOVE_1_BITS`; `request::world_store_wgsl`).
+// A blend that goes past the far plane of the game (`depth::draws_past_far`). The frame's depth
+// has no distant land, so its part past the plane tests the land's own depth here.
+@fragment
+fn fs_past_far(stage_in: StageOut) -> @location(0) vec4f {
+    if behind_far_land(vertex_out(stage_in)) {
+        discard;
+    }
+    return mge_xe_store(fs_body(stage_in));
+}
+
+fn behind_far_land(in: VertexOut) -> bool {
+    let land = scene.far_land;
+    if land.w == 0.0 {
+        return false;
+    }
+    record = in.record;
+    // The distance along the view. A fog on the distance from the eye gives that one.
+    var distance = in.fog;
+    if draw_fog().w != 0.0 {
+        let screen = (in.clip.xy * abs(scene.pixel.xy) * 2.0 - 1.0) / vec2f(scene.projection[0][0], scene.projection[1][1]);
+        distance /= length(vec3f(screen, 1.0));
+    }
+    // Nearer than the plane the land has no part: the statics of the band before it draw there too.
+    if distance <= land.z {
+        return false;
+    }
+    let depth = textureLoad(far_land_depth, vec2i(in.clip.xy), 0);
+    let empty = select(depth >= 1.0, depth <= 0.0, land.w == 2.0);
+    return !empty && land.y / (depth - land.x) < distance;
+}
+
 @fragment
 fn fs(stage_in: StageOut) -> @location(0) vec4f {
     return mge_xe_store(fs_body(stage_in));

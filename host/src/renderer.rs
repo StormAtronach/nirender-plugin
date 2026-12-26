@@ -18,6 +18,7 @@ pub(crate) fn frame_group(
     texture: &wgpu::TextureView,
     shadow_map: &wgpu::TextureView,
     shadow_sampler: &wgpu::Sampler,
+    far_land_depth: &wgpu::TextureView,
     clusters: &Clusters,
     lights: &wgpu::Buffer,
     bones: &wgpu::Buffer,
@@ -111,6 +112,10 @@ pub(crate) fn frame_group(
                 wgpu::BindGroupEntry {
                     binding: 17,
                     resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(far_land_depth),
                 },
             ],
         },
@@ -308,6 +313,17 @@ pub(crate) fn frame_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
             binding: 17,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            count: None,
+        },
+        // The depth of the distant land: only a pixel of a blend past the far plane reads it.
+        wgpu::BindGroupLayoutEntry {
+            binding: 18,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
             count: None,
         },
     ]
@@ -930,6 +946,12 @@ impl Renderer {
         let mut frame_kept = crate::gpu::KeptGroup::default();
         let no_shadow_map = no_shadow_map(&device, &queue);
         let shadow_sampler = shadow_compare_sampler(&device);
+        let no_far_land = no_shadow_map.texture().counted_view(&wgpu::TextureViewDescriptor {
+            label: Some("no distant land depth"),
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
         let frame_group = Rc::new(frame_group(
             &mut frame_kept,
             &device,
@@ -939,6 +961,7 @@ impl Renderer {
             &white,
             &no_shadow_map,
             &shadow_sampler,
+            &no_far_land,
             &clusters,
             &first_lights,
             &first_bones,
@@ -987,6 +1010,9 @@ impl Renderer {
             extension_lights,
             frame_sampler,
             no_shadow_map,
+            no_far_land,
+            far_land: [0.0; 4],
+            far_land_bound: None,
             shadow_sampler,
             frame_group,
             frame_kept,
@@ -2890,6 +2916,7 @@ impl Renderer {
     pub(crate) fn pipeline(&mut self, key: PipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
         self.pipeline_of(PipelineKey {
             debug: self.debug_variant,
+            past_far: depth::draws_past_far(key.blend, key.depth),
             ..key
         })
     }
@@ -3425,6 +3452,7 @@ impl PipelineMaker {
                 } else {
                     wgpu::PolygonMode::Fill
                 },
+                unclipped_depth: key.past_far,
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -3462,6 +3490,8 @@ impl PipelineMaker {
                 module: fragment,
                 entry_point: Some(if self.planted || self.fault_key == Some(key) {
                     "fs_core_mod_fault_plant"
+                } else if key.past_far {
+                    "fs_past_far"
                 } else {
                     "fs"
                 }),

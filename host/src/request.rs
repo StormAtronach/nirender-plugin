@@ -783,6 +783,7 @@ fn try_backend(
         DEPTH_FORMAT
     };
     depth::set_reversed(float_depth);
+    depth::set_clip_control(features.contains(wgpu::Features::DEPTH_CLIP_CONTROL));
     // The samples. The adapter's flags for a format hold only on a device that has
     // TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES (the request asks for it below when the adapter
     // has it); any other device takes the counts that the WebGPU spec guarantees.

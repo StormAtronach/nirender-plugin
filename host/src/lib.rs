@@ -932,6 +932,12 @@ struct Renderer {
     /// The shadow map of a frame whose extension gives none, and the map's comparison sampler
     /// ([`FrameParameters::shadow_map`]).
     no_shadow_map: Rc<wgpu::TextureView>,
+    /// The depth in place of the distant land's while the frame group has none.
+    no_far_land: wgpu::TextureView,
+    /// `far_land` of the main view's [`SceneData`], set at the start of the world.
+    far_land: [f32; 4],
+    /// The texture of the distant land's depth that the frame group holds.
+    far_land_bound: Option<wgpu::Texture>,
     shadow_sampler: wgpu::Sampler,
     frame_group: Rc<wgpu::BindGroup>,
     /// The frame group, kept while what it binds stays the same.

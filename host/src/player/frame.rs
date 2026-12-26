@@ -1108,6 +1108,7 @@ mod tests {
                 target: crate::TARGET_SCENE,
                 stages: 0,
                 debug: 0,
+                past_far: false,
             },
             stencil_reference: 0,
             data: bytemuck::Zeroable::zeroed(),

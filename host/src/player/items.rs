@@ -266,6 +266,10 @@ impl Player {
             }
         }
         renderer.counts.times[TIME_CLUSTERS] += clock.elapsed();
+        // The copy of the frame before: this frame's copy goes into the same texture, unless the
+        // size of the target changes (`start_world` then leaves the land out for the frame).
+        renderer.far_land_bound = self.before_depth.as_ref().map(|copy| copy.texture.clone());
+        let far_land_depth = self.before_depth.as_ref().map_or(&renderer.no_far_land, |copy| &copy.depth);
         let group = frame_group(
             &mut renderer.frame_kept,
             &renderer.device,
@@ -275,6 +279,7 @@ impl Player {
             &texture,
             &shadow_map,
             &renderer.shadow_sampler,
+            far_land_depth,
             &renderer.clusters,
             &renderer.light_buffer,
             &renderer.bone_buffer,
@@ -699,6 +704,8 @@ impl Player {
         let ran = self.in_extension_pass(facts.target, call, |pass, replayer| {
             extension.before_world(&scene, pass, replayer)
         });
+        let land_terms = extension.before_depth_terms(&scene);
+        self.renderer.far_land = [0.0; 4];
         self.table_cast_ran |= ran.is_some();
         let clear_depth = ran.is_some_and(|(clear_depth, _)| clear_depth);
         let blend = self.parameters.as_ref().is_some_and(|p| p.blend);
@@ -712,9 +719,14 @@ impl Player {
             if self
                 .parameters
                 .as_ref()
-                .is_some_and(|p| p.post || p.hold || p.water_plane.is_some())
+                .is_some_and(|p| p.post || p.hold || p.water_plane.is_some() || depth::far_blends())
             {
                 self.before_depth_kept = self.copy_depth(2, BEFORE_DEPTH).is_some();
+                let kept = self.before_depth.as_ref().filter(|_| self.before_depth_kept);
+                let bound = kept.is_some_and(|copy| self.renderer.far_land_bound.as_ref() == Some(&copy.texture));
+                if let Some(terms) = land_terms.filter(|_| bound) {
+                    self.renderer.far_land = depth::far_land(terms, &facts.projection);
+                }
             } else {
                 pass_report::note_skipped(BEFORE_DEPTH, "no post chain, no held shapes and no water plane read it");
             }

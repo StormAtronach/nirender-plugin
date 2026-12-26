@@ -110,6 +110,7 @@ const UBER: PipelineKey = PipelineKey {
     target: TARGET_SCENE,
     stages: 0,
     debug: 0,
+    past_far: false,
 };
 /// The base of a key of [`UBER_SET`] that draws into a texture of the game: one sample.
 const TEXTURE: PipelineKey = PipelineKey {
@@ -620,6 +621,7 @@ fn pipeline_from_words(words: &[u32]) -> Option<PipelineKey> {
         stages: 0,
         // The list keeps no variant.
         debug: 0,
+        past_far: false,
     })
 }
 
@@ -1049,7 +1051,11 @@ impl StageShaders {
     /// Notes a pipeline of the uber-shader of normal play that the frame thread made, for the
     /// list: the next start makes it on the thread.
     pub(crate) fn note_uber_made(&mut self, key: PipelineKey) {
-        if self.list.is_some() && key.stages == 0 && key.debug == 0 && self.made.insert((key, None)) {
+        if self.list.is_some()
+            && key.stages == 0
+            && key.debug == 0
+            && self.made.insert((PipelineKey { past_far: false, ..key }, None))
+        {
             self.changed = true;
         }
     }
@@ -1245,7 +1251,14 @@ impl StageShaders {
                         continue;
                     }
                     if let Some(stage) = self.keys.get(key.stages as usize) {
-                        if self.made.insert((PipelineKey { stages: 0, ..key }, Some(*stage))) {
+                        if self.made.insert((
+                            PipelineKey {
+                                stages: 0,
+                                past_far: false,
+                                ..key
+                            },
+                            Some(*stage),
+                        )) {
                             self.changed = true;
                         }
                     }
@@ -2220,6 +2233,7 @@ mod tests {
             target: TARGET_SCENE,
             stages: 0,
             debug: 0,
+            past_far: false,
         };
         let words = pipeline_words(&pipeline);
         assert_eq!(pipeline_from_words(&words), Some(pipeline));
@@ -2436,6 +2450,7 @@ mod tests {
             target: TARGET_SCENE,
             stages,
             debug,
+            past_far: false,
         }
     }
 

@@ -141,7 +141,10 @@ pub struct SceneData {
     /// x: 1 when the view takes the point lights of the world from the clusters (the main
     /// view, `MGE_XE_LIGHTS=world`); a view of its own keeps the lights of the draw.
     pub world_lights: [u32; 4],
-    pub padding: [u32; 48],
+    /// The distant land for the blends past the far plane ([`Renderer::far_land`]); zero in a
+    /// view of its own, which has no such depth.
+    pub far_land: [f32; 4],
+    pub padding: [u32; 44],
 }
 const _: () = assert!(core::mem::size_of::<SceneData>() == SCENE_SIZE);
 
@@ -3913,7 +3916,8 @@ impl Player {
             },
             ambient_scale: [1.0; 4],
             world_lights: [0; 4],
-            padding: [0; 48],
+            far_land: [0.0; 4],
+            padding: [0; 44],
         };
         // The fog of the extension for the world, as a draw of the world gets it: the world
         // camera's main view, and a view of its own sees the same world.
@@ -4045,6 +4049,7 @@ impl Player {
         let mut scene = self.view_scene(&view_facts, self.world_fog_range(), shade.as_ref());
         // The view takes the point lights of the world when the frame binned them.
         scene.world_lights[0] = (self.renderer.clusters.world && self.renderer.clusters.world_built) as u32;
+        scene.far_land = self.renderer.far_land;
         self.lights_drawn = Some(lights);
         self.renderer.scene_main = scene;
         self.renderer.write_scene(0, &scene);
@@ -4657,6 +4662,7 @@ mod list_tests {
             target: TARGET_SCENE,
             stages: 0,
             debug: 0,
+            past_far: false,
         };
         let mut textures = [0; STAGES];
         textures[0] = texture;
@@ -4770,6 +4776,7 @@ mod list_tests {
             target: TARGET_SCENE,
             stages: 0,
             debug: 0,
+            past_far: false,
         }
     }
 
@@ -6692,6 +6699,7 @@ mod join_tests {
             target: TARGET_SCENE,
             stages: 0,
             debug: 0,
+            past_far: false,
         }
     }
 
