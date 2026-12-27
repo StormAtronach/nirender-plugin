@@ -49,7 +49,13 @@
 //! the keys of the uber-shader that the frame thread made in a start with no list), so that a first
 //! start is as quick as one with a list of them. The frame thread takes such a pipeline at the key's
 //! first draw, and makes a key itself only when the thread has not given it back yet. The report
-//! counts both. Each pipeline of the uber-shader that a session makes goes to the list.
+//! counts both.
+//!
+//! The list keeps what draws used, not all that the thread made: each line has its age, the sessions
+//! since a draw last used the pipeline. The recent lines ([`RECENT_AGE`]) go first, in the order of
+//! their first draws, and a game load waits for them ([`StageShaders::readiness`]). The others, and
+//! the keys of the seed that the list does not have, go behind them, and an old line leaves the list
+//! ([`KEPT_AGE`]).
 //!
 //! A debug view with code in the world shader ([`crate::debug_lines::world_variant`]) draws
 //! with a variant of the world shader's text. A module is kept by its variant, so a draw of the
@@ -57,7 +63,7 @@
 //! a variant do not go to the list, and a change of the variant drops them.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -79,8 +85,15 @@ const LIST_HEADER: &str = "numidium stage pipelines";
 /// (the seed, [`UBER_SET`]). The area bit 8192 (W632, [`crate::AREA_READ_BIT`]) is in the shade
 /// word; a line written before it reads as before, so the format does not change. The same holds for the PBR bit 4096 (W755, [`crate::PBR_BIT`]), the land bit 16384 (W811,
 /// [`crate::LAND_BIT`]), and for the pipeline key's target
-/// (W766) in word 20, where a line written before it has 0, the target of the scene.
-const LIST_FORMAT: u32 = 7;
+/// (W766) in word 20, where a line written before it has 0, the target of the scene. 8: each line
+/// starts with its age, the number of sessions since a draw last used the pipeline.
+const LIST_FORMAT: u32 = 8;
+/// A pipeline of the list goes first, and a game load waits for it, when a draw used it in one of the
+/// last sessions: its age is at most this. More than one session, because a session that ends in the
+/// main menu draws nothing of the world.
+const RECENT_AGE: u32 = 2;
+/// The list drops a pipeline that no draw used for more sessions than this.
+const KEPT_AGE: u32 = 20;
 /// The frames between two writes of a changed list.
 const SAVE_FRAMES: u32 = 600;
 /// The list's pipelines go to the thread while it has fewer jobs than this, so that a key of
@@ -728,13 +741,22 @@ pub(crate) struct StageShaders {
     /// The install's folder that names the list ([`install_text`]), for the list's log lines.
     install: Option<String>,
     list: Option<PathBuf>,
-    /// The pipelines of the list not yet sent to the thread (`stages` 0), with their stage keys;
-    /// [`None`] for a pipeline of the uber-shader.
+    /// The lines of the list as the start read them, in their order, each with its age.
+    loaded: Vec<(Listed, u32)>,
+    /// The recent pipelines of the list ([`RECENT_AGE`]) not yet sent to the thread (`stages` 0), with
+    /// their stage keys; [`None`] for a pipeline of the uber-shader.
     queued: VecDeque<Listed>,
-    /// The stage pipelines that the list sent to the thread and that it has not given back yet.
-    list_pending: FxHashSet<PipelineKey>,
-    /// The pipelines made in this session, with their stage keys, for the list.
-    made: FxHashSet<Listed>,
+    /// The other pipelines of the list, and the keys of [`UBER_SET`] that it does not have. They go to the
+    /// thread after `queued`, and no game load waits for them.
+    queued_older: VecDeque<Listed>,
+    /// The stage pipelines that the list sent to the thread and that it has not given back yet; true for a
+    /// recent one.
+    list_pending: FxHashMap<PipelineKey, bool>,
+    /// The stage pipelines of normal play that the thread made, until their first draw.
+    stage_ready: FxHashMap<PipelineKey, wgpu::RenderPipeline>,
+    /// The pipelines that a draw of this session used, for the list, each with its place in the order of
+    /// the first draws.
+    drawn: FxHashMap<Listed, usize>,
     changed: bool,
     frames_since_save: u32,
     // Counts for the report.
@@ -802,9 +824,12 @@ impl StageShaders {
             done: None,
             install: None,
             list: None,
+            loaded: Vec::new(),
             queued: VecDeque::new(),
-            list_pending: FxHashSet::default(),
-            made: FxHashSet::default(),
+            queued_older: VecDeque::new(),
+            list_pending: FxHashMap::default(),
+            stage_ready: FxHashMap::default(),
+            drawn: FxHashMap::default(),
             changed: false,
             frames_since_save: 0,
             made_count: 0,
@@ -1020,25 +1045,34 @@ impl StageShaders {
         self.warm_uber(frame_samples);
     }
 
-    /// Sends the list's pipelines of the uber-shader to the thread, all at once and ahead of its
-    /// stage keys: the uber-shader draws every key whose pipeline is not made yet. A list that
-    /// gave nothing (no list, or one not read) takes the keys of [`UBER_SET`], with
-    /// `frame_samples` in place of [`FRAME_SAMPLES`]. The first job carries the world shader's own
-    /// text as the module of the uber-shader.
+    /// Sends the list's recent pipelines of the uber-shader to the thread, all at once and ahead of its
+    /// stage keys: the uber-shader draws every key whose pipeline is not made yet. The keys of
+    /// [`UBER_SET`] (with `frame_samples` in place of [`FRAME_SAMPLES`]) go at once when the list gave
+    /// nothing (no list, or one not read). Else those that the list does not have go with its older
+    /// pipelines, the uber-shader's first: the frame's thread makes one that is late. The first job
+    /// carries the world shader's own text as the module of the uber-shader.
     fn warm_uber(&mut self, frame_samples: u32) {
-        if self.queued.is_empty() {
-            for key in UBER_SET {
-                let samples = if key.samples == FRAME_SAMPLES {
-                    frame_samples
-                } else {
-                    key.samples
-                };
-                self.queued.push_back((PipelineKey { samples, ..key }, None));
-            }
+        let seed = UBER_SET.map(|key| {
+            let samples = if key.samples == FRAME_SAMPLES {
+                frame_samples
+            } else {
+                key.samples
+            };
+            (PipelineKey { samples, ..key }, None)
+        });
+        if self.queued.is_empty() && self.queued_older.is_empty() {
+            self.queued.extend(seed);
+        } else {
+            let listed: FxHashSet<Listed> = self.queued.iter().chain(&self.queued_older).copied().collect();
+            self.queued_older.extend(seed.iter().filter(|key| !listed.contains(key)));
         }
-        let (uber, stage): (VecDeque<Listed>, VecDeque<Listed>) = std::mem::take(&mut self.queued)
-            .into_iter()
-            .partition(|(_, stage)| stage.is_none());
+        let is_uber = |(_, stage): &Listed| stage.is_none();
+        let (mut older, older_stage): (VecDeque<Listed>, VecDeque<Listed>) =
+            std::mem::take(&mut self.queued_older).into_iter().partition(is_uber);
+        older.extend(older_stage);
+        self.queued_older = older;
+        let (uber, stage): (VecDeque<Listed>, VecDeque<Listed>) =
+            std::mem::take(&mut self.queued).into_iter().partition(is_uber);
         self.queued = stage;
         for (key, _) in uber {
             if !self.send_uber(key) {
@@ -1061,15 +1095,45 @@ impl StageShaders {
         true
     }
 
-    /// Notes a pipeline of the uber-shader of normal play that the frame thread made, for the
+    /// Notes a pipeline of the uber-shader of normal play that the frame thread made for a draw, for the
     /// list: the next start makes it on the thread.
     pub(crate) fn note_uber_made(&mut self, key: PipelineKey) {
-        if self.list.is_some()
-            && key.stages == 0
-            && key.debug == 0
-            && self.made.insert((PipelineKey { past_far: false, ..key }, None))
-        {
+        if key.stages == 0 && key.debug == 0 {
+            self.note_drawn(key);
+        }
+    }
+
+    /// A pipeline as the list has it, or [`None`] for a stage key that this session does not have.
+    fn listed(&self, key: PipelineKey) -> Option<Listed> {
+        let stage = match key.stages {
+            0 => None,
+            id => Some(*self.keys.get(id as usize)?),
+        };
+        let pipeline = PipelineKey {
+            stages: 0,
+            past_far: false,
+            ..key
+        };
+        Some((pipeline, stage))
+    }
+
+    /// Notes the first draw with a pipeline of normal play, for the list.
+    fn note_drawn(&mut self, key: PipelineKey) {
+        if self.list.is_none() {
+            return;
+        }
+        let Some(listed) = self.listed(key) else { return };
+        let place = self.drawn.len();
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.drawn.entry(listed) {
+            entry.insert(place);
             self.changed = true;
+        }
+    }
+
+    /// Takes a pipeline that cannot be made off the list.
+    fn drop_listed(&mut self, key: PipelineKey) {
+        if let Some(listed) = self.listed(key) {
+            self.loaded.retain(|(of_list, _)| *of_list != listed);
         }
     }
 
@@ -1082,6 +1146,7 @@ impl StageShaders {
         let pipeline = self.uber_ready.remove(&key);
         if pipeline.is_some() {
             self.uber_ahead += 1;
+            self.note_drawn(key);
         } else {
             self.uber_late += 1;
         }
@@ -1134,11 +1199,18 @@ impl StageShaders {
         }
         let mut dropped = 0;
         for line in lines {
-            let Some(entry) = listed_from_line(line) else {
+            let entry = line
+                .split_once(' ')
+                .and_then(|(age, listed)| Some((listed_from_line(listed)?, age.parse().ok()?)));
+            let Some((listed, age)) = entry else {
                 dropped += 1;
                 continue;
             };
-            self.queued.push_back(entry);
+            self.loaded.push((listed, age));
+            match age {
+                0..=RECENT_AGE => self.queued.push_back(listed),
+                _ => self.queued_older.push_back(listed),
+            }
         }
         if dropped != 0 {
             println!(
@@ -1147,20 +1219,23 @@ impl StageShaders {
             );
         }
         println!(
-            "stage shaders: {} pipelines of the list at {} are made behind the keys of first use",
+            "stage shaders: {} pipelines of the list, and then {} not drawn in the last {} sessions, at {} are made behind the keys of first use",
             self.queued.len(),
+            self.queued_older.len(),
+            RECENT_AGE + 1,
             self.list_place(&path)
         );
     }
 
-    /// Sends the list's pipelines to the thread while it has fewer than [`LIST_BATCH`] jobs. A
-    /// pipeline whose stage key would pass [`LIST_KEYS`] is left out, and the next save drops it.
+    /// Sends the list's pipelines to the thread while it has fewer than [`LIST_BATCH`] jobs, the recent
+    /// ones first. A pipeline whose stage key would pass [`LIST_KEYS`] is left out.
     fn send_queued(&mut self) {
         while self.pending.len() < LIST_BATCH {
-            let Some(listed) = self.queued.pop_front() else {
+            let recent = !self.queued.is_empty();
+            let Some(listed) = self.queued.pop_front().or_else(|| self.queued_older.pop_front()) else {
                 return;
             };
-            if self.made.contains(&listed) {
+            if self.drawn.contains_key(&listed) {
                 continue;
             }
             let (pipeline, Some(stage)) = listed else {
@@ -1178,14 +1253,15 @@ impl StageShaders {
                 }
             };
             let key = as_drawn(PipelineKey { stages: id, ..pipeline });
-            if id == 0 || self.pending.contains(&key) {
+            if id == 0 || self.pending.contains(&key) || self.stage_ready.contains_key(&key) {
                 continue;
             }
             if self.send(key) {
                 self.from_list += 1;
-                self.list_pending.insert(key);
+                self.list_pending.insert(key, recent);
             } else if self.failed_sources.contains(&self.module_of(&key)) {
                 self.list_refused += 1;
+                self.drop_listed(key);
             }
         }
     }
@@ -1231,9 +1307,10 @@ impl StageShaders {
         let Some(done) = &self.done else { return };
         // The failed pipelines are noted after the loop, which holds the channel.
         let mut failed = Vec::new();
+        let mut failed_of_list = Vec::new();
         while let Ok(Done { key, pipeline }) = done.try_recv() {
             self.pending.remove(&key);
-            let of_list = self.list_pending.remove(&key);
+            let of_list = self.list_pending.remove(&key).is_some();
             // The list does not keep the pipelines of the other parts: a draw waits for none.
             if key.part != crate::data::DrawPart::Picture {
                 match pipeline {
@@ -1247,16 +1324,14 @@ impl StageShaders {
             // A key of the uber set waits for its first draw ([`StageShaders::uber_pipeline`]). When the frame thread
             // made it first, the thread's copy is not needed.
             if key.stages == 0 {
-                if pipeline.is_some() && self.made.insert((key, None)) {
-                    self.changed = true;
-                }
                 match pipeline {
                     Some(pipeline) if !self.uber_drawn.contains(&key) => {
                         self.uber_ready.insert(key, pipeline);
                     }
                     Some(_) => {}
                     None => {
-                        println!("stage shaders: a pipeline of the uber set failed; the frame makes it at its first draw")
+                        println!("stage shaders: a pipeline of the uber set failed; the frame makes it at its first draw");
+                        failed_of_list.push(key);
                     }
                 }
                 continue;
@@ -1267,28 +1342,19 @@ impl StageShaders {
             }
             match pipeline {
                 Some(pipeline) => {
-                    pipelines.insert(key, std::rc::Rc::new(pipeline));
                     self.made_count += 1;
-                    // The list keeps the pipelines of normal play only.
-                    if key.debug != 0 {
-                        continue;
-                    }
-                    if let Some(stage) = self.keys.get(key.stages as usize) {
-                        if self.made.insert((
-                            PipelineKey {
-                                stages: 0,
-                                past_far: false,
-                                ..key
-                            },
-                            Some(*stage),
-                        )) {
-                            self.changed = true;
-                        }
+                    // The list keeps the pipelines of normal play only: one of them waits for its first
+                    // draw ([`StageShaders::pipeline`]), which notes it.
+                    if key.debug == 0 {
+                        self.stage_ready.insert(key, pipeline);
+                    } else {
+                        pipelines.insert(key, std::rc::Rc::new(pipeline));
                     }
                 }
                 None => {
                     if of_list {
                         self.list_failed += 1;
+                        failed_of_list.push(key);
                     }
                     failed.push(key);
                 }
@@ -1296,6 +1362,9 @@ impl StageShaders {
         }
         for key in failed {
             self.note_failed_pipeline(key);
+        }
+        for key in failed_of_list {
+            self.drop_listed(key);
         }
         self.send_queued();
     }
@@ -1350,6 +1419,12 @@ impl StageShaders {
     ) -> Option<std::rc::Rc<wgpu::RenderPipeline>> {
         if let Some(pipeline) = pipelines.get(&key) {
             return Some(pipeline.clone());
+        }
+        if let Some(pipeline) = self.stage_ready.remove(&key) {
+            let pipeline = std::rc::Rc::new(pipeline);
+            pipelines.insert(key, pipeline.clone());
+            self.note_drawn(key);
+            return Some(pipeline);
         }
         self.not_ready.insert(key.stages);
         if self.failed.contains(&key) {
@@ -1494,14 +1569,15 @@ impl StageShaders {
         }
     }
 
-    /// The list's pipelines still to come: those not sent to the thread, and those sent that it
+    /// The list's recent pipelines still to come: those not sent to the thread, and those sent that it
     /// has not given back.
     pub(crate) fn list_left(&self) -> (usize, usize) {
-        (self.queued.len(), self.list_pending.len())
+        let sent = self.list_pending.values().filter(|recent| **recent).count();
+        (self.queued.len(), sent)
     }
 
     /// What the stage shaders still make for the frames to come, for the extension
-    /// ([`crate::Extension::host_readiness`]): the list's pipelines not made yet.
+    /// ([`crate::Extension::host_readiness`]): the list's recent pipelines not made yet.
     pub(crate) fn readiness(&self) -> crate::HostReadiness {
         let (queued, sent) = self.list_left();
         crate::HostReadiness {
@@ -1517,6 +1593,9 @@ impl StageShaders {
         }
     }
 
+    /// Writes the list when it changed: the pipelines that this session drew, in the order of their first
+    /// draws and with the age 0, then the other lines that the start read, one session older. So the
+    /// lines stay in the order of their age.
     pub(crate) fn save(&mut self) {
         self.frames_since_save = 0;
         if !self.changed {
@@ -1525,10 +1604,15 @@ impl StageShaders {
         self.changed = false;
         let Some(path) = self.list.clone() else { return };
         let mut text = format!("{LIST_HEADER} {LIST_FORMAT} {:016x}\n", self.world_hash);
-        let entries: HashSet<&Listed> = self.made.iter().chain(self.queued.iter()).collect();
-        for listed in entries {
-            text.push_str(&listed_line(listed));
-            text.push('\n');
+        let mut drawn: Vec<(&Listed, usize)> = self.drawn.iter().map(|(listed, place)| (listed, *place)).collect();
+        drawn.sort_unstable_by_key(|(_, place)| *place);
+        let not_drawn = self
+            .loaded
+            .iter()
+            .filter(|(listed, age)| *age < KEPT_AGE && !self.drawn.contains_key(listed))
+            .map(|(listed, age)| (listed, age + 1));
+        for (listed, age) in drawn.into_iter().map(|(listed, _)| (listed, 0)).chain(not_drawn) {
+            text.push_str(&format!("{age} {}\n", listed_line(listed)));
         }
         let written = path
             .parent()
@@ -1669,6 +1753,7 @@ mod tests {
     use crate::data::RECORD_STAGES;
     use crate::debug_lines::view_id;
     use bytemuck::Zeroable;
+    use std::collections::HashSet;
 
     fn world() -> String {
         world_of(crate::request::TextureTier::A)
@@ -2407,7 +2492,7 @@ mod tests {
     fn writer_of(world_source: &str, path: &std::path::Path) -> StageShaders {
         let mut shaders = StageShaders::new(true, world_source);
         shaders.list = Some(path.to_path_buf());
-        shaders.made.insert((pipeline_key(0, 0), Some(key(1, 0))));
+        shaders.drawn.insert((pipeline_key(0, 0), Some(key(1, 0))), 0);
         shaders.changed = true;
         shaders
     }
@@ -2457,6 +2542,60 @@ mod tests {
             shaders.load_list();
             assert!(shaders.queued.is_empty(), "{other}");
         }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The list keeps the age of each line: the pipelines that the session drew come first with the age 0, in the
+    /// order of their first draws, the others get one session older, and one past [`KEPT_AGE`] goes. A second save
+    /// of the same session changes no age. The recent lines go to the thread first, and they alone hold a load.
+    #[test]
+    fn the_list_keeps_the_age_of_each_pipeline() {
+        let path = test_list("ages");
+        let entry = |fvf: u32| {
+            (
+                PipelineKey {
+                    fvf,
+                    ..pipeline_key(0, 0)
+                },
+                Some(key(1, 0)),
+            )
+        };
+        let line = |fvf: u32, age: u32| format!("{age} {}", listed_line(&entry(fvf)));
+        let written = [
+            line(1, 0),
+            line(2, RECENT_AGE),
+            line(3, RECENT_AGE + 1),
+            line(4, KEPT_AGE - 1),
+            line(5, KEPT_AGE),
+        ];
+        let header = format!("{LIST_HEADER} {LIST_FORMAT} {:016x}", text_hash(&world()));
+        std::fs::write(&path, format!("{header}\n{}\n", written.join("\n"))).unwrap();
+
+        let (mut shaders, _jobs) = live_shaders();
+        shaders.list = Some(path.clone());
+        shaders.load_list();
+        assert_eq!(shaders.queued, [entry(1), entry(2)]);
+        assert_eq!(shaders.queued_older, [entry(3), entry(4), entry(5)]);
+        assert_eq!(shaders.readiness().list_jobs, 2);
+        shaders.send_queued();
+        assert_eq!(shaders.list_pending.len(), LIST_BATCH);
+        assert_eq!(shaders.readiness().list_jobs, 2, "the older ones in the thread do not count");
+
+        let id = shaders.intern(key(1, 0));
+        for fvf in [9, 3, 9] {
+            shaders.note_drawn(PipelineKey {
+                fvf,
+                ..pipeline_key(id, 0)
+            });
+        }
+        let after = [line(9, 0), line(3, 0), line(1, 1), line(2, RECENT_AGE + 1), line(4, KEPT_AGE)];
+        for _ in 0..2 {
+            shaders.changed = true;
+            shaders.save();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(text.lines().skip(1).collect::<Vec<_>>(), after);
+        }
+        shaders.list = None;
         std::fs::remove_file(&path).unwrap();
     }
 
@@ -2798,7 +2937,7 @@ mod tests {
         let mut writer = StageShaders::new(true, &world());
         writer.list = Some(path.clone());
         writer.note_uber_made(uber);
-        writer.made.insert(stage);
+        writer.drawn.insert(stage, 1);
         assert!(writer.changed);
         drop(writer);
         let (mut shaders, job_receiver) = live_shaders();
@@ -2812,12 +2951,13 @@ mod tests {
         assert_eq!(jobs[0].source.as_deref(), Some(shaders.world_source.as_str()));
         assert_eq!(shaders.uber_set, [uber]);
         assert_eq!(shaders.queued, [stage]);
+        assert_eq!(shaders.queued_older.len(), UBER_SET.len(), "the seed waits behind the list");
         shaders.list = None;
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// B12: a pipeline of the uber-shader that the thread made goes to the list, and so does one that the frame
-    /// thread made; one of a variant, one with a stage key and one of a session with no list do not.
+    /// B12: a pipeline of the uber-shader that the frame thread made for a draw goes to the list; one that the
+    /// thread could not make, one of a variant, one with a stage key and one of a session with no list do not.
     #[test]
     fn a_made_pipeline_of_the_uber_shader_goes_to_the_list() {
         let (mut shaders, _job_receiver) = live_shaders();
@@ -2836,7 +2976,7 @@ mod tests {
             .unwrap();
         let mut pipelines = rustc_hash::FxHashMap::default();
         shaders.receive(&mut pipelines);
-        assert!(shaders.made.is_empty() && !shaders.changed);
+        assert!(shaders.drawn.is_empty() && !shaders.changed);
         let frame = PipelineKey { fvf: 2, ..first };
         shaders.note_uber_made(frame);
         shaders.note_uber_made(PipelineKey {
@@ -2844,7 +2984,7 @@ mod tests {
             ..first
         });
         shaders.note_uber_made(PipelineKey { stages: 1, ..first });
-        assert_eq!(shaders.made.iter().copied().collect::<Vec<_>>(), [(frame, None)]);
+        assert_eq!(shaders.drawn.keys().copied().collect::<Vec<_>>(), [(frame, None)]);
         assert!(shaders.changed);
         shaders.list = None;
         shaders.changed = false;
@@ -2892,7 +3032,7 @@ mod tests {
         assert!(!shaders.pending.contains(&first));
         assert!(shaders.uber_ready.is_empty());
         assert!(pipelines.is_empty());
-        assert!(shaders.made.is_empty(), "the list keeps no pipeline that failed");
+        assert!(shaders.drawn.is_empty(), "the list keeps no pipeline that failed");
 
         let report = shaders.uber_set_report();
         assert!(
@@ -3155,7 +3295,7 @@ mod tests {
         shaders.queued.push_back((pipeline_key(0, 0), Some(key(1, 0))));
         shaders.send_queued();
         assert_eq!(shaders.list_left(), (0, 1));
-        let sent = *shaders.list_pending.iter().next().expect("the list's job");
+        let sent = *shaders.list_pending.keys().next().expect("the list's job");
         done_sender
             .send(Done {
                 key: sent,

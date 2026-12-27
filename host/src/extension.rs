@@ -663,7 +663,8 @@ pub struct HeldDraw {
 /// it is made (W640 part 3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostReadiness {
-    /// The stage pipelines of the list that are not made yet: those not sent to the thread, and
+    /// The stage pipelines of the list that a draw used in one of the last sessions and that are not
+    /// made yet: those not sent to the thread, and
     /// those sent that it has not given back. The keys of the uber set of a start with no list are
     /// not in it. 0 when the stage shaders are off and when the list is made.
     pub list_jobs: usize,
