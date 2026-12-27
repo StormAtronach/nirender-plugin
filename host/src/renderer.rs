@@ -3038,6 +3038,7 @@ impl Renderer {
     fn start_wanted_stage_shaders(&mut self) {
         if self.world.stages_wanted && !self.world.stages_running {
             self.stage_shaders.start(self.maker.clone(), self.samples);
+            self.made_levels.start_pipelines(&self.device);
             self.world.stages_running = true;
         }
     }
@@ -4701,6 +4702,38 @@ mod made_levels_gpu_tests {
             renderer.made_levels.census_line(),
             "made mip levels by size: the one-level textures by their larger side: 16 or less: BC1 1, BC2 0, BC3 0, decoded 1, other 0; 32 or less: BC1 0, BC2 0, BC3 0, decoded 0, other 0; 64 or less: BC1 0, BC2 0, BC3 1, decoded 0, other 0; larger: BC1 0, BC2 1, BC3 0, decoded 0, other 0; the jobs that still wait for a use: 16 or less: 0, 32 or less: 0, 64 or less: 1, larger: 1"
         );
+    }
+
+    /// The pipelines of a live session come from a thread: a job waits for them, no frame makes
+    /// them, and then the levels are made.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn made_levels_gpu_a_job_waits_for_the_pipelines_of_the_thread() {
+        let mut renderer = renderer();
+        renderer.made_levels.start_pipelines(&renderer.device);
+        renderer.texture(&record(5, 0, 64, 64, DXT5, &checker(DXT5, 64, 64)));
+        let mut longest = std::time::Duration::ZERO;
+        let mut waited = 0;
+        for _ in 0..5000 {
+            let mut encoder = renderer.device.create_command_encoder(&Default::default());
+            let started = std::time::Instant::now();
+            renderer.run_made_levels(&mut encoder);
+            longest = longest.max(started.elapsed());
+            renderer.queue.submit([encoder.finish()]);
+            if !renderer.made_levels.waits(5) {
+                break;
+            }
+            waited += 1;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        println!("{waited} frames waited; the longest call took {longest:?}");
+        assert!(
+            waited > 0,
+            "the first frame has the pipelines already: the test shows nothing"
+        );
+        assert_eq!(renderer.made_levels.counts.done, 1);
+        let held = renderer.texture_objects[&5].0.clone();
+        assert_eq!(held.mip_level_count(), 7);
     }
 
     /// Test 3: a write of level 0 starts the job again; a texture made again drops its job; the

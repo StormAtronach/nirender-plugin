@@ -34,6 +34,7 @@
 //! from run to run (the W770 design, section 5).
 
 use std::collections::VecDeque;
+use std::sync::mpsc;
 
 use rustc_hash::FxHashMap;
 
@@ -630,7 +631,8 @@ pub(crate) fn shrink_texel(role: Role, texels: [[f32; 4]; 4]) -> [f32; 4] {
     }
 }
 
-/// The pipelines, made at the first job.
+/// The pipelines of the made levels: a live session makes them on a thread
+/// ([`MadeLevels::start_pipelines`]), a replay at its first job.
 struct Pipelines {
     shrink: wgpu::ComputePipeline,
     encoders: [wgpu::ComputePipeline; 3],
@@ -673,7 +675,6 @@ impl Pipelines {
             source: wgpu::ShaderSource::Wgsl(shaders.tail.into()),
         });
         let pipeline = |module: &wgpu::ShaderModule, entry: &str| {
-            let _long = crate::LongStep::begin();
             device.counted_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: None,
@@ -892,6 +893,8 @@ pub(crate) struct MadeLevels {
     #[cfg(test)]
     pub(crate) encoder_without_offset: bool,
     pipelines: Option<Pipelines>,
+    /// The thread that makes the pipelines, until it gives them ([`MadeLevels::start_pipelines`]).
+    making: Option<mpsc::Receiver<Pipelines>>,
     pub(crate) counts: Counts,
     /// Each frame makes all the queued levels, with no budget: set for a replay (`cli.rs`), so
     /// that a replay's picture does not depend on the frames since a texture's load. The dual
@@ -1162,6 +1165,53 @@ impl MadeLevels {
         shaders
     }
 
+    /// Makes the pipelines on a thread, for a live session. On DirectX 12 their compile takes
+    /// about 200 ms, and on the frame's thread that is a hitch at the first job. Until the thread
+    /// gives them, the jobs wait and their textures draw with level 0.
+    pub(crate) fn start_pipelines(&mut self, device: &wgpu::Device) {
+        if self.pipelines.is_some() || self.making.is_some() {
+            return;
+        }
+        let (sender, making) = mpsc::channel();
+        let (device, shaders) = (device.clone(), self.shaders());
+        let spawned = std::thread::Builder::new()
+            .name("made level pipelines".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let pipelines = Pipelines::new(&device, shaders);
+                println!(
+                    "made mip levels: the pipelines are made on a thread in {:.0} ms",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+                // The session can end before the pipelines are made.
+                let _ = sender.send(pipelines);
+            });
+        match spawned {
+            Ok(_) => self.making = Some(making),
+            Err(error) => println!("made mip levels: no thread for the pipelines ({error}); the first job makes them"),
+        }
+    }
+
+    /// The pipelines, or [`None`] while the thread makes them. With no thread, or when the thread
+    /// ended without them, this call makes them.
+    fn take_pipelines(&mut self, device: &wgpu::Device) -> Option<Pipelines> {
+        if let Some(pipelines) = self.pipelines.take() {
+            return Some(pipelines);
+        }
+        if let Some(making) = &self.making {
+            match making.try_recv() {
+                Ok(pipelines) => {
+                    self.making = None;
+                    return Some(pipelines);
+                }
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => self.making = None,
+            }
+        }
+        let _long = crate::LongStep::begin();
+        Some(Pipelines::new(device, self.shaders()))
+    }
+
     /// A job whose levels are all made goes to `done`.
     fn finish(&mut self, job: Job, frame: u32, done: &mut Vec<Done>) {
         self.counts.done += 1;
@@ -1203,15 +1253,14 @@ impl MadeLevels {
             self.counts.held_last = 0;
             return done;
         }
+        let Some(pipelines) = self.take_pipelines(device) else {
+            return done;
+        };
         self.make_clock(device, queue);
         let limit = self.limit();
         if let Clock::On(clock) = &mut self.clock {
             clock.begin(encoder);
         }
-        let pipelines = self
-            .pipelines
-            .take()
-            .unwrap_or_else(|| Pipelines::new(device, self.shaders()));
         let mut work = FrameCounts::default();
         let mut spent = Spent::default();
         let mut temporaries = 0u64;
