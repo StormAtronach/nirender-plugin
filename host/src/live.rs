@@ -732,6 +732,7 @@ impl SlowFrames {
             });
         self.by_tag = [(0, 0); TAG_SLOTS];
         self.times_at = *times;
+        self.idle_at = idle;
         self.at = now;
         line
     }
