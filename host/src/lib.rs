@@ -1013,6 +1013,8 @@ struct Renderer {
     /// The morphs of the geometries whose targets the plugin sent (`morph.rs`), made at the
     /// first `MORPH_TARGETS` record.
     morphs: Option<morph::Morphs>,
+    /// The compute pass of the tangents (W767), with the PBR maps on.
+    tangents: Option<tangents::TangentPass>,
     /// The material records by handle, and the states derived from them by (handle, texture
     /// sets of the geometry).
     materials: FxHashMap<u32, material::Material>,

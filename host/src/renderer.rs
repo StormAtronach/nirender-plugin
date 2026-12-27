@@ -1135,7 +1135,11 @@ impl Renderer {
                     },
                 VERTEX_CHUNK,
             ),
-            index_pool: pool::Pool::new("game indexes", wgpu::BufferUsages::INDEX, INDEX_CHUNK),
+            index_pool: pool::Pool::new(
+                "game indexes",
+                wgpu::BufferUsages::INDEX | wgpu::BufferUsages::STORAGE,
+                INDEX_CHUNK,
+            ),
             influences,
             pbr: crate::switches::switches().pbr == Some(true),
             pbr_smoothness: false,
@@ -1146,6 +1150,7 @@ impl Renderer {
             quad_indexes: None,
             particle_quads: None,
             morphs: None,
+            tangents: None,
             materials: FxHashMap::default(),
             derived: FxHashMap::default(),
             defaults,
@@ -2353,13 +2358,14 @@ impl Renderer {
         } else {
             None
         };
-        // The tangents of the vertices (W767), from the record's vertices with the game's
-        // stride. With them, the vertices in the pool are wider by the tangent: the pool's format
-        // and stride.
-        let tangents = self.vertex_tangents(fvf, stride, vertices, vertex_bytes, index_bytes, entries, &strip_lengths);
-        let (pool_fvf, pool_stride) = match tangents {
-            Some(_) => (fvf | crate::tangents::FVF_TANGENTS, stride + crate::tangents::TANGENT_BYTES),
-            None => (fvf, stride),
+        // With tangents (W767) the vertices in the pool are wider by the tangent: the pool's
+        // format and stride. A compute pass before the draws makes them ([`Renderer::flush_tangents`]).
+        let with_tangents = self.pbr && crate::tangents::Layout::of(fvf, stride).is_some();
+        let (pool_fvf, pool_stride) = if with_tangents {
+            self.tangent_pass().want(handle);
+            (fvf | crate::tangents::FVF_TANGENTS, stride + crate::tangents::TANGENT_BYTES)
+        } else {
+            (fvf, stride)
         };
         let same_layout = self.geometries.get(&handle).filter(|old| {
             list.is_none()
@@ -2381,8 +2387,7 @@ impl Renderer {
             .map(|old| (old.vertex_range.as_ref(), old.index_range.as_ref()))
         {
             let fits = |range: &pool::Range, bytes: &[u8]| (bytes.len() as u64).next_multiple_of(4).max(4) == range.size;
-            // A new version writes its tangents too: each vertex keeps its own.
-            let pool_bytes = crate::tangents::pool_vertices(vertex_bytes, stride, tangents.as_deref());
+            let pool_bytes = crate::tangents::pool_vertices(vertex_bytes, stride, with_tangents);
             if fits(vertex_range, &pool_bytes) && fits(index_range, index_bytes) {
                 pool::Pool::rewrite(&self.queue, vertex_range, &pool_bytes);
                 pool::Pool::rewrite(&self.queue, index_range, index_bytes);
@@ -2410,7 +2415,7 @@ impl Renderer {
         };
         let vertex_bytes = moved.as_deref().unwrap_or(vertex_bytes);
         // The tangents go last, after the moves of the influences with the game's stride.
-        let pool_bytes = crate::tangents::pool_vertices(vertex_bytes, stride, tangents.as_deref());
+        let pool_bytes = crate::tangents::pool_vertices(vertex_bytes, stride, with_tangents);
         let vertex_range = self
             .vertex_pool
             .take(&self.device, &self.queue, &pool_bytes, u64::from(pool_stride));
@@ -2441,32 +2446,20 @@ impl Renderer {
         false
     }
 
-    /// The packed tangents of a geometry's vertices (W767), one for each vertex, with
-    /// [`Renderer::pbr`] and a layout with a normal and a coordinate set; else [`None`].
-    #[allow(clippy::too_many_arguments)]
-    fn vertex_tangents(
-        &mut self,
-        fvf: u32,
-        stride: u32,
-        vertices: u32,
-        vertex_bytes: &[u8],
-        index_bytes: &[u8],
-        entries: u32,
-        strips: &[u16],
-    ) -> Option<Vec<u32>> {
-        if !self.pbr {
-            return None;
+    /// The compute pass of the tangents; the first call makes its pipelines.
+    fn tangent_pass(&mut self) -> &mut crate::tangents::TangentPass {
+        self.tangents
+            .get_or_insert_with(|| crate::tangents::TangentPass::new(&self.device))
+    }
+
+    /// The tangents of the geometries whose records came (W767), into the frame's commands: before
+    /// its morphs, which change the positions, and before its draws.
+    pub(crate) fn flush_tangents(&mut self) {
+        if let Some(pass) = self.tangents.as_mut() {
+            let (geometries, vertices) = pass.flush(&self.device, &self.commands, &self.geometries);
+            self.counts.tangent_geometries += geometries;
+            self.counts.tangent_vertices += vertices;
         }
-        let layout = crate::tangents::Layout::of(fvf, stride)?;
-        let clock = ticks::Clock::now();
-        let triangles = crate::tangents::triangles(index_bytes, entries, strips, vertices);
-        let made = crate::tangents::tangents(layout, vertex_bytes, &triangles);
-        self.counts.tangent_geometries += 1;
-        self.counts.tangent_vertices += made.packed.len() as u64;
-        self.counts.tangent_none += u64::from(made.none);
-        self.counts.tangent_split += u64::from(made.split);
-        self.counts.tangent_ticks += clock.elapsed();
-        Some(made.packed)
     }
 
     /// Puts a geometry under its handle. The ranges of the geometry it replaces go back to the
@@ -3039,6 +3032,9 @@ impl Renderer {
         if self.world.stages_wanted && !self.world.stages_running {
             self.stage_shaders.start(self.maker.clone(), self.samples);
             self.made_levels.start_pipelines(&self.device);
+            if self.pbr {
+                self.tangent_pass();
+            }
             self.world.stages_running = true;
         }
     }
@@ -5845,7 +5841,7 @@ mod made_levels_gpu_tests {
 }
 
 #[cfg(test)]
-mod tangent_pool_tests {
+pub(crate) mod tangent_pool_tests {
     use super::*;
     use crate::objects::Create;
     use crate::tangents::{pack, FVF_TANGENTS, TANGENT_BYTES};
@@ -5985,7 +5981,8 @@ mod tangent_pool_tests {
 
     /// The tangent word of each vertex in the pool: the last word of the pool's stride, where
     /// the vertex attribute of location 14 reads it (`d3d::attributes`).
-    fn tangent_words(renderer: &Renderer, handle: u32) -> Vec<u32> {
+    fn tangent_words(renderer: &mut Renderer, handle: u32) -> Vec<u32> {
+        renderer.flush_tangents();
         let stride = renderer.geometries[&handle].stride as usize;
         pool_bytes(renderer, handle)
             .chunks_exact(stride)
@@ -6001,6 +5998,13 @@ mod tangent_pool_tests {
             .chunks_exact(stride)
             .map(|vertex| vertex[..game].to_vec())
             .collect()
+    }
+
+    /// The tangent words of plain quads (vertices of 32 bytes).
+    pub(crate) fn quad_tangents(backend: wgpu::Backends, vertices: &[Vec<u8>]) -> Vec<u32> {
+        let mut renderer = renderer(backend);
+        renderer.geometry(&record(1, PLAIN, 32, vertices, None));
+        tangent_words(&mut renderer, 1)
     }
 
     fn up() -> u32 {
@@ -6038,14 +6042,14 @@ mod tangent_pool_tests {
                 base as u64 * 36,
                 "the base vertex counts vertices of the pool's stride"
             );
-            assert_eq!(tangent_words(&renderer, 1), [[up(); 4], [down(); 4]].concat());
+            assert_eq!(tangent_words(&mut renderer, 1), [[up(); 4], [down(); 4]].concat());
             assert_eq!(game_parts(&renderer, 1), first);
 
             // The game's update: the same layout, the signs the other way. The same ranges.
             let update = plain(&[true, false], true);
             assert!(renderer.geometry(&record(1, PLAIN, 32, &update, None)));
             assert_eq!(renderer.geometries[&1].base_vertex, base);
-            assert_eq!(tangent_words(&renderer, 1), [[down(); 4], [up(); 4]].concat());
+            assert_eq!(tangent_words(&mut renderer, 1), [[down(); 4], [up(); 4]].concat());
             assert_eq!(game_parts(&renderer, 1), update);
 
             // The move: another layout (three quads), after a geometry that took vertices.
@@ -6053,13 +6057,114 @@ mod tangent_pool_tests {
             let moved = plain(&[false, true, false], true);
             assert!(!renderer.geometry(&record(1, PLAIN, 32, &moved, None)));
             assert_ne!(renderer.geometries[&1].base_vertex, base, "new ranges");
-            assert_eq!(tangent_words(&renderer, 1), [[up(); 4], [down(); 4], [up(); 4]].concat());
+            assert_eq!(tangent_words(&mut renderer, 1), [[up(); 4], [down(); 4], [up(); 4]].concat());
             assert_eq!(game_parts(&renderer, 1), moved);
 
             // The null: with PBR off no geometry gets tangents, and the pool keeps the game's stride.
             renderer.pbr = false;
             assert!(!renderer.geometry(&record(2, PLAIN, 32, &first, None)));
             assert_eq!((renderer.geometries[&2].fvf, renderer.geometries[&2].stride), (PLAIN, 32));
+        }
+    }
+
+    /// A curved sheet of `SIDE` x `SIDE` vertices with skewed coordinates, as a list or as one
+    /// strip for each row: its record, and for each vertex the way in which u grows on the
+    /// sheet, at a right angle to the normal.
+    fn sheet(handle: u32, strips: bool) -> (Vec<u8>, Vec<[f32; 3]>) {
+        const SIDE: u16 = 40;
+        let unit = |v: [f32; 3]| {
+            let length = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            v.map(|x| x / length)
+        };
+        let (mut vertices, mut ways) = (Vec::new(), Vec::new());
+        for (row, column) in (0..SIDE).flat_map(|row| (0..SIDE).map(move |column| (row, column))) {
+            let (x, y) = (f32::from(column) * 0.1, f32::from(row) * 0.1);
+            // z = sin(x) + cos(y) / 2; u = x, v = 0.5 y + 0.3 x: along u, y falls by 0.6.
+            let (z_x, z_y) = (x.cos(), -0.5 * y.sin());
+            vertices.extend(floats(&[x, y, x.sin() + 0.5 * y.cos()]));
+            vertices.extend(floats(&unit([-z_x, -z_y, 1.0])));
+            vertices.extend(floats(&[x, 0.5 * y + 0.3 * x]));
+            ways.push(unit([1.0, -0.6, z_x - 0.6 * z_y]));
+        }
+        let mut indexes: Vec<u16> = Vec::new();
+        for row in 0..SIDE - 1 {
+            let corner = |column: u16| [row * SIDE + column, (row + 1) * SIDE + column];
+            if strips {
+                indexes.extend((0..SIDE).flat_map(corner));
+            } else {
+                for column in 0..SIDE - 1 {
+                    let ([a, d], [b, c]) = (corner(column), corner(column + 1));
+                    indexes.extend([a, b, c, a, c, d]);
+                }
+            }
+        }
+        let lengths = vec![SIDE * 2; if strips { usize::from(SIDE) - 1 } else { 0 }];
+        let words = [
+            handle,
+            1,
+            0,
+            PLAIN,
+            32,
+            u32::from(SIDE * SIDE),
+            indexes.len() as u32,
+            lengths.len() as u32,
+        ];
+        let mut record: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        record.extend(lengths.iter().flat_map(|length| length.to_le_bytes()));
+        record.resize(record.len().next_multiple_of(4), 0);
+        record.extend(vertices);
+        record.extend(indexes.iter().flat_map(|index| index.to_le_bytes()));
+        (record, ways)
+    }
+
+    /// The tangents of a curved sheet follow the way in which u grows on it, within 2 degrees in
+    /// the sheet and 5 at its edge, as a list and as strips, in one pass with a geometry
+    /// before them. Needs a GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn tangent_pool_the_tangents_of_a_curved_sheet_follow_u() {
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            renderer.geometry(&record(9, PLAIN, 32, &plain(&[true], true), None));
+            let sheets = [(1, false), (2, true)].map(|(handle, strips)| {
+                let (record, ways) = sheet(handle, strips);
+                renderer.geometry(&record);
+                (handle, ways)
+            });
+            for (handle, ways) in sheets {
+                let words = tangent_words(&mut renderer, handle);
+                assert_eq!(words.len(), ways.len());
+                for (i, (word, way)) in words.iter().zip(&ways).enumerate() {
+                    let [x, y, z, sign] = word.to_le_bytes().map(|b| f32::from(b as i8) / 127.0);
+                    let cos = x * way[0] + y * way[1] + z * way[2];
+                    let edge = [i / 40, i % 40].iter().any(|&at| at == 0 || at == 39);
+                    let least = if edge { 5.0f32 } else { 2.0 }.to_radians().cos() - 0.006;
+                    assert!(cos > least, "{backend:?}, geometry {handle}, vertex {i}: {cos}");
+                    assert_eq!(sign, 1.0, "vertex {i}");
+                }
+            }
+            assert_eq!(tangent_words(&mut renderer, 9), [down(); 4]);
+            assert_eq!(renderer.counts.tangent_geometries, 3);
+        }
+    }
+
+    /// A vertex of no triangle, and one of a triangle that names a vertex twice, get no tangent;
+    /// a geometry that went before the pass is left out of it. Needs a GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn tangent_pool_a_vertex_of_no_triangle_and_a_gone_geometry_get_none() {
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            let mut bytes = record(1, PLAIN, 32, &plain(&[false, false], true), None);
+            let second_quad = bytes.len() - 12;
+            for (at, index) in bytes[second_quad..].chunks_exact_mut(2).zip([4u16, 4, 5, 6, 7, 6]) {
+                at.copy_from_slice(&index.to_le_bytes());
+            }
+            renderer.geometry(&bytes);
+            renderer.geometry(&record(2, PLAIN, 32, &plain(&[false], true), None));
+            renderer.geometries.remove(&2);
+            assert_eq!(tangent_words(&mut renderer, 1), [[up(); 4], [0; 4]].concat());
+            assert_eq!(renderer.counts.tangent_geometries, 1);
         }
     }
 
@@ -6074,7 +6179,7 @@ mod tangent_pool_tests {
             assert!(!renderer.geometry(&record(9, 0x2 | 0x100, 20, &plain(&[false; 2], false), None)));
             let vertices = plain(&[false, true], true);
             assert!(!renderer.geometry(&record(1, PLAIN, 32, &vertices, None)));
-            let tangents = tangent_words(&renderer, 1);
+            let tangents = tangent_words(&mut renderer, 1);
             let target: Vec<f32> = vertices
                 .iter()
                 .flat_map(|vertex| {
@@ -6108,7 +6213,7 @@ mod tangent_pool_tests {
                 );
                 assert_eq!(&part[12..], &vertex[12..], "the normal and the coordinate of vertex {i}");
             }
-            assert_eq!(tangent_words(&renderer, 1), tangents, "the tangents stay");
+            assert_eq!(tangent_words(&mut renderer, 1), tangents, "the tangents stay");
             // The null: the morph changed the positions.
             assert_ne!(parts, vertices);
         }
@@ -6143,7 +6248,7 @@ mod tangent_pool_tests {
                 assert_eq!(&part[16..], &vertex[16..], "the rest of vertex {i}");
                 assert_eq!(&part[..12], &vertex[..12], "the position of vertex {i}");
             }
-            assert_eq!(tangent_words(&renderer, 1), [[down(); 4], [up(); 4]].concat());
+            assert_eq!(tangent_words(&mut renderer, 1), [[down(); 4], [up(); 4]].concat());
         }
     }
 

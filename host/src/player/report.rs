@@ -105,12 +105,8 @@ impl Player {
         );
         if c.tangent_geometries != 0 {
             println!(
-                "tangents: {} geometries, {} vertices, {} vertices with no tangent, {} split corners, {:.1} ms",
-                c.tangent_geometries,
-                c.tangent_vertices,
-                c.tangent_none,
-                c.tangent_split,
-                crate::ticks::duration(c.tangent_ticks).as_secs_f64() * 1000.0
+                "tangents: {} geometries, {} vertices, made on the GPU",
+                c.tangent_geometries, c.tangent_vertices
             );
         }
         println!(

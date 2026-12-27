@@ -767,15 +767,10 @@ pub(crate) struct Counts {
     /// The records of a known geometry with the same layout that a draw of the same frame
     /// named already: written into new ranges.
     pub(crate) geometry_drawn_in_frame: u32,
-    /// The tangents of the vertices (W767): the geometries that got them, their vertices,
-    /// the vertices of no triangle with an area (no tangent; the pixel takes the frame of the
-    /// derivatives), the corners whose tangent the Mikkelsen method split from the vertex's
-    /// first, and the time of the work, in ticks.
+    /// The tangents of the vertices (W767): the geometries that the compute pass did, and their
+    /// vertices.
     pub(crate) tangent_geometries: u32,
     pub(crate) tangent_vertices: u64,
-    pub(crate) tangent_none: u64,
-    pub(crate) tangent_split: u64,
-    pub(crate) tangent_ticks: u64,
     /// The `MORPH_TARGETS` records, and the `MORPH_WEIGHTS` records for a geometry not held
     /// or before any targets.
     pub(crate) morph_targets: u32,

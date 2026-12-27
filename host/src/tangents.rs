@@ -7,19 +7,25 @@
 //! across each triangle.
 //!
 //! - The tangents come from the positions, the normals and coordinate set 0 of the vertices, and
-//!   from the triangles of the index list or of the strips, once, when the geometry record
-//!   arrives (`Renderer::geometry`), while the PBR maps are on (`Renderer::pbr`).
-//! - The method is the Mikkelsen tangent space (`bevy_mikktspace`). A sum of the tangents of
-//!   each vertex's triangles gave the same picture of the seyda-day h1 trunk, at most 2 levels
-//!   apart (W767 C1), and was removed.
+//!   from the triangles of the index list or of the strips, once for each geometry record, while
+//!   the PBR maps are on (`Renderer::pbr`).
+//! - A compute pass before the frame's draws makes them, in the pool's vertices
+//!   ([`TangentPass`]). Each triangle adds its directions to its three vertices, by the angle of
+//!   its corner, as the Mikkelsen tangent space does; then each vertex takes its sum. The sums are
+//!   whole numbers, so the order of the triangles does not change them.
 //! - A tangent is packed as Snorm8x4 in a u32: x, y, z of the direction, and in w the sign of
 //!   the bitangent (+1 when the bitangent is cross(normal, tangent), -1 when it is the other
 //!   way: the coordinates are mirrored). A vertex with no tangent gets 0: the shader then keeps
 //!   the derivative frame.
 //! - A limit: a morph (`morph.rs`) moves the positions only, so the tangents stay those of the
-//!   record, as the normals do (verdict 1031 N2).
+//!   record, as the normals do (verdict 1031 N2). The pass runs before the morphs of a frame.
+
+use rustc_hash::FxHashMap;
 
 use crate::d3d;
+use crate::data::Geometry;
+use crate::extension::FrameCommands;
+use crate::objects::Create;
 
 /// The places of the values of a vertex that the tangents need, in bytes from its start.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,59 +46,14 @@ impl Layout {
             normal: at(1)?,
             coordinate: at(3)?,
         };
-        (layout.coordinate + 8 <= layout.stride && layout.normal + 12 <= layout.stride).then_some(layout)
+        (layout.coordinate + 8 <= layout.stride && layout.normal + 12 <= layout.stride && layout.stride.is_multiple_of(4))
+            .then_some(layout)
     }
-}
-
-/// The tangents of one geometry, and its counts for the report.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Tangents {
-    /// One packed tangent for each vertex ([`pack`]).
-    pub(crate) packed: Vec<u32>,
-    /// The vertices with no tangent (0).
-    pub(crate) none: u32,
-    /// The vertices whose corners got tangents more than 1 degree apart,
-    /// or bitangents of the other sign (a seam of the coordinates). The first corner is kept.
-    pub(crate) split: u32,
-}
-
-/// The triangles of an index list (`strips` empty) or of strips, as indexes of the geometry's
-/// vertices. A triangle that names a vertex twice, or a vertex past `vertices`, is left out. The
-/// odd triangles of a strip are turned back, so that all triangles have the winding of the first.
-pub(crate) fn triangles(indexes: &[u8], entries: u32, strips: &[u16], vertices: u32) -> Vec<[u32; 3]> {
-    let index = |i: usize| u32::from(u16::from_le_bytes([indexes[i * 2], indexes[i * 2 + 1]]));
-    let entries = (entries as usize).min(indexes.len() / 2);
-    let mut list = Vec::new();
-    let mut keep = |triangle: [u32; 3]| {
-        let [a, b, c] = triangle;
-        if a != b && b != c && a != c && a < vertices && b < vertices && c < vertices {
-            list.push(triangle);
-        }
-    };
-    if strips.is_empty() {
-        for first in (0..entries / 3 * 3).step_by(3) {
-            keep([index(first), index(first + 1), index(first + 2)]);
-        }
-    } else {
-        let mut start = 0usize;
-        for &length in strips {
-            let end = (start + length as usize).min(entries);
-            for first in start..end.saturating_sub(2) {
-                let (a, b, c) = (index(first), index(first + 1), index(first + 2));
-                keep(if (first - start).is_multiple_of(2) {
-                    [a, b, c]
-                } else {
-                    [b, a, c]
-                });
-            }
-            start += length as usize;
-        }
-    }
-    list
 }
 
 /// Packs a tangent and the sign of its bitangent as Snorm8x4: x in the low byte. WGSL's
-/// `unpack4x8snorm` reads it.
+/// `unpack4x8snorm` reads it. The tests' form of the shader's `pack4x8snorm`.
+#[cfg(test)]
 pub(crate) fn pack(tangent: [f32; 3], sign: f32) -> u32 {
     let byte = |value: f32| (value.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8;
     u32::from_le_bytes([byte(tangent[0]), byte(tangent[1]), byte(tangent[2]), byte(sign)])
@@ -107,189 +68,412 @@ pub(crate) const TANGENT_BYTES: u32 = 4;
 /// The shader location of the tangent (`VertexIn::tangent` in `shader.wgsl`).
 pub(crate) const TANGENT_LOCATION: u32 = 14;
 
-/// The vertices of the pool: each vertex of `vertices` (of the game's `stride`) and then its
-/// tangent. The stride in the pool is `stride + TANGENT_BYTES`. This is the last change of the
-/// vertices on the CPU: the moves of the influences read the game's stride before it.
-pub(crate) fn appended(vertices: &[u8], stride: usize, packed: &[u32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(vertices.len() + packed.len() * TANGENT_BYTES as usize);
-    for (vertex, tangent) in vertices.chunks_exact(stride).zip(packed) {
-        out.extend_from_slice(vertex);
-        out.extend_from_slice(&tangent.to_le_bytes());
-    }
-    out
-}
-
 /// The vertices of a geometry as the pool holds them: the record's vertices (of the game's
-/// `stride`) as they are, or each with its tangent after it ([`appended`]).
-pub(crate) fn pool_vertices<'a>(vertices: &'a [u8], stride: u32, packed: Option<&[u32]>) -> std::borrow::Cow<'a, [u8]> {
-    match packed {
-        Some(packed) => std::borrow::Cow::Owned(appended(vertices, stride as usize, packed)),
-        None => std::borrow::Cow::Borrowed(vertices),
+/// `stride`) as they are, or `with_tangents`, each with a word of 0 after it, where the pass
+/// writes the tangent. This is the last change of the vertices on the CPU: the moves of the
+/// influences read the game's stride before it.
+pub(crate) fn pool_vertices(vertices: &[u8], stride: u32, with_tangents: bool) -> std::borrow::Cow<'_, [u8]> {
+    if !with_tangents {
+        return vertices.into();
+    }
+    let stride = stride as usize;
+    let mut out = Vec::with_capacity(vertices.len() / stride * (stride + TANGENT_BYTES as usize));
+    for vertex in vertices.chunks_exact(stride) {
+        out.extend_from_slice(vertex);
+        out.extend_from_slice(&[0; TANGENT_BYTES as usize]);
+    }
+    out.into()
+}
+
+const SHADER: &str = r#"
+// The triangles of one list or of one strip of a geometry.
+struct Run {
+    // The words of the pool's vertices: the first vertex, the stride, and the places of the
+    // normal and of the coordinate in a vertex.
+    first_word: u32,
+    stride: u32,
+    normal: u32,
+    coordinate: u32,
+    vertices: u32,
+    // The place of the geometry's first vertex in the sums.
+    first_sum: u32,
+    // The first index in the pool, and 1 for a strip.
+    first_index: u32,
+    strip: u32,
+}
+
+// The work of one workgroup: triangles or vertices of a run.
+struct Work {
+    run: u32,
+    first: u32,
+    count: u32,
+    unused: u32,
+}
+
+@group(0) @binding(0) var<storage, read_write> vertices: array<u32>;
+@group(0) @binding(1) var<storage, read> indexes: array<u32>;
+@group(0) @binding(2) var<storage, read> runs: array<Run>;
+@group(0) @binding(3) var<storage, read> works: array<Work>;
+// For each vertex the sum of its tangents and of its bitangents.
+@group(0) @binding(4) var<storage, read_write> sums: array<atomic<i32>>;
+
+// The sums count in steps of 1 / UNIT. A corner adds at most pi, so 10000 triangles of one
+// vertex fit.
+const UNIT = 65536.0;
+
+fn three(at: u32) -> vec3f {
+    return bitcast<vec3f>(vec3u(vertices[at], vertices[at + 1u], vertices[at + 2u]));
+}
+
+fn index(at: u32) -> u32 {
+    return extractBits(indexes[at / 2u], (at % 2u) * 16u, 16u);
+}
+
+// `v` with the length 1, or 0 when it is too short to have a direction.
+fn direction(v: vec3f) -> vec3f {
+    let size = length(v);
+    if (size > 1e-12) {
+        return v / size;
+    }
+    return vec3f(0.0);
+}
+
+// The direction of `v` at a right angle to the unit `normal`.
+fn across(v: vec3f, normal: vec3f) -> vec3f {
+    return direction(v - normal * dot(normal, v));
+}
+
+fn add(run: Run, vertex: u32, u_way: vec3f, v_way: vec3f, edge_1: vec3f, edge_2: vec3f) {
+    let normal = direction(three(run.first_word + vertex * run.stride + run.normal));
+    let angle = acos(clamp(dot(across(edge_1, normal), across(edge_2, normal)), -1.0, 1.0));
+    let tangent = vec3i(round(across(u_way, normal) * angle * UNIT));
+    let bitangent = vec3i(round(across(v_way, normal) * angle * UNIT));
+    let at = (run.first_sum + vertex) * 6u;
+    for (var i = 0u; i < 3u; i++) {
+        atomicAdd(&sums[at + i], tangent[i]);
+        atomicAdd(&sums[at + 3u + i], bitangent[i]);
     }
 }
 
-/// The tangents of the vertices `vertex_bytes` (laid out as `layout` says) over `triangles`.
-pub(crate) fn tangents(layout: Layout, vertex_bytes: &[u8], triangles: &[[u32; 3]]) -> Tangents {
-    Mesh::new(layout, vertex_bytes).mikkelsen(triangles)
-}
-
-type Vec3 = [f32; 3];
-
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn scale(a: Vec3, s: f32) -> Vec3 {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-fn dot(a: Vec3, b: Vec3) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-/// The part of `tangent` at a right angle to the unit `normal`, of length 1, or [`None`] when
-/// that part is too short to have a direction.
-fn across(tangent: Vec3, normal: Vec3) -> Option<Vec3> {
-    let flat = sub(tangent, scale(normal, dot(normal, tangent)));
-    let length = dot(flat, flat).sqrt();
-    (length > 1e-6).then(|| scale(flat, 1.0 / length))
-}
-
-/// The packed tangent of a vertex from its tangent direction and its bitangent direction: the
-/// sign is the side of cross(normal, tangent) on which the bitangent is.
-fn packed(normal: Vec3, tangent: Vec3, bitangent: Vec3) -> Option<u32> {
-    let tangent = across(tangent, normal)?;
-    let sign = if dot(cross(normal, tangent), bitangent) < 0.0 {
-        -1.0
-    } else {
-        1.0
-    };
-    Some(pack(tangent, sign))
-}
-
-/// The values of the vertices that the method reads.
-struct Mesh {
-    positions: Vec<Vec3>,
-    normals: Vec<Vec3>,
-    coordinates: Vec<[f32; 2]>,
-}
-
-impl Mesh {
-    fn new(layout: Layout, vertex_bytes: &[u8]) -> Mesh {
-        let float = |at: usize| {
-            f32::from_le_bytes([
-                vertex_bytes[at],
-                vertex_bytes[at + 1],
-                vertex_bytes[at + 2],
-                vertex_bytes[at + 3],
-            ])
-        };
-        let count = vertex_bytes.len() / layout.stride;
-        let three = |vertex: usize, offset: usize| {
-            let at = vertex * layout.stride + offset;
-            [float(at), float(at + 4), float(at + 8)]
-        };
-        let normal = |vertex: usize| {
-            let n = three(vertex, layout.normal);
-            let length = dot(n, n).sqrt();
-            if length > 1e-6 {
-                scale(n, 1.0 / length)
-            } else {
-                [0.0, 0.0, 0.0]
-            }
-        };
-        Mesh {
-            positions: (0..count).map(|v| three(v, 0)).collect(),
-            normals: (0..count).map(normal).collect(),
-            coordinates: (0..count)
-                .map(|v| {
-                    let at = v * layout.stride + layout.coordinate;
-                    [float(at), float(at + 4)]
-                })
-                .collect(),
-        }
+@compute @workgroup_size(64)
+fn add_triangles(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) local: u32) {
+    let work = works[group.x];
+    if (local >= work.count) {
+        return;
     }
+    let run = runs[work.run];
+    let triangle = work.first + local;
+    let at = run.first_index + select(triangle * 3u, triangle, run.strip == 1u);
+    // The odd triangles of a strip have the other winding.
+    let turned = run.strip == 1u && triangle % 2u == 1u;
+    let a = index(at + u32(turned));
+    let b = index(at + u32(!turned));
+    let c = index(at + 2u);
+    if (a == b || b == c || a == c || max(a, max(b, c)) >= run.vertices) {
+        return;
+    }
+    let at_a = run.first_word + a * run.stride;
+    let at_b = run.first_word + b * run.stride;
+    let at_c = run.first_word + c * run.stride;
+    let ab = three(at_b) - three(at_a);
+    let ac = three(at_c) - three(at_a);
+    let uv_a = coordinate(at_a + run.coordinate);
+    let uv_ab = coordinate(at_b + run.coordinate) - uv_a;
+    let uv_ac = coordinate(at_c + run.coordinate) - uv_a;
+    let area = uv_ab.x * uv_ac.y - uv_ac.x * uv_ab.y;
+    // The negation refuses an area that is not a number too.
+    if (!(abs(area) > 1e-12)) {
+        return;
+    }
+    // The ways in which u and v grow.
+    let u_way = (ab * uv_ac.y - ac * uv_ab.y) * sign(area);
+    let v_way = (ac * uv_ab.x - ab * uv_ac.x) * sign(area);
+    let bc = ac - ab;
+    add(run, a, u_way, v_way, ab, ac);
+    add(run, b, u_way, v_way, bc, -ab);
+    add(run, c, u_way, v_way, -ac, -bc);
+}
 
-    /// The Mikkelsen tangent space of the triangles. The crate gives a tangent for each corner
-    /// of a triangle; a vertex keeps the one of its first corner.
-    fn mikkelsen(&self, triangles: &[[u32; 3]]) -> Tangents {
-        let mut faces = Faces {
-            mesh: self,
-            triangles,
-            corners: vec![None; self.positions.len()],
-            split: 0,
+fn coordinate(at: u32) -> vec2f {
+    return bitcast<vec2f>(vec2u(vertices[at], vertices[at + 1u]));
+}
+
+fn sum(at: u32) -> vec3f {
+    return vec3f(vec3i(atomicLoad(&sums[at]), atomicLoad(&sums[at + 1u]), atomicLoad(&sums[at + 2u]))) / UNIT;
+}
+
+@compute @workgroup_size(64)
+fn take_sums(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) local: u32) {
+    let work = works[group.x];
+    if (local >= work.count) {
+        return;
+    }
+    let run = runs[work.run];
+    let vertex = work.first + local;
+    let at = run.first_word + vertex * run.stride;
+    let normal = direction(three(at + run.normal));
+    let summed = sum((run.first_sum + vertex) * 6u);
+    let flat = summed - normal * dot(normal, summed);
+    // The directions of the triangles cancel, or no triangle has the vertex: no tangent.
+    var word = 0u;
+    if (length(flat) > 0.001) {
+        let tangent = normalize(flat);
+        let bitangent = sum((run.first_sum + vertex) * 6u + 3u);
+        let side = select(1.0, -1.0, dot(cross(normal, tangent), bitangent) < 0.0);
+        word = pack4x8snorm(vec4f(tangent, side));
+    }
+    vertices[at + run.stride - 1u] = word;
+}
+"#;
+
+/// The triangles or the vertices of a workgroup.
+const GROUP: u32 = 64;
+/// The bytes of a vertex in the sums: two directions of three words.
+const SUM_BYTES: u64 = 24;
+
+/// The shader's `Run`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Run {
+    first_word: u32,
+    stride: u32,
+    normal: u32,
+    coordinate: u32,
+    vertices: u32,
+    first_sum: u32,
+    first_index: u32,
+    strip: u32,
+}
+
+/// The shader's `Work`: `[run, first, count, 0]`.
+type Work = [u32; 4];
+
+/// The work of the geometries of one pair of pool chunks.
+struct Batch<'a> {
+    vertex: &'a wgpu::Buffer,
+    index: &'a wgpu::Buffer,
+    triangles: Vec<Work>,
+    vertices: Vec<Work>,
+}
+
+/// Splits `count` triangles or vertices of a run into workgroups.
+fn split(works: &mut Vec<Work>, run: usize, count: u32) {
+    works.extend(
+        (0..count)
+            .step_by(GROUP as usize)
+            .map(|first| [run as u32, first, GROUP.min(count - first), 0]),
+    );
+}
+
+/// The compute pass that makes the tangents of the geometries whose records came since the last
+/// one. All of them share two dispatches for each pair of pool chunks.
+pub(crate) struct TangentPass {
+    layout: wgpu::BindGroupLayout,
+    add_triangles: wgpu::ComputePipeline,
+    take_sums: wgpu::ComputePipeline,
+    sums: Option<wgpu::Buffer>,
+    /// The handles of the geometries to do. The pass reads the rest from the geometry that has the
+    /// handle then, so one that went or moved in between is no fault.
+    waiting: Vec<u32>,
+}
+
+impl TangentPass {
+    pub(crate) fn new(device: &wgpu::Device) -> TangentPass {
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tangents"),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let entry = |binding: u32, read_only: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
         };
-        // The crate's error type has no value: the call cannot fail.
-        let _ = bevy_mikktspace::generate_tangents(&mut faces);
-        let (corners, split) = (faces.corners, faces.split);
-        let vertex_tangents: Vec<u32> = (0..self.positions.len())
-            .map(|v| {
-                corners[v]
-                    .and_then(|(tangent, bitangent)| packed(self.normals[v], tangent, bitangent))
-                    .unwrap_or(0)
+        let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tangents"),
+            entries: &[
+                entry(0, false),
+                entry(1, true),
+                entry(2, true),
+                entry(3, true),
+                entry(4, false),
+            ],
+        });
+        let pipeline_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tangents"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let _long = crate::LongStep::begin();
+        let pipeline = |entry_point: &str| {
+            device.counted_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry_point),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
             })
-            .collect();
-        Tangents {
-            none: vertex_tangents.iter().filter(|&&t| t == 0).count() as u32,
-            packed: vertex_tangents,
-            split,
+        };
+        TangentPass {
+            add_triangles: pipeline("add_triangles"),
+            take_sums: pipeline("take_sums"),
+            layout,
+            sums: None,
+            waiting: Vec::new(),
         }
     }
-}
 
-/// The triangles of a [`Mesh`] as the crate reads them, and the tangents it writes back.
-struct Faces<'a> {
-    mesh: &'a Mesh,
-    triangles: &'a [[u32; 3]],
-    /// For each vertex: the tangent and bitangent of its first corner.
-    corners: Vec<Option<(Vec3, Vec3)>>,
-    split: u32,
-}
-
-impl bevy_mikktspace::Geometry for Faces<'_> {
-    fn num_faces(&self) -> usize {
-        self.triangles.len()
+    /// The vertices of the geometry `handle` are new: the next pass makes their tangents.
+    pub(crate) fn want(&mut self, handle: u32) {
+        self.waiting.push(handle);
     }
 
-    fn num_vertices_of_face(&self, _face: usize) -> usize {
-        3
-    }
+    /// Records the pass of the waiting geometries into the frame's commands. Returns the
+    /// geometries and the vertices that it does.
+    pub(crate) fn flush(
+        &mut self,
+        device: &wgpu::Device,
+        commands: &FrameCommands,
+        geometries: &FxHashMap<u32, Geometry>,
+    ) -> (u32, u64) {
+        if self.waiting.is_empty() {
+            return (0, 0);
+        }
+        self.waiting.sort_unstable();
+        self.waiting.dedup();
+        let most_bytes = device.limits().max_storage_buffer_binding_size as u64;
+        let mut runs: Vec<Run> = Vec::new();
+        let mut batches: Vec<Batch> = Vec::new();
+        let (mut done, mut all_vertices) = (0, 0u32);
+        for handle in self.waiting.drain(..) {
+            let Some(geometry) = geometries.get(&handle).filter(|g| g.fvf & FVF_TANGENTS != 0) else {
+                continue;
+            };
+            let (Some(range), Some(layout)) = (
+                geometry.vertex_range.as_ref(),
+                Layout::of(geometry.fvf & !FVF_TANGENTS, geometry.game_stride),
+            ) else {
+                continue;
+            };
+            let vertices = (range.size / u64::from(geometry.stride)) as u32;
+            // Past a limit of the device the geometry keeps its words of 0: no tangents.
+            if geometry.vertex.size().max(geometry.index.size()) > most_bytes
+                || u64::from(all_vertices + vertices) * SUM_BYTES > most_bytes
+            {
+                continue;
+            }
+            let at = batches
+                .iter()
+                .position(|b| *b.vertex == *geometry.vertex && *b.index == *geometry.index)
+                .unwrap_or_else(|| {
+                    batches.push(Batch {
+                        vertex: &geometry.vertex,
+                        index: &geometry.index,
+                        triangles: Vec::new(),
+                        vertices: Vec::new(),
+                    });
+                    batches.len() - 1
+                });
+            let batch = &mut batches[at];
+            let list = Run {
+                first_word: geometry.base_vertex as u32 * (geometry.stride / 4),
+                stride: geometry.stride / 4,
+                normal: layout.normal as u32 / 4,
+                coordinate: layout.coordinate as u32 / 4,
+                vertices,
+                first_sum: all_vertices,
+                first_index: geometry.first_index,
+                strip: 0,
+            };
+            split(&mut batch.vertices, runs.len(), vertices);
+            if geometry.strips.is_empty() {
+                split(&mut batch.triangles, runs.len(), geometry.entries / 3);
+                runs.push(list);
+            }
+            let mut start = 0;
+            for &length in &geometry.strips {
+                let length = u32::from(length).min(geometry.entries - start);
+                split(&mut batch.triangles, runs.len(), length.saturating_sub(2));
+                runs.push(Run {
+                    first_index: geometry.first_index + start,
+                    strip: 1,
+                    ..list
+                });
+                start += length;
+            }
+            done += 1;
+            all_vertices += vertices;
+        }
+        if all_vertices == 0 {
+            return (0, 0);
+        }
 
-    fn position(&self, face: usize, vert: usize) -> [f32; 3] {
-        self.mesh.positions[self.triangles[face][vert] as usize]
-    }
-
-    fn normal(&self, face: usize, vert: usize) -> [f32; 3] {
-        self.mesh.normals[self.triangles[face][vert] as usize]
-    }
-
-    fn tex_coord(&self, face: usize, vert: usize) -> [f32; 2] {
-        self.mesh.coordinates[self.triangles[face][vert] as usize]
-    }
-
-    fn set_tangent(&mut self, tangent_space: Option<bevy_mikktspace::TangentSpace>, face: usize, vert: usize) {
-        let Some(space) = tangent_space else {
-            return;
+        let sums_bytes = u64::from(all_vertices) * SUM_BYTES;
+        if self.sums.as_ref().is_none_or(|sums| sums.size() < sums_bytes) {
+            self.sums = Some(device.counted_buffer(&wgpu::BufferDescriptor {
+                label: Some("tangents, the sums"),
+                size: sums_bytes.next_power_of_two().min(most_bytes),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let sums = self.sums.as_ref().expect("made above");
+        // Buffers of this pass alone: a frame can have more than one pass in its one submit.
+        let table = |label, contents: &[u8]| {
+            device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage: wgpu::BufferUsages::STORAGE,
+            })
         };
-        let vertex = self.triangles[face][vert] as usize;
-        let corner = (space.tangent(), space.bi_tangent());
-        match self.corners[vertex] {
-            None => self.corners[vertex] = Some(corner),
-            Some((tangent, bitangent)) => {
-                // cos(1 degree) = 0.99985.
-                let apart = dot(tangent, corner.0) < 0.99985;
-                let flipped = dot(bitangent, corner.1) < 0.0;
-                self.split += u32::from(apart || flipped);
+        let runs = table("tangents, the runs", bytemuck::cast_slice(&runs));
+        let most_groups = device.limits().max_compute_workgroups_per_dimension as usize;
+        let dispatches = |batch: &Batch, works: &[Work]| -> Vec<(wgpu::BindGroup, u32)> {
+            works
+                .chunks(most_groups)
+                .map(|works| {
+                    let table = table("tangents, the work", bytemuck::cast_slice(works));
+                    let buffers = [batch.vertex, batch.index, &runs, &table, sums];
+                    let entries: Vec<wgpu::BindGroupEntry> = (0..)
+                        .zip(buffers)
+                        .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                            binding,
+                            resource: buffer.as_entire_binding(),
+                        })
+                        .collect();
+                    let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("tangents"),
+                        layout: &self.layout,
+                        entries: &entries,
+                    });
+                    (group, works.len() as u32)
+                })
+                .collect()
+        };
+        let triangles: Vec<_> = batches.iter().flat_map(|b| dispatches(b, &b.triangles)).collect();
+        let vertices: Vec<_> = batches.iter().flat_map(|b| dispatches(b, &b.vertices)).collect();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tangents") });
+        encoder.clear_buffer(sums, 0, Some(sums_bytes));
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("tangents"),
+                timestamp_writes: None,
+            });
+            for (pipeline, dispatches) in [(&self.add_triangles, &triangles), (&self.take_sums, &vertices)] {
+                pass.set_pipeline(pipeline);
+                for (group, groups) in dispatches {
+                    pass.set_bind_group(0, group, &[]);
+                    pass.dispatch_workgroups(*groups, 1, 1);
+                }
             }
         }
+        commands.defer(encoder.finish());
+        (done, u64::from(all_vertices))
     }
 }
 
@@ -299,29 +483,6 @@ mod tests {
 
     /// The FVF of a vertex with a position, a normal and one coordinate set: 32 bytes.
     const FVF: u32 = 0x2 | 0x10 | 0x100;
-
-    fn vertex(position: Vec3, normal: Vec3, coordinate: [f32; 2]) -> Vec<u8> {
-        position
-            .iter()
-            .chain(normal.iter())
-            .chain(coordinate.iter())
-            .flat_map(|f| f.to_le_bytes())
-            .collect()
-    }
-
-    fn indexes(list: &[u16]) -> Vec<u8> {
-        list.iter().flat_map(|i| i.to_le_bytes()).collect()
-    }
-
-    /// A unit quad in the plane z = 0, normal +z, u along +x; v along +y, or along -y with
-    /// `mirrored`.
-    fn quad(mirrored: bool) -> Vec<u8> {
-        let v = |y: f32| if mirrored { 1.0 - y } else { y };
-        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
-            .iter()
-            .flat_map(|&[x, y]| vertex([x, y, 0.0], [0.0, 0.0, 1.0], [x, v(y)]))
-            .collect()
-    }
 
     fn layout() -> Layout {
         Layout::of(FVF, 32).unwrap()
@@ -343,77 +504,30 @@ mod tests {
     }
 
     #[test]
-    fn a_quad_whose_u_grows_along_x_has_the_tangent_x() {
-        let list = indexes(&[0, 1, 2, 0, 2, 3]);
-        let triangles = triangles(&list, 6, &[], 4);
-        assert_eq!(triangles.len(), 2);
-        let made = tangents(layout(), &quad(false), &triangles);
-        assert_eq!(made.packed, vec![pack([1.0, 0.0, 0.0], 1.0); 4]);
-        assert_eq!((made.none, made.split), (0, 0));
+    fn the_tangent_shader_is_valid_wgsl() {
+        crate::assert_wgsl("tangents", SHADER);
     }
 
     #[test]
-    fn mirrored_coordinates_give_the_sign_minus_1() {
-        let list = indexes(&[0, 1, 2, 0, 2, 3]);
-        let triangles = triangles(&list, 6, &[], 4);
-        let made = tangents(layout(), &quad(true), &triangles);
-        assert_eq!(made.packed, vec![pack([1.0, 0.0, 0.0], -1.0); 4]);
-        // The null: the sign differs from the quad that is not mirrored.
-        assert_ne!(pack([1.0, 0.0, 0.0], -1.0), pack([1.0, 0.0, 0.0], 1.0));
+    fn the_work_is_split_into_groups_of_64() {
+        let mut works = Vec::new();
+        split(&mut works, 3, 0);
+        split(&mut works, 4, 130);
+        assert_eq!(works, [[4, 0, 64, 0], [4, 64, 64, 0], [4, 128, 2, 0]]);
     }
 
+    /// Each vertex of the pool is the game's vertex and then the word of its tangent; the
+    /// attribute of the tangent is the last word of the pool's stride.
     #[test]
-    fn a_strip_gives_the_triangles_of_the_list() {
-        // The strip 1 0 2 3 is the list (1 0 2) (0 2 3) after the second is turned back: (2 0 3).
-        let strip = triangles(&indexes(&[1, 0, 2, 3]), 4, &[4], 4);
-        assert_eq!(strip, vec![[1, 0, 2], [2, 0, 3]]);
-        let from_strip = tangents(layout(), &quad(false), &strip);
-        let list = triangles(&indexes(&[0, 1, 2, 0, 2, 3]), 6, &[], 4);
-        assert_eq!(from_strip.packed, tangents(layout(), &quad(false), &list).packed);
-    }
-
-    #[test]
-    fn a_triangle_that_names_a_vertex_twice_is_left_out() {
-        let strip = triangles(&indexes(&[0, 1, 2, 2, 3, 3, 0]), 7, &[7], 4);
-        assert!(strip.iter().all(|[a, b, c]| a != b && b != c && a != c), "{strip:?}");
-        let past = triangles(&indexes(&[0, 1, 9]), 3, &[], 4);
-        assert!(past.is_empty(), "a vertex past the geometry");
-    }
-
-    #[test]
-    fn a_vertex_of_no_triangle_has_no_tangent() {
-        let mut bytes = quad(false);
-        bytes.extend(vertex([5.0, 5.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.5]));
-        let triangles = triangles(&indexes(&[0, 1, 2, 0, 2, 3]), 6, &[], 5);
-        let made = tangents(layout(), &bytes, &triangles);
-        assert_eq!((made.packed[4], made.none), (0, 1));
-    }
-
-    #[test]
-    fn the_tangent_is_made_at_a_right_angle_to_the_normal() {
-        // The quad's normals lean towards +x: the tangent leaves its part along the normal.
-        let n = [0.6, 0.0, 0.8];
-        let bytes: Vec<u8> = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
-            .iter()
-            .flat_map(|&[x, y]| vertex([x, y, 0.0], n, [x, y]))
-            .collect();
-        let triangles = triangles(&indexes(&[0, 1, 2, 0, 2, 3]), 6, &[], 4);
-        let made = tangents(layout(), &bytes, &triangles);
-        assert_eq!(made.packed[0], pack([0.8, 0.0, -0.6], 1.0));
-    }
-
-    /// Each vertex of the pool is the game's vertex and then its own tangent; the attribute of
-    /// the tangent is the last word of the pool's stride.
-    #[test]
-    fn each_vertex_of_the_pool_ends_with_its_own_tangent() {
-        let bytes = quad(false);
-        let packed = [11u32, 22, 33, 44];
-        let pool = appended(&bytes, 32, &packed);
+    fn each_vertex_of_the_pool_ends_with_the_word_of_its_tangent() {
+        let bytes: Vec<u8> = (1..=128).collect();
+        let pool = pool_vertices(&bytes, 32, true);
         assert_eq!(pool.len(), 4 * 36);
         for (i, vertex) in pool.as_chunks::<36>().0.iter().enumerate() {
             assert_eq!(&vertex[..32], &bytes[i * 32..i * 32 + 32], "vertex {i}");
-            assert_eq!(&vertex[32..], &packed[i].to_le_bytes(), "vertex {i}");
+            assert_eq!(&vertex[32..], &[0; 4], "vertex {i}");
         }
+        assert_eq!(&*pool_vertices(&bytes, 32, false), &bytes[..]);
         let attributes = d3d::attributes(FVF | FVF_TANGENTS, 32 + TANGENT_BYTES).unwrap();
         let tangent = attributes.iter().find(|a| a.location == TANGENT_LOCATION).unwrap();
         assert_eq!((tangent.offset, tangent.format), (32, wgpu::VertexFormat::Snorm8x4));
@@ -427,7 +541,6 @@ mod tests {
 
 #[cfg(test)]
 mod gpu_tests {
-    use super::*;
     use crate::objects::{Create, CreateView};
 
     /// A device on one backend, with the instance flags of the renderer: no validation of the
@@ -875,19 +988,16 @@ struct Out {{
         }
     }
 
-    /// The tangent of the first corner as the helper makes it (Mikkelsen) and the shader reads
-    /// it: the packed word, unpacked as `unpack4x8snorm` does.
-    fn helper_tangent(quad: &[FrameVertex; 4]) -> [f32; 4] {
-        let bytes: Vec<u8> = quad
-            .iter()
-            .flat_map(|v| v.world.iter().chain(&v.normal).chain(&v.uv).flat_map(|f| f.to_le_bytes()))
-            .collect();
-        let layout = Layout::of(0x2 | 0x10 | 0x100, 32).expect("the layout");
-        let made = tangents(layout, &bytes, &[[0, 1, 2], [0, 2, 3]]);
-        assert_eq!(made.none, 0);
-        made.packed[0]
-            .to_le_bytes()
-            .map(|byte| (f32::from(byte as i8) / 127.0).max(-1.0))
+    /// The tangent of the first corner as the pass makes it and the shader reads it: the packed
+    /// word, unpacked as `unpack4x8snorm` does.
+    fn helper_tangent(backend: wgpu::Backends, quad: &[FrameVertex; 4]) -> [f32; 4] {
+        let vertices = quad.each_ref().map(|v| {
+            let values = v.world.iter().chain(&v.normal).chain(&v.uv);
+            values.flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>()
+        });
+        let words = crate::renderer::tangent_pool_tests::quad_tangents(backend, &vertices);
+        assert!(words.iter().all(|&word| word != 0));
+        words[0].to_le_bytes().map(|byte| (f32::from(byte as i8) / 127.0).max(-1.0))
     }
 
     /// One level of a channel of an 8-bit normal map: 2 / 255 of the range [-1, 1].
@@ -936,11 +1046,11 @@ struct Out {{
                 }
             };
             let mut quad = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
-            let tangent = helper_tangent(&quad);
-            for vertex in &mut quad {
-                vertex.tangent = tangent;
-            }
             for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12] {
+                let tangent = helper_tangent(backend, &quad);
+                for vertex in &mut quad {
+                    vertex.tangent = tangent;
+                }
                 let pictures = draw_frames(backend, &quad, turned, &[[0, 0], [1, 0], [0, 1]]);
                 let agree = largest_difference(&pictures[0], &pictures[1]);
                 let null = largest_difference(&pictures[2], &pictures[1]);
