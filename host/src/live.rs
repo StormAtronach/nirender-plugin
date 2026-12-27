@@ -544,9 +544,7 @@ struct App {
     first_frame: Option<Instant>,
     /// When the memory report was written last (`MGE_XE_MEMORY_MINUTES`), or [`None`].
     memory_reported: Option<Instant>,
-    waited: Duration,
-    /// All the time with no record to read, for the debug overlay: `waited` has only
-    /// the waits that went back to the events of the window.
+    /// All the time with no record to read: the time that this program waited for the game.
     idle: Duration,
     /// The time of the last record, and of the last picture with the sign that the game
     /// sends no frames, with the count of these pictures.
@@ -622,9 +620,21 @@ const SLOW_FRAME_MS: f64 = 33.0;
 /// The most lines of slow frames in one session.
 const SLOW_FRAME_LINES: u32 = 4000;
 
+/// The mean of the helper's busy time for a frame, in microseconds, after a frame of `frame_us`.
+/// The game waits by this mean at the start of its frames (`pacing` of the plugin). One long
+/// frame, such as the end of a load, counts as at most two usual frames and 1 ms: else it would
+/// hold back the game's next frames. A cost that stays still raises the mean, by a tenth or more
+/// in each frame.
+fn busy_mean(mean: f64, frame_us: f64) -> f64 {
+    if mean == 0.0 {
+        return frame_us;
+    }
+    mean + (frame_us.min(mean * 2.0 + 1000.0) - mean) * 0.1
+}
+
 /// The time of each frame, for a line of each slow one (a cell change): the time between two
-/// frame ends, the part of it in this program's timed parts ([`TIME_NAMES`](super::TIME_NAMES))
-/// and the rest, the wait for the game; the time of the records of each tag; the parts with the
+/// frame ends, the part of it in this program's timed parts ([`TIME_NAMES`](super::TIME_NAMES)),
+/// the wait for the game (no record to read) and the rest, which nothing measured; the time of the records of each tag; the parts with the
 /// most time; the GPU objects made, by the line of code that made them (`objects`). A frame's
 /// span runs from the frame end before it to its own: the parts of the frame before it after
 /// its frame end (the wait for a picture, the copy into the window, the objects of its
@@ -635,6 +645,8 @@ struct SlowFrames {
     /// The timed parts and the counter at the last frame end; 0 before the first.
     times_at: [u64; super::TIME_COUNT],
     at: u64,
+    /// The time with no record to read, up to the last frame end (`App::idle`).
+    idle_at: Duration,
     limit_ms: f64,
     lines: u32,
 }
@@ -649,6 +661,7 @@ impl SlowFrames {
             by_tag: [(0, 0); TAG_SLOTS],
             times_at: [0; super::TIME_COUNT],
             at: 0,
+            idle_at: Duration::ZERO,
             limit_ms,
             lines: 0,
         }
@@ -663,8 +676,15 @@ impl SlowFrames {
 
     /// The end of the frame `frame`: its line, when it is slow; the counts start again.
     /// `upload_seconds`: the time of the changed slots' records in the frame
-    /// (`Counts::frame_write_seconds`, which the next frame's start sets to 0).
-    fn frame_end(&mut self, frame: u32, times: &[u64; super::TIME_COUNT], upload_seconds: f64) -> Option<String> {
+    /// (`Counts::frame_write_seconds`, which the next frame's start sets to 0). `idle`: all the
+    /// time so far with no record to read.
+    fn frame_end(
+        &mut self,
+        frame: u32,
+        times: &[u64; super::TIME_COUNT],
+        idle: Duration,
+        upload_seconds: f64,
+    ) -> Option<String> {
         let now = super::ticks::now();
         let ms = |ticks: u64| super::ticks::duration(ticks).as_secs_f64() * 1000.0;
         let line = (self.at != 0 && self.lines < SLOW_FRAME_LINES)
@@ -679,6 +699,7 @@ impl SlowFrames {
                     .enumerate()
                     .collect();
                 let busy = ms(parts.iter().map(|part| part.1).sum());
+                let waited = idle.saturating_sub(self.idle_at).as_secs_f64() * 1000.0;
                 let mut tags: Vec<usize> = (0..TAG_SLOTS).filter(|&tag| self.by_tag[tag].1 > 0).collect();
                 tags.sort_by_key(|&tag| std::cmp::Reverse(self.by_tag[tag].0));
                 let tags: Vec<String> = tags
@@ -701,9 +722,9 @@ impl SlowFrames {
                     .collect();
                 let (made, sites) = crate::objects::frame_sites(6);
                 format!(
-                    "slow frame {frame} (ends {}): {wall:.1} ms from the frame end before, {busy:.1} ms in this program, {:.1} ms waiting for the game; the changed slots' upload {:.2} ms; records: {}; parts: {}; gpu objects made: {made}: {sites}",
+                    "slow frame {frame} (ends {}): {wall:.1} ms from the frame end before, {busy:.1} ms in the measured parts of this program, {waited:.1} ms waiting for the game, {:.1} ms not measured; the changed slots' upload {:.2} ms; records: {}; parts: {}; gpu objects made: {made}: {sites}",
                     time_of_day(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default()),
-                    (wall - busy).max(0.0),
+                    (wall - busy - waited).max(0.0),
                     upload_seconds * 1000.0,
                     tags.join(", "),
                     parts.join(", ")
@@ -1136,7 +1157,7 @@ impl App {
             self.frames,
             self.frames as f64 / seconds.max(0.001),
             seconds * 1000.0 / self.frames.max(1) as f64,
-            self.waited.as_secs_f64() * 100.0 / seconds.max(0.001)
+            self.idle.as_secs_f64() * 100.0 / seconds.max(0.001)
         );
         println!("frames that the window did not take: {}", self.not_shown);
         let b = self.blocks;
@@ -1440,7 +1461,6 @@ impl ApplicationHandler for App {
                 // Windows, so the way back to the window goes by the time alone.
                 if (wake_batch || spins % 256 == 0) && waiting.elapsed() > Duration::from_millis(20) {
                     // Back to the events of the window.
-                    self.waited += waiting.elapsed();
                     self.idle += since.elapsed();
                     if self.last_record.elapsed() > SIGN_AFTER && self.sign_at.elapsed() > SIGN_STEP {
                         self.show_sign();
@@ -1503,7 +1523,10 @@ impl ApplicationHandler for App {
             self.slow.record(tag, spent);
             if frame_end {
                 let counts = &player.renderer.counts;
-                if let Some(line) = self.slow.frame_end(counts.frames, &counts.times, counts.frame_write_seconds) {
+                if let Some(line) = self
+                    .slow
+                    .frame_end(counts.frames, &counts.times, self.idle, counts.frame_write_seconds)
+                {
                     println!("{line}");
                 }
             }
@@ -1623,6 +1646,8 @@ impl ApplicationHandler for App {
                 }
             });
             super::watchdog::phase(super::watchdog::Phase::Pictures);
+            let clock = super::ticks::Clock::now();
+            let inside_before = super::sum_except(&player.renderer.counts.times, super::TIME_PICTURES);
             if let Some((buffer, row)) = read {
                 save_picture(&device, &buffer, row, width, height, blue_first, self.shot.as_ref().unwrap());
                 self.shot_done = true;
@@ -1690,6 +1715,11 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            let inside_after = super::sum_except(&player.renderer.counts.times, super::TIME_PICTURES);
+            player.renderer.counts.times[super::TIME_PICTURES] +=
+                clock.elapsed().saturating_sub(inside_after - inside_before);
+            let clock = super::ticks::Clock::now();
+            let inside_before = super::sum_except(&player.renderer.counts.times, super::TIME_EXT_DONE);
             // The facts of the last world draw stand for a frame with no world.
             super::watchdog::phase(super::watchdog::Phase::AfterFrame);
             if player.extension.is_some() {
@@ -1710,6 +1740,9 @@ impl ApplicationHandler for App {
                     messages.put(id, &bytes);
                 }
             }
+            let inside_after = super::sum_except(&player.renderer.counts.times, super::TIME_EXT_DONE);
+            player.renderer.counts.times[super::TIME_EXT_DONE] +=
+                clock.elapsed().saturating_sub(inside_after - inside_before);
             let clock = super::ticks::Clock::now();
             super::watchdog::phase(super::watchdog::Phase::Present);
             if let Some(frame) = frame {
@@ -1717,16 +1750,13 @@ impl ApplicationHandler for App {
                 note_first_present();
             }
             player.renderer.counts.times[super::TIME_PRESENT] += clock.elapsed();
-            // The frame is shown: its busy time (all the timed parts, the waits for the GPU
-            // with them, not the waits for the game), as a mean, for the pacing of the game.
-            let busy: u64 = player.renderer.counts.times.iter().sum();
+            // The frame is shown: its busy time (all the timed parts but the picture files, the
+            // waits for the GPU with them, not the waits for the game), as a mean, for the pacing
+            // of the game.
+            let busy = super::sum_except(&player.renderer.counts.times, super::TIME_PICTURES);
             let frame_us = super::ticks::duration(busy - self.busy_before).as_secs_f64() * 1e6;
             self.busy_before = busy;
-            self.busy_mean_us = if self.busy_mean_us == 0.0 {
-                frame_us
-            } else {
-                self.busy_mean_us + (frame_us - self.busy_mean_us) * 0.1
-            };
+            self.busy_mean_us = busy_mean(self.busy_mean_us, frame_us);
             self.ring.shown(super::overlay::ticks(), self.busy_mean_us as u32);
             if let Some(overlay) = self.overlay.as_mut() {
                 if let (Some((start, end, read)), true) = (stamps, in_window) {
@@ -1879,7 +1909,6 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
         frames: 0,
         first_frame: None,
         memory_reported: None,
-        waited: Duration::ZERO,
         idle: Duration::ZERO,
         last_record: Instant::now(),
         sign_at: Instant::now(),
@@ -1904,31 +1933,61 @@ pub fn run(name: &str, backends: wgpu::Backends, args: &[String], extension: Opt
 
 #[cfg(test)]
 mod tests {
-    use super::{look_action, time_of_day, Duration, LookAction, SlowFrames};
+    use super::{busy_mean, look_action, time_of_day, Duration, LookAction, SlowFrames};
+
+    #[test]
+    fn one_long_frame_moves_the_busy_mean_a_little_and_a_lasting_cost_moves_it_all_the_way() {
+        assert_eq!(busy_mean(0.0, 4000.0), 4000.0);
+        // A usual frame: a tenth of the difference.
+        assert!((busy_mean(4000.0, 5000.0) - 4100.0).abs() < 1e-6);
+        // One second in one frame: 0.5 ms, not 100 ms.
+        assert!((busy_mean(4000.0, 1_000_000.0) - 4500.0).abs() < 1e-6);
+        // A lasting cost is reached.
+        let mean = (0..100).fold(4000.0, |mean, _| busy_mean(mean, 20_000.0));
+        assert!((mean - 20_000.0).abs() < 100.0, "{mean}");
+    }
+
+    #[test]
+    fn a_slow_frame_tells_the_wait_for_the_game_from_the_time_that_nothing_measured() {
+        let mut slow = SlowFrames::new();
+        let times = [0u64; crate::TIME_COUNT];
+        slow.limit_ms = 0.0;
+        assert_eq!(slow.frame_end(0, &times, Duration::from_millis(100), 0.0), None);
+        // Nothing waited: all the time of the frame is time that nothing measured.
+        std::thread::sleep(Duration::from_millis(20));
+        let line = slow.frame_end(1, &times, Duration::from_millis(100), 0.0).expect("a line");
+        assert!(
+            line.contains(", 0.0 ms waiting for the game, ") && !line.contains(", 0.0 ms not measured"),
+            "{line}"
+        );
+        // Only the wait since the last frame end counts.
+        let line = slow.frame_end(2, &times, Duration::from_millis(107), 0.0).expect("a line");
+        assert!(line.contains(", 7.0 ms waiting for the game, 0.0 ms not measured"), "{line}");
+    }
 
     #[test]
     fn a_slow_frame_has_a_line_of_its_records_and_parts_and_the_counts_start_again() {
         let mut slow = SlowFrames::new();
         let mut times = [0u64; crate::TIME_COUNT];
         // The first frame end has no frame end before it.
-        assert_eq!(slow.frame_end(0, &times, 0.0), None);
+        assert_eq!(slow.frame_end(0, &times, Duration::ZERO, 0.0), None);
         slow.limit_ms = 0.0;
         slow.record(crate::tag::TEXTURE, 1000);
         slow.record(crate::tag::TEXTURE, 500);
         slow.record(crate::tag::FRAME_END, 10);
         times[0] = 7;
-        let line = slow.frame_end(1, &times, 0.002).expect("a line");
+        let line = slow.frame_end(1, &times, Duration::ZERO, 0.002).expect("a line");
         assert!(line.starts_with("slow frame 1 (ends ") && line.contains("Z): "), "{line}");
         assert!(line.contains("the changed slots' upload 2.00 ms"), "{line}");
         assert!(line.contains("texture ") && line.contains("(2)"), "{line}");
         assert!(line.contains(crate::TIME_NAMES[0]), "{line}");
         assert!(line.contains("; gpu objects made: "), "{line}");
         // The next frame has only its own records, and the parts since this frame end.
-        let line = slow.frame_end(2, &times, 0.0).expect("a line");
+        let line = slow.frame_end(2, &times, Duration::ZERO, 0.0).expect("a line");
         assert!(!line.contains("texture") && !line.contains(crate::TIME_NAMES[0]), "{line}");
         // Over the limit: no line.
         slow.limit_ms = f64::MAX;
-        assert_eq!(slow.frame_end(3, &times, 0.0), None);
+        assert_eq!(slow.frame_end(3, &times, Duration::ZERO, 0.0), None);
     }
 
     #[test]

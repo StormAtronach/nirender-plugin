@@ -366,6 +366,8 @@ impl Player {
     /// picture that is in the colour target: the game can read the last frame before it
     /// clears the target.
     pub(crate) fn begin_frame(&mut self, color: &wgpu::Texture, depth: Rc<wgpu::TextureView>, keep: bool) {
+        let clock = ticks::Clock::now();
+        let inside_before = sum_except(&self.renderer.counts.times, TIME_BEGIN);
         self.frame_size = (color.width(), color.height());
         // A text of the world shader that failed gives way to the extension's next one here,
         // between two frames (W317).
@@ -496,6 +498,8 @@ impl Player {
         } else {
             self.open_pass(Some(wgpu::Color::BLACK), Some(depth::clear(1.0)), Some(0));
         }
+        let inside_after = sum_except(&self.renderer.counts.times, TIME_BEGIN);
+        self.renderer.counts.times[TIME_BEGIN] += clock.elapsed().saturating_sub(inside_after - inside_before);
     }
 
     /// Starts the state of one picture of the back buffer: at the frame's start, and at the

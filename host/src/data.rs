@@ -352,8 +352,9 @@ struct Out { @builtin(position) position: vec4f, @location(0) color: vec4f, @loc
 }
 ";
 
-/// The parts of the work that the program measures. The parts do not overlap: their sum is
-/// the time that the program is busy.
+/// The parts of the work that the program measures. The parts do not overlap. Their sum is
+/// nearly all the time that the program is busy: the line of a slow frame has the rest as "not
+/// measured" (`live::SlowFrames`).
 pub(crate) const TIME_NAMES: [&str; TIME_COUNT] = [
     "read of the stream",
     "records that are not draws",
@@ -373,9 +374,12 @@ pub(crate) const TIME_NAMES: [&str; TIME_COUNT] = [
     "clusters of the lights",
     "buffers made for a frame (geometry records, particles, films)",
     "extension: the parts of a view of its own",
+    "start of a frame",
+    "extension: after the frame, and its messages",
+    "picture files",
 ];
 
-pub(crate) const TIME_COUNT: usize = 18;
+pub(crate) const TIME_COUNT: usize = 21;
 
 pub(crate) const TIME_BUFFERS: usize = 16;
 
@@ -413,6 +417,17 @@ pub(crate) const TIME_END: usize = 12;
 pub(crate) const TIME_ACQUIRE: usize = 13;
 
 pub(crate) const TIME_PRESENT: usize = 14;
+
+/// `Player::begin_frame`: the made mip levels, the list of the pipelines, what the frame before
+/// gave free.
+pub(crate) const TIME_BEGIN: usize = 18;
+
+/// `Extension::after_frame` (the end of a load) and `Extension::messages`.
+pub(crate) const TIME_EXT_DONE: usize = 19;
+
+/// The picture files of a frame, with the wait for their pixels. A picture is no work of a usual
+/// frame: the pacing of the game leaves this part out.
+pub(crate) const TIME_PICTURES: usize = 20;
 
 /// The sum of the measured times without one of them: for a part that has other measured
 /// parts inside it, its own time is the time of the whole less the change of this sum.
