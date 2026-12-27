@@ -77,10 +77,12 @@ impl SceneReads {
 impl Player {
     /// Does the items of the frame that are not done yet. See [`Item`].
     pub(crate) fn run_items(&mut self) {
-        let items = std::mem::take(&mut self.items);
         if !self.drawing() {
+            self.lose_waiting_tiles();
+            self.items.clear();
             return;
         }
+        let items = std::mem::take(&mut self.items);
         let clock = ticks::Clock::now();
         let inside_before = sum_except(&self.renderer.counts.times, TIME_ITEMS);
         self.renderer.flush_particles();
@@ -312,7 +314,9 @@ impl Player {
                 Item::MainView(_) => Some(MAIN_VIEW_OPAQUE),
                 Item::WaterPlane(..) => Some("the water plane (extension)"),
                 Item::HeldHere(..) => Some("a held draw in place (extension)"),
-                Item::Target(_) | Item::Clear(..) | Item::Viewport(_) => group.as_ref().map(|(name, _)| *name),
+                Item::Target(_) | Item::Clear(..) | Item::Viewport(_) | Item::TileCopy(_) => {
+                    group.as_ref().map(|(name, _)| *name)
+                }
                 Item::WorldStart(_)
                 | Item::TierStart(..)
                 | Item::TierEnd(..)
@@ -370,6 +374,7 @@ impl Player {
                     pass.set_vertex_buffer(0, screen.buffer.slice(..));
                     pass.draw(0..screen.vertices, 0..1);
                 }
+                Item::TileCopy(copy) => self.run_tile_copy(&copy),
                 Item::WorldStart(facts) => self.start_world(&facts),
                 Item::TierStart(facts, parts) => self.start_tier_view(&facts, parts),
                 Item::TierEnd(facts, parts) => self.end_tier_view(&facts, parts),

@@ -15,5 +15,5 @@ mod water_plane;
 pub(crate) use draws::ParticleAnswers;
 pub(crate) use frame::Viewport;
 pub(crate) use held::{HeldGeometry, HeldPlace};
-pub(crate) use tiles::{TileLoss, TileRead};
+pub(crate) use tiles::{TileCopy, TileLoss, TileRead};
 pub(crate) use water_plane::{SplitSlot, WaterPlaneState, SPLIT_FAR};

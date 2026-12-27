@@ -556,7 +556,8 @@ pub const EVENT_QUEUE_FLUSHED: u32 = 5;
 /// ran. The header bit `stream_format::HEADER_SCENE_VIEWS`.
 pub const EVENT_VIEW_RETIRE: u32 = 6;
 /// Every view slot is open or used since the last flush (`view_slots`): the helper runs the
-/// frame's work so far, as for a read of pixels. a: 0.
+/// frame's work so far, as for a read of pixels. a: 0; 1 when the plugin waits for a map tile of the
+/// frame (`stream_format::HEADER_TILES_IN_FRAME`).
 pub const EVENT_FLUSH: u32 = 7;
 /// The mod's options of a view changed (`view_options`), as a scene of the view in slot a opens.
 /// b: the parts, a bit set (`MGEApi.h`, `ViewPart`). A retired slot has none. With the header

@@ -82,6 +82,10 @@ pub(crate) struct Stream {
     /// The head of the stream says that the game's environment map stages take the lit colour
     /// (bit 128 of its fourth word, the Morrowind Code Patch's hook; [`material::derive`]).
     pub(crate) envmap_lit: bool,
+    /// The head of the stream says that a map tile's copy waits for the frame's other work
+    /// ([`crate::stream_format::HEADER_TILES_IN_FRAME`]). Without it (an older capture) the plugin
+    /// counts on a flush at each copy.
+    pub(crate) tiles_in_frame: bool,
     /// The scene in progress has the flag [`SCENE_WIREFRAME`].
     pub(crate) wireframe: bool,
 }

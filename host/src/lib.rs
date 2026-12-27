@@ -350,6 +350,8 @@ enum Item {
     Viewport(([f32; 4], [f32; 2])),
     Draw(Rc<Draw>),
     Screen(ScreenDraw),
+    /// The copy of a tile of the local map out of the texture that the game drew it into.
+    TileCopy(Box<player::TileCopy>),
     WorldStart(Box<WorldFacts>),
     /// The parts of the full tier in a view of its own, at the start of its world: the facts of
     /// the view and the parts to draw ([`Extension::view_before_world`]).
@@ -1160,6 +1162,8 @@ struct Player {
     tile_out: Option<Box<dyn FnMut(u32, u32, u32, &[u8])>>,
     /// The map tile reads that wait for the GPU, in their order.
     tile_reads: Vec<player::TileRead>,
+    /// The textures that the queued tile copies of the frame write ([`Item::TileCopy`]).
+    tiles_queued: Vec<u32>,
     /// The pipelines that copy a map tile, by the format of the tile.
     tile_pipelines: FxHashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
     /// The kinds of tile losses that the log named already, one line each.

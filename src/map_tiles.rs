@@ -8,10 +8,10 @@
 //! the GPU and waits for it. A tile of 256 x 256 costs about 15 ms, and a cell cross draws
 //! about 6 tiles (records entry 54).
 //!
-//! With this module the helper copies the target into the texture of the tile on the GPU, and
-//! sends the pixels some frames later. The four places are MWSE's overrides, which the plugin
-//! owns (`install`); the words "detour" below name the plugin's function in each. The detour
-//! of `renderMap`:
+//! With this module the helper copies the target into the texture of the tile on the GPU, with the
+//! other work of the frame and in its order, and sends the pixels some frames later. The four
+//! places are MWSE's overrides, which the plugin owns (`install`); the words "detour" below name
+//! the plugin's function in each. The detour of `renderMap`:
 //! 1. gives `readbackRenderedTexture` a memory of zeros in place of the locked surface. It
 //!    makes the pixel data and the source texture as for the engine.
 //! 2. makes the device texture of the source texture at once
@@ -117,12 +117,16 @@ static PAINTS: MainCell<Vec<(usize, usize)>> = MainCell::new(Vec::new());
 /// The memory of zeros that `readbackRenderedTexture` copies from.
 static ZEROS: MainCell<Vec<u8>> = MainCell::new(Vec::new());
 static LAST_TICKET: AtomicU32 = AtomicU32::new(0);
+/// The last ticket whose copy the helper has sent to the GPU, at a frame's end or at a flush.
+static LAST_SENT: AtomicU32 = AtomicU32::new(0);
 
 static INSTALLED: crate::sync::InstallState = crate::sync::InstallState::new();
 static RENDER_MAP_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static PURGE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 static COPIED: AtomicU32 = AtomicU32::new(0);
+/// The flushes before a wait for a tile of the frame in progress.
+static FLUSHES: AtomicU32 = AtomicU32::new(0);
 static COMPLETED: AtomicU32 = AtomicU32::new(0);
 static WAITED: AtomicU32 = AtomicU32::new(0);
 static WITHOUT_PIXELS: AtomicU32 = AtomicU32::new(0);
@@ -307,6 +311,23 @@ unsafe fn copy(t: &MainThread, this: usize) -> bool {
     true
 }
 
+/// Waits for the pixels of a tile. A tile of the frame in progress needs a flush first: its copy
+/// is among the frame's work.
+unsafe fn wait(ticket: u32) -> Option<(u32, u32, &'static [u8])> {
+    let last = LAST_TICKET.load(Ordering::Relaxed);
+    if is_unsent(ticket, LAST_SENT.load(Ordering::Relaxed), last) {
+        crate::capture::flush_for_tiles();
+        LAST_SENT.store(last, Ordering::Relaxed);
+        FLUSHES.fetch_add(1, Ordering::Relaxed);
+    }
+    crate::capture::wait_tile(ticket)
+}
+
+/// `ticket` came after the ticket `sent`; `last` is the newest one. The tickets can wrap.
+fn is_unsent(ticket: u32, sent: u32, last: u32) -> bool {
+    last.wrapping_sub(ticket) < last.wrapping_sub(sent)
+}
+
 /// Completes the oldest open tiles until the next ticket has a free slot in the tile memory.
 unsafe fn make_room(t: &MainThread) {
     let next = LAST_TICKET.load(Ordering::Relaxed).wrapping_add(1);
@@ -318,7 +339,7 @@ unsafe fn make_room(t: &MainThread) {
         }
         let oldest = open.remove(0);
         let start = crate::capture::ticks();
-        let pixels = crate::capture::wait_tile(oldest.ticket);
+        let pixels = wait(oldest.ticket);
         let waited = crate::capture::ticks() - start;
         ROOM_WAITS.fetch_add(1, Ordering::Relaxed);
         ROOM_WAIT_TICKS.fetch_add(waited, Ordering::Relaxed);
@@ -462,6 +483,8 @@ pub unsafe fn poll() {
     }
     let Some(t) = MainThread::here() else { return };
     let polls = POLLS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    // The Present before this call ended the frame of all tiles so far.
+    LAST_SENT.store(LAST_TICKET.load(Ordering::Relaxed), Ordering::Relaxed);
     if OPEN.get(&t).is_empty() && PAINTS.get(&t).is_empty() {
         return;
     }
@@ -511,7 +534,7 @@ unsafe fn complete_all(t: &MainThread, before: &str) {
     // The guard of `OPEN` ends with the take, before the waits and the engine's release.
     let waiting = core::mem::take(&mut *OPEN.get(t));
     for open in waiting {
-        let pixels = crate::capture::wait_tile(open.ticket);
+        let pixels = wait(open.ticket);
         WAITED.fetch_add(1, Ordering::Relaxed);
         complete(open, pixels);
     }
@@ -550,7 +573,7 @@ pub fn report() -> String {
     }
     let ms = |ticks: i64| ticks as f64 * 1000.0 / crate::capture::ticks_per_second() as f64;
     format!(
-        "map tiles: {} copied on the GPU, {} completed ({} with a wait before a purge or a save, the longest {:.1} ms; {} with a wait for a free slot, {:.1} ms in all, the longest {:.1} ms; at most {} open; {} without pixels), {} read at once, {} read by the engine; {} paints of the world map waited for their tile; {} runs of the paints kept them while the cell worker could run, at most {} paints at a time; {} paints wait now",
+        "map tiles: {} copied on the GPU, {} completed ({} with a wait before a purge or a save, the longest {:.1} ms; {} with a wait for a free slot, {:.1} ms in all, the longest {:.1} ms; {} flushes for them; at most {} open; {} without pixels), {} read at once, {} read by the engine; {} paints of the world map waited for their tile; {} runs of the paints kept them while the cell worker could run, at most {} paints at a time; {} paints wait now",
         COPIED.load(Ordering::Relaxed),
         COMPLETED.load(Ordering::Relaxed),
         WAITED.load(Ordering::Relaxed),
@@ -558,6 +581,7 @@ pub fn report() -> String {
         ROOM_WAITS.load(Ordering::Relaxed),
         ms(ROOM_WAIT_TICKS.load(Ordering::Relaxed)),
         ms(ROOM_WAIT_LONGEST.load(Ordering::Relaxed)),
+        FLUSHES.load(Ordering::Relaxed),
         MOST_OPEN.load(Ordering::Relaxed),
         WITHOUT_PIXELS.load(Ordering::Relaxed),
         READ_AT_ONCE.load(Ordering::Relaxed),
@@ -571,10 +595,23 @@ pub fn report() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::run_due_paints;
+    use super::{is_unsent, run_due_paints};
 
     /// Paints as (records, cell); the tile of cell 20 is open.
     const PAINTS: [(usize, usize); 3] = [(1, 10), (2, 20), (3, 30)];
+
+    /// Only a tile newer than the last one sent needs a flush before a wait, also when the
+    /// tickets wrap.
+    #[test]
+    fn a_tile_needs_a_flush_only_while_its_copy_is_not_sent() {
+        assert!(is_unsent(8, 7, 9));
+        assert!(is_unsent(9, 7, 9));
+        assert!(!is_unsent(7, 7, 9));
+        assert!(!is_unsent(3, 7, 9));
+        assert!(!is_unsent(9, 9, 9));
+        assert!(is_unsent(1, u32::MAX, 1));
+        assert!(!is_unsent(u32::MAX, u32::MAX, 1));
+    }
 
     #[test]
     fn no_paint_runs_while_the_cell_worker_can_run() {

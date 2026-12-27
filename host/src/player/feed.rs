@@ -4,7 +4,8 @@
 use crate::objects::Create;
 use crate::player::{HeldGeometry, HeldPlace};
 use crate::stream_format::{
-    HEADER_ABILITIES_AT, HEADER_ENVMAP_LIT, HEADER_HEIGHT_AT, HEADER_QUEUE_FLUSH, HEADER_WIDTH_AT, HEADER_WORLD_WALK,
+    HEADER_ABILITIES_AT, HEADER_ENVMAP_LIT, HEADER_HEIGHT_AT, HEADER_QUEUE_FLUSH, HEADER_TILES_IN_FRAME, HEADER_WIDTH_AT,
+    HEADER_WORLD_WALK,
 };
 use crate::stream_records::{retained_scene, shape, SCENE_INTERIOR};
 use crate::*;
@@ -132,6 +133,7 @@ impl Player {
                 self.stream.world_walk = abilities & HEADER_WORLD_WALK != 0;
                 self.stream.queue_flush = abilities & HEADER_QUEUE_FLUSH != 0;
                 self.stream.envmap_lit = abilities & HEADER_ENVMAP_LIT != 0;
+                self.stream.tiles_in_frame = abilities & HEADER_TILES_IN_FRAME != 0;
             }
             // The game made its renderer again: the live loop makes the back buffer again at
             // the next frame's start; a replay keeps the size of its first record.
@@ -319,9 +321,15 @@ impl Player {
                     self.views.retire(word(data, 4));
                 }
                 if word(data, 0) == EVENT_FLUSH {
-                    self.views.note_forced_flush();
-                    // The plugin reads and writes no texture at a forced flush.
-                    self.flush_split(Some(super::split::Touch::default()), |_| ());
+                    // The plugin reads and writes no texture at a forced flush. With a 1 it waits for
+                    // the map tiles so far, so none of their copies may stay queued.
+                    let mut touch = super::split::Touch::default();
+                    if word(data, 4) == 1 {
+                        touch.reads.clone_from(&self.tiles_queued);
+                    } else {
+                        self.views.note_forced_flush();
+                    }
+                    self.flush_split(Some(touch), |_| ());
                 }
                 if word(data, 0) == EVENT_VIEW_OPTIONS {
                     self.views.tier.options(word(data, 4), word(data, 8));

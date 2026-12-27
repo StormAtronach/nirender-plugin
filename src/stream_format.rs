@@ -129,6 +129,10 @@ pub const HEADER_ENVMAP_KNOWN: u32 = 64;
 /// A bit of the same word: the game's environment map stages take the lit colour (the
 /// Morrowind Code Patch's hook, `texture_pipeline::envmap_lit` of the plugin).
 pub const HEADER_ENVMAP_LIT: u32 = 128;
+/// A bit of the same word: a `COPY_TILE` runs with the other work of its frame, in its order, and
+/// the plugin does not count on a flush there. Before it waits for a tile of the frame in
+/// progress, it sends `link::EVENT_FLUSH` with a 1.
+pub const HEADER_TILES_IN_FRAME: u32 = 1024;
 /// A bit of the same word: in a scene into a rendered texture, and in a scene of the back
 /// buffer of `link::SCENE_OTHER`, every retained shape the engine displays has its place as
 /// `INSTANCE_WALK` (or `INSTANCE_QUEUED`), and the helper draws the scene's shapes there in a
@@ -160,7 +164,8 @@ pub const READ_EVENT: &str = "-read";
 /// ([`reply_memory_name`]).
 pub const REPLY_MEMORY: &str = ".reply";
 /// The tile memory.
-pub const TILES_MEMORY: &str = ".tiles";
+/// The name has the number of the slots: a helper with another number must not open it.
+pub const TILES_MEMORY: &str = ".tiles16";
 /// The message memory.
 pub const MESSAGES_MEMORY: &str = ".messages";
 
@@ -233,8 +238,9 @@ pub const REPLY_HEAD: usize = 16;
 
 /// The tile memory (`<ring>.tiles`): the pixels of a `COPY_TILE` read, in the slot of its
 /// ticket (the ticket modulo [`TILE_SLOTS`]). The plugin has at most this many tickets open,
-/// so a slot is free when the helper writes it.
-pub const TILE_SLOTS: usize = 8;
+/// so a slot is free when the helper writes it. The first frame outdoors has 9 tiles, a change of
+/// cell 6. Another number needs another name of the memory ([`TILES_MEMORY`]).
+pub const TILE_SLOTS: usize = 16;
 /// The pixel bytes of a slot: a tile of 512 x 512 at most.
 pub const TILE_BYTES: usize = 512 * 512 * 4;
 /// The words of the head of a slot (u32 each): the ticket (the helper writes it last), the

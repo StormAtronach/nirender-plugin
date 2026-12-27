@@ -75,6 +75,8 @@ pub(crate) struct ItemFacts {
     /// `Item::WorldStart`.
     pub(crate) world_start: bool,
     pub(crate) reads: Reads,
+    /// The texture that the item writes beside its target: that of a map tile's copy.
+    pub(crate) writes: Option<u32>,
 }
 
 /// The textures that the replay of the world's draws can sample: those that the draws `draws`
@@ -180,6 +182,7 @@ pub(crate) fn plan(facts: &[ItemFacts], start: State, touch: &Touch) -> Split {
         for item in &facts[run.clone()] {
             reads.add(&item.reads);
         }
+        let writes: Vec<u32> = facts[run.clone()].iter().filter_map(|item| item.writes).collect();
         let ahead = match target {
             // Before the first item of the back buffer every run is in order.
             Some(_) if !holding => continue,
@@ -188,7 +191,12 @@ pub(crate) fn plan(facts: &[ItemFacts], start: State, touch: &Touch) -> Split {
                 split.held_for_kind += 1;
                 false
             }
-            Some(texture) if held_reads.has(texture) || held_writes.contains(&texture) || reads.meets(&held_writes) => {
+            Some(texture)
+                if held_reads.has(texture)
+                    || held_reads.meets(&writes)
+                    || held_writes.contains(&texture)
+                    || reads.meets(&held_writes) =>
+            {
                 split.held_for_textures += 1;
                 false
             }
@@ -203,8 +211,10 @@ pub(crate) fn plan(facts: &[ItemFacts], start: State, touch: &Touch) -> Split {
         held_world_start = held_world_start.or_else(|| run.clone().find(|&index| facts[index].world_start));
         now[run.clone()].fill(false);
         held_reads.add(&reads);
-        if let Some(texture) = target.filter(|texture| !held_writes.contains(texture)) {
-            held_writes.push(texture);
+        for texture in target.into_iter().chain(writes) {
+            if !held_writes.contains(&texture) {
+                held_writes.push(texture);
+            }
         }
     }
 
@@ -299,7 +309,10 @@ impl Player {
         replay: &mut Option<Reads>,
     ) -> ItemFacts {
         let targets = &self.renderer.targets;
-        let known = |handle: &u32| *handle != 0 && (targets.contains_key(handle) || touch.writes.contains(handle));
+        let known = |handle: &u32| {
+            *handle != 0
+                && (targets.contains_key(handle) || touch.writes.contains(handle) || self.tiles_queued.contains(handle))
+        };
         let mut table_reads = || {
             table
                 .get_or_insert_with(|| replay_reads(core::iter::empty(), self.retained.pinned_textures(), known))
@@ -343,6 +356,11 @@ impl Player {
                 ..Default::default()
             },
             Item::Clear(..) => movable(Reads::default()),
+            // It reads the target of its run, which is the one it names.
+            Item::TileCopy(copy) => ItemFacts {
+                writes: Some(copy.texture),
+                ..movable(Reads::of([copy.target]))
+            },
             Item::Draw(draw) => movable(Reads::of(draw.texture_handles.iter().copied().filter(known))),
             Item::Screen(screen) => movable(Reads::of(Some(screen.texture).filter(known))),
             Item::ViewPlaces(..) | Item::ViewSorted(_) => movable(table_reads()),
@@ -425,6 +443,41 @@ mod tests {
             .iter()
             .filter_map(|step| if let Step::Item(index) = step { Some(*index) } else { None })
             .collect()
+    }
+
+    /// A map tile's copy is held with its run, and then a later run that samples the tile waits
+    /// for it too. The null: a run that samples another texture goes ahead.
+    #[test]
+    fn a_run_that_samples_a_held_tile_waits_for_its_copy() {
+        const TILE: u32 = 8;
+        let copy = ItemFacts {
+            writes: Some(TILE),
+            ..draw(&[5])
+        };
+        // A held draw samples the texture 5, so the tile's run into it is held.
+        let facts = |sampled: u32| {
+            [
+                draw(&[5]),
+                target(Some(5)),
+                copy.clone(),
+                target(Some(6)),
+                draw(&[sampled]),
+                target(None),
+            ]
+        };
+        let split = plan(&facts(TILE), (None, None), &Touch::default());
+        assert_eq!((split.runs_ahead, split.held_for_textures), (0, 2));
+        assert!(items(&split.now).is_empty());
+        // The game waits for the tile: no item stays queued.
+        let wait = Touch {
+            reads: vec![TILE],
+            ..Default::default()
+        };
+        let split = plan(&facts(TILE), (None, None), &wait);
+        assert!(split.held_for_operation);
+        assert_eq!(items(&split.now), [0, 1, 2, 3, 4, 5]);
+        let split = plan(&facts(9), (None, None), &Touch::default());
+        assert_eq!(items(&split.now), [3, 4]);
     }
 
     #[test]

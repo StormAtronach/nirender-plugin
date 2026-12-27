@@ -62,6 +62,7 @@ impl Player {
                 shape_queued: false,
                 world_walk: false,
                 queue_flush: false,
+                tiles_in_frame: false,
                 envmap_lit: false,
                 wireframe: false,
             },
@@ -81,6 +82,7 @@ impl Player {
             reply: None,
             tile_out: None,
             tile_reads: Vec::new(),
+            tiles_queued: Vec::new(),
             tile_pipelines: FxHashMap::default(),
             tile_losses_told: Vec::new(),
             shots: Vec::new(),
@@ -373,7 +375,9 @@ impl Player {
         // between two frames (W317).
         self.renderer.settle_world_shader(self.extension.as_deref_mut());
         self.renderer.begin_frame_stage_shaders();
+        self.lose_waiting_tiles();
         self.items.clear();
+        self.tiles_queued.clear();
         self.frame_lights.clear();
         self.renderer.extension_lights.clear();
         self.frame_bones.clear();
@@ -840,7 +844,7 @@ fn split_touch(touch: Option<super::split::Touch>, drawing: bool) -> Option<supe
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{sorted_lost, split_touch, SortedLost};
     use crate::objects::{Create, CreateView};
     use crate::player::split::Touch;
@@ -890,7 +894,7 @@ mod tests {
     }
 
     /// A player on a device of this machine, in a frame of a 64 x 64 back buffer.
-    fn player_in_a_frame() -> crate::Player {
+    pub(crate) fn player_in_a_frame() -> crate::Player {
         player_in_a_frame_of(wgpu::TextureFormat::Rgba8Unorm, false)
     }
 

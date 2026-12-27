@@ -50,11 +50,12 @@ use crate::sync::{DeviceLock, LockCell};
 // The layout of the HEADER record and of the shared memories: their one home.
 use crate::stream_format::{
     HEADER_ENVMAP_KNOWN, HEADER_ENVMAP_LIT, HEADER_QUEUE_FLUSH, HEADER_QUEUE_MARKED, HEADER_SCENE_TARGET,
-    HEADER_SCENE_VIEWS, HEADER_SCENE_WIREFRAME, HEADER_VIEW_PLACES, HEADER_WALK_PLACES, HEADER_WORLD_WALK,
-    MESSAGES_CAPACITY, MESSAGES_HEAD, MESSAGES_MAGIC, MESSAGES_MEMORY, MESSAGES_READ, MESSAGES_WRITTEN, READ_EVENT,
-    RECORDS_EVENT, REPLY_CAPACITY, REPLY_HEAD, REPLY_HEIGHT, REPLY_REQUEST, REPLY_WIDTH, RING_ACTOR_SHADOWS, RING_CAPACITY,
-    RING_CLOSED, RING_GAME_WAITING, RING_HEAD, RING_MAGIC, RING_READ, RING_SHADOW_REACH, RING_SHADOW_SWEEP, RING_TAKES,
-    RING_WAITING, RING_WRITTEN, TILES_MEMORY, TILE_BYTES, TILE_HEAD, TILE_HEIGHT, TILE_SLOTS, TILE_TICKET, TILE_WIDTH,
+    HEADER_SCENE_VIEWS, HEADER_SCENE_WIREFRAME, HEADER_TILES_IN_FRAME, HEADER_VIEW_PLACES, HEADER_WALK_PLACES,
+    HEADER_WORLD_WALK, MESSAGES_CAPACITY, MESSAGES_HEAD, MESSAGES_MAGIC, MESSAGES_MEMORY, MESSAGES_READ, MESSAGES_WRITTEN,
+    READ_EVENT, RECORDS_EVENT, REPLY_CAPACITY, REPLY_HEAD, REPLY_HEIGHT, REPLY_REQUEST, REPLY_WIDTH, RING_ACTOR_SHADOWS,
+    RING_CAPACITY, RING_CLOSED, RING_GAME_WAITING, RING_HEAD, RING_MAGIC, RING_READ, RING_SHADOW_REACH, RING_SHADOW_SWEEP,
+    RING_TAKES, RING_WAITING, RING_WRITTEN, TILES_MEMORY, TILE_BYTES, TILE_HEAD, TILE_HEIGHT, TILE_SLOTS, TILE_TICKET,
+    TILE_WIDTH,
 };
 
 pub const MAGIC: &[u8; 8] = b"NIRCAP01";
@@ -77,6 +78,7 @@ fn header_abilities() -> u32 {
         | HEADER_SCENE_VIEWS
         | HEADER_SCENE_WIREFRAME
         | HEADER_ENVMAP_KNOWN
+        | HEADER_TILES_IN_FRAME
         | if crate::world_walk::installed() {
             HEADER_WORLD_WALK
         } else {
@@ -269,7 +271,7 @@ enum Wake {
     Batch,
     /// After the records of a frame's end, the retirements included.
     FrameEnd,
-    /// After a record for which the game then waits: pixels or a tile.
+    /// After a record for which the game then waits: pixels, or the flush before a wait for a tile.
     Waited,
     /// At a full ring, before the wait for room.
     FullRing,
@@ -486,7 +488,7 @@ impl Ring {
         self.counter(RING_WRITTEN).store(at, Ordering::SeqCst);
         let why = match self.wake_batch {
             None => Some(Wake::Record),
-            Some(_) if tag == tag::READ_PIXELS || tag == tag::COPY_TILE => Some(Wake::Waited),
+            Some(_) if tag == tag::READ_PIXELS => Some(Wake::Waited),
             Some(batch) => {
                 let (unwoken, full) = crate::stream_format::batch_step(self.unwoken, total, batch);
                 self.unwoken = unwoken;
@@ -844,21 +846,34 @@ pub unsafe fn copy_tile(target: u32, texture: u32) -> Option<u32> {
         tiles.tickets = tiles.tickets.wrapping_add(1).max(1);
         tiles.tickets
     };
-    // The helper runs the frame's work so far before the copy (`flush` in the helper's tiles):
-    // a flush of the views, as for a read of pixels. No return comes between the flush and
-    // the record, so the table flushes only when the helper does.
-    if let Some(t) = MainThread::here() {
-        crate::instance_stream::view_flush(&t);
-    }
     write(
         tag::COPY_TILE,
         &[words(&[ticket, stream_handle(target), stream_handle(texture)])],
     );
-    // The slots that the flush freed retire after the copy's record.
-    if let Some(t) = MainThread::here() {
-        crate::instance_stream::write_flush_retirements(&t);
-    }
     Some(ticket)
+}
+
+/// Before a wait for a tile of the frame in progress: the host copies a tile with the other work of
+/// its frame, so without this flush the pixels would come only after the frame's end.
+pub unsafe fn flush_for_tiles() {
+    let lock = crate::sync::device_lock();
+    if !recording() {
+        return;
+    }
+    // The table flushes when the helper does, and the slots that this frees retire after it.
+    let t = MainThread::here();
+    if let Some(t) = &t {
+        crate::instance_stream::view_flush(t);
+    }
+    frame_event(crate::link::EVENT_FLUSH, 1, 0);
+    if let Some(t) = &t {
+        crate::instance_stream::write_flush_retirements(t);
+    }
+    if let Some(mut s) = state(&lock) {
+        if let Some(Sink::Ring(ring)) = s.out.as_mut() {
+            ring.wake_for_batch(Wake::Waited);
+        }
+    };
 }
 
 /// The pixels of a tile read when the host has put them into the tile memory: the width,
