@@ -1031,8 +1031,6 @@ pub(crate) const LIGHTS_AT_FIRST: usize = 4096;
 
 pub(crate) const BONES_AT_FIRST: usize = 4096;
 
-pub(crate) const INSTANCES_AT_FIRST: usize = 4096;
-
 /// An instance of a draw: its world matrix (read when the draw has the instanced bit of
 /// `light_range[3]`) and the record of the draw in the records of the frame.
 #[repr(C)]
@@ -1077,7 +1075,21 @@ const _: () = assert!(MOST_RECORDS <= 1 << f32::MANTISSA_DIGITS);
 
 pub(crate) const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
-pub(crate) const RECORDS_AT_FIRST: usize = 4096;
+/// The draw records of a frame, and its instances, that have room at first. With the table's
+/// slots that is 65536 records, 109 MB: the first outdoor frame needs about 50000. When the
+/// buffers start small, they grow several times in that frame, and each growth makes them anew
+/// and writes the whole table again.
+pub(crate) const RECORDS_AT_FIRST: usize = 65536 - RETAINED_AT_FIRST;
+
+/// The first room of the table's slots and of the frame's records ([`RETAINED_AT_FIRST`],
+/// [`RECORDS_AT_FIRST`]), each at most a quarter of `limit`, the most records of one binding: on a
+/// device with a small limit each part keeps space to grow.
+pub(crate) fn records_at_first(limit: usize) -> (usize, usize) {
+    (
+        RETAINED_AT_FIRST.min((limit / 4).max(2048)),
+        RECORDS_AT_FIRST.min((limit / 4).max(4096)),
+    )
+}
 
 /// The automatic room of the texture arrays (the extension's `texture_slots` 0): at most the
 /// adapter's room. A larger room costs time in the bind groups of each frame.
@@ -1264,6 +1276,15 @@ mod tests {
         Instance::follow_segment(&mut instances, 2048, 4096);
         assert_eq!(instances.map(|i| i.record[0]), [0, 2047, 4096, 4097]);
         assert_eq!(instances[2].record[1], 7);
+    }
+
+    /// The first room fits a binding of any device: of 2 GB, of 128 MB (wgpu's default limit), and
+    /// of the least limit of the test switch, where it is the least room.
+    #[test]
+    fn the_first_room_of_the_records_leaves_space_to_grow() {
+        assert_eq!(records_at_first(1_231_355), (8192, 57344));
+        assert_eq!(records_at_first((128 << 20) / RECORD_SIZE), (8192, 19239));
+        assert_eq!(records_at_first(1024), (2048, 4096));
     }
 
     #[test]

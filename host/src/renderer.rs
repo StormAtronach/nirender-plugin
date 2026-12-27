@@ -908,7 +908,6 @@ impl Renderer {
                 )
                 .counted_view(&Default::default()),
         );
-        let defaults = defaults_buffer(&device, RETAINED_AT_FIRST + INSTANCES_AT_FIRST);
         let frame_uniform = device.counted_buffer(&wgpu::BufferDescriptor {
             label: Some("extension frame"),
             size: 512,
@@ -926,7 +925,6 @@ impl Renderer {
         let clusters = Clusters::new(&device);
         let extension_lights = ExtensionLights::new(&device);
         let (first_lights, first_bones) = (light_buffer(&device, LIGHTS_AT_FIRST), bone_buffer(&device, BONES_AT_FIRST));
-        let first_records = record_buffer(&device, RETAINED_AT_FIRST + RECORDS_AT_FIRST);
         let record_limit = ((device.limits().max_storage_buffer_binding_size as u64).min(device.limits().max_buffer_size)
             as usize
             / RECORD_SIZE)
@@ -936,6 +934,10 @@ impl Renderer {
             "draw records: room for {record_limit} in one binding ({} MB)",
             record_limit * RECORD_SIZE / (1 << 20)
         );
+        let (first_slots, first_frame_records) = records_at_first(record_limit);
+        let first_room = first_slots + first_frame_records;
+        let first_records = record_buffer(&device, first_room);
+        let defaults = defaults_buffer(&device, first_room);
         let first_light_indexes = light_index_buffer(&device, LIGHT_INDEXES_AT_FIRST);
         let first_scenes = scene_buffer(&device);
         let first_retained_lights = retained_light_buffer(&device, RETAINED_LIGHTS_AT_FIRST);
@@ -1018,8 +1020,8 @@ impl Renderer {
             frame_group,
             frame_kept,
             light_buffer: first_lights,
-            instance_buffer: instance_buffer(&device, RETAINED_AT_FIRST + INSTANCES_AT_FIRST),
-            instance_capacity: RETAINED_AT_FIRST + INSTANCES_AT_FIRST,
+            instance_buffer: instance_buffer(&device, first_room),
+            instance_capacity: first_room,
             lights_known: FxHashMap::default(),
             timing,
             stamps: stamps.clone(),
@@ -1059,7 +1061,7 @@ impl Renderer {
             cast_pipelines: FxHashMap::default(),
             scene_slots_most: 1,
             record_buffer: Rc::new(first_records),
-            record_capacity: RETAINED_AT_FIRST + RECORDS_AT_FIRST,
+            record_capacity: first_room,
             record_limit,
             record_staging: Vec::new(),
             record_count: 0,
@@ -1076,8 +1078,8 @@ impl Renderer {
             scene_buffer: first_scenes,
             scene_main: SceneData::zeroed(),
             scene_slots_used: 1,
-            retained_records: RETAINED_AT_FIRST,
-            retained_instances: RETAINED_AT_FIRST,
+            retained_records: first_slots,
+            retained_instances: first_slots,
             retained_instance_copy: Vec::new(),
             record_generation: 0,
             instance_generation: 0,

@@ -36,8 +36,9 @@ pub(crate) use cast::cast_table;
 pub const SCENE_SIZE: usize = 512;
 /// The scenes a frame can have: the world, and the views of their own.
 pub const SCENE_SLOTS: usize = 32;
-/// The room of the segments at first.
-pub const RETAINED_AT_FIRST: usize = 2048;
+/// The slots of the table that the records and the instances have room for at first
+/// ([`crate::data::records_at_first`]). The first outdoor frame has about 5000.
+pub const RETAINED_AT_FIRST: usize = 8192;
 pub const LIGHT_INDEXES_AT_FIRST: usize = 8192;
 pub const RETAINED_LIGHTS_AT_FIRST: usize = 1024;
 /// The flags of an instance record (`stream_records::instance` and `shape`): the helper draws
