@@ -105,6 +105,8 @@ mod replay;
 pub use replay::*;
 mod data;
 pub use data::*;
+mod early_casts;
+pub use early_casts::TableCastState;
 mod made_levels;
 mod renderer;
 use renderer::*;
@@ -837,6 +839,9 @@ struct Renderer {
     /// The cast pipelines by their key ([`Renderer::cast_pipeline`]); [`None`] for a key that
     /// failed.
     cast_pipelines: FxHashMap<renderer::CastPipelineKey, Option<Rc<wgpu::RenderPipeline>>>,
+    /// The cast pipelines that a thread makes at the start of a live session; [`None`] before it
+    /// starts and when it gave them all.
+    early_casts: Option<early_casts::EarlyCasts>,
     /// The most scene slots that one frame took (W437, verdict 1256 N3), for the report.
     scene_slots_most: u32,
     /// The lights of all draws of the frame, and the number of them that the buffer holds.

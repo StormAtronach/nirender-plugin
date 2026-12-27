@@ -1059,6 +1059,7 @@ impl Renderer {
             cast_args_capacity: CAST_ARGS_AT_FIRST,
             cast_args_used: 0,
             cast_pipelines: FxHashMap::default(),
+            early_casts: None,
             scene_slots_most: 1,
             record_buffer: Rc::new(first_records),
             record_capacity: first_room,
@@ -1552,6 +1553,10 @@ impl Renderer {
 
     /// The pipeline of a cast of the table ([`CastPipelineKey`]), made at its first use.
     pub(crate) fn cast_pipeline(&mut self, key: CastPipelineKey) -> Option<Rc<wgpu::RenderPipeline>> {
+        if let Some(made) = self.cast_pipelines.get(&key) {
+            return made.clone();
+        }
+        self.take_early_casts();
         if let Some(made) = self.cast_pipelines.get(&key) {
             return made.clone();
         }
@@ -3030,12 +3035,15 @@ impl Renderer {
     }
 
     /// Starts the thread of the stage pipelines of the text now, when a live session wants it.
-    fn start_wanted_stage_shaders(&mut self) {
+    fn start_wanted_stage_shaders(&mut self, extension: Option<&(dyn Extension + '_)>) {
         if self.world.stages_wanted && !self.world.stages_running {
             self.stage_shaders.start(self.maker.clone(), self.samples);
             self.made_levels.start_pipelines(&self.device);
             if self.pbr {
                 self.tangent_pass();
+            }
+            if let Some(state) = extension.and_then(|extension| extension.table_cast_state(&self.device)) {
+                self.start_early_casts(state);
             }
             self.world.stages_running = true;
         }
@@ -3062,7 +3070,7 @@ impl Renderer {
             if !self.world.held {
                 self.world.held = true;
                 self.world.exhausted = true;
-                self.start_wanted_stage_shaders();
+                self.start_wanted_stage_shaders(None);
             }
             return;
         };
@@ -3087,7 +3095,7 @@ impl Renderer {
                     // A later fault starts its own walk from the extension's text now.
                     self.world.attempt = 0;
                     self.world.trial_key = None;
-                    self.start_wanted_stage_shaders();
+                    self.start_wanted_stage_shaders(Some(&*extension));
                     return;
                 }
             }
@@ -3137,7 +3145,7 @@ impl Renderer {
         self.world.exhausted = true;
         self.world.held = true;
         self.world.trial_key = None;
-        self.start_wanted_stage_shaders();
+        self.start_wanted_stage_shaders(None);
     }
 
     /// The error of `key` built one time with the extension's built-in text, or None when it

@@ -903,6 +903,13 @@ pub trait Extension {
     /// that gave it. Called once for each text that holds.
     fn world_shader_held(&mut self, _attempt: u32) {}
 
+    /// The state of the pass that the extension casts the table into
+    /// ([`crate::Replay::cast_table`]), for the pipelines that a live session makes before the first
+    /// cast; [`None`] for an extension that does not cast the table.
+    fn table_cast_state(&self, _device: &wgpu::Device) -> Option<crate::TableCastState> {
+        None
+    }
+
     /// The renderer is about to build the first pipelines of the world shader's text of
     /// `attempt` (as in [`Extension::world_shader_held`]): the build that a fault of the driver can
     /// end. [`Extension::world_shader_held`], [`Extension::shader_fallback`] or
