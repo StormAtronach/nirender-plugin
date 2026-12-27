@@ -321,7 +321,7 @@ event.register("initialized", function()
         -- or old. "offNotice": false in the configuration stops the message.
         if config.offNotice ~= false then
             event.register("loaded", function()
-                tes3.messageBox("MGE XE: Numidium is not in use. If you turned MGE XE off and want to use it again, close the game. Then start MGEXEgui.exe and untick \"Disable MGE in-game\" on the In-Game tab. If not, see mgeXE.log for the cause.")
+                tes3.messageBox("MGE XE: Numidium is not in use. If you turned MGE XE off and want to use it again, close the game. Then start MGEXEgui.exe and open the page \"Game and help\", then \"Fix a problem\". Untick \"Disable Numidium in-game\" and save. If not, see mgeXE.log for the cause.")
             end, { doOnce = true })
         end
     end

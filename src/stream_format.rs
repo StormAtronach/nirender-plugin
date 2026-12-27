@@ -28,6 +28,10 @@
 //! | 10 to 29 | a refusal with a message box of its own: 10 the stream format, 11 the extension format, 20 the GPU or the window ([`EXIT_GPU`]), 21 a driver that gave no answer at the start ([`EXIT_GPU_HANG`]) |
 //! | 30 | the watchdog of the helper: its frame thread made no progress for [`STALL_SECONDS`]; numidium.dmp written |
 //! | 31 | the plugin ended the helper: no read of the ring for the limit of its allowance ([`limit`]) |
+//! | 32 | the plugin ended a helper that is too old for the ring head ([`EXIT_HELPER_TOO_OLD`]) |
+//! | 33 | as 30, while a write to the disk waited ([`EXIT_STALLED_DISK`]) |
+//! | 34 | the graphics device was lost; no minidump ([`EXIT_DEVICE_LOST`]) |
+//! | 40, 41 | a replay only: a fault of the stage shaders ([`EXIT_REPLAY_STAGE_SHADERS`]) or of a check ([`EXIT_REPLAY_CHECKS`]) |
 //! | 0xc0000409 | a Rust panic (the fast fail of the abort); numidium.dmp written by the panic hook |
 //! | other 0xC... | an exception (0xc0000005 an access violation); numidium.dmp written by the exception filter |
 //!

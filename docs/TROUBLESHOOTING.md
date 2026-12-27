@@ -81,7 +81,7 @@ To turn Numidium on again, close the game. Then untick the box in the same place
 
 The renderer keeps the textures of a frame in one list on the graphics card. The size of the list is
 `renderer_texture_slots` below `[runtime]` in `mgeXE.toml`. The default, `0`, lets the renderer choose what the
-card allows, but at most 16384.
+card allows, but at most 16320.
 
 If some textures of a place draw white, look in `nirender-host.log` for a line that starts with
 `texture slots: the room of`. If it is there, close the game and set a larger number:
