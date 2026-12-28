@@ -3843,7 +3843,7 @@ impl Player {
             // other pinned textures' do.
             let pbr_slots = self
                 .renderer
-                .set_pbr(&mut data, handles[0], pin_stages != 0, |renderer, maps| {
+                .set_pbr(&mut data, r.geometry, handles[0], pin_stages != 0, |renderer, maps| {
                     let (mut slots, mut frame_slots) = ([0u32; 2], [0u32; 2]);
                     for (i, handle) in maps.into_iter().enumerate() {
                         let slot = renderer.pin_texture(handle);

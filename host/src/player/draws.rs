@@ -708,7 +708,8 @@ impl Player {
         }
         // The PBR maps of stage 0's texture (W755), in the arrays of the frame: the spec map's
         // slot first.
-        renderer.set_pbr(&mut draw_data, handles[0], true, |renderer, [normal, spec]| {
+        let geometry = self.stream.shape.geometry;
+        renderer.set_pbr(&mut draw_data, geometry, handles[0], true, |renderer, [normal, spec]| {
             let spec = renderer.frame_texture_slot(spec);
             let normal = renderer.frame_texture_slot(normal);
             ([normal, spec], [normal, spec])

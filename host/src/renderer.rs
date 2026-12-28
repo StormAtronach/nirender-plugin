@@ -2383,10 +2383,15 @@ impl Renderer {
             None
         };
         // With tangents (W767) the vertices in the pool are wider by the tangent: the pool's
-        // format and stride. A compute pass before the draws makes them ([`Renderer::flush_tangents`]).
+        // format and stride. A compute pass before the draws makes them
+        // ([`Renderer::flush_tangents`]), only for a geometry that a normal map uses: the game
+        // sends the shapes of the sky again in each frame, and no draw reads their tangents.
         let with_tangents = self.pbr && crate::tangents::Layout::of(fvf, stride).is_some();
+        let tangents_used = self.geometries.get(&handle).is_some_and(|old| old.tangents_used);
         let (pool_fvf, pool_stride) = if with_tangents {
-            self.tangent_pass().want(handle);
+            if tangents_used {
+                self.tangent_pass().want(handle);
+            }
             (fvf | crate::tangents::FVF_TANGENTS, stride + crate::tangents::TANGENT_BYTES)
         } else {
             (fvf, stride)
@@ -2464,6 +2469,7 @@ impl Renderer {
             particles: false,
             bound,
             morph_sphere: None,
+            tangents_used,
         };
         self.put_geometry(handle, geometry);
         self.counts.times[TIME_BUFFERS] += clock.elapsed();
@@ -2476,7 +2482,19 @@ impl Renderer {
             .get_or_insert_with(|| crate::tangents::TangentPass::new(&self.device))
     }
 
-    /// The tangents of the geometries whose records came (W767), into the frame's commands: before
+    /// A draw with a normal map names the geometry `handle`: the pass before the frame's draws makes
+    /// its tangents, now and for each new version of it.
+    pub(crate) fn use_tangents(&mut self, handle: u32) {
+        let Some(geometry) = self.geometries.get_mut(&handle).filter(|g| !g.tangents_used) else {
+            return;
+        };
+        geometry.tangents_used = true;
+        if geometry.fvf & crate::tangents::FVF_TANGENTS != 0 {
+            self.tangent_pass().want(handle);
+        }
+    }
+
+    /// The tangents of the geometries that wait for them (W767), into the frame's commands: before
     /// its morphs, which change the positions, and before its draws.
     pub(crate) fn flush_tangents(&mut self) {
         if let Some(pass) = self.tangents.as_mut() {
@@ -2639,7 +2657,8 @@ impl Renderer {
         Some([normal, spec, flags])
     }
 
-    /// Writes the PBR maps of stage 0's texture `base` (W755) into a draw's record `data`: none
+    /// Writes the PBR maps of stage 0's texture `base` (W755) into the record `data` of a draw of
+    /// `geometry`, whose tangents the normal map needs ([`Renderer::use_tangents`]): none
     /// without the table of the maps ([`Renderer::pbr`]), with `on` false, or when the draw
     /// has none ([`Renderer::pbr_maps`]). `slots` gives the slots of the handles of the normal
     /// and the spec map: those that decide (0: none) and those that the record names. A spec map
@@ -2649,6 +2668,7 @@ impl Renderer {
     pub(crate) fn set_pbr(
         &mut self,
         data: &mut DrawData,
+        geometry: u32,
         base: u32,
         on: bool,
         slots: impl FnOnce(&mut Renderer, [u32; 2]) -> ([u32; 2], [u32; 2]),
@@ -2665,6 +2685,9 @@ impl Renderer {
             return [0; 2];
         }
         let flags = if decide[0] == 0 { flags & !crate::PBR_NORMAL } else { flags };
+        if flags & crate::PBR_NORMAL != 0 {
+            self.use_tangents(geometry);
+        }
         data.pbr = [named[0], named[1], flags, 0];
         data.counts[3] |= crate::PBR_BIT;
         self.counts.pbr_draws += 1;
@@ -2873,6 +2896,7 @@ impl Renderer {
                 excess: 0.0,
             }),
             morph_sphere: None,
+            tangents_used: false,
         };
         self.put_geometry(handle, geometry);
         self.counts.times[TIME_BUFFERS] += clock.elapsed();
@@ -6005,9 +6029,16 @@ pub(crate) mod tangent_pool_tests {
         bytes
     }
 
-    /// The tangent word of each vertex in the pool: the last word of the pool's stride, where
-    /// the vertex attribute of location 14 reads it (`d3d::attributes`).
+    /// The tangent word of each vertex in the pool, for a geometry that a normal map uses: the last
+    /// word of the pool's stride, where the vertex attribute of location 14 reads it
+    /// (`d3d::attributes`).
     fn tangent_words(renderer: &mut Renderer, handle: u32) -> Vec<u32> {
+        renderer.use_tangents(handle);
+        pool_words(renderer, handle)
+    }
+
+    /// The same words, with no new use of the geometry.
+    fn pool_words(renderer: &mut Renderer, handle: u32) -> Vec<u32> {
         renderer.flush_tangents();
         let stride = renderer.geometries[&handle].stride as usize;
         pool_bytes(renderer, handle)
@@ -6090,6 +6121,34 @@ pub(crate) mod tangent_pool_tests {
             renderer.pbr = false;
             assert!(!renderer.geometry(&record(2, PLAIN, 32, &first, None)));
             assert_eq!((renderer.geometries[&2].fvf, renderer.geometries[&2].stride), (PLAIN, 32));
+        }
+    }
+
+    /// W890: a geometry that no normal map uses gets no tangents, also when the game sends it
+    /// again. The first use makes them, once; after it, each new version gets its own, in the same
+    /// ranges and in new ones. Needs a GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn tangent_pool_only_a_geometry_that_a_normal_map_uses_gets_tangents() {
+        for backend in BACKENDS {
+            let mut renderer = renderer(backend);
+            let (one, other) = (plain(&[false], true), plain(&[true], true));
+            for vertices in [&one, &other, &one] {
+                renderer.geometry(&record(1, PLAIN, 32, vertices, None));
+                assert_eq!(pool_words(&mut renderer, 1), [0; 4]);
+            }
+            assert!(renderer.tangents.is_none(), "no pass, so no GPU object");
+
+            for _ in 0..2 {
+                renderer.use_tangents(1);
+                assert_eq!(pool_words(&mut renderer, 1), [up(); 4]);
+                assert_eq!(renderer.counts.tangent_geometries, 1);
+            }
+            assert!(renderer.geometry(&record(1, PLAIN, 32, &other, None)), "in place");
+            assert_eq!(pool_words(&mut renderer, 1), [down(); 4]);
+            assert!(!renderer.geometry(&record(1, PLAIN, 32, &plain(&[true, false], true), None)));
+            assert_eq!(pool_words(&mut renderer, 1), [[down(); 4], [up(); 4]].concat());
+            assert_eq!(renderer.counts.tangent_geometries, 3);
         }
     }
 
@@ -6188,6 +6247,7 @@ pub(crate) mod tangent_pool_tests {
             }
             renderer.geometry(&bytes);
             renderer.geometry(&record(2, PLAIN, 32, &plain(&[false], true), None));
+            renderer.use_tangents(2);
             renderer.geometries.remove(&2);
             assert_eq!(tangent_words(&mut renderer, 1), [[up(); 4], [0; 4]].concat());
             assert_eq!(renderer.counts.tangent_geometries, 1);

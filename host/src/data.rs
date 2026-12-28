@@ -57,6 +57,9 @@ pub(crate) struct Geometry {
     /// The sphere of the last morph of the geometry since its record ([`crate::bound::morphed`]):
     /// a draw takes the sphere around both.
     pub(crate) morph_sphere: Option<crate::bound::Sphere>,
+    /// A draw with a normal map named the geometry ([`Renderer::use_tangents`]): each new version
+    /// gets its tangents too. Without such a draw the words of the tangents stay 0.
+    pub(crate) tangents_used: bool,
 }
 
 impl Geometry {

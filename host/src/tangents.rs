@@ -7,8 +7,9 @@
 //! across each triangle.
 //!
 //! - The tangents come from the positions, the normals and coordinate set 0 of the vertices, and
-//!   from the triangles of the index list or of the strips, once for each geometry record, while
-//!   the PBR maps are on (`Renderer::pbr`).
+//!   from the triangles of the index list or of the strips, while the PBR maps are on
+//!   (`Renderer::pbr`): once for each record of a geometry that a draw with a normal map uses
+//!   (`Renderer::use_tangents`), and at its first such draw.
 //! - A compute pass before the frame's draws makes them, in the pool's vertices
 //!   ([`TangentPass`]). Each triangle adds its directions to its three vertices, by the angle of
 //!   its corner, as the Mikkelsen tangent space does; then each vertex takes its sum. The sums are
@@ -18,7 +19,8 @@
 //!   way: the coordinates are mirrored). A vertex with no tangent gets 0: the shader then keeps
 //!   the derivative frame.
 //! - A limit: a morph (`morph.rs`) moves the positions only, so the tangents stay those of the
-//!   record, as the normals do (verdict 1031 N2). The pass runs before the morphs of a frame.
+//!   record, as the normals do (verdict 1031 N2). The pass runs before the morphs of a frame. A
+//!   geometry that gets its first normal map after a morph takes them from the moved positions.
 
 use rustc_hash::FxHashMap;
 
@@ -265,8 +267,7 @@ fn split(works: &mut Vec<Work>, run: usize, count: u32) {
     );
 }
 
-/// The compute pass that makes the tangents of the geometries whose records came since the last
-/// one. All of them share two dispatches for each pair of pool chunks.
+/// The compute pass that makes the tangents of the geometries that wait since the last one. All of them share two dispatches for each pair of pool chunks.
 pub(crate) struct TangentPass {
     layout: wgpu::BindGroupLayout,
     add_triangles: wgpu::ComputePipeline,
