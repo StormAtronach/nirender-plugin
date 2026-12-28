@@ -71,7 +71,7 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
 - The ponds and rivers of True Water, which comes with this build. True Water is a mod that puts water anywhere,
   for example a pond on a hill.
 - **Post shaders**, the effects on the whole picture. Numidium's shaders run, and 3 new ones use several passes:
-  Bloom S_A, SSAO S_A and Depth of Field S_A. 26 shader packs port other mods' shaders.
+  Bloom, SSAO S_A and Depth of Field S_A. 26 shader packs port other mods' shaders.
 - No shimmer far from the world's centre, for example in province mods.
 - **The F10 overlay** shows the frame rate, the worst frames and the memory of the renderer, the GPU and the game.
 - An autosave and a new renderer when the renderer fails, for example after a driver reset. You play on. The Load

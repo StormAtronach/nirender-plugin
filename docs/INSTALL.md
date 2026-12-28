@@ -132,7 +132,7 @@ shader.
   - the distant land and the distant statics on;
   - the draw distance 7 cells;
   - per-pixel lighting on;
-  - the post shaders SSAO S_A, Sunshafts and Bloom S_A.
+  - the post shaders SSAO S_A, Sunshafts and Bloom.
 - An existing `mgeXE.toml` keeps your values. If it has no shader chain, it gets this chain.
 
 ### The distant land
