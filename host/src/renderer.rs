@@ -3466,7 +3466,7 @@ impl PipelineMaker {
         };
         let layout = vertex_attributes(key.fvf, key.stride)?;
         let buffers = vertex_buffers(key.stride, &layout);
-        let blend = crate::d3d::blend_state(key.blend);
+        let scene = crate::glow::scene_state(&key);
         // Direct3D culls the faces with this winding. A front face of the game is clockwise
         // [I: the cull values come from the cull table of the render state, ctor 0x6B7D70,
         // by transcription].
@@ -3536,8 +3536,7 @@ impl PipelineMaker {
                     DrawPart::NormalSolid => "fs_normal_solid",
                     DrawPart::NormalTested => "fs_normal_tested",
                     DrawPart::Picture if self.planted || self.fault_key == Some(key) => "fs_core_mod_fault_plant",
-                    DrawPart::Picture if key.past_far => "fs_past_far",
-                    DrawPart::Picture => "fs",
+                    DrawPart::Picture => scene.entry.name(key.past_far),
                 }),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants,
@@ -3548,8 +3547,8 @@ impl PipelineMaker {
                         DrawPart::NormalSolid | DrawPart::NormalTested => crate::normal_pass::FORMAT,
                         _ => target_format_of(key.target, self.scene_format, self.texture_format),
                     },
-                    blend,
-                    write_mask: wgpu::ColorWrites::from_bits_truncate(key.color_write),
+                    blend: scene.blend,
+                    write_mask: scene.write,
                 })],
             }),
             multiview_mask: None,

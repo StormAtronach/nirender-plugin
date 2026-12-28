@@ -493,6 +493,14 @@ fn world_light(at: u32) -> Light {
 // variable made the GPU three times slower (2026-10-16).
 @group(0) @binding(8) var<storage, read> draws: array<Draw>;
 var<private> record: u32;
+// What the entry of the pixel gives as its alpha (`glow.rs`), and the brightness of the light that a
+// solid draw gives of itself.
+const GLOW_PLAIN: u32 = 0u;
+const GLOW_SOLID: u32 = 1u;
+const GLOW_ADDS: u32 = 2u;
+const GLOW_ADDS_BY_ALPHA: u32 = 3u;
+var<private> glow_store: u32;
+var<private> own_light: f32;
 // The two gradients of the first stage's coordinate on the screen, made in `fs` before any
 // branch: `particle_texture` reads at the level of the stage's own read with them.
 var<private> first_stage_dx: vec2f;
@@ -1337,27 +1345,68 @@ fn fs(stage_in: StageOut) -> @location(0) vec4f {
     return mge_xe_store(fs_body(stage_in));
 }
 
+// The entries of the draws into the scene picture whose alpha holds the glow (`glow.rs`).
+@fragment
+fn fs_solid(stage_in: StageOut) -> @location(0) vec4f {
+    glow_store = GLOW_SOLID;
+    return mge_xe_store(with_glow(fs_body(stage_in)));
+}
+
+@fragment
+fn fs_adds(stage_in: StageOut) -> @location(0) vec4f {
+    glow_store = GLOW_ADDS;
+    return mge_xe_store(with_glow(fs_body(stage_in)));
+}
+
+@fragment
+fn fs_adds_past_far(stage_in: StageOut) -> @location(0) vec4f {
+    if behind_far_land(vertex_out(stage_in)) {
+        discard;
+    }
+    glow_store = GLOW_ADDS;
+    return mge_xe_store(with_glow(fs_body(stage_in)));
+}
+
+@fragment
+fn fs_adds_by_alpha(stage_in: StageOut) -> @location(0) vec4f {
+    glow_store = GLOW_ADDS_BY_ALPHA;
+    return mge_xe_store(with_glow(fs_body(stage_in)));
+}
+
+@fragment
+fn fs_adds_by_alpha_past_far(stage_in: StageOut) -> @location(0) vec4f {
+    if behind_far_land(vertex_out(stage_in)) {
+        discard;
+    }
+    glow_store = GLOW_ADDS_BY_ALPHA;
+    return mge_xe_store(with_glow(fs_body(stage_in)));
+}
+
+fn brightest(colour: vec3f) -> f32 {
+    return max(colour.r, max(colour.g, colour.b));
+}
+
+// The colour of a pixel with the glow as its alpha: 1 less the part of the colour that is light of
+// the draw for a solid draw, the brightness of what it adds for a draw that adds.
+fn with_glow(colour: vec4f) -> vec4f {
+    let stored = mge_xe_store(colour);
+    if glow_store == GLOW_SOLID {
+        return vec4f(stored.rgb, 1.0 - clamp(own_light / max(brightest(stored.rgb), 1e-3), 0.0, 1.0));
+    }
+    var added = stored.rgb;
+    if glow_store == GLOW_ADDS_BY_ALPHA {
+        added *= stored.a;
+    }
+    if (draw_light_range_w() & WEATHER_DRAW_BIT) != 0u {
+        return vec4f(added, 0.0);
+    }
+    return vec4f(added, clamp(brightest(added), 0.0, 1.0));
+}
+
 // The alpha after the texture stages, from the alpha of the diffuse colour: no stage takes its
 // alpha from a colour.
 fn alpha_of_stages(diffuse_alpha: f32, texels: array<vec4f, 8>) -> f32 {
-    let diffuse = vec4f(1.0, 1.0, 1.0, diffuse_alpha);
-    var read = texels;
-    var current = diffuse;
-    if FIXED {
-        if FIXED_COUNT > 0u { current = stage_step(stage_color(0u), stage_alpha(0u), read[0], diffuse, current); }
-        if FIXED_COUNT > 1u { current = stage_step(stage_color(1u), stage_alpha(1u), read[1], diffuse, current); }
-        if FIXED_COUNT > 2u { current = stage_step(stage_color(2u), stage_alpha(2u), read[2], diffuse, current); }
-        if FIXED_COUNT > 3u { current = stage_step(stage_color(3u), stage_alpha(3u), read[3], diffuse, current); }
-        if FIXED_COUNT > 4u { current = stage_step(stage_color(4u), stage_alpha(4u), read[4], diffuse, current); }
-        if FIXED_COUNT > 5u { current = stage_step(stage_color(5u), stage_alpha(5u), read[5], diffuse, current); }
-        if FIXED_COUNT > 6u { current = stage_step(stage_color(6u), stage_alpha(6u), read[6], diffuse, current); }
-        if FIXED_COUNT > 7u { current = stage_step(stage_color(7u), stage_alpha(7u), read[7], diffuse, current); }
-    } else {
-        for (var i = 0u; i < stage_count(); i++) {
-            current = stage_step(stage_color(i), stage_alpha(i), read[i], diffuse, current);
-        }
-    }
-    return current.a;
+    return stages_of(vec4f(1.0, 1.0, 1.0, diffuse_alpha), texels).a;
 }
 
 // The input of a pixel: a flat-shaded draw has the colour and the normal of its first vertex.
@@ -1518,6 +1567,29 @@ fn soft_particle(inp: VertexOut, color: vec4f) -> vec4f {
     return soft_color(color, part, i32(round(values.w)));
 }
 
+// The colour after the texture stages of the draw, from the diffuse colour.
+fn stages_of(diffuse: vec4f, texels: array<vec4f, 8>) -> vec4f {
+    var read = texels;
+    var current = diffuse;
+    if FIXED {
+        // A stage pipeline: one step for each stage of its key, with the key's codes (W530 step 2).
+        // The general shader keeps its loop: written steps there were slower (W279).
+        if FIXED_COUNT > 0u { current = stage_step(stage_color(0u), stage_alpha(0u), read[0], diffuse, current); }
+        if FIXED_COUNT > 1u { current = stage_step(stage_color(1u), stage_alpha(1u), read[1], diffuse, current); }
+        if FIXED_COUNT > 2u { current = stage_step(stage_color(2u), stage_alpha(2u), read[2], diffuse, current); }
+        if FIXED_COUNT > 3u { current = stage_step(stage_color(3u), stage_alpha(3u), read[3], diffuse, current); }
+        if FIXED_COUNT > 4u { current = stage_step(stage_color(4u), stage_alpha(4u), read[4], diffuse, current); }
+        if FIXED_COUNT > 5u { current = stage_step(stage_color(5u), stage_alpha(5u), read[5], diffuse, current); }
+        if FIXED_COUNT > 6u { current = stage_step(stage_color(6u), stage_alpha(6u), read[6], diffuse, current); }
+        if FIXED_COUNT > 7u { current = stage_step(stage_color(7u), stage_alpha(7u), read[7], diffuse, current); }
+    } else {
+        for (var i = 0u; i < stage_count(); i++) {
+            current = stage_step(stage_color(i), stage_alpha(i), read[i], diffuse, current);
+        }
+    }
+    return current;
+}
+
 fn fs_body(stage_in: StageOut) -> vec4f {
     let inp = pixel_in(stage_in);
     let texels = stage_texels(inp);
@@ -1558,23 +1630,7 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     if DEBUG_VIEW == VIEW_GLOW && !draw_adds() {
         diffuse = vec4f(glow_light(inp), diffuse.a);
     }
-    var current = diffuse;
-    if FIXED {
-        // A stage pipeline: one step for each stage of its key, with the key's codes (W530 step 2).
-        // The general shader keeps its loop: written steps there were slower (W279).
-        if FIXED_COUNT > 0u { current = stage_step(stage_color(0u), stage_alpha(0u), texels[0], diffuse, current); }
-        if FIXED_COUNT > 1u { current = stage_step(stage_color(1u), stage_alpha(1u), texels[1], diffuse, current); }
-        if FIXED_COUNT > 2u { current = stage_step(stage_color(2u), stage_alpha(2u), texels[2], diffuse, current); }
-        if FIXED_COUNT > 3u { current = stage_step(stage_color(3u), stage_alpha(3u), texels[3], diffuse, current); }
-        if FIXED_COUNT > 4u { current = stage_step(stage_color(4u), stage_alpha(4u), texels[4], diffuse, current); }
-        if FIXED_COUNT > 5u { current = stage_step(stage_color(5u), stage_alpha(5u), texels[5], diffuse, current); }
-        if FIXED_COUNT > 6u { current = stage_step(stage_color(6u), stage_alpha(6u), texels[6], diffuse, current); }
-        if FIXED_COUNT > 7u { current = stage_step(stage_color(7u), stage_alpha(7u), texels[7], diffuse, current); }
-    } else {
-        for (var i = 0u; i < stage_count(); i++) {
-            current = stage_step(stage_color(i), stage_alpha(i), texels[i], diffuse, current);
-        }
-    }
+    var current = stages_of(diffuse, texels);
 
     if (draw_counts_w() & PARTICLE_HOOK_BIT) != 0u {
         // A particle with the extension's colour (PARTICLE_HOOK_BIT): the function takes the
@@ -1620,6 +1676,9 @@ fn fs_body(stage_in: StageOut) -> vec4f {
             return soft_particle(inp, glow);
         }
         return glow;
+    }
+    if glow_store == GLOW_SOLID && (stage_count() > 1u || any(glow_light(inp) > vec3f(0.0))) {
+        own_light = brightest(stages_of(vec4f(glow_light(inp), diffuse.a), texels).rgb) * clear;
     }
     if (draw_counts_w() & SOFT_BIT) != 0u {
         var color = vec4f(fogged(current.rgb, clear), current.a);

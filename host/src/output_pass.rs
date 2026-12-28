@@ -183,7 +183,8 @@ struct Quad {{ @builtin(position) position: vec4f }}
 @group(0) @binding(0) var picture: texture_2d<f32>;
 {SDR_WGSL}
 @fragment fn fs(in: Quad) -> @location(0) vec4f {{
-    return sdr(textureLoad(picture, vec2i(in.position.xy), 0), in.position);
+    // The alpha of the scene holds the glow (`glow.rs`): the output is solid.
+    return sdr(vec4f(textureLoad(picture, vec2i(in.position.xy), 0).rgb, 1.0), in.position);
 }}
 "
     )

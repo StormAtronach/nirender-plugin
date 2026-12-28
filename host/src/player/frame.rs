@@ -1126,6 +1126,7 @@ pub(crate) mod tests {
                 debug: 0,
                 past_far: false,
                 part: crate::data::DrawPart::Picture,
+                glows: false,
             },
             stencil_reference: 0,
             data: bytemuck::Zeroable::zeroed(),

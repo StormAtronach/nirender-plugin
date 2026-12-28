@@ -224,6 +224,9 @@ pub struct FrameParameters {
     /// solid surface behind it ([`crate::SOFT_BIT`]); 0: no particle fades, and no draw has the
     /// code of the fade.
     pub soft_particles: f32,
+    /// The rain, the snow and the storms count as light of their own in the glow of the picture (the
+    /// alpha of [`SceneView::picture`]) and in the glow view. False: they give none.
+    pub weather_glows: bool,
     /// True when the extension wants the call [`Extension::blend`] in this frame.
     pub blend: bool,
     /// The extension draws its water in place of the water plane of the game

@@ -88,6 +88,8 @@ const LIST_HEADER: &str = "numidium stage pipelines";
 /// (W766) in word 20, where a line written before it has 0, the target of the scene. 8: each line
 /// starts with its age, the number of sessions since a draw last used the pipeline.
 const LIST_FORMAT: u32 = 8;
+/// The bit of `PipelineKey::glows` in word 20 of a line, beside the target. A line written before it has 0.
+const GLOWS_WORD: u32 = 256;
 /// A pipeline of the list goes first, and a game load waits for it, when a draw used it in one of the
 /// last sessions: its age is at most this. More than one session, because a session that ends in the
 /// main menu draws nothing of the world.
@@ -126,6 +128,7 @@ const UBER: PipelineKey = PipelineKey {
     debug: 0,
     past_far: false,
     part: crate::data::DrawPart::Picture,
+    glows: false,
 };
 /// The base of a key of [`UBER_SET`] that draws into a texture of the game: one sample.
 const TEXTURE: PipelineKey = PipelineKey {
@@ -608,7 +611,7 @@ fn pipeline_words(key: &PipelineKey) -> Vec<u32> {
     words.extend(key.stencil);
     words.push(key.color_write);
     words.push(key.samples);
-    words.push(key.target);
+    words.push(key.target | if key.glows { GLOWS_WORD } else { 0 });
     words
 }
 
@@ -629,12 +632,13 @@ fn pipeline_from_words(words: &[u32]) -> Option<PipelineKey> {
         samples: words[19],
         // Word 20 was the place of the stage key's id, which the list does not keep, with 0 in
         // it: a line written before the target reads as a key of the scene.
-        target: words[20],
+        target: words[20] & !GLOWS_WORD,
         stages: 0,
         // The list keeps no variant.
         debug: 0,
         past_far: false,
         part: crate::data::DrawPart::Picture,
+        glows: words[20] & GLOWS_WORD != 0,
     })
 }
 
@@ -1922,25 +1926,31 @@ mod tests {
         assert_ne!(changed.replace("\noverride FIXED", "\nconst FIXED"), world);
     }
 
-    /// The two paths of `fs` call one function for the arithmetic of a stage: the general loop over
+    /// The two paths of `stages_of`, which `fs` calls, call one function for the arithmetic of a stage: the general loop over
     /// the record's count, and one written step for each stage under the key's count. No other line
-    /// of `fs` holds the arithmetic or reads the stage codes of the record.
+    /// of `fs` or `stages_of` holds the arithmetic or reads the stage codes of the record.
     #[test]
     fn both_paths_of_fs_call_one_step() {
         let shader = include_str!("shader.wgsl");
-        let fs_start = shader.find("\nfn fs_body(").expect("fs_body");
-        let fs = &shader[fs_start..fs_start + shader[fs_start..].find("\n}\n").expect("the end of fs")];
-        assert_eq!(fs.matches("stage_step(").count(), STAGES + 1, "{fs}");
+        let text_of = |function: &str| {
+            let start = shader.find(&format!("\nfn {function}(")).expect(function);
+            &shader[start..start + shader[start..].find("\n}\n").expect("the end of the function")]
+        };
+        let (fs, stages) = (text_of("fs_body"), text_of("stages_of"));
+        assert_eq!(stages.matches("stage_step(").count(), STAGES + 1, "{stages}");
+        assert!(!fs.contains("stage_step("));
+        assert!(fs.contains("var current = stages_of(diffuse, texels);"));
         for stage in 0..STAGES {
             let step = format!(
-                "        if FIXED_COUNT > {stage}u {{ current = stage_step(stage_color({stage}u), stage_alpha({stage}u), texels[{stage}], diffuse, current); }}\n"
+                "        if FIXED_COUNT > {stage}u {{ current = stage_step(stage_color({stage}u), stage_alpha({stage}u), read[{stage}], diffuse, current); }}\n"
             );
-            assert_eq!(fs.matches(&step).count(), 1, "{step}");
+            assert_eq!(stages.matches(&step).count(), 1, "{step}");
         }
-        let looped = "        for (var i = 0u; i < stage_count(); i++) {\n            current = stage_step(stage_color(i), stage_alpha(i), texels[i], diffuse, current);\n        }\n";
-        assert_eq!(fs.matches(looped).count(), 1);
+        let looped = "        for (var i = 0u; i < stage_count(); i++) {\n            current = stage_step(stage_color(i), stage_alpha(i), read[i], diffuse, current);\n        }\n";
+        assert_eq!(stages.matches(looped).count(), 1);
         for record in [".color.", ".alpha.", "counts.y", "operation("] {
             assert!(!fs.contains(record), "fs reads {record} outside the functions");
+            assert!(!stages.contains(record), "stages_of reads {record} outside the functions");
         }
         assert_eq!(shader.matches("\nfn stage_step(").count(), 1);
     }
@@ -2391,9 +2401,12 @@ mod tests {
             debug: 0,
             past_far: false,
             part: crate::data::DrawPart::Picture,
+            glows: false,
         };
         let words = pipeline_words(&pipeline);
         assert_eq!(pipeline_from_words(&words), Some(pipeline));
+        let light = PipelineKey { glows: true, ..pipeline };
+        assert_eq!(pipeline_from_words(&pipeline_words(&light)), Some(light));
     }
 
     /// Lines of a list of format 5 written before W632 (the run of 2026-11-24 12:41 in Outlander-test,
@@ -2663,6 +2676,7 @@ mod tests {
             debug,
             past_far: false,
             part: crate::data::DrawPart::Picture,
+            glows: false,
         }
     }
 

@@ -39,6 +39,7 @@ pub mod debug_lines;
 pub mod depth;
 mod depth_merge;
 pub mod draw_bits;
+mod glow;
 mod output_pass;
 pub(crate) use draw_bits::{
     ADDS_BIT, FLAT_BIT, PER_PIXEL_BIT, SKY_DRAW_BIT, STENCIL_TEST_BIT, WEATHER_DRAW_BIT, WORLD_LIGHTS_BIT,

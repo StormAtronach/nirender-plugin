@@ -518,6 +518,9 @@ pub(crate) struct PipelineKey {
     pub(crate) past_far: bool,
     /// What the pipeline writes. A key that the table or the list keeps has [`DrawPart::Picture`].
     pub(crate) part: DrawPart,
+    /// The draw is light itself ([`crate::glow::glows`]): when it blends over the picture, it
+    /// raises the glow and does not cover it. Always false for a draw without that blend.
+    pub(crate) glows: bool,
 }
 
 impl PipelineKey {
@@ -552,6 +555,7 @@ impl PipelineKey {
             debug: 0,
             past_far: false,
             part: DrawPart::Picture,
+            glows: false,
         }
     }
 

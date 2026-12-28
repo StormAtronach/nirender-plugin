@@ -46,7 +46,8 @@ struct Quad {{ @builtin(position) position: vec4f, @location(0) at: vec2f }}
 @group(0) @binding(2) var linear: sampler;
 {}
 @fragment fn fs(in: Quad) -> @location(0) vec4f {{
-    return sdr(textureSample(picture, linear, in.at), in.position);
+    // The alpha of the scene holds the glow (`glow.rs`): the output is solid.
+    return sdr(vec4f(textureSample(picture, linear, in.at).rgb, 1.0), in.position);
 }}
 ",
         output_pass::SDR_WGSL

@@ -659,6 +659,9 @@ impl Player {
         // A draw before the answers of this frame (a save's picture at the head of a frame)
         // takes the particle answers of the last frame.
         let answers = ParticleAnswers::for_draw(self.parameters.as_ref(), self.particle_answers_last);
+        if answers.weather_glows {
+            draw_data.light_range[3] &= !crate::WEATHER_DRAW_BIT;
+        }
         // A particle takes the extension's colour function when the frame has one: in every
         // scene and into every target, shaded or not.
         if particles && answers.hook {
@@ -717,6 +720,7 @@ impl Player {
         // The stage key of the finished record: the fragment shader made for its stages.
         let key = PipelineKey {
             stages: renderer.stage_shaders.id_of(&draw_data),
+            glows: crate::glow::glows(key.blend, &draw_data),
             ..key
         };
         // The record of the draw, and the instance that names it.
@@ -868,12 +872,14 @@ fn note_extension_lights(
 }
 
 /// The answers of the extension that a particle's draw takes: the colour function
-/// ([`FrameParameters::particles`], [`crate::PARTICLE_HOOK_BIT`]) and the fade before a solid surface
-/// ([`FrameParameters::soft_particles`], [`crate::SOFT_BIT`]).
+/// ([`FrameParameters::particles`], [`crate::PARTICLE_HOOK_BIT`]), the fade before a solid surface
+/// ([`FrameParameters::soft_particles`], [`crate::SOFT_BIT`]) and the glow of the weather
+/// ([`FrameParameters::weather_glows`], [`crate::WEATHER_DRAW_BIT`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ParticleAnswers {
     pub(crate) hook: bool,
     pub(crate) soft: f32,
+    pub(crate) weather_glows: bool,
 }
 
 impl ParticleAnswers {
@@ -881,6 +887,7 @@ impl ParticleAnswers {
         ParticleAnswers {
             hook: parameters.particles,
             soft: parameters.soft_particles,
+            weather_glows: parameters.weather_glows,
         }
     }
 
@@ -1036,7 +1043,11 @@ mod tests {
     /// frame's answers, the colour function (W571) and the fade. With the answer of this frame, that one wins.
     #[test]
     fn a_particle_before_the_frames_answers_takes_the_last_frames() {
-        let last = ParticleAnswers { hook: true, soft: 0.35 };
+        let last = ParticleAnswers {
+            hook: true,
+            soft: 0.35,
+            weather_glows: false,
+        };
         assert_eq!(ParticleAnswers::for_draw(None, last), last);
         assert_eq!(
             ParticleAnswers::for_draw(None, ParticleAnswers::default()),

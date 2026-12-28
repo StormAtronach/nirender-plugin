@@ -181,7 +181,8 @@ bits! {
     STENCIL_TEST_BIT = 512, LightRange, Helper, false;
     /// A draw of the rain, the snow or a storm (`CLASS_WEATHER_PARTICLES` of the plugin). Their
     /// meshes are emissive (0.3 for the snow, 1 for the rain), but they are no light: the glow
-    /// view (`VIEW_GLOW` in the shader) gives them black.
+    /// of the picture and the glow view (`VIEW_GLOW` in the shader) have none of them. A frame with
+    /// [`crate::FrameParameters::weather_glows`] has no such draw.
     WEATHER_DRAW_BIT = 1024, LightRange, Helper, false;
 }
 

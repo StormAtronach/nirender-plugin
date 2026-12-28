@@ -3877,6 +3877,7 @@ impl Player {
             // The stage key of the slot's record: the fragment shader made for its stages.
             let key = PipelineKey {
                 stages: self.renderer.stage_shaders.id_of(&data),
+                glows: crate::glow::glows(key.blend, &data),
                 ..key
             };
             let bucket_key = BucketKey {
@@ -4814,6 +4815,7 @@ mod list_tests {
             debug: 0,
             past_far: false,
             part: crate::data::DrawPart::Picture,
+            glows: false,
         };
         let mut textures = [0; STAGES];
         textures[0] = texture;
@@ -4929,6 +4931,7 @@ mod list_tests {
             debug: 0,
             past_far: false,
             part: crate::data::DrawPart::Picture,
+            glows: false,
         }
     }
 
@@ -6853,6 +6856,7 @@ mod join_tests {
             debug: 0,
             past_far: false,
             part: crate::data::DrawPart::Picture,
+            glows: false,
         }
     }
 
