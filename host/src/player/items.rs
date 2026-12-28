@@ -23,6 +23,8 @@ pub(crate) const SOFT_DEPTH: &str = "depth: for the soft particles";
 const LATE_AFTER: &str = "depth: after late sorted blends";
 /// The post chain's span, and its part in the pass report: the extension notes the same name.
 const POST_CHAIN: &str = "the post chain (extension)";
+/// The calls of the extension between the solid world and what blends over it.
+const BEFORE_BLENDS: &str = "before the blends (extension)";
 
 /// The lists of places that the items draw, each one time: a run has one item, and the first
 /// [`Item::ViewSorted`] of a group takes all its sorted places.
@@ -327,7 +329,8 @@ impl Player {
                 | Item::TierStart(..)
                 | Item::TierEnd(..)
                 | Item::TierPost(..)
-                | Item::WorldEnd(_)
+                | Item::WorldEnd(..)
+                | Item::BeforeBlends(_)
                 | Item::Post(_)
                 | Item::FirstPersonDepth(_)
                 | Item::ShadowCastersDepth => None,
@@ -346,7 +349,7 @@ impl Player {
                     world_started = true;
                     self.phase_world = true;
                 }
-                Item::WorldEnd(_) => world_ended = true,
+                Item::WorldEnd(..) => world_ended = true,
                 Item::Post(_) => {
                     posted = true;
                     self.phase_posted = true;
@@ -386,7 +389,8 @@ impl Player {
                 Item::TierEnd(facts, parts) => self.end_tier_view(&facts, parts),
                 Item::TierPost(facts, parts) => self.post_tier_view(&facts, parts),
                 Item::MainView(facts) => self.timed(MAIN_VIEW_OPAQUE, 0, |player| player.draw_retained_main(&facts)),
-                Item::WorldEnd(facts) => self.end_world(&facts),
+                Item::WorldEnd(facts, before_blends) => self.end_world(&facts, before_blends),
+                Item::BeforeBlends(facts) => self.before_blends(&facts),
                 Item::SortedBlends(generation) => {
                     self.timed(MAIN_VIEW_SORTED, 0, |player| player.draw_retained_sorted(generation));
                 }
@@ -544,11 +548,15 @@ impl Player {
                 self.items.push(Item::MainView(Box::new(facts)));
             }
             plan::Step::ReleaseHeld => self.items.append(&mut self.held_draws),
-            plan::Step::SortedBlends(generation) => self.items.push(Item::SortedBlends(generation)),
+            plan::Step::SortedBlends(generation) => {
+                self.send_before_blends();
+                self.items.push(Item::SortedBlends(generation));
+            }
             plan::Step::EndWorld => {
                 let facts = self.world_facts(false);
                 self.world_end_facts = Some(facts);
-                self.items.push(Item::WorldEnd(Box::new(facts)));
+                let before_blends = !self.shadow_casters_before && self.take_before_blends();
+                self.items.push(Item::WorldEnd(Box::new(facts), before_blends));
             }
             plan::Step::MissingWaterPlane => self.missing_water_plane(),
             plan::Step::Post => self.post_item(),
@@ -564,6 +572,67 @@ impl Player {
             }
             plan::Step::NewPicture => self.picture_start(),
         }
+    }
+
+    /// The calls of [`Item::BeforeBlends`] go into the items now: the world began, the extension
+    /// wants them, and the picture does not have them yet.
+    fn take_before_blends(&mut self) -> bool {
+        let wanted = self.parameters.as_ref().is_some_and(|p| p.before_blends);
+        if self.before_blends_sent || !wanted || !self.plan.world_begun || !self.drawing() {
+            return false;
+        }
+        self.before_blends_sent = true;
+        true
+    }
+
+    /// Puts [`Item::BeforeBlends`] into the items before a draw that blends over the world, when
+    /// the end of the world did not have its calls.
+    pub(crate) fn send_before_blends(&mut self) {
+        if !self.take_before_blends() {
+            return;
+        }
+        let facts = self.world_end_facts.unwrap_or_else(|| self.world_facts(false));
+        self.items.push(Item::BeforeBlends(Box::new(facts)));
+    }
+
+    /// Gives the extension its calls between the solid world and what blends over it. See
+    /// [`Extension::make_before_blends`].
+    pub(crate) fn before_blends(&mut self, facts: &WorldFacts) {
+        let Some(mut extension) = self.extension.take() else { return };
+        let names = ("picture: before the blends", "depth: before the blends");
+        pass_report::on_request(&[BEFORE_BLENDS, names.0, names.1]);
+        // The copy for the post chain has the solid world, with the shadow casters after it.
+        let world_depth_kept = self.world_depth_kept;
+        let read = self.reading_scene(facts, extension.as_mut(), Reads::DEPTH, world_depth_kept, names, true);
+        let scene = read.scene(facts);
+        self.close_pass();
+        let mut made = false;
+        if let Some(encoder) = self.encoder.as_mut() {
+            let clock = ticks::Clock::now();
+            let at = stamp(&self.renderer.stamps, encoder, StampKind::Part, BEFORE_BLENDS);
+            encoder.push_debug_group("extension: before the blends");
+            made = extension.make_before_blends(&scene, encoder);
+            encoder.pop_debug_group();
+            stamp_end(&self.renderer.stamps, encoder, at);
+            self.renderer.counts.times[TIME_EXT_POST] += clock.elapsed();
+        }
+        let result = if made { Ok(()) } else { Err("the extension made nothing") };
+        pass_report::note_result(BEFORE_BLENDS, result);
+        self.open_pass(None, None, None);
+        if made {
+            let call = ExtensionPass {
+                span: Some("before the blends: the draw (extension)"),
+                group: "extension: before the blends",
+                time: TIME_EXT_POST,
+                clamp: true,
+                table: false,
+            };
+            self.in_extension_pass(facts.target, call, |pass, replayer| {
+                extension.draw_before_blends(&scene, pass, replayer)
+            });
+            self.forget_bound();
+        }
+        self.extension = Some(extension);
     }
 
     /// The post-processing item, one time in a picture, after the world began.
@@ -1019,7 +1088,8 @@ impl Player {
     }
 
     /// Gives the extension its call at the end of the world scene. See [`Extension::after_world`].
-    pub(crate) fn end_world(&mut self, facts: &WorldFacts) {
+    /// `before_blends`: the calls of [`Player::before_blends`] come here, before the held draws.
+    pub(crate) fn end_world(&mut self, facts: &WorldFacts, before_blends: bool) {
         let Some(mut extension) = self.extension.take() else { return };
         let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
         let commands = self.renderer.commands.clone();
@@ -1132,6 +1202,9 @@ impl Player {
             pass_report::note_skipped("the blend pass (extension)", reason);
         }
         self.extension = Some(extension);
+        if before_blends {
+            self.before_blends(facts);
+        }
         // The blend pass has no depth target: the copy of the world depth is the depth now.
         self.give_held(facts, world_depth_now);
     }

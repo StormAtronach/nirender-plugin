@@ -383,7 +383,7 @@ impl Player {
             },
             // The table's main view in a world begun earlier: the extension holds its shapes
             // there (`retained_hold`), as at the world's start.
-            Item::WorldEnd(_) | Item::WaterPlane(..) | Item::MainView(_) => fixed(replayed()),
+            Item::WorldEnd(..) | Item::WaterPlane(..) | Item::MainView(_) => fixed(replayed()),
             // These get no replay (extension.rs:707): they read the frame's targets and the
             // extension's own textures.
             // The parts of the full tier read the extension's own textures, and the replay is not
@@ -391,6 +391,7 @@ impl Player {
             // (`TierPost`) copies the colour and the depth of the picture it draws into and reads
             // no other rendered texture.
             Item::Post(_)
+            | Item::BeforeBlends(_)
             | Item::FirstPersonDepth(_)
             | Item::ShadowCastersDepth
             | Item::TierStart(..)

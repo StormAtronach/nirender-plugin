@@ -109,6 +109,7 @@ impl Player {
 
     fn send_water_plane(&mut self, facts: WorldFacts) {
         self.water_plane.sent = true;
+        self.send_before_blends();
         self.items.push(Item::WaterPlane(Box::new(facts), self.world_draws.len()));
     }
 

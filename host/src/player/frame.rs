@@ -149,6 +149,8 @@ impl Player {
             world_depth_projection: None,
             first_person_drawn: false,
             shadow_casters_drawn: false,
+            shadow_casters_before: false,
+            before_blends_sent: false,
             before_depth: None,
             before_depth_kept: false,
             main_view: None,
@@ -537,7 +539,8 @@ impl Player {
         self.world_depth_kept = false;
         self.world_depth_projection = None;
         self.first_person_drawn = false;
-        self.shadow_casters_drawn = false;
+        self.shadow_casters_before = std::mem::take(&mut self.shadow_casters_drawn);
+        self.before_blends_sent = false;
         self.before_depth_kept = false;
         self.main_view = None;
         self.before_kept = false;
@@ -1081,6 +1084,7 @@ pub(crate) mod tests {
             ("world_depth_projection", format!("{:?}", player.world_depth_projection)),
             ("first_person_drawn", player.first_person_drawn.to_string()),
             ("shadow_casters_drawn", player.shadow_casters_drawn.to_string()),
+            ("before_blends_sent", player.before_blends_sent.to_string()),
             ("before_depth_kept", player.before_depth_kept.to_string()),
             ("main_view", player.main_view.is_some().to_string()),
             ("before_kept", player.before_kept.to_string()),
@@ -1089,7 +1093,7 @@ pub(crate) mod tests {
 
     /// The fields of [`picture_state`] that [`dirty`] fills: all but `taken` and
     /// `held_sorted_wait`, which hold shapes of an extension.
-    const FILLED: usize = 22;
+    const FILLED: usize = 23;
 
     /// Gives each field of the picture's state that a test can fill a value that a new picture
     /// does not have.
@@ -1166,8 +1170,49 @@ pub(crate) mod tests {
         player.world_depth_projection = Some([6.0; 16]);
         player.first_person_drawn = true;
         player.shadow_casters_drawn = true;
+        player.before_blends_sent = true;
         player.before_depth_kept = true;
         player.before_kept = true;
+    }
+
+    /// The calls before the blends come one time in a picture: at the end of the world, before the
+    /// held draws; or, when the picture before had shadow casters (solid, after the world's end),
+    /// before the first item that blends. Without the extension's wish, never. Needs a GPU for the
+    /// player's device only.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_calls_before_the_blends_come_one_time_and_after_the_solid_draws() {
+        use crate::{plan::Step, Item};
+        let order = |wanted: bool, casters: bool, steps: &[Step]| -> Vec<&'static str> {
+            let mut player = player_in_a_frame();
+            player.items.clear();
+            player.plan.world_begun = true;
+            player.shadow_casters_drawn = casters;
+            player.picture_start();
+            player.parameters = Some(crate::FrameParameters {
+                before_blends: wanted,
+                ..Default::default()
+            });
+            for step in steps {
+                player.plan_step(*step);
+            }
+            let names = player.items.iter().map(|item| match item {
+                Item::WorldEnd(_, true) => "world end with the calls",
+                Item::WorldEnd(_, false) => "world end",
+                Item::BeforeBlends(_) => "the calls",
+                Item::SortedBlends(_) => "blends",
+                _ => "other",
+            });
+            let names = names.collect();
+            player.items.clear();
+            names
+        };
+        let late = [Step::EndWorld, Step::SortedBlends(0), Step::SortedBlends(1)];
+        assert_eq!(order(true, false, &late), ["world end with the calls", "blends", "blends"]);
+        assert_eq!(order(true, true, &late), ["world end", "the calls", "blends", "blends"]);
+        assert_eq!(order(false, false, &late), ["world end", "blends", "blends"]);
+        let in_world = [Step::SortedBlends(0), Step::EndWorld];
+        assert_eq!(order(true, false, &in_world), ["the calls", "blends", "world end"]);
     }
 
     /// The fields whose values differ between two states.

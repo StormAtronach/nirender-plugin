@@ -369,7 +369,12 @@ enum Item {
     TierPost(Box<WorldFacts>, Additions),
     /// The table's main view draws, with no start of the world (see [`plan::Step::MainView`]).
     MainView(Box<WorldFacts>),
-    WorldEnd(Box<WorldFacts>),
+    /// The end of the world scene. True: the calls of [`Item::BeforeBlends`] come in it, before the
+    /// held draws.
+    WorldEnd(Box<WorldFacts>, bool),
+    /// The extension draws over the solid world, before the first draw that blends over it
+    /// ([`Extension::make_before_blends`]).
+    BeforeBlends(Box<WorldFacts>),
     /// The sorted blends of the retained table and the blends of the engine's path that
     /// waited for this item: the generation names the item within the frame.
     SortedBlends(u32),
@@ -1325,6 +1330,11 @@ struct Player {
     first_person_drawn: bool,
     /// A draw of the shadow casters' scene went into the back buffer in this frame.
     shadow_casters_drawn: bool,
+    /// The same of the picture before: the actors of that scene are solid and come after the
+    /// world's end, so [`Item::BeforeBlends`] waits for them.
+    shadow_casters_before: bool,
+    /// The calls of [`Item::BeforeBlends`] are in the items of the picture.
+    before_blends_sent: bool,
     /// The depth of the draws of [`Extension::before_world`], for [`Extension::post`]: the
     /// renderer clears the depth after them.
     before_depth: Option<DepthTarget>,

@@ -235,6 +235,9 @@ pub struct FrameParameters {
     pub hide_sun_glare: bool,
     /// True when the extension wants the call [`Extension::post`] in this frame.
     pub post: bool,
+    /// True when the extension wants the calls [`Extension::make_before_blends`] and
+    /// [`Extension::draw_before_blends`] in this frame.
+    pub before_blends: bool,
     /// True when the extension takes draws of the world: the renderer calls [`Extension::hold`]
     /// for each shape of the world, and gives the shapes it took to
     /// [`Extension::draw_world_end`], or to [`Extension::draw_held_in_order`].
@@ -1130,6 +1133,20 @@ pub trait Extension {
         _replay: &mut dyn Replay,
     ) {
     }
+
+    /// The renderer calls this one time in a picture, when [`FrameParameters::before_blends`] is
+    /// true: the solid surfaces of the world are in the picture, and the draws that blend over them
+    /// (the water, the engine's sorted blends) are not. `scene.depth` is a copy of the depth there
+    /// and `scene.picture` is [`None`]. The extension records its passes into `encoder`, into
+    /// targets of its own. True: [`Extension::draw_before_blends`] comes next. The arms of the
+    /// first person draw later.
+    fn make_before_blends(&mut self, _scene: &SceneView, _encoder: &mut wgpu::CommandEncoder) -> bool {
+        false
+    }
+
+    /// Draws what [`Extension::make_before_blends`] made over the solid world, in the pass of the
+    /// game.
+    fn draw_before_blends(&mut self, _scene: &SceneView, _pass: &mut wgpu::RenderPass<'static>, _replay: &mut dyn Replay) {}
 
     /// The renderer calls this after the world views of the game (at the start of its user
     /// interface scene, or at the end of the frame without one), when [`FrameParameters::post`]
