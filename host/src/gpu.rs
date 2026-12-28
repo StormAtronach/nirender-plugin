@@ -228,17 +228,7 @@ impl KeptGroup {
     /// is a clone: it makes no GPU object.
     #[track_caller]
     pub fn get(&mut self, device: &wgpu::Device, descriptor: &wgpu::BindGroupDescriptor) -> wgpu::BindGroup {
-        let same = self.kept.as_ref().is_some_and(|kept| {
-            kept.layout == *descriptor.layout
-                && kept.bound.as_ref().is_some_and(|bound| {
-                    bound.len() == descriptor.entries.len()
-                        && bound
-                            .iter()
-                            .zip(descriptor.entries)
-                            .all(|((binding, bound), entry)| *binding == entry.binding && bound.is(&entry.resource))
-                })
-        });
-        if !same {
+        if !self.fits(descriptor) {
             let group = device.counted_bind_group(descriptor);
             let bound = descriptor
                 .entries
@@ -252,6 +242,40 @@ impl KeptGroup {
             });
         }
         self.kept.as_ref().expect("a group, kept or made above").group.clone()
+    }
+
+    /// True when the kept group binds what `descriptor` does.
+    fn fits(&self, descriptor: &wgpu::BindGroupDescriptor) -> bool {
+        self.kept.as_ref().is_some_and(|kept| {
+            kept.layout == *descriptor.layout
+                && kept.bound.as_ref().is_some_and(|bound| {
+                    bound.len() == descriptor.entries.len()
+                        && bound
+                            .iter()
+                            .zip(descriptor.entries)
+                            .all(|((binding, bound), entry)| *binding == entry.binding && bound.is(&entry.resource))
+                })
+        })
+    }
+}
+
+/// Two kept groups, for a group that changes between two resources from frame to frame (a history
+/// that is read from one texture and written to the other). A third set of resources takes the
+/// place of the group that was not used last.
+#[derive(Default)]
+pub struct KeptPair {
+    groups: [KeptGroup; 2],
+    last: usize,
+}
+
+impl KeptPair {
+    /// The group of `descriptor`, as [`KeptGroup::get`] gives it.
+    #[track_caller]
+    pub fn get(&mut self, device: &wgpu::Device, descriptor: &wgpu::BindGroupDescriptor) -> wgpu::BindGroup {
+        if !self.groups[self.last].fits(descriptor) {
+            self.last = 1 - self.last;
+        }
+        self.groups[self.last].get(device, descriptor)
     }
 }
 
@@ -1235,6 +1259,63 @@ mod submission_tests {
 #[cfg(test)]
 mod kept_view_tests {
     use super::*;
+
+    /// W890: a pair keeps the groups of two buffers that take turns, and a third buffer takes the
+    /// place of the one that was not used last. Needs a GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_kept_pair_keeps_two_groups_that_take_turns() {
+        use crate::objects::Create;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .map(crate::queue::Queue::pair)
+            .expect("a device");
+        let layout = device.counted_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("kept pair test"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let buffers = [(); 3].map(|_| {
+            device.counted_buffer(&wgpu::BufferDescriptor {
+                label: Some("kept pair test"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: false,
+            })
+        });
+        let mut pair = KeptPair::default();
+        let mut group = |buffer: usize| {
+            pair.get(
+                &device,
+                &wgpu::BindGroupDescriptor {
+                    label: Some("kept pair test"),
+                    layout: &layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffers[buffer].as_entire_binding(),
+                    }],
+                },
+            )
+        };
+        let (first, second) = (group(0), group(1));
+        assert!(first != second);
+        for _ in 0..3 {
+            assert!(group(0) == first && group(1) == second);
+        }
+        let third = group(2);
+        assert!(group(1) == second && group(2) == third, "the last used group stays");
+        assert!(group(0) != first, "the group of the first buffer went");
+    }
 
     /// The kept view (W820): the same texture and aspect give the same view, as the blend pass
     /// with one sample needs for its kept group; another aspect or another texture gives a new

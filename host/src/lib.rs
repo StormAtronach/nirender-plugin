@@ -968,8 +968,9 @@ struct Renderer {
     far_land_bound: Option<wgpu::Texture>,
     shadow_sampler: wgpu::Sampler,
     frame_group: Rc<wgpu::BindGroup>,
-    /// The frame group, kept while what it binds stays the same.
-    frame_kept: crate::gpu::KeptGroup,
+    /// The frame group, kept while what it binds stays the same. The extension's texture can
+    /// change between two from frame to frame (the history of its sun shadows), so two are kept.
+    frame_kept: crate::gpu::KeptPair,
     clusters: Clusters,
     extension_lights: ExtensionLights,
     samplers: FxHashMap<[u32; 5], Rc<wgpu::Sampler>>,

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// the lights and the bones of the frame, the buffers of the retained instances, and the land grid.
 #[track_caller]
 pub(crate) fn frame_group(
-    kept: &mut crate::gpu::KeptGroup,
+    kept: &mut crate::gpu::KeptPair,
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
@@ -962,7 +962,7 @@ impl Renderer {
         let first_effect_entries = effect_entry_buffer(&device, EFFECT_ENTRIES_AT_FIRST);
         let land_grid_buffer = land_grid::grid_buffer(&device);
         let influences = crate::influences::Influences::new(&device);
-        let mut frame_kept = crate::gpu::KeptGroup::default();
+        let mut frame_kept = crate::gpu::KeptPair::default();
         let no_shadow_map = no_shadow_map(&device, &queue);
         let shadow_sampler = shadow_compare_sampler(&device);
         let no_far_land = no_shadow_map.texture().counted_view(&wgpu::TextureViewDescriptor {
