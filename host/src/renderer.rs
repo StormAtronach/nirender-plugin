@@ -20,6 +20,7 @@ pub(crate) fn frame_group(
     shadow_map: &wgpu::TextureView,
     shadow_sampler: &wgpu::Sampler,
     far_land_depth: &wgpu::TextureView,
+    soft_depth: &wgpu::TextureView,
     clusters: &Clusters,
     lights: &wgpu::Buffer,
     bones: &wgpu::Buffer,
@@ -117,6 +118,10 @@ pub(crate) fn frame_group(
                 wgpu::BindGroupEntry {
                     binding: 18,
                     resource: wgpu::BindingResource::TextureView(far_land_depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: wgpu::BindingResource::TextureView(soft_depth),
                 },
             ],
         },
@@ -319,6 +324,17 @@ pub(crate) fn frame_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         // The depth of the distant land: only a pixel of a blend past the far plane reads it.
         wgpu::BindGroupLayoutEntry {
             binding: 18,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // The depth before the sorted draws: only a soft particle reads it.
+        wgpu::BindGroupLayoutEntry {
+            binding: 19,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Depth,
@@ -964,6 +980,7 @@ impl Renderer {
             &white,
             &no_shadow_map,
             &shadow_sampler,
+            &no_far_land,
             &no_far_land,
             &clusters,
             &first_lights,

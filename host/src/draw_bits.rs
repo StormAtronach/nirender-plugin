@@ -137,6 +137,11 @@ bits! {
     /// `distant_land.pbr_lights` "bright": only the PBR functions of the extension read it
     /// (render-link).
     PBR_BRIGHT_BIT = 1 << 16, Counts, Extension, false;
+    /// A particle of the world that fades where it comes near the solid surface behind it
+    /// (`soft_particle` in `shader.wgsl`, [`crate::soft_particles`]). The record's `land` holds the
+    /// distance of the fade and what fades. A frame with [`crate::FrameParameters::soft_particles`]
+    /// 0 has no such draw.
+    SOFT_BIT = 1 << 17, Counts, Helper, true;
 
     // light_range.w
 
@@ -284,7 +289,7 @@ mod tests {
     /// disk hold the shade bits), and render-link's bits are the extension's.
     #[test]
     fn the_masks_keep_their_numbers() {
-        assert_eq!(SHADE_BITS, 65215);
+        assert_eq!(SHADE_BITS, 65215 | SOFT_BIT);
         assert_eq!(LIGHT_FACT_BITS, 4 | 16 | 64);
         assert_eq!(SKY_BITS, 12);
         assert_eq!(KEEPS_ABOVE_1_BITS, 1164);
@@ -292,7 +297,7 @@ mod tests {
         assert_eq!(UNDER_WATER_BITS, 258);
         // The crate's own bits are outside the extension's.
         let helper = mask(Word::Counts, Some(Owner::Helper), None);
-        assert_eq!(helper, 4 | 8 | 1024 | 2048 | 4096 | 8192 | 16384 | 32768);
+        assert_eq!(helper, 4 | 8 | 1024 | 2048 | 4096 | 8192 | 16384 | 32768 | SOFT_BIT);
         assert_eq!(helper & EXTENSION_OWN, 0);
         assert_eq!(mask(Word::LightRange, Some(Owner::Extension), None), 0);
     }

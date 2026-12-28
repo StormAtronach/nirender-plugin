@@ -98,7 +98,8 @@ struct Draw {
     // the spec map is a PBR map), and the stage of the base map. All 0 for another draw.
     pbr: vec4u,
     // The land variant of a land shape (LAND_BIT, W811, `lib.rs`): the shape's own square of 512
-    // units in the world (x and y), then 0 and 0. All 0 for another draw.
+    // units in the world (x and y), then 0 and 0. A soft particle (SOFT_BIT): the values of its fade
+    // (`record_words` in `soft_particles.rs`). All 0 for another draw.
     land: vec4i,
 }
 
@@ -117,6 +118,8 @@ struct Frame {
 // The depth of what the extension drew before the world (the distant land), with its own
 // projection: only `fs_past_far` reads it.
 @group(0) @binding(18) var far_land_depth: texture_depth_2d;
+// The depth of the frame before the sorted draws: only a draw with SOFT_BIT reads it.
+@group(0) @binding(19) var soft_depth: texture_depth_2d;
 
 // The clusters of the lights of the frame: a grid of tiles of the screen by slices of
 // depth, each with the lights whose sphere touches it, as indexes into `lights`.
@@ -855,6 +858,12 @@ fn vs(in: VertexIn) -> StageOut {
     out.vertex_color = vertex_color;
     out.world_normal_flat = world_normal;
     out.world_tangent = vec4f(world_tangent, local_tangent.w);
+    if (draw_counts_w() & SOFT_BIT) != 0u {
+        // The values of the fade, the same for each vertex of the draw. A particle has no tangent,
+        // and a read of the record in each pixel would cost more than the fade.
+        let values = draws[record].land;
+        out.world_tangent = vec4f(bitcast<vec3f>(values.xyz), f32(values.w));
+    }
     if (draw_counts_w() & (CLOUDS_HOOK_BIT | SKY_BITS)) != 0u {
         // For the sky (the dome, the moon's shadow, the clouds with the extension's colour): the
         // direction from the camera, in the space of the world.
@@ -1362,7 +1371,9 @@ fn stage_texels(inp: VertexOut) -> array<vec4f, 8> {
         first_stage_uv = final_coordinate(0u, inp.coordinate0);
         world_dx = dpdx(inp.world_position);
         world_dy = dpdy(inp.world_position);
-        pixel_tangent = inp.world_tangent;
+        if (draw_counts_w() & SOFT_BIT) == 0u {
+            pixel_tangent = inp.world_tangent;
+        }
     }
     var texels: array<vec4f, 8>;
     // A bump stage moves the coordinate of the stage after it.
@@ -1454,6 +1465,49 @@ fn behind_clip_plane(inp: VertexOut) -> bool {
     return (draw_counts_w() & SKY_BITS) == 0u && draw_has_plane(clip_plane) && dot(inp.world_position, clip_plane.xyz) + clip_plane.w < 0.0;
 }
 
+// SOFT PARTICLE BEGIN
+// How much of a particle's pixel stays: 0 where the particle touches the solid surface behind it, 1
+// from the distance `reach` on. `depth` is that of the surface, `terms` are the depth terms of the
+// projection, and `own` is the distance of the particle along the view.
+fn soft_part(depth: f32, terms: vec2f, own: f32, reach: f32) -> f32 {
+    if depth_empty(depth) {
+        return 1.0;
+    }
+    let room = (view_distance(depth, terms) - own) / max(reach, 1e-3);
+    // Nearer than the particle: an edge pixel of a solid thing in front of it, whose nearest sample
+    // is not the one that shows the particle.
+    if room < -0.1 {
+        return 1.0;
+    }
+    return smoothstep(0.0, 1.0, room);
+}
+
+// The colour of a particle of which `part` stays: `fade` is the value of `Fade` in
+// `soft_particles.rs` for the blend of the draw.
+fn soft_color(color: vec4f, part: f32, fade: i32) -> vec4f {
+    switch fade {
+        case 1: { return vec4f(color.rgb, color.a * part); }
+        case 2: { return color * part; }
+        case 3: { return mix(vec4f(1.0), color, part); }
+        default: { return color; }
+    }
+}
+// SOFT PARTICLE END
+
+// The colour of a pixel of a soft particle (SOFT_BIT). The first coordinate of its quad goes from 0 to
+// 1 along the screen, and the quad faces the camera: the width of a pixel in the world for its step
+// in that coordinate is the size of the particle. It takes one derivative of one number: with the
+// four of `first_stage_dx` and `first_stage_dy` the fade cost six times as much. The values of the draw (`record_words` in `soft_particles.rs`) come from
+// the vertices, in the place of the tangent: steam near the camera covers each pixel many times.
+fn soft_particle(inp: VertexOut, color: vec4f) -> vec4f {
+    let values = inp.world_tangent;
+    let own = 1.0 / inp.clip.w;
+    let reach = values.z * own / max(abs(dpdx(inp.coordinate0.x)), 1e-9);
+    let depth = textureLoad(soft_depth, vec2i(inp.clip.xy), 0);
+    let part = soft_part(depth, values.xy, own, reach);
+    return soft_color(color, part, i32(round(values.w)));
+}
+
 fn fs_body(stage_in: StageOut) -> vec4f {
     let inp = pixel_in(stage_in);
     let texels = stage_texels(inp);
@@ -1531,6 +1585,13 @@ fn fs_body(stage_in: StageOut) -> vec4f {
             discard;
         }
         return fog_view(clear, current.a);
+    }
+    if (draw_counts_w() & SOFT_BIT) != 0u {
+        var color = vec4f(fogged(current.rgb, clear), current.a);
+        if shaded {
+            color = extension_finish(current.rgb, current.a, clear);
+        }
+        return soft_particle(inp, color);
     }
     if shaded {
         return extension_finish(current.rgb, current.a, clear);

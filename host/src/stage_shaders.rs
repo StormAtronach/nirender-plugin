@@ -210,11 +210,10 @@ const UBER_SET: [PipelineKey; 48] = [
     PipelineKey { fvf: 4444, stride: 52, blend: [0, 2, 1], depth: [1, 1, 4], cull: 2, color_write: 15, ..TEXTURE },
 ];
 // The bits of `counts.w` in a stage key (`draw_bits::SHADE_BITS`, the bits of the list with
-// `stage_key`): each one chooses a branch of `fs` or of the extension's shade. The key keeps the
-// bits in a `u16`. The sky's bits (`SKY_BITS`) are among them.
+// `stage_key`): each one chooses a branch of `fs` or of the extension's shade. The sky's bits
+// (`SKY_BITS`) are among them.
 use crate::draw_bits::SHADE_BITS;
 pub(crate) use crate::draw_bits::SKY_BITS;
-const _: () = assert!(SHADE_BITS <= u16::MAX as u32, "the stage key keeps the shade bits in a u16");
 
 /// The codes that `fs` switches on for a draw. Only the stages below `count` are kept; the
 /// rest are 0, so that two draws that differ only in an unused stage share a key.
@@ -228,7 +227,7 @@ pub(crate) struct StageKey {
     /// The alpha test function, 0 for none.
     alpha_test: u8,
     /// The bits of [`SHADE_BITS`] in the record's `counts.w`.
-    shade: u16,
+    shade: u32,
     /// `flags.x` (the lighting) and `flags.y` (the vertex has a normal) of the record.
     lit: u8,
     normal: u8,
@@ -251,8 +250,8 @@ pub(crate) struct StageKey {
 /// The shade word of a line of the list as the key's shade bits, or None when the word has a bit
 /// outside `bits` (the shade bits of the build that reads it, [`SHADE_BITS`]): such a line is not a
 /// key of this build.
-fn shade_of(word: u32, bits: u32) -> Option<u16> {
-    u16::try_from(word).ok().filter(|&shade| shade as u32 & !bits == 0)
+fn shade_of(word: u32, bits: u32) -> Option<u32> {
+    (word & !bits == 0).then_some(word)
 }
 
 impl StageKey {
@@ -267,7 +266,7 @@ impl StageKey {
         let mut key = StageKey {
             count: count as u8,
             alpha_test: small(data.more[2])?,
-            shade: (data.counts[3] & SHADE_BITS) as u16,
+            shade: data.counts[3] & SHADE_BITS,
             lit: small(data.flags[0])?,
             normal: small(data.flags[1])?,
             scene,
@@ -319,7 +318,7 @@ impl StageKey {
         let mut words = vec![
             self.count as u32,
             self.alpha_test as u32,
-            self.shade as u32,
+            self.shade,
             self.lit as u32,
             self.normal as u32,
             self.scene as u32,
@@ -550,10 +549,7 @@ fn kinds() -> Vec<(&'static str, StageKey)> {
         every_stage.color[stage] = [7, 2, 1, 1];
         every_stage.alpha[stage] = [1, 1, 0];
     }
-    let shade = |bits: u32| StageKey {
-        shade: bits as u16,
-        ..plain
-    };
+    let shade = |bits: u32| StageKey { shade: bits, ..plain };
     // Stage 1 a bump stage (22, and 23 with luminance) that moves the read of stage 2.
     let bump = |op: u8| {
         let mut key = StageKey { count: 3, ..plain };
@@ -577,6 +573,7 @@ fn kinds() -> Vec<(&'static str, StageKey)> {
         ("a key with the clouds hook's bit", shade(crate::CLOUDS_HOOK_BIT)),
         ("a key with the particle hook's bit", shade(crate::PARTICLE_HOOK_BIT)),
         ("a key with no lights", shade(crate::NO_LIGHTS_BIT)),
+        ("a key of a soft particle", shade(crate::SOFT_BIT)),
         ("a key with every shade bit", shade(SHADE_BITS)),
     ]
 }

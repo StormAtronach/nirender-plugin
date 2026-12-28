@@ -18,6 +18,8 @@ const MAIN_VIEW_SORTED: &str = "sorted blends (the engine's and the table's)";
 const BEFORE_DEPTH: &str = "depth: before the world";
 /// The copies of the depth around a late sorted run ([`late_depth`]).
 pub(crate) const LATE_BEFORE: &str = "depth: before late sorted blends";
+/// The same copy for the soft particles, when no late sorted run makes it ([`crate::soft_particles`]).
+pub(crate) const SOFT_DEPTH: &str = "depth: for the soft particles";
 const LATE_AFTER: &str = "depth: after late sorted blends";
 /// The post chain's span, and its part in the pass report: the extension notes the same name.
 const POST_CHAIN: &str = "the post chain (extension)";
@@ -273,6 +275,9 @@ impl Player {
         // size of the target changes (`start_world` then leaves the land out for the frame).
         renderer.far_land_bound = self.before_depth.as_ref().map(|copy| copy.texture.clone());
         let far_land_depth = self.before_depth.as_ref().map_or(&renderer.no_far_land, |copy| &copy.depth);
+        // The depth that the soft particles read: this frame's copy goes into the same texture. In
+        // the first frame with such a draw there is no texture yet, and nothing fades.
+        let soft_depth = self.late_before.as_ref().map_or(&renderer.no_far_land, |copy| &copy.depth);
         let group = frame_group(
             &mut renderer.frame_kept,
             &renderer.device,
@@ -283,6 +288,7 @@ impl Player {
             &shadow_map,
             &renderer.shadow_sampler,
             far_land_depth,
+            soft_depth,
             &renderer.clusters,
             &renderer.light_buffer,
             &renderer.bone_buffer,

@@ -6,7 +6,7 @@ mod feed;
 mod frame;
 mod held;
 mod items;
-pub(crate) use items::LATE_BEFORE;
+pub(crate) use items::{LATE_BEFORE, SOFT_DEPTH};
 mod report;
 mod split;
 mod tiles;

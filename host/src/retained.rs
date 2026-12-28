@@ -4320,6 +4320,12 @@ impl Player {
             crate::pass_report::on_request(&[super::player::LATE_BEFORE]);
             self.copy_depth(3, super::player::LATE_BEFORE);
             self.open_pass(None, None, None);
+        } else if deferred
+            .iter()
+            .any(|e| matches!(&e.0, crate::Waiting::Draw(draw) if draw.data.counts[3] & crate::SOFT_BIT != 0))
+        {
+            self.copy_depth(3, super::player::SOFT_DEPTH);
+            self.open_pass(None, None, None);
         }
         if deferred.is_empty() {
             return;

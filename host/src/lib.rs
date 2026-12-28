@@ -43,7 +43,9 @@ mod output_pass;
 pub(crate) use draw_bits::{
     ADDS_BIT, FLAT_BIT, PER_PIXEL_BIT, SKY_DRAW_BIT, STENCIL_TEST_BIT, WORLD_LIGHTS_BIT, WORLD_SPACE_LIGHTS_BIT,
 };
-pub use draw_bits::{AREA_READ_BIT, CLOUDS_HOOK_BIT, LAND_BIT, NO_LIGHTS_BIT, PARTICLE_HOOK_BIT, PBR_BIT, PBR_NORMAL};
+pub use draw_bits::{
+    AREA_READ_BIT, CLOUDS_HOOK_BIT, LAND_BIT, NO_LIGHTS_BIT, PARTICLE_HOOK_BIT, PBR_BIT, PBR_NORMAL, SOFT_BIT,
+};
 mod land_blend;
 pub use land_blend::{land_blend, LandBlend, LandBlendMode, LAND_BLEND_WGSL};
 mod land_grid;
@@ -106,6 +108,7 @@ pub use replay::*;
 mod data;
 pub use data::*;
 mod early_casts;
+mod soft_particles;
 pub use early_casts::TableCastState;
 mod made_levels;
 mod renderer;
@@ -1314,7 +1317,8 @@ struct Player {
     /// that a steady frame makes no view and the blend's group stays.
     blend_depth: gpu::KeptView,
     /// The depth of the frame before and after a late sorted run, and the pass that puts what
-    /// the run wrote into the copy of the world depth ([`late_depth`]).
+    /// the run wrote into the copy of the world depth ([`late_depth`]). The soft particles read
+    /// the first ([`soft_particles`]).
     late_before: Option<DepthTarget>,
     late_after: Option<DepthTarget>,
     late_depth: Option<late_depth::LateDepth>,

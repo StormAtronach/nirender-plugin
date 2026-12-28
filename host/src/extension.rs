@@ -220,6 +220,10 @@ pub struct FrameParameters {
     /// value of the last frame. False: the particles go through the texture stages as any draw,
     /// with no call.
     pub particles: bool,
+    /// The part of a particle's half size over which a particle of the world fades before the
+    /// solid surface behind it ([`crate::SOFT_BIT`]); 0: no particle fades, and no draw has the
+    /// code of the fade.
+    pub soft_particles: f32,
     /// True when the extension wants the call [`Extension::blend`] in this frame.
     pub blend: bool,
     /// The extension draws its water in place of the water plane of the game

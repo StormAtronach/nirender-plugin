@@ -664,6 +664,20 @@ impl Player {
         if particles && answers.hook {
             draw_data.counts[3] |= crate::PARTICLE_HOOK_BIT;
         }
+        // The place of the draw in the frame: a draw of the world, and one that waits for the
+        // flush of the engine's main sorted queue (below).
+        let world_draw = in_back_buffer && scene::world_camera(self.plan.scene_kind) && class != scene::CLASS_WATER_PLANE;
+        let waits = !hold && world_draw && self.plan.world_begun && self.stream.shape_queued;
+        // A particle that fades before the solid surface behind it. Only a draw of the sorted
+        // queue: the depth it reads is copied there.
+        if particles && waits && key.depth[1] == 0 {
+            let fade = crate::soft_particles::fade_of(key.blend).filter(|_| answers.soft > 0.0);
+            if let Some(fade) = fade {
+                draw_data.counts[3] |= crate::SOFT_BIT;
+                draw_data.land =
+                    crate::soft_particles::record_words(answers.soft, fade, &draw_data.projection, draw_data.pixel[0]);
+            }
+        }
         renderer.counts.times[TIME_DRAW_DATA] += clock.elapsed();
         let clock = ticks::Clock::now();
         let mut handles = [0u32; STAGES];
@@ -729,7 +743,7 @@ impl Player {
             // come in a scene of their own (2), or with the water plane in the scene of the
             // water (3). The water plane of the game (MGE_LINK_CLASS_WATER_PLANE, 10) is not
             // a thing of the world.
-            world: in_back_buffer && scene::world_camera(self.plan.scene_kind) && class != scene::CLASS_WATER_PLANE,
+            world: world_draw,
             key,
             stencil_reference,
             data: draw_data,
@@ -749,7 +763,7 @@ impl Player {
         }
         if hold {
             self.held_draws.push(Item::Draw(draw));
-        } else if draw.world && self.plan.world_begun && self.target.is_none() && self.stream.shape_queued {
+        } else if waits {
             // A draw of the flush of the engine's main sorted queue (the plugin marks it): it
             // waits for the sorted blends of the table, and the table's blends go between the
             // engine's draws by depth (`draw_retained_sorted`). A blend that the engine draws
@@ -853,17 +867,20 @@ fn note_extension_lights(
     }
 }
 
-/// The answer of the extension that a particle's draw takes: the colour function
-/// ([`FrameParameters::particles`], [`crate::PARTICLE_HOOK_BIT`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The answers of the extension that a particle's draw takes: the colour function
+/// ([`FrameParameters::particles`], [`crate::PARTICLE_HOOK_BIT`]) and the fade before a solid surface
+/// ([`FrameParameters::soft_particles`], [`crate::SOFT_BIT`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ParticleAnswers {
     pub(crate) hook: bool,
+    pub(crate) soft: f32,
 }
 
 impl ParticleAnswers {
     pub(crate) fn of(parameters: &FrameParameters) -> ParticleAnswers {
         ParticleAnswers {
             hook: parameters.particles,
+            soft: parameters.soft_particles,
         }
     }
 
@@ -1016,10 +1033,10 @@ mod tests {
     }
 
     /// A save's picture draws before the frame asks the extension: its particles take the last
-    /// frame's answer, the colour function (W571). With the answer of this frame, that one wins.
+    /// frame's answers, the colour function (W571) and the fade. With the answer of this frame, that one wins.
     #[test]
     fn a_particle_before_the_frames_answers_takes_the_last_frames() {
-        let last = ParticleAnswers { hook: true };
+        let last = ParticleAnswers { hook: true, soft: 0.35 };
         assert_eq!(ParticleAnswers::for_draw(None, last), last);
         assert_eq!(
             ParticleAnswers::for_draw(None, ParticleAnswers::default()),
@@ -1032,6 +1049,7 @@ mod tests {
         assert_eq!(ParticleAnswers::for_draw(Some(&this_frame), last), ParticleAnswers::default());
         let this_frame = FrameParameters {
             particles: true,
+            soft_particles: 0.35,
             ..FrameParameters::default()
         };
         assert_eq!(ParticleAnswers::for_draw(Some(&this_frame), ParticleAnswers::default()), last);
