@@ -15,7 +15,7 @@ standing checkout and is not under E:\\nirender-keep, and has at least one of th
 
 - commits that no ref of the main branch, no remote and no tag holds (a local branch does not count);
 - changed or untracked files beyond a build's output, or ignored files that no build makes;
-- the records (moreFPS/docs/Numidium Project/notes/takeover/*records*.md) cite the tree's path, or a
+- the records (the *records*.md files anywhere in moreFPS/docs, the archive too) cite the tree's path, or a
   run folder in its `results`.
 
 Each line gives the reasons and the command that locks the tree. A worker locks the worktree it makes
@@ -174,7 +174,7 @@ def decide(tree):
 # ---- the trees at risk
 
 # The records that cite the runs and the trees of the work (the data rule, D71).
-RECORDS_FILES = os.path.join(DOCS, "Numidium Project", "notes", "takeover", "*records*.md")
+RECORDS_FILES = os.path.join(DOCS, "**", "*records*.md")
 # What a checkout or a run leaves in a tree and no one writes: the machine-local paths (git ignores them) and the
 # plugin's log files. They are no work that a lock would save.
 LEFTOVERS = re.compile(r"(.*/)?(nirender\.log(\.\d+)?)/?")
@@ -190,7 +190,7 @@ GENERIC_FOLDERS = {"nirender-plugin", "mge-xe-g7", "mge-xe-g7-render-link", "ren
 
 def load_records(pattern=RECORDS_FILES):
     """The text of the records files as Evidence. Its `problems` say why a citation may be missing."""
-    names = sorted(glob.glob(pattern))
+    names = sorted(glob.glob(pattern, recursive=True))
     parts, problems = [], []
     for name in names:
         try:
