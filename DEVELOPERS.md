@@ -15,17 +15,17 @@ A 64-bit helper, `numidium.exe` of a fork of MGE XE G7, reads the ring and draws
 | The host crate `nirender_wgpu` (64-bit) | `host/` | a library; the helper of MGE XE G7 depends on it by path. The same crate is the program `nirender-host` (`host/src/main.rs`), which draws a capture file without the game |
 | The contract of the render link | `contract/mge_render_link.h` | the C side of `src/link.rs`; `tools/check_contract.py` compares the two |
 | The Lua side of the plugin | `mod/MWSE/mods/nirender/` | installed with the DLL; `mod/meshes/` has the NIF test level |
-| The tools | `tools/` | Python scripts (Python 3.12 with Pillow; the batch files take the interpreter from `local.bat`) |
+| The tools | `tools/` | Python scripts (Python 3.12 or newer with Pillow; the batch files take the interpreter from `local.bat`) |
 | The spike | `spikes/wgpu32/` | the test of 2026-10-10 that wgpu runs in a 32-bit process; kept for its numbers |
 
 The helper is in the repo [MGE-XE-G7](https://github.com/StormAtronach/MGE-XE-G7), branch
-feature/wgpu-renderer; the tools expect its worktree next to this repo as
-`MGE-XE-G7-render-link`. A change of `host/` changes the helper build. Build the plugin before `cargo xtask build` of that repo.
+feature/wgpu-renderer. Keep it next to this repo as `MGE-XE-G7`. Some older test tools still
+expect a worktree named `MGE-XE-G7-render-link`. A change of `host/` changes the helper build. Build the plugin before `cargo xtask build` of that repo.
 
 ## Known items
 
 - **The renderer needs our MWSE fork.** Use the test line of our MWSE fork (today the branch
-  test/abi-fixes-25 of [StormAtronach/MWSE](https://github.com/StormAtronach/MWSE)). Stock MWSE does not have the native ABI that the plugin
+  test/abi-fixes-29 of [StormAtronach/MWSE](https://github.com/StormAtronach/MWSE)). Stock MWSE does not have the native ABI that the plugin
   and MGE XE use. It also does not have the fixes of the MWSE risks that the project closed in
   the fork (risks 25, 31 and 36; the owner's D158).
 - **The list of the fork-only changes** is kept apart from this repo. We check it each week
@@ -334,7 +334,7 @@ The instruments and the tests:
   with the three inputs from `local.json`.
 
 The helper's diagnostic and test switches (`host/src/switches.rs`, read once; none is a setting).
-MGE XE's own switches are in the RENDERER.md of the MGE-XE-G7 render-link worktree. One of them,
+MGE XE's own switches are in the RENDERER.md of MGE-XE-G7. One of them,
 `MGE_XE_CORE_MODS=0` (no core mod joins the shaders), is set by the baseline gate for its replays.
 Two more are set by the gate's second pass, the hook fixtures (W528 item 5):
 `MGE_XE_CORE_MODS_DIR=<folder>` (the core mods only from `tools/hook-fixtures/`, never from the game
@@ -495,10 +495,10 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
 - `MGE_XE_GRASS_HASH=1`: the helper prints one line for each grass call with the hash of its records (MGE XE's
   RENDERER.md has the form). `tools/instance_ab.py` sets it for its replays.
 
-## Since the last release
+## Changes after v0.5.0
 
-The last release is v0.5.0 (the tag v0.5.0). Each merge on master after that tag gets a line
-here.
+These are the merges after v0.5.0, up to the point where the list stopped. For later releases,
+see the notes of each release on GitHub.
 
 - W720 (65049c8): the sweep of the material handles (each 1024 frames) also sends
   `MATERIAL_GONE` for a sent material record that no instance names and that no note found

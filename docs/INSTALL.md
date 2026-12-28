@@ -113,7 +113,7 @@ shader.
 - `MGE XE docs\ports\README.md` names the mod for each pack.
 - Without its pack, that mod's post shader stays off on the new renderer. For example, Eternal Shine gives no glow
   without "Eternal Shine - wgpu shaders". A mod's shader with the name of a Numidium shader is different: without a
-  pack, Numidium's own shader of that name runs. These names are Sunshafts, SSAO HQ, Eye Adaptation (HDR) and
+  pack, Numidium's own shader of that name runs. These names are Sunshafts, Eye Adaptation (HDR) and
   Underwater Effects. Without "Enhanced Water Shader - wgpu shaders", Enhanced Water Shader 2.2
   gives the built-in water.
 
