@@ -16,6 +16,7 @@ const DEBUG_VIEW: u32 = 0u;
 const VIEW_LIGHTS: u32 = 1u;
 const VIEW_SHADOW_LAYERS: u32 = 2u;
 const VIEW_FOG: u32 = 6u;
+const VIEW_GLOW: u32 = 7u;
 // The colour of the sky and the clouds in the fog view: they take no fog of the draws.
 const FOG_VIEW_SKY = vec3f(0.1, 0.2, 0.6);
 
@@ -396,6 +397,15 @@ fn fog_view(clear: f32, alpha: f32) -> vec4f {
 fn fog_view_sky(alpha: f32) -> vec4f {
     if draw_adds() { return vec4f(0.0, 0.0, 0.0, alpha); }
     return vec4f(FOG_VIEW_SKY, alpha);
+}
+// The glow view (VIEW_GLOW): the light that a draw gives of itself, in the place of the light it
+// takes. A lit draw has its emissive colour, and its texture stages act on it: a glow map adds its
+// own light. A draw without lighting has none. A draw that adds to the picture (flames, magic, the
+// sun) does not come here: it is light as a whole.
+fn glow_light(inp: VertexOut) -> vec3f {
+    if draw_lit() == 0u { return vec3f(0.0); }
+    if draws[record].more.y == 1u { return inp.vertex_color.rgb; }
+    return draws[record].material_emissive.rgb;
 }
 fn draw_clip_plane() -> vec4f {
     if from_scene() { return scene.clip_plane; }
@@ -1516,6 +1526,9 @@ fn fs_body(stage_in: StageOut) -> vec4f {
         if DEBUG_VIEW == VIEW_FOG {
             return vec4f(FOG_VIEW_SKY, 1.0);
         }
+        if DEBUG_VIEW == VIEW_GLOW {
+            return vec4f(0.0, 0.0, 0.0, 1.0);
+        }
         return vec4f(extension_sky_color(normalize(inp.world_position), inp.clip.xy), 1.0);
     }
     if (draw_counts_w() & CLOUDS_HOOK_BIT) != 0u {
@@ -1529,6 +1542,9 @@ fn fs_body(stage_in: StageOut) -> vec4f {
         if DEBUG_VIEW == VIEW_FOG {
             return fog_view_sky(cloud.a);
         }
+        if DEBUG_VIEW == VIEW_GLOW {
+            return vec4f(0.0, 0.0, 0.0, cloud.a);
+        }
         return cloud;
     }
     let shaded = (draw_counts_w() & SHADED_BIT) != 0u;
@@ -1538,6 +1554,9 @@ fn fs_body(stage_in: StageOut) -> vec4f {
     var diffuse = inp.color;
     if shaded {
         diffuse = extension_shade(inp);
+    }
+    if DEBUG_VIEW == VIEW_GLOW && !draw_adds() {
+        diffuse = vec4f(glow_light(inp), diffuse.a);
     }
     var current = diffuse;
     if FIXED {
@@ -1585,6 +1604,22 @@ fn fs_body(stage_in: StageOut) -> vec4f {
             discard;
         }
         return fog_view(clear, current.a);
+    }
+    if DEBUG_VIEW == VIEW_GLOW {
+        // The fog takes the glow away and adds nothing. A draw with no glow writes black with its
+        // own alpha, so it covers what glows behind it, as in the picture.
+        if (draw_light_range_w() & STENCIL_TEST_BIT) != 0u {
+            discard;
+        }
+        // The meshes of the rain and the snow are emissive, but they are no light.
+        if (draw_light_range_w() & WEATHER_DRAW_BIT) != 0u {
+            current = vec4f(0.0, 0.0, 0.0, current.a);
+        }
+        let glow = vec4f(current.rgb * clear, current.a);
+        if (draw_counts_w() & SOFT_BIT) != 0u {
+            return soft_particle(inp, glow);
+        }
+        return glow;
     }
     if (draw_counts_w() & SOFT_BIT) != 0u {
         var color = vec4f(fogged(current.rgb, clear), current.a);

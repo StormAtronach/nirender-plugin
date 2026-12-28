@@ -4,7 +4,7 @@
 
 pub(crate) use crate::stream_records::{
     CLASS_LANDSCAPE, CLASS_OBJECT, CLASS_SKY_CLOUDS, CLASS_SKY_DOME, CLASS_SKY_FIRST, CLASS_SKY_LAST, CLASS_SKY_MOON_SHADOW,
-    CLASS_UNKNOWN, CLASS_WATER_PLANE, SCENE_FIRST_PERSON, SCENE_OTHER, SCENE_SHADOW_CASTERS, SCENE_SORTED_ALPHA, SCENE_UI,
+    CLASS_UNKNOWN, CLASS_WATER_PLANE, CLASS_WEATHER_PARTICLES, SCENE_FIRST_PERSON, SCENE_OTHER, SCENE_SHADOW_CASTERS, SCENE_SORTED_ALPHA, SCENE_UI,
     SCENE_WATER, SCENE_WORLD,
 };
 
@@ -75,6 +75,11 @@ pub(crate) fn later_world_scene(kind: u32) -> bool {
 /// A class of the sky.
 pub(crate) fn sky_class(class: u32) -> bool {
     (CLASS_SKY_FIRST..=CLASS_SKY_LAST).contains(&class)
+}
+
+/// The rain, the snow and the storms.
+pub(crate) fn weather_class(class: u32) -> bool {
+    class == CLASS_WEATHER_PARTICLES
 }
 
 /// A class of a thing of the world: not of the sky, and not the water plane of the game.

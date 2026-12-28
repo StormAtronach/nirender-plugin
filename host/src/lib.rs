@@ -41,7 +41,8 @@ mod depth_merge;
 pub mod draw_bits;
 mod output_pass;
 pub(crate) use draw_bits::{
-    ADDS_BIT, FLAT_BIT, PER_PIXEL_BIT, SKY_DRAW_BIT, STENCIL_TEST_BIT, WORLD_LIGHTS_BIT, WORLD_SPACE_LIGHTS_BIT,
+    ADDS_BIT, FLAT_BIT, PER_PIXEL_BIT, SKY_DRAW_BIT, STENCIL_TEST_BIT, WEATHER_DRAW_BIT, WORLD_LIGHTS_BIT,
+    WORLD_SPACE_LIGHTS_BIT,
 };
 pub use draw_bits::{
     AREA_READ_BIT, CLOUDS_HOOK_BIT, LAND_BIT, NO_LIGHTS_BIT, PARTICLE_HOOK_BIT, PBR_BIT, PBR_NORMAL, SOFT_BIT,
@@ -456,6 +457,15 @@ pub(crate) fn adds_bit(blend: [u32; 3]) -> u32 {
 pub(crate) fn sky_draw_bit(class: u32) -> u32 {
     if engine::scene::sky_class(class) {
         SKY_DRAW_BIT
+    } else {
+        0
+    }
+}
+
+/// [`WEATHER_DRAW_BIT`] for a draw of an object of this class (MGE_LINK_CLASS_*), or 0.
+pub(crate) fn weather_draw_bit(class: u32) -> u32 {
+    if engine::scene::weather_class(class) {
+        WEATHER_DRAW_BIT
     } else {
         0
     }
@@ -1516,6 +1526,17 @@ mod tests {
         }
         for class in [0, 9, 10, 11, 20] {
             assert_eq!(sky_draw_bit(class), 0, "class {class}");
+        }
+    }
+
+    /// Only the rain, the snow and the storms take the weather's bit: not the sun's glare before
+    /// them, nor the water plane after them.
+    #[test]
+    fn only_the_weather_particles_take_the_weather_bit() {
+        use super::{weather_draw_bit, WEATHER_DRAW_BIT};
+        for class in 0..=20 {
+            let expected = if class == 9 { WEATHER_DRAW_BIT } else { 0 };
+            assert_eq!(weather_draw_bit(class), expected, "class {class}");
         }
     }
 

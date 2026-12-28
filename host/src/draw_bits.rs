@@ -179,6 +179,10 @@ bits! {
     /// draws the volumes with the function ALWAYS, then the overlay with "not equal 0", and is the
     /// only writer of the stencil. The fog view leaves the pixels of such a draw as they are.
     STENCIL_TEST_BIT = 512, LightRange, Helper, false;
+    /// A draw of the rain, the snow or a storm (`CLASS_WEATHER_PARTICLES` of the plugin). Their
+    /// meshes are emissive (0.3 for the snow, 1 for the rain), but they are no light: the glow
+    /// view (`VIEW_GLOW` in the shader) gives them black.
+    WEATHER_DRAW_BIT = 1024, LightRange, Helper, false;
 }
 
 /// The bits of `word` of the list, of `owner` and with `stage_key` when they are given.
