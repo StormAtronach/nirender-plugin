@@ -255,7 +255,7 @@ pub struct DrawData {
     /// The land variant of a land shape ([`crate::LAND_BIT`], W811): the shape's own square of
     /// 512 units, `floor(x / 512)` and `floor(y / 512)` of its bound's centre in the world, then
     /// 0 and 0. For a soft particle ([`crate::SOFT_BIT`]): the values of its fade
-    /// ([`crate::soft_particles::record_words`]). All 0 for another draw.
+    /// (`crate::soft_particles::record_words`). All 0 for another draw.
     pub land: [i32; 4],
     /// The stages after the first `RECORD_STAGES`: not in the record.
     pub later: LaterStages,

@@ -138,7 +138,7 @@ bits! {
     /// (render-link).
     PBR_BRIGHT_BIT = 1 << 16, Counts, Extension, false;
     /// A particle of the world that fades where it comes near the solid surface behind it
-    /// (`soft_particle` in `shader.wgsl`, [`crate::soft_particles`]). The record's `land` holds the
+    /// (`soft_particle` in `shader.wgsl`, `crate::soft_particles`). The record's `land` holds the
     /// distance of the fade and what fades. A frame with [`crate::FrameParameters::soft_particles`]
     /// 0 has no such draw.
     SOFT_BIT = 1 << 17, Counts, Helper, true;

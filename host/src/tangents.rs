@@ -65,7 +65,7 @@ pub(crate) fn pack(tangent: [f32; 3], sign: f32) -> u32 {
 /// (verdict 1029). It is above the bits of a real format, as
 /// [`crate::influences::FVF_INFLUENCES`] is: the plugin writes no sizes of coordinate sets.
 pub(crate) const FVF_TANGENTS: u32 = 0x2000_0000;
-/// The bytes that a tangent adds to a vertex in the pool: one packed word ([`pack`]).
+/// The bytes that a tangent adds to a vertex in the pool: one packed word (`pack`).
 pub(crate) const TANGENT_BYTES: u32 = 4;
 /// The shader location of the tangent (`VertexIn::tangent` in `shader.wgsl`).
 pub(crate) const TANGENT_LOCATION: u32 = 14;
@@ -347,7 +347,7 @@ impl TangentPass {
         }
         self.waiting.sort_unstable();
         self.waiting.dedup();
-        let most_bytes = device.limits().max_storage_buffer_binding_size as u64;
+        let most_bytes = device.limits().max_storage_buffer_binding_size;
         let mut runs: Vec<Run> = Vec::new();
         let mut batches: Vec<Batch> = Vec::new();
         let (mut done, mut all_vertices) = (0, 0u32);

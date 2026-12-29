@@ -39,7 +39,7 @@ pub fn set_clip_control(on: bool) {
 /// projection does (W886; on at the start). Gives the state in force: off on a device without the
 /// feature.
 ///
-/// The means is the unclipped depth of the pipeline ([`draws_past_far`]), not a farther far
+/// The means is the unclipped depth of the pipeline (`draws_past_far`), not a farther far
 /// plane: a solid draw past the view range would put its depth there, and the blend into the
 /// distant land then paints the land over each sorted blend in front of it.
 pub fn set_far_blends(on: bool) -> bool {

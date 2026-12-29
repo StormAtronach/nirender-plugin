@@ -3,7 +3,7 @@
 //!
 //! The draws that fade are the blended particles of the world in the queue of the engine's sorted
 //! draws ([`fade_of`], [`crate::SOFT_BIT`]). The depth that they read is a copy of the frame's depth
-//! before the sorted draws ([`crate::player::Player::draw_retained_sorted`]): the solid things of the
+//! before the sorted draws (`draw_retained_sorted` in `retained.rs`): the solid things of the
 //! game, with no particle and no glass in it. With several samples, the copy has the nearest one.
 //!
 //! The fade is in `soft_particle` of `shader.wgsl`. Its distance is a part of the half size of each

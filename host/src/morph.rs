@@ -313,7 +313,7 @@ impl Morphs {
             self.skipped += 1;
             return false;
         };
-        if geometry.vertex.size() > device.limits().max_storage_buffer_binding_size as u64 || geometry.stride % 4 != 0 {
+        if geometry.vertex.size() > device.limits().max_storage_buffer_binding_size || geometry.stride % 4 != 0 {
             self.skipped += 1;
             return false;
         }
