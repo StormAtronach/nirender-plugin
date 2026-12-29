@@ -68,7 +68,14 @@ pub fn adapters(mut monitors: Vec<Monitor>) -> Vec<Monitor> {
 }
 
 /// The display modes of a monitor from its entries (the bits of a pixel, and the mode): the
-/// modes of 32 bits, each once, in their order; the current mode when there is none.
+/// modes of 32 bits, each once, from the smallest size to the largest; the current mode when
+/// there is none. The rates of one size keep their order.
+///
+/// The sort of the game's video menu (`ui_videoResolutionSort` 0x42BB90) needs this order. In a
+/// Morrowind.exe with the changed byte 0x74 at 0x42BC25 (0x75 in the original file), a size that
+/// is not larger than the first of the list goes to an insert with no check of the start of the
+/// list (0x42C1E0). Windows can give the panel's own mode first, 1920 x 1080 and then 640 x 480,
+/// and the insert then reads before the list: a crash when the video menu opens.
 pub fn modes(entries: impl IntoIterator<Item = (u32, [u32; 3])>, current: [u32; 3]) -> Vec<[u32; 3]> {
     let mut modes = Vec::new();
     for (bits, mode) in entries {
@@ -79,6 +86,7 @@ pub fn modes(entries: impl IntoIterator<Item = (u32, [u32; 3])>, current: [u32; 
     if modes.is_empty() {
         modes.push(current);
     }
+    modes.sort_by_key(|mode| [mode[0], mode[1]]);
     modes
 }
 
@@ -243,9 +251,33 @@ mod tests {
             (32, [1920, 1080, 60]),
             (32, [1280, 720, 144]),
         ];
-        assert_eq!(modes(entries, [1920, 1080, 60]), vec![[1920, 1080, 60], [1280, 720, 144]]);
+        assert_eq!(modes(entries, [1920, 1080, 60]), vec![[1280, 720, 144], [1920, 1080, 60]]);
         // No mode of 32 bits: the current one.
         assert_eq!(modes([(16, [640, 480, 60])], [1024, 768, 60]), vec![[1024, 768, 60]]);
+    }
+
+    /// The order of a laptop with a panel of 1920 x 1080 at 144 Hz.
+    #[test]
+    fn the_modes_go_from_the_smallest_size_to_the_largest() {
+        let entries = [
+            (32, [1920, 1080, 144]),
+            (32, [1920, 1080, 60]),
+            (32, [640, 480, 144]),
+            (32, [640, 480, 60]),
+            (32, [1280, 1024, 60]),
+            (32, [1280, 720, 60]),
+        ];
+        assert_eq!(
+            modes(entries, [1920, 1080, 144]),
+            vec![
+                [640, 480, 144],
+                [640, 480, 60],
+                [1280, 720, 60],
+                [1280, 1024, 60],
+                [1920, 1080, 144],
+                [1920, 1080, 60],
+            ]
+        );
     }
 
     #[test]
