@@ -1325,12 +1325,12 @@ def self_test_fade_stage():
 
     build_missing = lambda _build: []  # noqa: E731
     try:
-        # The config's edit: one line, the line ends kept; a missing key is the schema's off; the refusals.
+        # The config's edit: one line, the line ends kept; a missing key is the schema's on; the refusals.
         assert flip_fade(gate_config) == gate_config.replace("per_pixel_light_fade = true  #", "per_pixel_light_fade = false  #")
         crlf = gate_config.replace("\n", "\r\n")
         assert flip_fade(crlf) == crlf.replace("per_pixel_light_fade = true  #", "per_pixel_light_fade = false  #")
-        assert flip_fade("[distant_land]\r\nper_pixel_lighting = true\r\n") == "[distant_land]\r\nper_pixel_light_fade = true\r\nper_pixel_lighting = true\r\n"
-        assert fade_of("[render]\n") is False and fade_of("[distant_land]\nper_pixel_light_fade=true\n") is True
+        assert flip_fade("[distant_land]\r\nper_pixel_lighting = true\r\n") == "[distant_land]\r\nper_pixel_light_fade = false\r\nper_pixel_lighting = true\r\n"
+        assert fade_of("[render]\n") is True and fade_of("[distant_land]\nper_pixel_light_fade=false\n") is False
         for config, said in (("[render]\nx = 1\n", "no table [distant_land]"), ("distant_land = { per_pixel_light_fade = true }\n", "no table [distant_land]"),
                              ("[distant_land]\nper_pixel_light_fade = 'yes'\n", "")):
             try:
@@ -3442,9 +3442,9 @@ UNTIMED_LINE = re.compile(r"^gpu: .*; (\d+) frames not timed: no free staging bu
 
 
 def fade_of(config):
-    """The value of per_pixel_light_fade in the text of an mgeXE.toml: the schema's default (off) when it has no such key."""
+    """The value of per_pixel_light_fade in the text of an mgeXE.toml: the schema's default (on) when it has no such key."""
     import tomllib
-    return bool(tomllib.loads(config).get("distant_land", {}).get("per_pixel_light_fade", False))
+    return bool(tomllib.loads(config).get("distant_land", {}).get("per_pixel_light_fade", True))
 
 
 def flip_fade(config):
