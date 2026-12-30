@@ -9,7 +9,7 @@
 //! The read takes the references with the five base types that the distant land generator parses
 //! (`read_plugin` and `from_plugin` of the distantland crate's `usage/src/info/load.rs`), and
 //! under each scene node the shapes that the engine's walk would reach
-//! ([`crate::animation::walk_reaches`]). A reference that a script shows later casts from the
+//! (`animation::walk_reaches`). A reference that a script shows later casts from the
 //! first frame in which it is in view.
 //!
 //! The read is in the world scene, and not in the scenes of the local map's tiles: there the
