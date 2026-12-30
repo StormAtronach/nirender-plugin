@@ -117,7 +117,7 @@ These steps use Mod Organizer 2 with Root Builder. [Before the steps](docs/INSTA
 Root Builder does and where to get it. Without Root Builder, or without a mod manager, use
 [the install guide](docs/INSTALL.md) instead.
 
-1. Download the archive from the release page. Its folder `MGE XE docs\ports` has the shader packs, which are
+1. Download the archive from the release page. Its folder `Numidium docs\ports` has the shader packs, which are
    optional. See [Shader packs](docs/INSTALL.md#shader-packs).
 2. Make a copy of your own `MWSE.dll`. It is in your MWSE mod's `Root` folder, or in the Morrowind folder if you
    installed MWSE there. Keep the copy outside the game and the mods.

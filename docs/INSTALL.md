@@ -27,7 +27,7 @@ The Morrowind folder, the one with `Morrowind.exe`, gets:
 - the five game-folder files: `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`;
 - the `mge3` folder;
 - the readme and license files, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt`, `MANIFEST.txt` (the list of the archive's
-  files), the `nirender docs` folder and the `MGE XE docs` folder (the docs of Numidium and the shader packs). The
+  files), the `nirender docs` folder and the `Numidium docs` folder (the docs of Numidium and the shader packs). The
   game does not need them. An install without a mod manager puts them into the Morrowind folder with the rest. The
   Mod Organizer 2 steps leave them out.
 
@@ -102,7 +102,7 @@ it, the game runs without the new renderer, and a message box says so. `MWSE.log
 
 ## Shader packs
 
-The folder `MGE XE docs\ports` of the archive has 26 shader packs. They are optional. A pack holds
+The folder `Numidium docs\ports` of the archive has 26 shader packs. They are optional. A pack holds
 the `.wgsl` files that port the shaders of one mod. Most packs port post shaders. Eight packs give a water, sky,
 grass or caustics shader: two water shader packs, two Watch the Skies packs, one grass pack, two True Water packs
 and zesterer's shader ports (the light under the water and the water line). Four of these eight give no post
@@ -110,7 +110,7 @@ shader.
 
 - Install each pack as its own mod, below the mod that it is for, and below Numidium.
 - Use only one water pack and only one Watch the Skies pack.
-- `MGE XE docs\ports\README.md` names the mod for each pack.
+- `Numidium docs\ports\README.md` names the mod for each pack.
 - Without its pack, that mod's post shader stays off on the new renderer. For example, Eternal Shine gives no glow
   without "Eternal Shine - wgpu shaders". A mod's shader with the name of a Numidium shader is different: without a
   pack, Numidium's own shader of that name runs. These names are Sunshafts, Eye Adaptation (HDR) and
@@ -261,8 +261,9 @@ Organizer 2.
   renderer's player text is now in the `nirender docs` folder.
 - From a build before v0.2.11: the plugin and the renderer had other names. Also delete `MWSE\lib\nirender.dll`
   and `mgeHost64.exe` from the mod or from the Morrowind folder.
-- From a build before v0.9.0: three readme files had other names. You can delete `MGE XE Readme.md`,
-  `MGE XE Renderer Reference.md` and `MGE XE Post Shaders Readme.md` from the Morrowind folder.
+- From a build before v0.9.0: three readme files and a folder had other names. You can delete `MGE XE Readme.md`,
+  `MGE XE Renderer Reference.md`, `MGE XE Post Shaders Readme.md` and the folder `MGE XE docs` from the Morrowind
+  folder.
 - Read the release notes of the new build. They say when to make the distant land again, when a setting changed,
   and whether `MWSE.dll` changed. Your `mgeXE.toml` keeps its values.
 
@@ -279,7 +280,7 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 1. Remove the mod in Mod Organizer 2. Without Root Builder, also delete these from the Morrowind folder:
    - the five game-folder files and `mge3\MGE XE Default Statics Classifiers.toml`;
    - the readme and license files, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt`, `MANIFEST.txt`, the `nirender docs`
-     folder and the `MGE XE docs` folder, if you copied them there.
+     folder and the `Numidium docs` folder, if you copied them there.
 2. If your MWSE is a mod, its `MWSE.dll` is used again. If your `MWSE.dll` was in the Morrowind folder, put your
    copy back.
 3. If your old MGE XE is a mod, tick it again. If it was in the Morrowind folder, put back the old files that you
@@ -294,7 +295,7 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
    - `mge3\MGE XE Default Statics Classifiers.toml`;
    - the readme and license files of the archive, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt` and `MANIFEST.txt`, also
      `Numidium Renderer Reference.md` (in older builds, the names of the readme files start with `MGE XE`);
-   - the `nirender docs` folder and the `MGE XE docs` folder;
+   - the `nirender docs` folder and the `Numidium docs` folder (`MGE XE docs` in older builds);
    - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1` file, the log of the run before;
    - `nirender.log` (from an older build), `mgeXE-shaders.txt`, `mgeXE-last-start.toml` and the
      `nirender-captures` folder.

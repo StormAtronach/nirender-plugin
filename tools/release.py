@@ -182,7 +182,7 @@ def stop(text, dry_run):
 PLAYER_DOCS = ("README.md", "docs/INSTALL.md", "docs/TROUBLESHOOTING.md")
 PLAYER_DOCS_FOLDER = "nirender docs"
 # The shader packs of MGE XE in the archive (xtask, W328): their folder, licence file and credits.
-PACKS_FOLDER = "MGE XE docs/ports"
+PACKS_FOLDER = "Numidium docs/ports"
 PACKS_LICENSE = "LICENSE-shader-packs.txt"
 PACKS_CREDITS = "CREDITS.txt"
 # The paths of each repository that the build reads or the archive takes: an untracked file
@@ -1292,7 +1292,7 @@ def test_outside_parts():
     assert "True Water: see its license files" in text and "license files of MWSE.dll and True Water." in text, text
     assert PACKS_FOLDER not in text
     with_packs = sources_text("u", "m", "p", "v1", "c", parts, packs=True)
-    assert "The shader packs (MGE XE docs/ports): GNU General Public License, version 2 (LICENSE-shader-packs.txt there)." in with_packs, with_packs
+    assert "The shader packs (Numidium docs/ports): GNU General Public License, version 2 (LICENSE-shader-packs.txt there)." in with_packs, with_packs
     assert "CREDITS.txt there names the source mods" in with_packs and with_packs.index("shader packs") < with_packs.index("MWSE.dll: see"), with_packs
 
 
