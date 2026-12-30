@@ -21,6 +21,7 @@ pub(crate) fn frame_group(
     shadow_sampler: &wgpu::Sampler,
     far_land_depth: &wgpu::TextureView,
     soft_depth: &wgpu::TextureView,
+    lamp_shadows: &wgpu::TextureView,
     clusters: &Clusters,
     lights: &wgpu::Buffer,
     bones: &wgpu::Buffer,
@@ -122,6 +123,10 @@ pub(crate) fn frame_group(
                 wgpu::BindGroupEntry {
                     binding: 19,
                     resource: wgpu::BindingResource::TextureView(soft_depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(lamp_shadows),
                 },
             ],
         },
@@ -339,6 +344,17 @@ pub(crate) fn frame_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Depth,
                 view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        // The shadow maps of the lamps: only a pixel reads them.
+        wgpu::BindGroupLayoutEntry {
+            binding: 20,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
                 multisampled: false,
             },
             count: None,
@@ -982,6 +998,7 @@ impl Renderer {
             &shadow_sampler,
             &no_far_land,
             &no_far_land,
+            &no_shadow_map,
             &clusters,
             &first_lights,
             &first_bones,

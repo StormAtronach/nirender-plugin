@@ -42,7 +42,7 @@ const APP_CULLED: u16 = 0x01;
 /// The deepest node that the walk down a scene node goes to: a guard against a cycle.
 const DEPTH_GUARD: usize = 64;
 /// The run-time types of `NiNode`, `NiTriShape` and `NiTriStrips`.
-const RTTI_NI_NODE: usize = 0x7DDEB8;
+pub(crate) const RTTI_NI_NODE: usize = 0x7DDEB8;
 const RTTI_NI_TRI_SHAPE: usize = 0x7DE550;
 const RTTI_NI_TRI_STRIPS: usize = 0x7DE5A8;
 

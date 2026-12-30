@@ -3040,6 +3040,50 @@ unsafe fn send_instance(
     };
     (*RECORD_COUNTS.get(mt))[RC_NAME_BYTES] += name.len().min(96) as u64;
     capture::instance(&words, &name[..name.len().min(96)]);
+    let owner = crate::world_lights::owner_of(shape);
+    if owner != 0 {
+        capture::instance_owner(instance.id, owner);
+    }
+}
+
+/// Sends the object of each instance under `node`, the scene node of an object that holds a light
+/// of the world ([`capture::tag::INSTANCE_OWNER`]).
+///
+/// # Safety
+///
+/// On the main thread. `node` is a live node of the world's scene graph.
+pub unsafe fn send_owner(mt: &MainThread, node: usize, owner: u32) {
+    use crate::cell_casts::RTTI_NI_NODE;
+    use crate::gen::layouts::NiNode as NODE;
+    if !capture::recording() {
+        return;
+    }
+    let mut under = vec![node];
+    let mut read = 0;
+    while let Some(object) = under.pop() {
+        read += 1;
+        if read > crate::parent_chain::GUARD {
+            return;
+        }
+        if crate::ports::ni::is_kind_of(object, RTTI_NI_NODE) {
+            let children: usize = rd(object, NODE::kChildren_storage);
+            for i in 0..rd::<u32>(object, NODE::kChildren_endIndex) as usize {
+                let child: usize = rd(children, i * 4);
+                if child != 0 {
+                    under.push(child);
+                }
+            }
+            continue;
+        }
+        let id = tables(mt)
+            .instances
+            .get(&object)
+            .filter(|instance| instance.sent)
+            .map(|instance| instance.id);
+        if let Some(id) = id {
+            capture::instance_owner(id, owner);
+        }
+    }
 }
 
 /// The lights of an effect state that the light manager can turn on for a draw: not an

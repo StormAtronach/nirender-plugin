@@ -32,6 +32,85 @@ struct Sent {
     revision: u32,
     on: bool,
     cell: usize,
+    /// The number of the object that holds the light ([`Owners`]), 0 for none.
+    owner: u32,
+}
+
+/// The objects that hold a light that is on, by their scene node: a number for each, never used
+/// again (an address comes back).
+#[derive(Default)]
+struct Owners {
+    numbers: HashMap<usize, u32>,
+    last: u32,
+}
+
+impl Owners {
+    /// The number of the object with this scene node, and whether the object is new.
+    fn number(&mut self, node: usize) -> (u32, bool) {
+        if let Some(&number) = self.numbers.get(&node) {
+            return (number, false);
+        }
+        self.last += 1;
+        self.numbers.insert(node, self.last);
+        (self.last, true)
+    }
+}
+
+/// The vtable of the `TES3ObjectExtraData` that the engine hangs on the scene node of each
+/// reference (`NI::ObjectNET::getTes3ExtraData` of MWSE).
+const VTABLE_TES3_EXTRA_DATA: usize = 0x74A774;
+/// The most extra data of a node that are read: a guard against a broken chain.
+const EXTRA_GUARD: usize = 64;
+
+/// The scene node of the object that holds the light: the nearest one above it with the engine's
+/// link to a reference. 0 for none: a light that is in the scene by itself.
+///
+/// # Safety
+///
+/// `light` is a live `NiLight`, and the nodes above it are live.
+unsafe fn object_of(light: usize) -> usize {
+    use crate::gen::layouts::NiAVObject as AV;
+    let found = crate::parent_chain::first_answer(
+        rd(light, AV::parentNode),
+        crate::parent_chain::GUARD,
+        |node| rd(node, AV::parentNode),
+        |node| {
+            let mut extra: usize = rd(node, AV::extraData);
+            for _ in 0..EXTRA_GUARD {
+                if extra == 0 {
+                    break;
+                }
+                if rd::<usize>(extra, 0) == VTABLE_TES3_EXTRA_DATA {
+                    return Some(node);
+                }
+                extra = rd(extra, crate::gen::layouts::NiExtraData::next);
+            }
+            None
+        },
+    );
+    found.ok().flatten().unwrap_or(0)
+}
+
+/// The number of the object that a shape is part of, 0 when that object holds no light that is on.
+///
+/// # Safety
+///
+/// `shape` is a live shape of the world, and the nodes above it are live.
+pub unsafe fn owner_of(shape: usize) -> u32 {
+    use crate::gen::layouts::NiAVObject as AV;
+    with_set(|set| {
+        if set.owners.numbers.is_empty() {
+            return 0;
+        }
+        let found = crate::parent_chain::first_answer(
+            shape,
+            crate::parent_chain::GUARD,
+            |node| rd(node, AV::parentNode),
+            |node| set.owners.numbers.get(&node).copied(),
+        );
+        found.ok().flatten().unwrap_or(0)
+    })
+    .unwrap_or(0)
 }
 
 /// `TES3::DataHandler` (the pointer at 0x7C67E0); a cell's flags, bit 1 an interior.
@@ -61,6 +140,7 @@ unsafe fn in_active_cells(cell: usize, interior: usize) -> bool {
 struct WorldSet {
     /// The lights by their address.
     lights: HashMap<usize, Sent>,
+    owners: Owners,
     /// The set changed since the keys went.
     changed: bool,
 }
@@ -82,6 +162,7 @@ fn with_set<R>(f: impl FnOnce(&mut WorldSet) -> R) -> Option<R> {
     let mut guard = SET.lock().ok()?;
     Some(f(guard.get_or_insert_with(|| WorldSet {
         lights: HashMap::default(),
+        owners: Owners::default(),
         changed: true,
     })))
 }
@@ -178,6 +259,8 @@ pub fn resend() {
             sent.revision = 0;
             sent.on = false;
         }
+        // The shapes get their objects again too.
+        set.owners.numbers.clear();
         set.changed = true;
     });
 }
@@ -204,6 +287,7 @@ pub unsafe fn send(t: &MainThread) {
     } else {
         0
     };
+    let mut new_owners: Vec<(usize, u32)> = Vec::new();
     let keys = with_set(|set| {
         let mut changed = core::mem::replace(&mut set.changed, false);
         for (&light, sent) in set.lights.iter_mut() {
@@ -212,6 +296,21 @@ pub unsafe fn send(t: &MainThread) {
                 sent.on = on;
                 changed = true;
             }
+            // Read in each frame: a torch goes from the ground into a hand.
+            let node = if on { object_of(light) } else { 0 };
+            let owner = if node == 0 {
+                0
+            } else {
+                let (number, new) = set.owners.number(node);
+                if new {
+                    new_owners.push((node, number));
+                }
+                number
+            };
+            if on && owner != sent.owner {
+                changed = true;
+            }
+            sent.owner = owner;
             let revision: u32 = rd(light, L::revisionID);
             if on && revision != sent.revision {
                 sent.revision = revision;
@@ -222,20 +321,29 @@ pub unsafe fn send(t: &MainThread) {
                 ));
             }
         }
+        // An object with no light that is on goes: its address can come back.
+        if changed {
+            let held: Vec<u32> = set.lights.values().map(|sent| sent.owner).collect();
+            set.owners.numbers.retain(|_, number| held.contains(number));
+        }
         changed.then(|| {
             set.lights
                 .iter()
                 .filter(|(_, sent)| sent.on)
-                .map(|(&light, _)| rd::<u32>(light, L::index))
-                .collect::<Vec<u32>>()
+                .map(|(&light, sent)| (rd::<u32>(light, L::index), sent.owner))
+                .unzip::<u32, u32, Vec<u32>, Vec<u32>>()
         })
     })
     .flatten();
     for (key, values, radius) in &values {
         crate::light_stream::note_values(t, *key, values, *radius);
     }
-    if let Some(keys) = keys {
-        crate::capture::world_lights(&keys);
+    // The shapes that the helper has. A shape that comes later has its object after its record.
+    for (node, owner) in new_owners {
+        crate::instance_stream::send_owner(t, node, owner);
+    }
+    if let Some((keys, owners)) = keys {
+        crate::capture::world_lights(&keys, &owners);
         KEY_RECORDS.fetch_add(1, Ordering::Relaxed);
         LAST_KEYS.store(keys.len() as u64, Ordering::Relaxed);
     }
@@ -301,4 +409,19 @@ pub fn report() -> String {
         KEY_RECORDS.load(Ordering::Relaxed),
         LAST_KEYS.load(Ordering::Relaxed)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_object_keeps_its_number_and_a_number_never_comes_back() {
+        let mut owners = Owners::default();
+        assert_eq!(owners.number(0x1000), (1, true));
+        assert_eq!(owners.number(0x2000), (2, true));
+        assert_eq!(owners.number(0x1000), (1, false));
+        owners.numbers.remove(&0x1000);
+        assert_eq!(owners.number(0x1000), (3, true));
+    }
 }

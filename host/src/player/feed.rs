@@ -430,9 +430,14 @@ impl Player {
                 self.retained.set_cast(word(data, 0), !off);
                 self.renderer.counts.cast_records[usize::from(!off)] += 1;
             }
+            tag::INSTANCE_OWNER if data.len() >= 8 => self.retained.set_owner(word(data, 0), word(data, 4)),
             tag::WORLD_LIGHTS if data.len() >= 4 => {
-                let count = (word(data, 0) as usize).min((data.len() - 4) / 4);
+                let words = (data.len() - 4) / 4;
+                let count = (word(data, 0) as usize).min(words);
                 let keys: Vec<u32> = (0..count).map(|i| word(data, 4 + i * 4)).collect();
+                // The objects of the lights, after the keys. A capture of before has none.
+                let owners = (count..words.min(2 * count)).map(|i| word(data, 4 + i * 4));
+                self.retained.set_light_owners(keys.iter().copied().zip(owners));
                 self.retained.set_world_lights(&keys, &self.renderer.lights_known);
             }
             tag::FRAME_END => {
@@ -1025,6 +1030,8 @@ impl Player {
             // The record sets the cast on (`tag::INSTANCE_CAST`): after a reset the plugin sends
             // the state again only at a change from on.
             self.retained.set_cast(id, true);
+            // And it takes the object away (`tag::INSTANCE_OWNER`), whose record comes after it.
+            self.retained.set_owner(id, 0);
         } else {
             self.retained_remove(id);
         }

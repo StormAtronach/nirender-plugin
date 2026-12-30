@@ -121,6 +121,8 @@ struct Frame {
 @group(0) @binding(18) var far_land_depth: texture_depth_2d;
 // The depth of the frame before the sorted draws: only a draw with SOFT_BIT reads it.
 @group(0) @binding(19) var soft_depth: texture_depth_2d;
+// The shadow maps of the lamps, six layers of depths for each: see `FrameParameters::lamp_shadows`.
+@group(0) @binding(20) var extension_lamp_shadows: texture_depth_2d_array;
 
 // The clusters of the lights of the frame: a grid of tiles of the screen by slices of
 // depth, each with the lights whose sphere touches it, as indexes into `lights`.

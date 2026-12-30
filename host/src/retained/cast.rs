@@ -98,6 +98,9 @@ impl RetainedSet {
             if actor && !within_reach(&s.bound, eye, cast.actor_distance) {
                 continue;
             }
+            if cast.lamp.is_some_and(|lamp| lamp.owns(s.owner)) {
+                continue;
+            }
             if s.no_cast {
                 count.withheld += 1;
                 count.withheld_triangles += s.ranges.iter().map(|&(_, n)| triangles(key.topology, n)).sum::<u64>();
@@ -109,6 +112,38 @@ impl RetainedSet {
         }
         order.sort_unstable_by_key(|&(unit, alpha, slot)| (alpha, unit, slot));
         order
+    }
+
+    /// See [`crate::Replay::lamp_casters`]. `frame` goes into the number of a lamp with a skinned
+    /// shape in its light: its bones move without a sign in the slot.
+    pub(crate) fn lamp_casters(&self, lamps: &[crate::Lamp], classes: u32, frame: u64) -> Vec<u64> {
+        use std::hash::Hasher;
+        let mut stamps: Vec<_> = lamps.iter().map(|_| rustc_hash::FxHasher::default()).collect();
+        if lamps.is_empty() {
+            return Vec::new();
+        }
+        for (index, slot) in self.slots.iter().enumerate() {
+            let Some(s) = slot else { continue };
+            if classes & (1 << s.class.min(31)) == 0 || s.no_cast || !s.in_view(false) {
+                continue;
+            }
+            let skinned = s.flags & INSTANCE_SKINNED != 0;
+            for (lamp, stamp) in lamps.iter().zip(&mut stamps) {
+                if !lamp.reaches(&s.bound) || lamp.owns(s.owner) {
+                    continue;
+                }
+                stamp.write_u32(index as u32);
+                stamp.write_u32(s.id);
+                stamp.write_u32(s.geometry);
+                if skinned {
+                    stamp.write_u64(frame);
+                } else {
+                    s.world[..12].iter().for_each(|v| stamp.write_u32(v.to_bits()));
+                    s.exact.iter().for_each(|v| stamp.write_u64(v.to_bits()));
+                }
+            }
+        }
+        stamps.iter().map(|stamp| stamp.finish()).collect()
     }
 }
 
@@ -237,7 +272,8 @@ fn cast_counted(
             fvf: group.key.fvf,
             stride: group.key.stride,
             topology: group.key.topology,
-            cull: group.key.cull,
+            // D3DCULL_NONE for a lamp.
+            cull: if cast.lamp.is_some() { 1 } else { group.key.cull },
             alpha,
             depth: cast.depth_format,
             bias: cast.depth_bias,
@@ -313,6 +349,7 @@ mod tests {
             eye: [0.0; 3],
             actor_distance: 4000.0,
             cascade: 0,
+            lamp: None,
         }
     }
 
@@ -502,6 +539,47 @@ mod tests {
         set.slots[near].as_mut().unwrap().bones_first = NO_BONES;
         set.cull[near] = CullEntry::of(set.slots[near].as_ref());
         assert!(cast_slots(&set, &cast(ACTOR)).is_empty());
+    }
+
+    /// A lamp's own object casts no shadow of it: its lantern, or the person who carries it, of any
+    /// size. Another lamp's object does, and so does a shape beside the lamp.
+    #[test]
+    fn the_object_of_a_lamp_casts_no_shadow_of_it() {
+        let mut set = RetainedSet::new();
+        let bowl = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        let table = put(&mut set, 2, scene::CLASS_OBJECT, [0.0, 0.0, 510.0], OPAQUE);
+        set.set_owner(1, 7);
+        let of_lamp = |set: &RetainedSet, owner: u32| {
+            let mut cast = cast(OBJECT);
+            cast.lamp = Some(crate::Lamp {
+                place: [0.0, 0.0, 500.0],
+                reach: 200.0,
+                owner,
+            });
+            let mut casters = cast_slots(set, &cast);
+            casters.sort_unstable();
+            casters
+        };
+        let both = [bowl as u32, table as u32];
+        assert_eq!(of_lamp(&set, 7), [table as u32]);
+        assert_eq!(of_lamp(&set, 8), both);
+        // A light that no object holds, and shapes with no object.
+        assert_eq!(of_lamp(&set, 0), both);
+        // The sun's shadow has them all.
+        assert_eq!(cast_slots(&set, &cast(OBJECT)).len(), 2);
+        // The stamp of a map changes when a shape joins the lamp's object.
+        let lamp = crate::Lamp {
+            place: [0.0, 0.0, 500.0],
+            reach: 200.0,
+            owner: 7,
+        };
+        let before = set.lamp_casters(&[lamp], OBJECT, 0);
+        assert_eq!(before, set.lamp_casters(&[lamp], OBJECT, 1));
+        set.set_owner(2, 7);
+        assert_ne!(before, set.lamp_casters(&[lamp], OBJECT, 0));
+        // A record of the instance takes its object away.
+        set.set_owner(1, 0);
+        assert_eq!(of_lamp(&set, 7), [bowl as u32]);
     }
 
     #[test]

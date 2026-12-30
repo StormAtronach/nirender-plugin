@@ -195,6 +195,10 @@ pub struct FrameParameters {
     /// clamp, `LessEqual`). Depth 1 (no shadow) without one. As with `texture`, the view stays
     /// valid for the frame, and the extension writes the map before the draws of the game.
     pub shadow_map: Option<Rc<wgpu::TextureView>>,
+    /// The shadow maps of the lamps for its shader functions: `extension_lamp_shadows`, an
+    /// array of depths, read with `extension_shadow_sampler`. [`None`]: depth 1 everywhere, no
+    /// shadow. The extension must not write it in the passes that draw the table.
+    pub lamp_shadows: Option<Rc<wgpu::TextureView>>,
     /// The distances of the start and of the end of the fog for the draws of the world of
     /// the game, in place of those of the game: so that they go into the fog as what the
     /// extension draws does. [`None`]: the fog of the game.
@@ -547,6 +551,16 @@ pub const TABLE_KINDS: [DrawFacts; 8] = {
     }
     kinds
 };
+
+/// Which lights of the table are the point lights of the world, for [`Extension::shade_table`].
+#[derive(Clone, Debug, Default)]
+pub struct WorldLightSlots {
+    /// The place in the world of the origin of the lights' positions.
+    pub origin: [f64; 3],
+    /// Their indexes in the lights, each with the object that holds the light ([`crate::Lamp::owner`]).
+    /// A light of the game keeps its index while it lives.
+    pub slots: Vec<(u32, u32)>,
+}
 
 /// What the extension's shade does to the retained draws of a frame, one time for the
 /// frame ([`Extension::shade_table`]). The extension states it from its own state; the table
@@ -970,7 +984,13 @@ pub trait Extension {
     /// [`FrameParameters::shade`] is true: as `shade` does to a draw of the world with this
     /// view, for each kind of [`TABLE_KINDS`]. The extension changes the lights of the table
     /// as `shade` changes the lights of such a draw.
-    fn shade_table(&mut self, _view: &[f32; 16], _lights: &mut [LightData], _kinds: &[DrawFacts; 8]) -> TableShade {
+    fn shade_table(
+        &mut self,
+        _view: &[f32; 16],
+        _lights: &mut [LightData],
+        _kinds: &[DrawFacts; 8],
+        _world: &WorldLightSlots,
+    ) -> TableShade {
         TableShade::default()
     }
 
