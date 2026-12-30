@@ -736,7 +736,7 @@ def fake_set(root, text="v1", lua51="lua v1", name=None):
     """A sealed set with a file of each group of the map, the files that no deploy writes, and plugin-test/."""
     name = name or sets.set_name(FAKE_COMMITS)
     folder = os.path.join(root, name)
-    for path in ("d3d8.dll", "dinput8.dll", "numidium.exe", "MGEXEgui.exe", "MGE XE Readme.md", "mge3/MGE XE Default Statics Classifiers.toml",
+    for path in ("d3d8.dll", "dinput8.dll", "numidium.exe", "MGEXEgui.exe", "Numidium Readme.md", "mge3/MGE XE Default Statics Classifiers.toml",
                  "Data Files/meshes/f/a.nif", "Data Files/textures/MGE/b.dds", "Data Files/mwse/mods/MGE XE Options/main.lua",
                  "Data Files/mwse/mods/nirender/main.lua", "Data Files/mwse/mods/nirender/failure.lua", "Data Files/shaders/core/x.fx",
                  "MWSE.dll", "Data Files/mwse/core/initialize.lua", "Data Files/mwse/core/lib/a.lua"):

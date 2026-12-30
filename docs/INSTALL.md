@@ -261,12 +261,14 @@ Organizer 2.
   renderer's player text is now in the `nirender docs` folder.
 - From a build before v0.2.11: the plugin and the renderer had other names. Also delete `MWSE\lib\nirender.dll`
   and `mgeHost64.exe` from the mod or from the Morrowind folder.
+- From a build before v0.9.0: three readme files had other names. You can delete `MGE XE Readme.md`,
+  `MGE XE Renderer Reference.md` and `MGE XE Post Shaders Readme.md` from the Morrowind folder.
 - Read the release notes of the new build. They say when to make the distant land again, when a setting changed,
   and whether `MWSE.dll` changed. Your `mgeXE.toml` keeps its values.
 
 ### From MGE XE 0.19 or an older MGE XE G7
 
-See "Upgrading from MGE XE" in `MGE XE Readme.md` in the archive, or in
+See "Upgrading from MGE XE" in `Numidium Readme.md` in the archive, or in
 [the MGE XE G7 readme on GitHub](https://github.com/StormAtronach/MGE-XE-G7/blob/feature/wgpu-renderer/README.md).
 This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 
@@ -291,7 +293,7 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
    - `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `mgeXE.toml`;
    - `mge3\MGE XE Default Statics Classifiers.toml`;
    - the readme and license files of the archive, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt` and `MANIFEST.txt`, also
-     `MGE XE Renderer Reference.md` (in older builds, `MGE XE Renderer Readme.md`);
+     `Numidium Renderer Reference.md` (in older builds, the names of the readme files start with `MGE XE`);
    - the `nirender docs` folder and the `MGE XE docs` folder;
    - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1` file, the log of the run before;
    - `nirender.log` (from an older build), `mgeXE-shaders.txt`, `mgeXE-last-start.toml` and the
