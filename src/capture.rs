@@ -1403,9 +1403,7 @@ pub unsafe fn tee_frames(t: &MainThread, frames: u32) -> bool {
 
 /// Forgets what every stream module sent, so that each sends its state again: a capture file
 /// starts, or a new helper took over. The one list of the modules for both (the third reset, of a
-/// file that holds, forgets only part of it: `tee_frames`). Until 2026-12-21 the two
-/// lists were written apart, and the one of a new helper had no `map_casts`: its marks were not
-/// sent again until they changed.
+/// file that holds, forgets only part of it: `tee_frames`).
 ///
 /// # Safety
 ///

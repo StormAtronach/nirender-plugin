@@ -934,10 +934,10 @@ unsafe fn send_scene(camera: usize, origin: Option<[f64; 3]>) {
     let secunda = ptr_at(weather, W_SECUNDA);
 
     WATER_PLANE_DISPLAYS.store(0, Ordering::Relaxed);
-    let roots = &mut state(t).roots;
-    *roots = Roots {
+    let render_target = state(t).roots.render_target;
+    let roots = Roots {
         scene_kind: scene_kind(camera, world_controller, water_controller),
-        render_target: roots.render_target,
+        render_target,
         back_buffer: crate::own_host::target_is_back_buffer(),
         sky_root: ptr_at(weather, W_SKY_ROOT),
         sky_dome: ptr_at(weather, W_SKY_DOME),
@@ -968,6 +968,7 @@ unsafe fn send_scene(camera: usize, origin: Option<[f64; 3]>) {
         shadow_volume: ptr_at(shadow_manager, SM_SHADOW_VOLUME),
         shadow_overlay: ptr_at(shadow_manager, SM_SHADOW_OVERLAY),
     };
+    state(t).roots = roots;
     // The view of the scene (D82, `view_slots`): its camera, its root and its target.
     let back_buffer = roots.back_buffer;
     let scene_root = ptr_at(camera, CAM::spScene);
@@ -1142,6 +1143,15 @@ pub unsafe fn water_plane_display_skipped(t: &MainThread, shape: usize) -> bool 
 /// plane's class (`takes`, read only when the rest holds).
 fn skips_plane_display(first_of_scene: bool, back_buffer: bool, takes: impl FnOnce() -> u32) -> bool {
     !first_of_scene && back_buffer && takes() & (1 << CLASS_WATER_PLANE) != 0
+}
+
+/// The class of a shape in the scene in progress, as a display of it would give it.
+///
+/// # Safety
+///
+/// `shape` is a live geometry of the scene graph, and a scene is in progress.
+pub unsafe fn shape_class(t: &MainThread, shape: usize) -> u32 {
+    object_class(shape, &state(t).roots)
 }
 
 /// The class of a geometry: a compare of the geometry and of each parent with the known
@@ -1491,7 +1501,7 @@ pub unsafe fn connect() -> Result<String, String> {
     crate::view_options::install();
     crate::world_lights::install();
     crate::land_grid::install();
-    crate::map_casts::install();
+    crate::cell_casts::install();
     crate::pacing::install();
     crate::instance_stream::install_census();
 

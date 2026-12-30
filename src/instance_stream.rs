@@ -236,14 +236,6 @@ struct Instance {
     /// The frame of its last display in any scene ([`show_in_view`]), or [`u32::MAX`]. An
     /// instance with no display in the frame gets its moves and bones from [`reach_send`].
     displayed_frame: u32,
-    /// A map scene made its record ([`map_record`]) and no world draw checked it yet. Its first
-    /// world draw takes the full notes and counts what differs ([`MAP_CHECKS`]).
-    map_made: MapMade,
-    /// The alpha test of its map record ([`alpha_test_word`]).
-    map_alpha: u32,
-    /// What its first world draw found different so far: bits of `MAP_DIFF_*` (`consider`
-    /// adds the handles and the class, `draw` the rest).
-    map_diffs: u32,
     /// The helper has the instance's cast into the sun's shadow map off
     /// ([`capture::tag::INSTANCE_CAST`]). Its `INSTANCE` record sets the cast on
     /// ([`send_instance`]).
@@ -653,9 +645,6 @@ impl Instance {
             draw_place_send: 0,
             points,
             displayed_frame: u32::MAX,
-            map_made: MapMade::No,
-            map_alpha: 0,
-            map_diffs: 0,
             cast_off: false,
             walked: 0,
             walk_moved: 0,
@@ -834,13 +823,12 @@ pub unsafe fn scene_begin(mt: &MainThread, kind: u32, camera: usize, route: Rout
     if kind == SCENE_WORLD && camera != 0 {
         crate::animation::note_camera(mt, camera);
     }
-    // A map tile records the shapes that cast (W437 (e')): before its cull, in SetCameraData.
-    if kind == SCENE_LOCAL_MAP && camera != 0 && mode(mt) == Mode::Gpu {
-        crate::map_casts::scene_begin(mt, camera);
-    }
-    // The lights of the world and the land grid go before the draws of the
-    // world.
+    // The shapes of a new cell, the lights of the world and the land grid go before the draws of
+    // the world.
     if kind == SCENE_WORLD {
+        if camera != 0 && mode(mt) == Mode::Gpu {
+            crate::cell_casts::world_scene(mt);
+        }
         crate::world_lights::send(mt);
         crate::land_grid::send(mt);
     }
@@ -850,7 +838,6 @@ pub unsafe fn scene_begin(mt: &MainThread, kind: u32, camera: usize, route: Rout
 /// (design 3.1). A view into the back buffer closes at the swap (`view_swap`). At the end of
 /// the world scene the effect checks go (`effect_chain`).
 pub unsafe fn scene_end(mt: &MainThread) {
-    crate::map_casts::scene_end(mt);
     let (view, reach_camera) = {
         let mut tables_open = tables(mt);
         let t = &mut *tables_open;
@@ -1029,8 +1016,7 @@ unsafe fn shape_triangles(shape: usize, kind: u32) -> u64 {
 ///   instance whose shape the engine's walk of the scene does not reach (`animation::CastTest`:
 ///   app-culled, under an app-culled node, not selected by a switch or a level of detail, under
 ///   no geometry, or outside the scene's graph) gets its cast off, and on again when the walk
-///   reaches it. Only a change goes (`INSTANCE_CAST`). The test runs here, after the map scenes:
-///   `map_casts` changes app culls during a map scene;
+///   reaches it. Only a change goes (`INSTANCE_CAST`);
 /// - the instances that no scene of the frame displayed, that cast, and that come within the
 ///   reach of the helper's shadow map from `camera`, send their moves; those whose shadow can be
 ///   in the view ([`crate::animation::ActorShadows`]) send their bones (W437 8.1, P1).
@@ -1047,7 +1033,6 @@ unsafe fn reach_send(mt: &MainThread, camera: usize) {
         tables(mt).reach_queue.no_walk();
         return;
     }
-    debug_assert!(!crate::map_casts::scene_open(), "the cast test runs in a map scene");
     let eye: [f32; 3] = rd(camera, WORLD_TRANSLATION);
     let start = capture::ticks();
     let counts = crate::worker_events::hold(mt, || reach_walk(mt, renderer, camera, eye, reach));
@@ -1764,20 +1749,9 @@ unsafe fn prologue(mt: &MainThread) {
     send_census(mt);
 }
 
-/// How a map scene made an instance ([`map_record`]).
+/// Why the read of a cell made no record ([`cell_record`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapMade {
-    /// No map scene made it, or a world draw checked it.
-    No,
-    /// A shape that the map's tile shows.
-    Drawn,
-    /// A shape under a node that `map_casts` showed for the scene, whose render call it dropped.
-    Dropped,
-}
-
-/// Why a map scene's display made no record ([`map_record`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapRefusal {
+pub enum CellRefusal {
     /// The table is off, or no stream records.
     Off = 0,
     /// The table does not take the shape (`reject_reason`).
@@ -1788,87 +1762,31 @@ pub enum MapRefusal {
     Translation = 3,
 }
 
-/// The causes of [`MapRefusal`], for the report.
-pub const MAP_REFUSALS: usize = 4;
+/// The causes of [`CellRefusal`], for the report.
+pub const CELL_REFUSALS: usize = 4;
 
-/// The checks of a map record at its first world draw, one bit each.
-const MAP_DIFF_GEOMETRY: u32 = 1;
-const MAP_DIFF_MATERIAL: u32 = 2;
-const MAP_DIFF_CLASS: u32 = 4;
-const MAP_DIFF_PLACE: u32 = 8;
-const MAP_DIFF_COLOURS: u32 = 16;
-const MAP_DIFF_ALPHA_TEST: u32 = 32;
-const MAP_DIFF_NAMES: [&str; 6] = ["geometry", "material", "class", "place", "colours", "alpha test"];
-
-/// The first world draws of the map records ([`MapMade::Drawn`] in row 0, [`MapMade::Dropped`] in
-/// row 1): the draws checked, the draws with any difference, then one count for each bit of
-/// `MAP_DIFF_*`.
-static MAP_CHECKS: MainCell<[[u64; 8]; 2]> = MainCell::new([[0; 8]; 2]);
-/// The records that map scenes made, by [`MapMade`] (`Drawn`, `Dropped`).
-static MAP_RECORDS: MainCell<[u64; 2]> = MainCell::new([0; 2]);
-
-fn note_map_check(mt: &MainThread, made: MapMade, diffs: u32) {
-    let row = usize::from(made == MapMade::Dropped);
-    let mut checks = MAP_CHECKS.get(mt);
-    checks[row][0] += 1;
-    checks[row][1] += u64::from(diffs != 0);
-    for (bit, count) in checks[row][2..].iter_mut().enumerate() {
-        *count += u64::from(diffs & (1 << bit) != 0);
-    }
-}
-
-/// The scene in progress is a tile of the local map.
-fn in_map_scene(t: &Tables) -> bool {
-    t.scene_kind == crate::link::SCENE_LOCAL_MAP
-}
-
-/// The alpha test of a property state, for the check of a map record: the test bit and the
-/// function of the alpha property's flags, and its reference in bits 16 to 23. 0 without an
-/// alpha property.
-///
-/// # Safety
-///
-/// `property_state` is 0 or a live `NiPropertyState`.
-unsafe fn alpha_test_word(property_state: usize) -> u32 {
-    use crate::gen::layouts::NiAlphaProperty as AP;
-    let alpha: usize = if property_state != 0 {
-        rd(property_state, NiPropertyState::propAlpha)
-    } else {
-        0
-    };
-    if alpha == 0 {
-        return 0;
-    }
-    // Bit 9 turns the test on, bits 10 to 12 are its function (`NiAlphaProperty`).
-    u32::from(rd::<u16>(alpha, AP::flags) & 0x1E00) | u32::from(rd::<u8>(alpha, AP::alphaTestRef)) << 16
-}
-
-/// The record of a shape that a map scene displays (`map_casts`, W437 (e')): the notes, the
+/// The record of a shape of a loaded cell before any draw of it (`cell_casts`): the notes, the
 /// instance, and its `INSTANCE` record with the values that a world draw of the shape gives it.
 /// No place, no mark and no lights: the instance joins no view, and the table casts it into the
-/// sun's shadow map from the next world scene on. The display's state push came first (the
-/// Reviewer's C8), so the notes read the state of the draw. `Ok(true)` for a new record,
-/// `Ok(false)` when the helper has the instance's values already.
-///
-/// The first world draw of the instance takes the full notes ([`seen`] leaves it out) and counts
-/// what differs from this record (`MAP_CHECKS`); the values that differ go again as at any
-/// change.
+/// sun's shadow map from this scene on. `Ok(true)` for a new record, `Ok(false)` when the helper
+/// has the instance's values already.
 ///
 /// # Safety
 ///
-/// On the main thread, inside the display of `shape` (a live `NiTriShape` or `NiTriStrips` that
-/// is not skinned), after its state went to `renderer` (the live `NiDX8Renderer`).
-pub unsafe fn map_record(
+/// On the main thread, at the start of a world scene. `shape` is a live `NiTriShape` or
+/// `NiTriStrips` of the world that is not skinned, and `renderer` is the live `NiDX8Renderer`.
+pub unsafe fn cell_record(
     mt: &MainThread,
     shape: usize,
     kind: u32,
     renderer: usize,
     class: u32,
-    made: MapMade,
-) -> Result<bool, MapRefusal> {
+) -> Result<bool, CellRefusal> {
     if mode(mt) != Mode::Gpu || !capture::recording() {
-        return Err(MapRefusal::Off);
+        return Err(CellRefusal::Off);
     }
+    // A destroy of a shape at this address that waits for the drain goes first (W589).
+    crate::worker_events::settle(mt, crate::worker_events::Key::Shape(shape));
     {
         let t = tables(mt);
         if t.instances
@@ -1878,7 +1796,7 @@ pub unsafe fn map_record(
             return Ok(false);
         }
         if t.rejected.contains(&shape) {
-            return Err(MapRefusal::Rejected);
+            return Err(CellRefusal::Rejected);
         }
     }
     let property_state: usize = rd(shape, GEOMETRY_PROPERTY_STATE);
@@ -1899,16 +1817,16 @@ pub unsafe fn map_record(
     let Some((pending, _)) = take_pending(mt) else {
         let rejected = tables(mt).rejected.contains(&shape);
         return Err(if rejected {
-            MapRefusal::Rejected
+            CellRefusal::Rejected
         } else {
-            MapRefusal::NotTaken
+            CellRefusal::NotTaken
         });
     };
     if pending != shape {
-        return Err(MapRefusal::NotTaken);
+        return Err(CellRefusal::NotTaken);
     }
     let Some(exact) = crate::camera_space::exact_translation(mt, shape, 0) else {
-        return Err(MapRefusal::Translation);
+        return Err(CellRefusal::Translation);
     };
     // The rows of the rotation as a world draw has them: the translation row is the only one
     // that depends on the scene's origin, and the record carries the exact translation.
@@ -1917,11 +1835,10 @@ pub unsafe fn map_record(
     let world = crate::shape_stream::current_world(renderer);
     let colours = crate::shape_stream::material_values(property_state);
     let relative = crate::camera_space::own();
-    let alpha = alpha_test_word(property_state);
     let mut tables_open = tables(mt);
     let t = &mut *tables_open;
     let Some(instance) = t.instances.get_mut(&shape) else {
-        return Err(MapRefusal::NotTaken);
+        return Err(CellRefusal::NotTaken);
     };
     instance.kind = kind;
     instance.rotation = core::array::from_fn(|i| world[i].to_bits());
@@ -1932,40 +1849,9 @@ pub unsafe fn map_record(
     instance.relative = relative;
     instance.filled = true;
     instance.sent = true;
-    instance.map_made = made;
-    instance.map_alpha = alpha;
-    instance.map_diffs = 0;
     send_instance(mt, shape, instance, exact, relative, true);
     t.records += 1;
-    MAP_RECORDS.get(mt)[usize::from(made == MapMade::Dropped)] += 1;
     Ok(true)
-}
-
-/// The line of the map records for the report: the records that map scenes made, and the
-/// checks of their first world draws.
-fn map_report(mt: &MainThread) -> String {
-    let records = *MAP_RECORDS.get(mt);
-    let checks = *MAP_CHECKS.get(mt);
-    let row = |name: &str, counts: &[u64; 8]| {
-        let parts: Vec<String> = MAP_DIFF_NAMES
-            .iter()
-            .zip(&counts[2..])
-            .map(|(name, count)| format!("{name} {count}"))
-            .collect();
-        format!(
-            "{name}: {} first world draws, {} with a difference ({})",
-            counts[0],
-            counts[1],
-            parts.join(", ")
-        )
-    };
-    format!(
-        "map records (W437 e'): {} of shapes the tile shows, {} of shapes under a shown door or light; {}; {}",
-        records[0],
-        records[1],
-        row("shown", &checks[0]),
-        row("dropped", &checks[1])
-    )
 }
 
 /// The line of [`reach_send`] for the report, with the sizes of the lists of its queue.
@@ -2457,15 +2343,12 @@ pub unsafe fn seen(mt: &MainThread, shape: usize, kind: u32, class_out: &mut u32
         && crate::ports::draw::skinned_in_software(kind == crate::link::DRAW_STRIPS, rd(shape, GEOMETRY_MODEL_DATA));
     let software_changed = instance.software != software;
     instance.software = software;
-    // An instance that a map scene made takes the full notes at its first world draw: the
-    // check of its map record ([`map_record`]).
     if software_changed
         || !instance.filled
         || !instance.sent
         || instance.live
         || instance.generation != t.generation
         || instance.id.wrapping_add(t.frame) % CHECK_FRAMES == 0
-        || instance.map_made != MapMade::No
     {
         return None;
     }
@@ -2510,14 +2393,8 @@ pub unsafe fn consider(
         t.skipped_by[cause] += 1;
         return;
     }
-    let map_scene = in_map_scene(t);
     if let Some(instance) = t.instances.get_mut(&shape) {
         instance.handles_current(t.generation);
-        if instance.map_made != MapMade::No && !map_scene {
-            instance.map_diffs |= (u32::from(instance.geometry != geometry) * MAP_DIFF_GEOMETRY)
-                | (u32::from(instance.material != material) * MAP_DIFF_MATERIAL)
-                | (u32::from(instance.class != class) * MAP_DIFF_CLASS);
-        }
         if instance.geometry != geometry || instance.material != material || instance.class != class {
             instance.geometry = geometry;
             instance.material = material;
@@ -2993,19 +2870,6 @@ pub unsafe fn draw(
         || instance.stored != stored
         || instance.colours != *colours
         || instance.bound.map(f32::to_bits) != bound.map(f32::to_bits);
-    if instance.map_made != MapMade::No {
-        let place = instance.rotation != rotation
-            || instance.stored != stored
-            || instance.bound.map(f32::to_bits) != bound.map(f32::to_bits);
-        let alpha = alpha_test_word(rd(shape, GEOMETRY_PROPERTY_STATE));
-        let diffs = instance.map_diffs
-            | (u32::from(place) * MAP_DIFF_PLACE)
-            | (u32::from(instance.colours != *colours) * MAP_DIFF_COLOURS)
-            | (u32::from(instance.map_alpha != alpha) * MAP_DIFF_ALPHA_TEST);
-        note_map_check(mt, instance.map_made, diffs);
-        instance.map_made = MapMade::No;
-        instance.map_diffs = 0;
-    }
     if changed || !instance.sent {
         let exact = if skinned {
             [0.0; 3]
@@ -4341,8 +4205,7 @@ pub unsafe fn report(mt: &MainThread) -> String {
         + "\n"
         + &record_report(mt)
         + "\n" + &reach_report(mt, t.reach_queue.sizes())
-        + "\n" + &map_report(mt)
-        + "\n" + &crate::map_casts::report(mt)
+        + "\n" + &crate::cell_casts::report(mt)
         + "\n" + &crate::worker_events::report()
         + "\n" + &crate::freed_fill::report()
         + "\n" + &crate::camera_space::skin_report(mt)

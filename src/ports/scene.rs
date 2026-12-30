@@ -106,14 +106,10 @@ unsafe fn push_state_regions(set: &mut Regions, this: usize, renderer: usize) {
 
 /// The start of the display of a shape: the states to the renderer, the accumulator, and
 /// the controllers' `OnPreDisplay`. Returns the renderer when the shape draws now, or
-/// [`None`] when the accumulator took it, or when a map scene drops its render call
-/// (`map_casts::display`, after the state push and before the accumulator: W437 (e') C8).
-unsafe fn shape_display_start(this: usize, camera: usize, kind: u32) -> Option<usize> {
+/// [`None`] when the accumulator took it.
+unsafe fn shape_display_start(this: usize, camera: usize) -> Option<usize> {
     let renderer = rd::<usize>(camera, C::spRenderer);
     thiscall1(PUSH_STATE, this, renderer as u32);
-    if crate::map_casts::display(this, renderer, kind) {
-        return None;
-    }
     if thiscall1(RENDERER_REGISTER_OBJECT, renderer, this as u32) & 0xFF != 0 {
         return None;
     }
@@ -223,7 +219,7 @@ pub unsafe fn tri_shape_display(t: &MainThread, this: usize, camera: usize) {
     if crate::link_client::water_plane_display_skipped(t, this) {
         return;
     }
-    let Some(renderer) = shape_display_start(this, camera, crate::link::DRAW_SHAPE) else {
+    let Some(renderer) = shape_display_start(this, camera) else {
         return;
     };
     let skin = rd::<usize>(this, G::skinInstance);
@@ -272,7 +268,7 @@ pub unsafe fn tri_strips_display(t: &MainThread, this: usize, camera: usize) {
     if crate::link_client::water_plane_display_skipped(t, this) {
         return;
     }
-    let Some(renderer) = shape_display_start(this, camera, crate::link::DRAW_STRIPS) else {
+    let Some(renderer) = shape_display_start(this, camera) else {
         return;
     };
     let skin = rd::<usize>(this, G::skinInstance);
@@ -312,7 +308,7 @@ port_thiscall!(
 /// renderer is set (the function takes it from the camera and calls its virtual functions).
 pub unsafe fn particles_display(this: usize, camera: usize) {
     crate::shadow::touch(&particles_display_port::STATE);
-    let Some(renderer) = shape_display_start(this, camera, crate::link::DRAW_POINTS) else {
+    let Some(renderer) = shape_display_start(this, camera) else {
         return;
     };
     render_points(this, renderer);
@@ -352,7 +348,7 @@ port_thiscall!(
 /// (12 bytes each) as the data's count of active particles: the function writes that many.
 pub unsafe fn auto_normal_particles_display(this: usize, camera: usize) {
     crate::shadow::touch(&auto_normal_particles_display_port::STATE);
-    let Some(renderer) = shape_display_start(this, camera, crate::link::DRAW_POINTS) else {
+    let Some(renderer) = shape_display_start(this, camera) else {
         return;
     };
     let normal = [
@@ -391,7 +387,7 @@ port_thiscall!(
 /// renderer is set (the function takes it from the camera and calls its virtual functions).
 pub unsafe fn lines_display(this: usize, camera: usize) {
     crate::shadow::touch(&lines_display_port::STATE);
-    let Some(renderer) = shape_display_start(this, camera, crate::link::DRAW_LINES) else {
+    let Some(renderer) = shape_display_start(this, camera) else {
         return;
     };
     let data = rd::<usize>(this, G::spModelData);

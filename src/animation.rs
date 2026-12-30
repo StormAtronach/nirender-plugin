@@ -529,6 +529,18 @@ fn barred_by(flags: u16, selected: Option<usize>, child: usize) -> Option<Withhe
     (flags & CONTAINS_GEOMETRY == 0).then_some(Withheld::NoGeometry)
 }
 
+/// True when the engine's walk goes on from `parent` to its child, by the rules of [`barred_by`]
+/// and the child's own cull. The planes of a camera are not read. A level of detail counts with the
+/// child of its last display.
+///
+/// # Safety
+///
+/// `parent` is a live `NiNode` and `child` a live child of it.
+pub(crate) unsafe fn walk_reaches(parent: usize, child: usize) -> bool {
+    let selected = crate::ports::ni::is_kind_of(parent, RTTI_SWITCH_NODE).then(|| indexed_child(parent));
+    barred_by(rd(parent, AV::flags), selected, child).is_none() && rd::<u16>(child, AV::flags) & APP_CULLED == 0
+}
+
 /// Why the table's cast into the sun's shadow map leaves a shape out (W437 8.1, D1438): the
 /// engine's walk of the main world scene does not reach it, so the engine does not draw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
