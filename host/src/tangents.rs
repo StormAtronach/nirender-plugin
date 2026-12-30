@@ -1065,4 +1065,88 @@ struct Out {{
             }
         }
     }
+
+    /// The normal of the vertex stage's lights has length 1. A normal with no length gives zero, not
+    /// a NaN, and so does one whose square is too small for a number of 32 bits. Needs a GPU:
+    /// `cargo test -- --ignored a_normal_with_no_length` in `host`.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_normal_with_no_length_gives_no_light_and_no_nan() {
+        let shader = include_str!("shader.wgsl");
+        let function = &shader[shader.find("fn lit_normal(").expect("the function")..];
+        let function = &function[..function.find("\n}\n").expect("its end") + 3];
+        let source = format!(
+            "{function}
+             @group(0) @binding(0) var<storage, read_write> normals: array<vec4f>;
+             @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {{
+                 normals[id.x] = vec4f(lit_normal(normals[id.x].xyz), 0.0);
+             }}"
+        );
+        let given: [[f32; 4]; 4] = [
+            [0.0; 4],
+            [1.0e-30, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -2.0, 0.0],
+            [3.0, 4.0, 0.0, 0.0],
+        ];
+        let expected: [[f32; 4]; 4] = [[0.0; 4], [0.0; 4], [0.0, 0.0, -1.0, 0.0], [0.6, 0.8, 0.0, 0.0]];
+
+        let instance = wgpu::Instance::default();
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("an adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
+        let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lit normal test"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline = device.counted_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("lit normal test"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let normals = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("lit normal test"),
+            contents: bytemuck::cast_slice(&given),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        });
+        let readback = device.counted_buffer(&wgpu::BufferDescriptor {
+            label: Some("lit normal readback"),
+            size: normals.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: normals.as_entire_binding(),
+            }],
+        });
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(given.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&normals, 0, &readback, 0, normals.size());
+        queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+
+        let mapped = readback.slice(..).get_mapped_range().expect("the normals");
+        let made: &[[f32; 4]] = bytemuck::cast_slice(&mapped);
+        for ((given, made), expected) in given.iter().zip(made).zip(&expected) {
+            let near = made
+                .iter()
+                .zip(expected)
+                .all(|(made, expected)| (made - expected).abs() < 1.0e-6);
+            assert!(near, "{given:?} gives {made:?}, not {expected:?}");
+        }
+    }
 }

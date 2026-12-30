@@ -676,6 +676,16 @@ struct ParticlePixel {
     distance: f32,
 }
 
+// The normal that the lights of the vertex stage use: length 1, or zero for a normal with no
+// length. `normalize` has no defined result for that one, so the light depended on the graphics
+// card. A zero normal takes the ambient light and no diffuse light, as a draw without normals does.
+fn lit_normal(world_normal: vec3f) -> vec3f {
+    if dot(world_normal, world_normal) > 0.0 {
+        return normalize(world_normal);
+    }
+    return vec3f(0.0);
+}
+
 // The texture coordinate of a stage, as the fixed-function pipeline makes it.
 fn stage_coordinate(index: u32, uvs: array<vec2f, 4>, view_position: vec3f, view_normal: vec3f, world_position: vec3f, world_normal: vec3f) -> vec4f {
     let holder = stage_record(index);
@@ -915,7 +925,7 @@ fn vs(in: VertexIn) -> StageOut {
         // give it their ambient light and no diffuse light.
         var normal = vec3f(0.0);
         if draw_normal() != 0u {
-            normal = normalize(world_normal);
+            normal = lit_normal(world_normal);
         }
         var sum = emissive + ambient * draw_scene_ambient().rgb;
         for (var i = 0u; i < draws[record].light_range.y; i++) {
