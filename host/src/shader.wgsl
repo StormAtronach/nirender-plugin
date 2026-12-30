@@ -676,12 +676,13 @@ struct ParticlePixel {
     distance: f32,
 }
 
-// The normal that the lights of the vertex stage use: length 1, or zero for a normal with no
-// length. `normalize` has no defined result for that one, so the light depended on the graphics
-// card. A zero normal takes the ambient light and no diffuse light, as a draw without normals does.
-fn lit_normal(world_normal: vec3f) -> vec3f {
-    if dot(world_normal, world_normal) > 0.0 {
-        return normalize(world_normal);
+// A normal or the direction of a light for the vertex stage: length 1, or zero for a vector with
+// no length. `normalize` has no defined result for that one, so the light depended on the graphics
+// card. With a zero here the light gives its ambient light and no diffuse light, as for a draw
+// without normals.
+fn unit_or_zero(v: vec3f) -> vec3f {
+    if dot(v, v) > 0.0 {
+        return normalize(v);
     }
     return vec3f(0.0);
 }
@@ -925,7 +926,7 @@ fn vs(in: VertexIn) -> StageOut {
         // give it their ambient light and no diffuse light.
         var normal = vec3f(0.0);
         if draw_normal() != 0u {
-            normal = lit_normal(world_normal);
+            normal = unit_or_zero(world_normal);
         }
         var sum = emissive + ambient * draw_scene_ambient().rgb;
         for (var i = 0u; i < draws[record].light_range.y; i++) {
@@ -933,7 +934,7 @@ fn vs(in: VertexIn) -> StageOut {
             var direction: vec3f;
             var strength = 1.0;
             if light.position.w == 3.0 {
-                direction = -normalize(light.direction.xyz);
+                direction = -unit_or_zero(light.direction.xyz);
             } else {
                 let to_light = light.position.xyz - world_position.xyz;
                 let distance = length(to_light);

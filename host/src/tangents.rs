@@ -1066,21 +1066,27 @@ struct Out {{
         }
     }
 
-    /// The normal of the vertex stage's lights has length 1. A normal with no length gives zero, not
-    /// a NaN, and so does one whose square is too small for a number of 32 bits. Needs a GPU:
-    /// `cargo test -- --ignored a_normal_with_no_length` in `host`.
+    /// The normals and the light directions of the vertex stage have length 1. A vector with no
+    /// length gives zero, not a NaN, and so does one whose square is too small for a number of 32
+    /// bits. A spot light with no direction gives no light. Needs a GPU:
+    /// `cargo test -- --ignored a_vector_with_no_length` in `host`.
     #[test]
     #[ignore = "needs a GPU"]
-    fn a_normal_with_no_length_gives_no_light_and_no_nan() {
+    fn a_vector_with_no_length_gives_no_light_and_no_nan() {
         let shader = include_str!("shader.wgsl");
-        let function = &shader[shader.find("fn lit_normal(").expect("the function")..];
+        let function = &shader[shader.find("fn unit_or_zero(").expect("the function")..];
         let function = &function[..function.find("\n}\n").expect("its end") + 3];
         let source = format!(
-            "{function}
-             @group(0) @binding(0) var<storage, read_write> normals: array<vec4f>;
+            "struct Light {{ position: vec4f, direction: vec4f, attenuation: vec4f, cone: vec4f }}
+             {}
+             {function}
+             @group(0) @binding(0) var<storage, read_write> vectors: array<vec4f>;
              @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {{
-                 normals[id.x] = vec4f(lit_normal(normals[id.x].xyz), 0.0);
-             }}"
+                 let given = vectors[id.x];
+                 let light = Light(vec4f(0.0, 0.0, 0.0, 2.0), given, vec4f(1.0), vec4f(0.9, 0.8, 0.0, 0.0));
+                 vectors[id.x] = vec4f(unit_or_zero(given.xyz), spot_cone(light, vec3f(0.0, 0.0, 1.0)));
+             }}",
+            crate::spot::WGSL
         );
         let given: [[f32; 4]; 4] = [
             [0.0; 4],
@@ -1088,7 +1094,7 @@ struct Out {{
             [0.0, 0.0, -2.0, 0.0],
             [3.0, 4.0, 0.0, 0.0],
         ];
-        let expected: [[f32; 4]; 4] = [[0.0; 4], [0.0; 4], [0.0, 0.0, -1.0, 0.0], [0.6, 0.8, 0.0, 0.0]];
+        let expected: [[f32; 4]; 4] = [[0.0; 4], [0.0; 4], [0.0, 0.0, -1.0, 1.0], [0.6, 0.8, 0.0, 0.0]];
 
         let instance = wgpu::Instance::default();
         let adapter =
@@ -1096,11 +1102,11 @@ struct Out {{
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("a device");
         let module = device.counted_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lit normal test"),
+            label: Some("unit or zero test"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline = device.counted_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("lit normal test"),
+            label: Some("unit or zero test"),
             layout: None,
             module: &module,
             entry_point: Some("main"),
@@ -1108,12 +1114,12 @@ struct Out {{
             cache: None,
         });
         let normals = device.counted_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("lit normal test"),
+            label: Some("unit or zero test"),
             contents: bytemuck::cast_slice(&given),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
         let readback = device.counted_buffer(&wgpu::BufferDescriptor {
-            label: Some("lit normal readback"),
+            label: Some("unit or zero readback"),
             size: normals.size(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
