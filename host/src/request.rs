@@ -162,7 +162,8 @@ pub(crate) fn texture_access_wgsl(tier: TextureTier) -> String {
     };
     for stage in 0..STAGES {
         out += &format!(
-            "fn stage_read_{stage}(uv: vec2f) -> vec4f {{ return textureSample({}, uv); }}\n",
+            "fn stage_read_{stage}(uv: vec2f) -> vec4f {{ return textureSampleBias({}, \
+             uv - dpdx(uv) * texture_shift.x - dpdy(uv) * texture_shift.y, texture_shift.z); }}\n",
             pair(stage)
         );
     }
@@ -1708,7 +1709,7 @@ mod tests {
             assert!(source.contains(&format!("@group(1) @binding({stage}) var t{stage}: texture_2d<f32>;")));
             assert!(source.contains(&format!("@group(1) @binding({}) var s{stage}: sampler;", STAGES + stage)));
             assert!(
-                source.contains(&format!("textureSample(t{stage}, s{stage}, ")),
+                source.contains(&format!("textureSampleBias(t{stage}, s{stage}, ")),
                 "stage {stage}"
             );
         }

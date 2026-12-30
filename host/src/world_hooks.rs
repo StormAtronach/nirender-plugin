@@ -25,7 +25,7 @@ impl Hook {
 }
 
 /// The hooks of the world shader, with their defaults.
-pub(crate) const HOOKS: [Hook; 8] = [
+pub(crate) const HOOKS: [Hook; 9] = [
     // The sky: the position of a vertex of the sky, and the colour that the extension adds to it.
     Hook {
         name: "extension_sky_position",
@@ -73,6 +73,14 @@ pub(crate) const HOOKS: [Hook; 8] = [
         name: "extension_particle_color",
         signature: "(p: ParticlePixel) -> vec4f",
         default: "return p.color;",
+    },
+    // The textures of a draw in this frame, for an extension that mixes the pictures of the frames:
+    // xy how far each read moves, in pixels of the screen, and z what the read adds to the level of
+    // detail. Zero changes nothing.
+    Hook {
+        name: "extension_texture_shift",
+        signature: "(in: VertexOut) -> vec3f",
+        default: "return vec3f(0.0);",
     },
 ];
 

@@ -333,6 +333,7 @@ mod tests {
              var<private> record: u32;\n\
              var<private> first_stage_dx: vec2f;\n\
              var<private> first_stage_dy: vec2f;\n\
+             fn read_scale() -> f32 {{ return 1.0; }}\n\
              struct Point {{ uv: vec2f, record: u32, unused: u32 }}\n\
              @group(0) @binding(0) var<storage, read> points: array<Point>;\n\
              @group(0) @binding(1) var<storage, read_write> out: array<vec4f>;\n\

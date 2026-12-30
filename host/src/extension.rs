@@ -888,6 +888,11 @@ pub trait Extension {
     /// - Optional: `fn extension_shade_alpha(in: VertexOut) -> f32`, with the line
     ///   `const MGE_XE_SHADE_KEEPS_ALPHA: bool = true;`: the alpha that `extension_shade` gives the
     ///   pixel, made without the light. The alpha test then comes before `extension_shade`.
+    /// - Optional: `fn extension_texture_shift(in: VertexOut) -> vec3f`: xy how far the texture reads of
+    ///   the draw move, in pixels of the screen, and z what they add to the level of detail. For an
+    ///   extension that mixes the pictures of the frames. The depth pass calls it too, so it must give
+    ///   both passes the same values. `draw_stands_still()` is true for a draw of the table that does
+    ///   not move ([`FrameParameters::moving`]).
     /// - Optional: `fn extension_no_lights_shade(vertex_color: vec4f, color: vec4f) -> vec4f`:
     ///   in the vertex stage, the colour of a draw with [`crate::NO_LIGHTS_BIT`] that is not
     ///   flat-shaded, which `extension_shade` then takes. Without it the vertex stage's colour

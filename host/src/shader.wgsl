@@ -345,6 +345,12 @@ fn draw_view() -> mat4x4f {
     if from_scene() { return scene.view; }
     return draws[record].view;
 }
+// The draw is one of the table that does not move: its place in the world is that of the frame before.
+// A draw of the stream (the first person, an actor of the shadow casters' scene, a particle) can move,
+// and the record does not say if it did.
+fn draw_stands_still() -> bool {
+    return from_scene() && draws[record].flags.w == 0u && (draws[record].light_range.w & (MOVING_BIT | SKY_DRAW_BIT)) == 0u;
+}
 fn draw_projection() -> mat4x4f {
     if from_scene() { return scene.projection; }
     return draws[record].projection;
@@ -505,6 +511,8 @@ var<private> own_light: f32;
 // branch: `particle_texture` reads at the level of the stage's own read with them.
 var<private> first_stage_dx: vec2f;
 var<private> first_stage_dy: vec2f;
+// The move of the texture reads of the draw (`extension_texture_shift`), made in `fs` before any read.
+var<private> texture_shift: vec3f;
 // The first stage's coordinate and the two gradients of the world position on the screen, made
 // in `fs` before any branch in a pipeline that can have PBR_BIT: the PBR reads take them
 // (`pbr_normal`, W755).
@@ -1063,7 +1071,7 @@ fn draw_pbr() -> bool {
 }
 // A map of the draw's PBR maps at stage 0's coordinate.
 fn pbr_map(slot: u32) -> vec4f {
-    return slot_map_grad(slot, first_stage_uv, first_stage_dx, first_stage_dy);
+    return slot_map_grad(slot, first_stage_uv, first_stage_dx * read_scale(), first_stage_dy * read_scale());
 }
 // The base texel of a PBR draw: the texel that stage 0 reads.
 fn pbr_base() -> vec4f {
@@ -1226,7 +1234,7 @@ fn land_texel(uv: vec2f, own: vec4f) -> vec4f {
             samples[at] = own_texture_read;
             continue;
         }
-        samples[at] = slot_map_grad(slot, uv, first_stage_dx, first_stage_dy);
+        samples[at] = slot_map_grad(slot, uv, first_stage_dx * read_scale(), first_stage_dy * read_scale());
         if slot == own_slot {
             own_texture_read = samples[at];
             own_texture_read_made = true;
@@ -1242,7 +1250,7 @@ fn land_texel(uv: vec2f, own: vec4f) -> vec4f {
 // LAND_BIT drops that branch too.
 fn first_stage_texel(uv: vec2f, texel: vec4f) -> vec4f {
     if (draw_counts_w() & LAND_BIT) != 0u {
-        return land_texel(uv, texel);
+        return land_texel(shifted_first_stage(uv), texel);
     }
     if (draw_counts_w() & AREA_READ_BIT) == 0u {
         return texel;
@@ -1431,14 +1439,26 @@ fn pixel_in(stage_in: StageOut) -> VertexOut {
     return inp;
 }
 
+// A coordinate of the first stage with the move of the texture reads (`texture_shift`), for a read
+// that has its own gradients.
+fn shifted_first_stage(uv: vec2f) -> vec2f {
+    return uv - first_stage_dx * texture_shift.x - first_stage_dy * texture_shift.y;
+}
+
+// The factor on the gradients of such a read that adds `texture_shift.z` to its level.
+fn read_scale() -> f32 {
+    return exp2(texture_shift.z);
+}
+
 // The texels of the draw's stages.
 fn stage_texels(inp: VertexOut) -> array<vec4f, 8> {
+    texture_shift = extension_texture_shift(inp);
     // A texture read must not be in a branch, so each stage reads its texture first. The
     // gradients of the first stage's coordinate are made here for the same reason.
     first_stage_dx = dpdx(final_coordinate(0u, inp.coordinate0));
     first_stage_dy = dpdy(final_coordinate(0u, inp.coordinate0));
     if !FIXED || (FIXED_SHADE & PBR_BIT) != 0u {
-        first_stage_uv = final_coordinate(0u, inp.coordinate0);
+        first_stage_uv = shifted_first_stage(final_coordinate(0u, inp.coordinate0));
         world_dx = dpdx(inp.world_position);
         world_dy = dpdy(inp.world_position);
         if (draw_counts_w() & SOFT_BIT) == 0u {
