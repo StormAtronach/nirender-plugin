@@ -155,6 +155,9 @@ impl Player {
             before_depth_kept: false,
             main_view: None,
             normal_targets: None,
+            moving_targets: None,
+            still_depth: None,
+            still_depth_kept: false,
             mark_times: [0; TIME_COUNT],
             mark_frames: 0,
             mark_draws: 0,
@@ -537,6 +540,7 @@ impl Player {
         self.world_matrices = None;
         self.world_start_view = None;
         self.world_depth_kept = false;
+        self.still_depth_kept = false;
         self.world_depth_projection = None;
         self.first_person_drawn = false;
         self.shadow_casters_before = std::mem::take(&mut self.shadow_casters_drawn);

@@ -1548,8 +1548,10 @@ impl Player {
         if copy.as_ref().is_none_or(|copy| copy.texture.size() != size) {
             // A target too: the resolve writes it, and the depth of the first person goes into
             // the copy of the world (`merge_first_person_depth`).
+            // `keep_still_depth` copies the copy of the world.
             let usage = wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST;
             *copy = Some(DepthTarget::new(target_texture(
                 &self.renderer.device,
@@ -1584,6 +1586,36 @@ impl Player {
         Ok(copy.depth.clone())
     }
 
+    /// Copies the copy of the world depth before the first change of it after the world's end, when the
+    /// extension asked for it ([`SceneView::still_depth`]).
+    fn keep_still_depth(&mut self) {
+        const COPY: &str = "depth: the world before the actors and the first person";
+        let wanted = self.parameters.as_ref().is_some_and(|p| p.moving);
+        if !wanted || self.still_depth_kept || !self.world_depth_kept {
+            return;
+        }
+        self.close_pass();
+        let (Some(world), Some(encoder)) = (self.world_depth.as_ref(), self.encoder.as_mut()) else {
+            return;
+        };
+        let size = world.texture.size();
+        if self.still_depth.as_ref().is_none_or(|still| still.texture.size() != size) {
+            self.still_depth = Some(DepthTarget::new(target_texture(
+                &self.renderer.device,
+                size.width,
+                size.height,
+                world.texture.format(),
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            )));
+        }
+        let still = self.still_depth.as_ref().expect("the lines above make it");
+        let at = stamp(&self.renderer.stamps, encoder, StampKind::Outside, COPY);
+        encoder.copy_texture_to_texture(world.texture.as_image_copy(), still.texture.as_image_copy(), size);
+        stamp_end(&self.renderer.stamps, encoder, at);
+        self.renderer.counts.depth_copies += 1;
+        self.still_depth_kept = true;
+    }
+
     /// Puts the depth of the first-person scene into the copy of the world depth that the
     /// post-processing reads, as the nearer of the two in each pixel: the game draws the
     /// arms after a clear of the depth, so the copy of the world has the depth behind them.
@@ -1597,6 +1629,7 @@ impl Player {
             pass_report::note_skipped(depth_merge::NAME, "no copy of the world depth kept");
             return;
         };
+        self.keep_still_depth();
         let Some(arms) = self.copy_depth(0, COPY) else {
             pass_report::note_skipped(depth_merge::NAME, "no copy of the depth of the first person");
             self.open_pass(None, None, None);
@@ -1634,6 +1667,7 @@ impl Player {
             pass_report::note_skipped(COPY, "no copy of the world depth kept");
             return;
         }
+        self.keep_still_depth();
         self.copy_depth(1, COPY);
         self.open_pass(None, None, None);
     }
@@ -1657,12 +1691,20 @@ impl Player {
         // The extension writes the picture with one sample: the back buffer, which the pass
         // resolved into, with more than one sample; `color` is it with one.
         let picture_target = self.back_view.clone().or_else(|| self.color.clone());
-        let mut normals = None;
+        let (mut normals, mut moving) = (None, None);
         if picture_target.is_some() && self.encoder.is_some() {
             self.close_pass();
             normals = self.draw_normals(facts.target_size);
+            moving = self.draw_moving(facts.target_size);
         }
         scene.normals = normals.as_ref();
+        scene.moving = moving.as_ref();
+        let still_depth = self
+            .still_depth
+            .as_ref()
+            .filter(|_| self.still_depth_kept)
+            .map(|copy| copy.depth.clone());
+        scene.still_depth = still_depth.as_ref();
         if let (Some(color), Some(encoder)) = (picture_target, self.encoder.as_mut()) {
             let clock = ticks::Clock::now();
             let at = stamp(&self.renderer.stamps, encoder, StampKind::Part, POST_CHAIN);

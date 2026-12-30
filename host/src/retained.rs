@@ -24,6 +24,7 @@
 
 use super::*;
 use crate::data::DrawPart;
+use crate::draw_bits::MOVING_BIT;
 use crate::engine::views::SavedPlace;
 use crate::objects::Create;
 use crate::player::{HeldGeometry, HeldPlace, SplitSlot, SPLIT_FAR};
@@ -932,6 +933,11 @@ pub struct RetainedSet {
     /// the normals ([`crate::normal_pass`]): those with no alpha test, and those with one; and the
     /// instances of more than one pass whose first pass is in the depth pass.
     depth_solid: Vec<(u64, u32, u32, u32)>,
+    /// The instances whose place or bones changed since the last pass of the things that move, and
+    /// those of the pass before it ([`draw_retained_moving`]). Empty while no frame asks for the pass.
+    moving_now: FxHashSet<u32>,
+    moving_before: FxHashSet<u32>,
+    moving_wanted: bool,
     depth_tested: Vec<(u64, u32, u32, u32)>,
     depth_grounds: FxHashSet<u32>,
     /// The lists of the keys of `order` ([`table_order::keys`]), kept between the views.
@@ -1059,6 +1065,9 @@ impl RetainedSet {
             ambient_of: FxHashMap::default(),
             dirty: Vec::new(),
             moved: Vec::new(),
+            moving_now: FxHashSet::default(),
+            moving_before: FxHashSet::default(),
+            moving_wanted: false,
             all_dirty: false,
             instances_dirty: false,
             late: Vec::new(),
@@ -1164,6 +1173,18 @@ impl RetainedSet {
         let world = self.world_of(r);
         let exact = r.exact_translation();
         let slots = slots.clone();
+        if self.moving_wanted {
+            // The rotation and the exact place: the world matrix also changes with the origin of the set.
+            let place = |world: &[f32; 16], exact: &[f64; 3]| {
+                let turn: [f32; 12] = core::array::from_fn(|i| world[i]);
+                (turn.map(f32::to_bits), exact.map(f64::to_bits))
+            };
+            let now = place(&world, &exact);
+            let shown = slots.first().and_then(|&slot| self.slots[slot as usize].as_ref());
+            if shown.is_some_and(|s| place(&s.world, &s.exact) != now) {
+                self.note_move(id);
+            }
+        }
         for slot in slots {
             let mut new_bound = false;
             let mut new_square = false;
@@ -1462,13 +1483,18 @@ impl RetainedSet {
                 first
             }
         };
+        let mut moves = false;
         for b in 0..count as usize {
             let at = b * BONE_BYTES;
             let rotation: [f32; 9] =
                 core::array::from_fn(|i| f32::from_le_bytes(data[at + i * 4..at + i * 4 + 4].try_into().unwrap()));
             let exact: [f64; 3] =
                 core::array::from_fn(|i| f64::from_le_bytes(data[at + 36 + i * 8..at + 44 + i * 8].try_into().unwrap()));
+            moves |= self.moving_wanted && self.bones[first as usize + b] != (rotation, exact);
             self.bones[first as usize + b] = (rotation, exact);
+        }
+        if moves {
+            self.note_move(id);
         }
         self.bones_dirty = true;
         self.counts.bone_records += 1;
@@ -3050,6 +3076,26 @@ pub(crate) fn draw_retained_normals(
     (set.depth_solid, set.depth_tested) = (solid, tested);
 }
 
+/// Draws the solid draws of the main view whose place or bones changed in this frame or in the one
+/// before, with the shaders of [`draw_retained_normals`]. Two frames, because the picture of a thing
+/// that stopped in this frame differs from its picture of the frame before.
+pub(crate) fn draw_retained_moving(
+    pass_slot: &mut Option<wgpu::RenderPass<'static>>,
+    renderer: &mut Renderer,
+    set: &mut RetainedSet,
+    args: &mut Vec<IndirectArgs>,
+    view: &RetainedView,
+) {
+    set.collect_normal_pass();
+    let (mut solid, mut tested) = (core::mem::take(&mut set.depth_solid), core::mem::take(&mut set.depth_tested));
+    for list in [&mut solid, &mut tested] {
+        list.retain(|entry| set.slots[entry.3 as usize].as_ref().is_some_and(|s| set.moves(s.id)));
+    }
+    draw_entries(pass_slot, renderer, set, args, view, &solid, DrawPart::NormalSolid, None);
+    draw_entries(pass_slot, renderer, set, args, view, &tested, DrawPart::NormalTested, None);
+    (set.depth_solid, set.depth_tested) = (solid, tested);
+}
+
 /// Draws `order` for [`draw_retained`]: the draws themselves, or another part of them.
 #[allow(clippy::too_many_arguments)]
 fn draw_entries(
@@ -3441,6 +3487,47 @@ impl RetainedSet {
         self.sort_part_lists();
         self.counts.depth_solid += self.depth_solid.len() as u64;
         self.counts.depth_tested += self.depth_tested.len() as u64;
+    }
+
+    /// The next frame of the pass of the things that move. `wanted`: the frame asks for the pass; without
+    /// it the table notes no move.
+    pub(crate) fn end_moving(&mut self, wanted: bool) {
+        self.moving_wanted = wanted;
+        let mut before = core::mem::take(&mut self.moving_before);
+        // An instance that did not move in this frame stands still from the next one on.
+        for id in before.drain() {
+            if !self.moving_now.contains(&id) {
+                self.set_moving_bit(id, false);
+            }
+        }
+        self.moving_before = core::mem::replace(&mut self.moving_now, before);
+    }
+
+    /// The instance changed its place or its bones in this frame.
+    fn note_move(&mut self, id: u32) {
+        self.moving_now.insert(id);
+        self.set_moving_bit(id, true);
+    }
+
+    /// Sets [`MOVING_BIT`] in the records of an instance. A record is written again only when its bit
+    /// changes, so a thing that moves in each frame costs one write.
+    fn set_moving_bit(&mut self, id: u32, moves: bool) {
+        for slot in self.slots_of(id).cloned().unwrap_or_default() {
+            let Some(s) = self.slots[slot as usize].as_mut() else {
+                continue;
+            };
+            let word = &mut s.data.light_range[3];
+            let wanted = if moves { *word | MOVING_BIT } else { *word & !MOVING_BIT };
+            if *word != wanted {
+                *word = wanted;
+                self.dirty.push(slot);
+            }
+        }
+    }
+
+    /// The instance changed its place or its bones in this frame or in the one before.
+    fn moves(&self, id: u32) -> bool {
+        self.moving_now.contains(&id) || self.moving_before.contains(&id)
     }
 
     /// Lists the draws of `order` that the pass of the normals takes ([`crate::normal_pass`]), in the
@@ -5499,6 +5586,53 @@ mod list_tests {
             }
         }
         copy
+    }
+
+    /// A thing that changed its place is a moving one in that frame and in the next, and its record has
+    /// the bit for the same time. A new origin of the set and the same place again are no moves. A frame
+    /// that does not ask for the moving things notes none.
+    #[test]
+    fn a_thing_moves_for_the_frame_of_its_move_and_the_next() {
+        let mut set = set_at([400000.0, -250000.0, 1000.0]);
+        put(&mut set, 5);
+        let slot = set.slots_of(5).unwrap()[0] as usize;
+        let bit = |set: &RetainedSet| set.slots[slot].as_ref().unwrap().data.light_range[3] & MOVING_BIT != 0;
+        let place = |x: f64| Retained {
+            class: 0,
+            flags: 0,
+            geometry: 0,
+            material: 0,
+            rotation: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            exact: [0.0; 3],
+            stored: [400000.0 + x as f32, -250000.0, 1234.5],
+            colours: [0.0; 14],
+            bound: [0.0, 0.0, 0.0, 1.0],
+        };
+        assert!(set.update_place(5, &place(1.0)));
+        assert!(!set.moves(5) && !bit(&set), "no frame asked for it");
+        set.end_moving(true);
+        set.dirty.clear();
+
+        assert!(set.update_place(5, &place(2.0)));
+        assert!(set.moves(5) && bit(&set), "the frame of the move");
+        assert_eq!(set.dirty, [slot as u32]);
+        set.end_moving(true);
+        assert!(set.moves(5) && bit(&set), "the frame after the move");
+        assert!(set.rebase(Some([399000.5, -251000.25, 1000.0]), &FxHashMap::default(), &mut []));
+        assert!(set.update_place(5, &place(2.0)));
+        set.end_moving(true);
+        assert!(!set.moves(5) && !bit(&set), "it stands still at a new origin");
+
+        // Two moves in two frames write the record one time.
+        set.dirty.clear();
+        for x in [3.0, 4.0] {
+            assert!(set.update_place(5, &place(x)));
+            set.end_moving(true);
+        }
+        assert_eq!(set.dirty, [slot as u32]);
+        assert!(set.moves(5) && bit(&set));
+        set.end_moving(false);
+        assert!(!set.moves(5) && !bit(&set), "the last move is two frames ago");
     }
 
     /// A change of the origin's place writes the kept copy of the instances as it is. So after

@@ -184,6 +184,10 @@ bits! {
     /// of the picture and the glow view (`VIEW_GLOW` in the shader) have none of them. A frame with
     /// [`crate::FrameParameters::weather_glows`] has no such draw.
     WEATHER_DRAW_BIT = 1024, LightRange, Helper, false;
+    /// A draw of the table whose place or bones changed in this frame or in the one before, in a
+    /// session that asks for the things that move ([`crate::FrameParameters::moving`]):
+    /// `draw_stands_still` of the shader is false for it.
+    MOVING_BIT = 2048, LightRange, Helper, false;
 }
 
 /// The bits of `word` of the list, of `owner` and with `stage_key` when they are given.

@@ -6,6 +6,8 @@ mod feed;
 mod frame;
 mod held;
 mod items;
+#[cfg(test)]
+mod moving_tests;
 pub(crate) use items::{LATE_BEFORE, SOFT_DEPTH};
 mod report;
 mod split;

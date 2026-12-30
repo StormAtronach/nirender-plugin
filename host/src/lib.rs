@@ -271,6 +271,8 @@ impl WorldFacts {
             depth: None,
             before_depth: None,
             normals: None,
+            moving: None,
+            still_depth: None,
             lights: None,
         }
     }
@@ -1355,6 +1357,11 @@ struct Player {
     /// pass ([`normal_pass`]).
     main_view: Option<retained::RetainedView>,
     normal_targets: Option<normal_pass::NormalTargets>,
+    /// The targets of the pass of the things that move, and the depth of the world before the shadow
+    /// casters' scene and the first person ([`Extension::post`], [`FrameParameters::moving`]).
+    moving_targets: Option<normal_pass::NormalTargets>,
+    still_depth: Option<DepthTarget>,
+    still_depth_kept: bool,
     /// The counts at the last mark. See [`tag::MARK`].
     mark_times: [u64; TIME_COUNT],
     mark_frames: u32,

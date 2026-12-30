@@ -52,6 +52,7 @@ impl FrameCommands {
 /// What a program that draws more than the game does gets at the start of the world of a
 /// frame. The matrices have the layout of Direct3D: 16 numbers, row after row, for a
 /// position as a row vector (`position * view * projection`).
+#[derive(Clone, Copy)]
 pub struct SceneView<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a crate::queue::Queue,
@@ -135,6 +136,16 @@ pub struct SceneView<'a> {
     /// whose distance is that of the picture; else a thing that is not in the pass is in front. The
     /// normal is 0 where nothing drew, and for a model without normals.
     pub normals: Option<&'a wgpu::TextureView>,
+    /// For [`Extension::post`] of the main view, when the extension asked for it
+    /// ([`FrameParameters::moving`]): the solid draws of the table whose place or bones changed in this
+    /// frame or in the one before, with the values of [`SceneView::normals`]. A pixel whose distance is
+    /// that of the picture shows a thing that moves.
+    pub moving: Option<&'a wgpu::TextureView>,
+    /// For [`Extension::post`] of the main view, with [`FrameParameters::moving`]: the depth of the
+    /// world before the actors of the shadow casters' scene and the first person went into
+    /// [`SceneView::depth`]. A pixel where the two differ shows one of them. [`None`] in a frame with
+    /// neither.
+    pub still_depth: Option<&'a wgpu::TextureView>,
     /// For [`Extension::draw_world_end`], [`Extension::draw_held_in_order`] and [`Extension::post`]:
     /// the lights of the frame, when the extension asked for them ([`FrameParameters::lights`])
     /// and the frame has a view of the world with lights.
@@ -251,6 +262,9 @@ pub struct FrameParameters {
     /// True when [`Extension::post`] reads [`SceneView::normals`] in this frame: the solid draws of
     /// the table draw one more time for them.
     pub normals: bool,
+    /// True when [`Extension::post`] reads [`SceneView::moving`] and [`SceneView::still_depth`] in this
+    /// frame: the things that move draw one more time.
+    pub moving: bool,
     /// True when a pixel of a draw that the extension shades takes its lights from the
     /// clusters of the frame (`cluster_lights` in the shader), with the mask of the lights
     /// of the draw: the same picture as the lights of the draw. `MGE_XE_CLUSTERS` (0 or 1)
@@ -323,6 +337,7 @@ impl FrameParameters {
 /// `cone.w` is more than 0 (`cone.w` is 1 over it), else the radius of the light of the game
 /// (`cone.z`), else its range (`direction.w`), at most [`LIGHT_REACH_MAX`]. A directional light
 /// is in each cluster.
+#[derive(Clone, Copy)]
 pub struct FrameLights<'a> {
     pub lights: &'a wgpu::Buffer,
     pub clusters: &'a wgpu::Buffer,
