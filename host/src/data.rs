@@ -1206,6 +1206,71 @@ mod tests {
         assert_eq!(RECORD_SIZE, 1744, "the record of a draw of 6 stages");
     }
 
+    /// The name, the offset and the size of each field in the list of a struct.
+    macro_rules! fields {
+        ($data:ty: $($field:ident)*) => {{
+            fn size_of_field<T, F>(_: fn(&T) -> &F) -> usize {
+                core::mem::size_of::<F>()
+            }
+            vec![$((
+                stringify!($field),
+                core::mem::offset_of!($data, $field),
+                size_of_field(|data: &$data| &data.$field),
+            )),*]
+        }};
+    }
+
+    /// Each struct that the world shader reads from a buffer has the fields of its Rust struct: the
+    /// same names, in the same places, with the same sizes. The size of the struct alone does not
+    /// show two fields of one size that changed places.
+    #[test]
+    fn the_shaders_structs_have_the_fields_of_the_rust_structs() {
+        use crate::lights::ClusterData;
+        use crate::retained::SceneData;
+        let source =
+            crate::request::world_shader_source(&crate::extension::extension_shaders(None), crate::request::TextureTier::A);
+        let module = crate::parse_wgsl("the world shader", &source);
+        let shader_fields = |name: &str| -> Vec<(&str, usize, usize)> {
+            let inner = module
+                .types
+                .iter()
+                .find(|(_, ty)| ty.name.as_deref() == Some(name))
+                .map(|(_, ty)| &ty.inner)
+                .unwrap_or_else(|| panic!("the world shader has the struct {name}"));
+            let wgpu::naga::TypeInner::Struct { members, .. } = inner else {
+                panic!("{name} is a struct");
+            };
+            members
+                .iter()
+                .map(|member| {
+                    let field = member.name.as_deref().expect("a field has a name");
+                    let size = module.types[member.ty].inner.size(module.to_ctx());
+                    (field, member.offset as usize, size as usize)
+                })
+                .collect()
+        };
+
+        let light = fields!(LightData: diffuse ambient position direction attenuation cone);
+        assert_eq!(shader_fields("Light"), light);
+
+        let stage = fields!(StageData: color alpha coordinate bump luminance slots);
+        assert_eq!(shader_fields("Stage"), stage);
+
+        // `later` is not in the record.
+        let draw = fields!(DrawData: world view projection material_diffuse material_ambient
+            material_emissive scene_ambient fog_color fog texture_factor flags more counts light_range
+            light_mask stages texture_transforms pixel extension clip_plane pbr land);
+        assert_eq!(shader_fields("Draw"), draw);
+
+        // The shader does not name the padding at the end of `SceneData`.
+        let scene = fields!(SceneData: view projection fog_color fog scene_ambient pixel clip_plane
+            extension5 extension7 counts origin ambient_scale world_lights far_land);
+        assert_eq!(shader_fields("Scene"), scene);
+
+        let clusters = fields!(ClusterData: grid screen depth offset origin);
+        assert_eq!(shader_fields("Clusters"), clusters);
+    }
+
     /// A draw of more than [`RECORD_STAGES`] stages writes its record with the index of its
     /// overflow record, and the overflow record has its later stages first.
     #[test]
