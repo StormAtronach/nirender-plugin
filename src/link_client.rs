@@ -112,7 +112,7 @@ const FLAG_APP_CULLED: u16 = 1;
 struct Roots {
     scene_kind: u32,
     render_target: u32,
-    /// The scene draws into the back buffer (`renderer_on_back_buffer` at its start): the
+    /// The scene draws into the back buffer (`own_host::target_is_back_buffer` at its start): the
     /// scene record's `SCENE_BACK_BUFFER`, from which the helper takes the scene's target.
     back_buffer: bool,
     sky_root: usize,
@@ -938,7 +938,7 @@ unsafe fn send_scene(camera: usize, origin: Option<[f64; 3]>) {
     *roots = Roots {
         scene_kind: scene_kind(camera, world_controller, water_controller),
         render_target: roots.render_target,
-        back_buffer: renderer_on_back_buffer(),
+        back_buffer: crate::own_host::target_is_back_buffer(),
         sky_root: ptr_at(weather, W_SKY_ROOT),
         sky_dome: ptr_at(weather, W_SKY_DOME),
         night_sky: ptr_at(weather, W_NIGHT_SKY),
@@ -1037,12 +1037,6 @@ unsafe fn camera_frustum(camera: usize) -> [f32; 6] {
     core::array::from_fn(|i| rd::<f32>(camera, CAM::kViewFrustum + i * 4))
 }
 
-/// The device's target is the renderer's back buffer.
-unsafe fn renderer_on_back_buffer() -> bool {
-    let renderer = crate::engine::renderer();
-    renderer != 0 && rd::<usize>(renderer, R::currentRenderTarget) == renderer + R::backbufferRenderTarget
-}
-
 /// Runs after `EndPaint`.
 unsafe fn end_paint() {
     if connected() {
@@ -1110,7 +1104,7 @@ unsafe fn swap_buffers(_args: &[usize]) {
     let t = &MainThread::claim();
     crate::camera_space::frame_end(t);
     // A swap closes the views into the device's target; the frame ends at Present.
-    let target = (!renderer_on_back_buffer()).then(|| state(t).roots.render_target as usize);
+    let target = (!crate::own_host::target_is_back_buffer()).then(|| state(t).roots.render_target as usize);
     crate::instance_stream::view_swap(t, target);
     if connected() {
         crate::capture::frame_event(EVENT_SWAP, 0, 0);

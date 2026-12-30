@@ -1456,7 +1456,9 @@ unsafe fn release_of(object: u32) {
     }
 }
 
-/// True when the game draws into the back buffer now, and not into a texture.
+/// True when the game draws into the back buffer now, and not into a texture: the one answer for
+/// the scenes, their routes and the camera effects. It is the device's target, so it also sees a
+/// call that does not come from the renderer's `SetRenderTarget`.
 pub fn target_is_back_buffer() -> bool {
     let target = CURRENT_TARGET.load(Ordering::Relaxed);
     target == 0 || target == BACK_BUFFER.load(Ordering::Relaxed)
