@@ -202,7 +202,7 @@ fn array_pair_text(stage: usize) -> String {
 /// A text without the line of `MGE_XE_TONE_AT_END` (`crate::extension::tone_at_end_wgsl`) gets
 /// the line of "mge" (false).
 pub fn world_shader_source(extension_text: &str, tier: TextureTier) -> String {
-    let extension = retained::rewrite_extension_text(&extension_text.replace("draw.", "draws[record]."));
+    let extension = retained::rewrite_extension_text(&retained::replace_read(extension_text, "draw.", "draws[record]."));
     let extension = if extension.contains(crate::extension::TONE_AT_END_CONST) {
         extension
     } else {

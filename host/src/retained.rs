@@ -6720,6 +6720,19 @@ mod order_tests {
         );
     }
 
+    /// A mod gives its own names the start `mod_`: a name that ends as one of ours is still its own.
+    #[test]
+    fn the_names_of_a_mod_stay_as_they_are() {
+        let text =
+            "a = mod_lights[i] + mod_draws[record].view + table.lights[lights[j].at]; b = mod_lights[lights[k].at];\n\
+             c = draws[record].view_of_mod + draws[record].fog_colors + draws[record].counts.wz;";
+        assert_eq!(
+            rewrite_extension_text(text),
+            "a = mod_lights[i] + mod_draws[record].view + table.lights[light_at(j).at]; b = mod_lights[light_at(k).at];\n\
+             c = draws[record].view_of_mod + draws[record].fog_colors + draws[record].counts.wz;"
+        );
+    }
+
     /// The four fact words of a stage key go through their functions, each a whole read only
     /// (W530): a longer name that starts with one stays as it is, a read of the record.
     #[test]
@@ -6770,45 +6783,70 @@ impl Retained {
 /// functions give the key's constants. A read that is not sent there (a longer name such as
 /// `flags.xy`, or a text that writes `draws[record]` itself) stays a read of the record, which
 /// holds the same fact: the picture is the same, and only that read keeps its cost.
+///
+/// Each read is replaced as whole names only ([`replace_read`]): a name of a mod such as `mod_lights`
+/// stays as it is.
 pub fn rewrite_extension_text(text: &str) -> String {
-    let s = text
-        .replace("draws[record].view", "draw_view()")
-        .replace("draws[record].projection", "draw_projection()")
-        .replace("draws[record].pixel", "draw_pixel()")
-        .replace("draws[record].scene_ambient", "draw_scene_ambient()")
-        .replace("draws[record].fog_color", "draw_fog_color()")
-        .replace("draws[record].fog.", "draw_fog().")
-        .replace("draws[record].clip_plane", "draw_clip_plane()")
-        .replace("draws[record].counts.w", "draw_counts_w()");
-    let s = replace_whole_field(&s, "draws[record].flags.x", "draw_lit()");
-    let s = replace_whole_field(&s, "draws[record].flags.y", "draw_normal()");
-    let s = replace_whole_field(&s, "draws[record].light_range.w", "draw_light_range_w()");
+    let mut s = text.to_string();
+    for (field, call) in [
+        ("view", "draw_view()"),
+        ("projection", "draw_projection()"),
+        ("pixel", "draw_pixel()"),
+        ("scene_ambient", "draw_scene_ambient()"),
+        ("fog_color", "draw_fog_color()"),
+        ("fog.", "draw_fog()."),
+        ("clip_plane", "draw_clip_plane()"),
+        ("counts.w", "draw_counts_w()"),
+        ("flags.x", "draw_lit()"),
+        ("flags.y", "draw_normal()"),
+        ("light_range.w", "draw_light_range_w()"),
+    ] {
+        s = replace_read(&s, &format!("draws[record].{field}"), call);
+    }
     let s = rewrite_index(&s, "draws[record].extension[", "draw_extension(");
     rewrite_index(&s, "lights[", "light_at(")
 }
 
-/// The text with each read of `field` replaced by `call`: a read, not a longer name that starts
-/// with it (the next character is no letter, digit or underscore).
-fn replace_whole_field(text: &str, field: &str, call: &str) -> String {
+fn in_a_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// True when a name starts at `at`: the text there is not the end of a longer name and not a field.
+fn starts_a_name(text: &str, at: usize) -> bool {
+    !text[..at].ends_with(|c: char| in_a_name(c) || c == '.')
+}
+
+/// The text with each `read` replaced by `with`, as whole names: a longer name that ends with the first
+/// name of `read`, or that starts with its last name, stays as it is.
+pub(crate) fn replace_read(text: &str, read: &str, with: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(field) {
-        let after = &rest[at + field.len()..];
-        let whole = !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-        out.push_str(&rest[..at]);
-        out.push_str(if whole { call } else { field });
-        rest = after;
+    let mut done = 0;
+    for (at, _) in text.match_indices(read) {
+        let end = at + read.len();
+        let goes_on = read.ends_with(in_a_name) && text[end..].starts_with(in_a_name);
+        if starts_a_name(text, at) && !goes_on {
+            out.push_str(&text[done..at]);
+            out.push_str(with);
+            done = end;
+        }
     }
-    out.push_str(rest);
+    out.push_str(&text[done..]);
     out
 }
 
-/// Replaces each `open ... ]` (the bracket that matches) with `call ... )`.
+/// Replaces each `open ... ]` (the bracket that matches) with `call ... )`, where a name starts at `open`
+/// ([`starts_a_name`]).
 fn rewrite_index(text: &str, open: &str, call: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(open) {
         out.push_str(&rest[..at]);
+        // `open` has its bracket at the end, and `rest` never starts in a name.
+        if !starts_a_name(rest, at) {
+            out.push_str(open);
+            rest = &rest[at + open.len()..];
+            continue;
+        }
         out.push_str(call);
         let start = at + open.len();
         let bytes = rest.as_bytes();

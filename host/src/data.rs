@@ -1170,6 +1170,25 @@ pub(crate) mod tests {
         assert_eq!(bytemuck::bytes_of(&ours), wgpus.as_bytes());
     }
 
+    /// A mod can name its own values `mod_lights` and `mod_draw`: the names of the shader in them are not
+    /// replaced, and the shader compiles.
+    #[test]
+    fn a_mod_can_have_names_that_end_as_those_of_the_shader() {
+        let own = "
+            struct ModDraw { view: f32 }
+            const mod_lights = array<f32, 2>(0.25, 0.5);
+            fn mod_strength(i: u32) -> f32 {
+                let mod_draw = ModDraw(2.0);
+                return mod_lights[i] * mod_draw.view * lights[i].diffuse.x * draw.fog.x;
+            }";
+        let text = format!("{}{own}", crate::extension::extension_shaders(None));
+        for tier in [crate::request::TextureTier::A, crate::request::TextureTier::C] {
+            let source = crate::request::world_shader_source(&text, tier);
+            assert!(source.contains("mod_lights[i] * mod_draw.view * light_at(i).diffuse.x * draw_fog().x"));
+            crate::parse_wgsl("the world shader of a mod", &source);
+        }
+    }
+
     /// The world shader's `Draw` is the record that [`DrawData`] writes: the same size, and
     /// [`RECORD_STAGES`] stages and texture transforms. A change of the stage count of the record
     /// changes both.
