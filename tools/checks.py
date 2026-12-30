@@ -56,7 +56,9 @@ checks read the code of this tree (`--plugin`), not the code of the checkout bes
 
 Each takes well under a second. A check whose repository is not on this machine is skipped
 with a line; with `--strict` (release.py and the merge step) such a check is NOT RUN, since a
-release and a merge round need every check. The exit code is 1 when a check fails (its output
+release and a merge round need every check. The key "checks_off" of local.json names checks that
+are off on this machine: they do not run, the summary names them, and with `--strict` they are
+NOT RUN. The exit code is 1 when a check fails (its output
 is printed), else `common.NOT_RUN_EXIT` (5) when a check is NOT RUN, else 0. `tools/docs.py`
 compiles, so it is not here: release.py runs it (only its `--self-test` is here). `tools/install_hooks.py` writes the hooks.
 
@@ -87,6 +89,8 @@ def places(siblings, main, docs=None):
 STATE, MWSE = Path(common.docs_place(*STATE_PARTS)), places(str(REPOS), common.main_checkout())[1]
 # The IDA export of the layouts check: the main checkout's (this tree when it has no main checkout).
 MAIN_EXPORT = Path(common.main_checkout() or PLUGIN, "tools", "out", "structs.json")
+# The local.json key with the names of the checks that are off on this machine.
+OFF_KEY = "checks_off"
 # How to make what a check needs, for its NOT RUN line.
 HOW_TO_MAKE = {
     "sharedse layouts": "make the export in IDA (Morrowind2.i64) with tools/ports/ida_export_inventory.py of the main checkout",
@@ -304,6 +308,7 @@ def self_test():
         with open(os.path.join(folder, "new_tool.py"), "w", encoding="utf-8") as file:
             file.write('if "--self-test" in sys.argv:\n    pass\n')
         assert self_tests_without_check(folder, CHECKS, SELF_TESTS_NOT_CHECKED) == ["new_tool.py"]
+    self_test_off()
     print("checks self-test: ok")
     return 0
 
@@ -345,12 +350,35 @@ def self_test_strict():
     assert line == "checks (plugin): 1 passed, 2 NOT RUN (--strict; not on this machine: b, c)", line
 
 
-def summary(which, passed, skipped, failed, fell_back, not_run=()):
+def self_test_off():
+    """A check that is off does not run: the planted one would fail. With --strict it is NOT RUN, so a release cannot
+    pass without it. A name that is no check is refused."""
+    saved = CHECKS.copy(), LISTS.copy()
+    try:
+        CHECKS["planted"] = (PLUGIN / "tools" / "checks.py", PLUGIN, ["--no-such-option"])
+        LISTS["planted"] = ["planted"]
+        assert main(["planted"], off=[]) == 1
+        assert main(["planted"], off=["planted"]) == 0
+        assert main(["planted", "--strict"], off=["planted"]) == common.NOT_RUN_EXIT
+        try:
+            main(["planted"], off=["no such check"])
+        except SystemExit as refusal:
+            assert "no such check" in str(refusal)
+        else:
+            raise AssertionError("a name that is no check was taken")
+    finally:
+        CHECKS.clear(), CHECKS.update(saved[0]), LISTS.clear(), LISTS.update(saved[1])
+    assert summary("plugin", ["a"], [], [], [], (), ["b", "c"]) == "checks (plugin): 1 passed, 2 off (local.json: b, c)"
+
+
+def summary(which, passed, skipped, failed, fell_back, not_run=(), off=()):
     """The last line of a run: the counts, the checks that read the sibling MWSE (W497), the checks that did not run, and
     the failures."""
     line = "checks (%s): %d passed" % (which, len(passed))
     if skipped:
         line += ", %d skipped (not on this machine: %s)" % (len(skipped), ", ".join(skipped))
+    if off:
+        line += ", %d off (local.json: %s)" % (len(off), ", ".join(off))
     if not_run:
         line += ", %d NOT RUN (--strict; not on this machine: %s)" % (len(not_run), ", ".join(not_run))
     if fell_back:
@@ -381,7 +409,7 @@ def check_command(name, mge=None, base=None):
 USAGE = "usage: checks.py plugin|mge|all [--strict] [--mge DIR] [--base COMMIT]"
 
 
-def main(argv):
+def main(argv, off=None):
     if argv[:1] == ["--self-test"]:
         return self_test()
     # `--strict`: a check that would be skipped is NOT RUN (a release and a merge round need every check).
@@ -398,12 +426,23 @@ def main(argv):
     which = names[0] if names else "all"
     if which not in LISTS:
         raise SystemExit(USAGE)
-    failed, passed, skipped, fell_back, not_run = [], [], [], [], []
+    off = common.local(OFF_KEY, []) if off is None else off
+    unknown = [name for name in off if name not in CHECKS]
+    if unknown:
+        raise SystemExit("the key %s of local.json names no check: %s" % (OFF_KEY, ", ".join(unknown)))
+    failed, passed, skipped, fell_back, not_run, turned_off = [], [], [], [], [], []
     mwse_problem = None
     if strict and any(name in MWSE_CHECKS for name in LISTS[which]):
         mwse_problem = mwse_tree.installs_source()[1]
     for name in LISTS[which]:
         script, needs, args = check_command(name, mge, base)
+        if name in off:
+            if strict:
+                not_run.append(name)
+                print("== NOT RUN: the check '%s' (--strict): the key %s of local.json turns it off" % (name, OFF_KEY))
+            else:
+                turned_off.append(name)
+            continue
         if mwse_problem and name in MWSE_CHECKS:
             # A check of another MWSE than the installs' judges nothing about them (W527, W524 F-G-15).
             not_run.append(name)
@@ -432,7 +471,7 @@ def main(argv):
             failed.append(name)
             print("== the check '%s' failed (%s):" % (name, script.name))
             print((run.stdout + run.stderr).rstrip()[-4000:])
-    print(summary(which, passed, skipped, failed, fell_back, not_run))
+    print(summary(which, passed, skipped, failed, fell_back, not_run, turned_off))
     # A failure is 1. A check that did not run is NOT_RUN_EXIT: a merge round fails on it (merge_step.run_stage), and
     # release.py reads every code other than 0 as a failure.
     if failed:
