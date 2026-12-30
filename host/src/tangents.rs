@@ -482,6 +482,14 @@ impl TangentPass {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_run_has_the_fields_of_its_wgsl() {
+        use crate::data::tests::{fields, fields_of};
+        let module = crate::parse_wgsl("tangents", SHADER);
+        let run = fields!(Run: first_word stride normal coordinate vertices first_sum first_index strip);
+        assert_eq!(fields_of(&module, "Run"), run);
+    }
+
     /// The FVF of a vertex with a position, a normal and one coordinate set: 32 bytes.
     const FVF: u32 = 0x2 | 0x10 | 0x100;
 

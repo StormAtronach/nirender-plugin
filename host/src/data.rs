@@ -1139,7 +1139,7 @@ pub(crate) const VERTEX_CHUNK: u64 = 64 << 20;
 pub(crate) const INDEX_CHUNK: u64 = 16 << 20;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1220,6 +1220,29 @@ mod tests {
         }};
     }
 
+    pub(crate) use fields;
+
+    /// The name, the offset and the size of each field of the struct `name` of a shader.
+    pub(crate) fn fields_of<'a>(module: &'a wgpu::naga::Module, name: &str) -> Vec<(&'a str, usize, usize)> {
+        let inner = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some(name))
+            .map(|(_, ty)| &ty.inner)
+            .unwrap_or_else(|| panic!("the shader has the struct {name}"));
+        let wgpu::naga::TypeInner::Struct { members, .. } = inner else {
+            panic!("{name} is a struct");
+        };
+        members
+            .iter()
+            .map(|member| {
+                let field = member.name.as_deref().expect("a field has a name");
+                let size = module.types[member.ty].inner.size(module.to_ctx());
+                (field, member.offset as usize, size as usize)
+            })
+            .collect()
+    }
+
     /// Each struct that the world shader reads from a buffer has the fields of its Rust struct: the
     /// same names, in the same places, with the same sizes. The size of the struct alone does not
     /// show two fields of one size that changed places.
@@ -1230,25 +1253,7 @@ mod tests {
         let source =
             crate::request::world_shader_source(&crate::extension::extension_shaders(None), crate::request::TextureTier::A);
         let module = crate::parse_wgsl("the world shader", &source);
-        let shader_fields = |name: &str| -> Vec<(&str, usize, usize)> {
-            let inner = module
-                .types
-                .iter()
-                .find(|(_, ty)| ty.name.as_deref() == Some(name))
-                .map(|(_, ty)| &ty.inner)
-                .unwrap_or_else(|| panic!("the world shader has the struct {name}"));
-            let wgpu::naga::TypeInner::Struct { members, .. } = inner else {
-                panic!("{name} is a struct");
-            };
-            members
-                .iter()
-                .map(|member| {
-                    let field = member.name.as_deref().expect("a field has a name");
-                    let size = module.types[member.ty].inner.size(module.to_ctx());
-                    (field, member.offset as usize, size as usize)
-                })
-                .collect()
-        };
+        let shader_fields = |name| fields_of(&module, name);
 
         let light = fields!(LightData: diffuse ambient position direction attenuation cone);
         assert_eq!(shader_fields("Light"), light);
