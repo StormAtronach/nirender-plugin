@@ -6733,6 +6733,15 @@ mod order_tests {
         );
     }
 
+    /// A read of the whole fog gives the fog of the scene for a retained draw, as a read of a part of it does.
+    #[test]
+    fn the_extension_text_reads_the_whole_fog_through_its_function() {
+        assert_eq!(
+            rewrite_extension_text("let f = draws[record].fog; let s = draws[record].fog.x;"),
+            "let f = draw_fog(); let s = draw_fog().x;"
+        );
+    }
+
     /// The four fact words of a stage key go through their functions, each a whole read only
     /// (W530): a longer name that starts with one stays as it is, a read of the record.
     #[test]
@@ -6794,7 +6803,7 @@ pub fn rewrite_extension_text(text: &str) -> String {
         ("pixel", "draw_pixel()"),
         ("scene_ambient", "draw_scene_ambient()"),
         ("fog_color", "draw_fog_color()"),
-        ("fog.", "draw_fog()."),
+        ("fog", "draw_fog()"),
         ("clip_plane", "draw_clip_plane()"),
         ("counts.w", "draw_counts_w()"),
         ("flags.x", "draw_lit()"),
