@@ -557,9 +557,37 @@ pub const TABLE_KINDS: [DrawFacts; 8] = {
 pub struct WorldLightSlots {
     /// The place in the world of the origin of the lights' positions.
     pub origin: [f64; 3],
-    /// Their indexes in the lights, each with the object that holds the light ([`crate::Lamp::owner`]).
-    /// A light of the game keeps its index while it lives.
-    pub slots: Vec<(u32, u32)>,
+    pub slots: Vec<WorldLightSlot>,
+}
+
+/// A point light of the world in the lights of the table.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WorldLightSlot {
+    /// Its index in the lights. A light of the game keeps it while it lives.
+    pub slot: u32,
+    /// The object that holds the light ([`crate::Lamp::owner`]).
+    pub owner: u32,
+    /// What that object covers of the light.
+    pub shade: LampShade,
+}
+
+/// What the object of a lamp covers of its light: a shade above it, a bowl below it, the two caps of
+/// a lantern. The default covers nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LampShade {
+    /// The whole degrees from straight up, and from straight down, that are covered.
+    pub top: u8,
+    pub bottom: u8,
+    /// How far the covering parts are from the light, in world units.
+    pub size: u8,
+}
+
+impl LampShade {
+    /// From its word of the stream (`WORLD_LIGHTS`).
+    pub(crate) fn of_word(word: u32) -> Self {
+        let [top, bottom, size, _] = word.to_le_bytes();
+        Self { top, bottom, size }
+    }
 }
 
 /// What the extension's shade does to the retained draws of a frame, one time for the

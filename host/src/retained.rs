@@ -975,10 +975,11 @@ pub struct RetainedSet {
     /// the state outlives the slots: a slot made again (a late texture, a geometry sent again)
     /// takes it from here.
     cast_off: FxHashSet<u32>,
-    /// The instances of the objects that hold a light of the world, and those lights by their keys:
-    /// the number of the object ([`tag::INSTANCE_OWNER`]).
+    /// The instances of the objects that hold a light of the world: the number of the object
+    /// ([`tag::INSTANCE_OWNER`]).
     owners: FxHashMap<u32, u32>,
-    light_owners: FxHashMap<u32, u32>,
+    /// Those lights by their keys: the number of the object, and what it covers of the light.
+    light_holders: FxHashMap<u32, (u32, crate::LampShade)>,
     /// The texture effects that move in the play, by the id of the chain, and the chain each had
     /// before its last record (for the null test of the live check).
     effect_chains: FxHashMap<u32, crate::effect_turn::Chain>,
@@ -1014,7 +1015,7 @@ impl RetainedSet {
             claimed: FxHashSet::default(),
             cast_off: FxHashSet::default(),
             owners: FxHashMap::default(),
-            light_owners: FxHashMap::default(),
+            light_holders: FxHashMap::default(),
             effect_chains: FxHashMap::default(),
             chains_before: FxHashMap::default(),
             effect_entries: Vec::new(),
@@ -1875,10 +1876,11 @@ impl RetainedSet {
         }
     }
 
-    /// The object that holds each light of the world, by the light's key ([`tag::WORLD_LIGHTS`]).
-    pub fn set_light_owners(&mut self, owners: impl Iterator<Item = (u32, u32)>) {
-        self.light_owners.clear();
-        self.light_owners.extend(owners);
+    /// The object that holds each light of the world and its shade, by the light's key
+    /// ([`tag::WORLD_LIGHTS`]).
+    pub fn set_light_holders(&mut self, holders: impl Iterator<Item = (u32, (u32, crate::LampShade))>) {
+        self.light_holders.clear();
+        self.light_holders.extend(holders);
     }
 
     /// The instances whose cast is off now.
@@ -1928,18 +1930,19 @@ impl RetainedSet {
     /// The slots of the point lights of the world in `light_values` (a directional light
     /// stays with the draws that have it).
     pub fn world_light_slots(&self) -> Vec<u32> {
-        self.world_light_slots_owned().into_iter().map(|(slot, _)| slot).collect()
+        self.world_light_slots_held().into_iter().map(|light| light.slot).collect()
     }
 
-    /// The same, each with the object that holds the light ([`tag::WORLD_LIGHTS`]), 0 for none.
-    pub fn world_light_slots_owned(&self) -> Vec<(u32, u32)> {
+    /// The same, each with the object that holds the light ([`tag::WORLD_LIGHTS`]).
+    pub fn world_light_slots_held(&self) -> Vec<crate::WorldLightSlot> {
         self.world_keys
             .iter()
             .filter_map(|key| {
-                let owner = self.light_owners.get(key).copied().unwrap_or(0);
-                Some((*self.light_slot_of.get(key)?, owner))
+                let (owner, shade) = self.light_holders.get(key).copied().unwrap_or_default();
+                let slot = *self.light_slot_of.get(key)?;
+                Some(crate::WorldLightSlot { slot, owner, shade })
             })
-            .filter(|&(slot, _)| self.is_point_light_slot(slot))
+            .filter(|light| self.is_point_light_slot(light.slot))
             .collect()
     }
 
@@ -4204,7 +4207,7 @@ impl Player {
             // The kinds of a slot (`slot_kind`) are those of `TABLE_KINDS`.
             let world = crate::WorldLightSlots {
                 origin: self.retained.set_to_scene(None),
-                slots: self.retained.world_light_slots_owned(),
+                slots: self.retained.world_light_slots_held(),
             };
             extension.shade_table(view, &mut lights, &TABLE_KINDS, &world)
         });

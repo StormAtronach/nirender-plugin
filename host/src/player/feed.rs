@@ -435,9 +435,18 @@ impl Player {
                 let words = (data.len() - 4) / 4;
                 let count = (word(data, 0) as usize).min(words);
                 let keys: Vec<u32> = (0..count).map(|i| word(data, 4 + i * 4)).collect();
-                // The objects of the lights, after the keys. A capture of before has none.
-                let owners = (count..words.min(2 * count)).map(|i| word(data, 4 + i * 4));
-                self.retained.set_light_owners(keys.iter().copied().zip(owners));
+                // The objects of the lights and their shades, after the keys. A capture of before
+                // has none.
+                let after = |part: usize, i: usize| {
+                    let at = part * count + i;
+                    if at < words {
+                        word(data, 4 + at * 4)
+                    } else {
+                        0
+                    }
+                };
+                self.retained
+                    .set_light_holders((0..count).map(|i| (keys[i], (after(1, i), crate::LampShade::of_word(after(2, i))))));
                 self.retained.set_world_lights(&keys, &self.renderer.lights_known);
             }
             tag::FRAME_END => {

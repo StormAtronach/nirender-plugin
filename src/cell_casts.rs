@@ -136,7 +136,7 @@ unsafe fn cast_node(reference: usize) -> Option<usize> {
 /// # Safety
 ///
 /// `node` is a live `NiAVObject` of the world's scene graph.
-unsafe fn shapes_under(node: usize, depth: usize, shapes: &mut Vec<(usize, u32)>) {
+pub(crate) unsafe fn shapes_under(node: usize, depth: usize, shapes: &mut Vec<(usize, u32)>) {
     if is_kind_of(node, RTTI_NI_TRI_SHAPE) {
         shapes.push((node, DRAW_SHAPE));
     } else if is_kind_of(node, RTTI_NI_TRI_STRIPS) {

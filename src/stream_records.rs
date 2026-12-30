@@ -169,8 +169,10 @@ pub mod tag {
     /// The lights of the world that are on (`world_lights`): the number, then their keys. Sent
     /// at the start of a world scene when the set changed. The values of each light go as
     /// [`LIGHT`] records before it. Then the object that holds each light, in the order of the keys
-    /// ([`INSTANCE_OWNER`]; 0: none); a capture of before 2026-12-30 ends after the keys. The helper:
-    /// `RetainedSet::set_world_lights`, `set_light_owners`.
+    /// ([`INSTANCE_OWNER`]; 0: none); a capture of before 2026-12-30 ends after the keys. Then what each
+    /// object covers of its light (`lamp_shade`), a word with three bytes: the degrees from straight
+    /// up, the degrees from straight down, and the size of the covering parts in world units; 0 for
+    /// nothing. The helper: `RetainedSet::set_world_lights`, `set_light_holders`.
     pub const WORLD_LIGHTS: u32 = 34;
     /// The particles of a particle system's draw, before its [`INSTANCE_DRAW`]: the key of its
     /// geometry (the address of the particle data), the count, the radius, the camera's right

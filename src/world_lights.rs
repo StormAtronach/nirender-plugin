@@ -19,7 +19,8 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::gen::layouts::NiLight as L;
+use crate::gen::layouts::{NiLight as L, Record as REC, Reference as REF};
+use crate::lamp_shade::Shade;
 use crate::main_thread::MainThread;
 use crate::mem::rd;
 use crate::mwse_native::{LightPlacedV1, LightRemovedV1};
@@ -34,6 +35,8 @@ struct Sent {
     cell: usize,
     /// The number of the object that holds the light ([`Owners`]), 0 for none.
     owner: u32,
+    /// What that object covers of the light.
+    shade: Shade,
 }
 
 /// The objects that hold a light that is on, by their scene node: a number for each, never used
@@ -62,14 +65,14 @@ const VTABLE_TES3_EXTRA_DATA: usize = 0x74A774;
 /// The most extra data of a node that are read: a guard against a broken chain.
 const EXTRA_GUARD: usize = 64;
 
-/// The scene node of the object that holds the light: the nearest one above it with the engine's
-/// link to a reference. 0 for none: a light that is in the scene by itself.
+/// The scene node of the object that holds the light, and its reference: the nearest node above it
+/// with the engine's link to a reference. [`None`]: a light that is in the scene by itself.
 ///
 /// # Safety
 ///
 /// `light` is a live `NiLight`, and the nodes above it are live.
-unsafe fn object_of(light: usize) -> usize {
-    use crate::gen::layouts::NiAVObject as AV;
+unsafe fn object_of(light: usize) -> Option<(usize, usize)> {
+    use crate::gen::layouts::{NiAVObject as AV, NiExtraData as EXTRA};
     let found = crate::parent_chain::first_answer(
         rd(light, AV::parentNode),
         crate::parent_chain::GUARD,
@@ -81,14 +84,39 @@ unsafe fn object_of(light: usize) -> usize {
                     break;
                 }
                 if rd::<usize>(extra, 0) == VTABLE_TES3_EXTRA_DATA {
-                    return Some(node);
+                    // The first field after those of the base class.
+                    return Some((node, rd(extra, EXTRA::SIZE)));
                 }
-                extra = rd(extra, crate::gen::layouts::NiExtraData::next);
+                extra = rd(extra, EXTRA::next);
             }
             None
         },
     );
-    found.ok().flatten().unwrap_or(0)
+    found.ok().flatten()
+}
+
+/// What the object with this scene node covers of the light. A lamp of the world has the shade of
+/// its kind, which is read one time for all lamps of the kind (`shades`, by the base object). A
+/// person who carries a torch has none.
+///
+/// # Safety
+///
+/// `node` and `light` are of [`object_of`], and `reference` is 0 or live.
+unsafe fn shade_of(shades: &mut HashMap<usize, Shade>, node: usize, reference: usize, light: usize) -> Shade {
+    let base: usize = if reference == 0 { 0 } else { rd(reference, REF::entity) };
+    if base == 0 || rd::<[u8; 4]>(base, REC::tag) != *b"LIGH" {
+        return Shade::default();
+    }
+    if let Some(&shade) = shades.get(&base) {
+        return shade;
+    }
+    match crate::lamp_shade::read(node, light) {
+        Some(shade) => {
+            shades.insert(base, shade);
+            shade
+        }
+        None => Shade::default(),
+    }
 }
 
 /// The number of the object that a shape is part of, 0 when that object holds no light that is on.
@@ -141,6 +169,8 @@ struct WorldSet {
     /// The lights by their address.
     lights: HashMap<usize, Sent>,
     owners: Owners,
+    /// The shade of each kind of lamp, by its base object, which lives through the play.
+    shades: HashMap<usize, Shade>,
     /// The set changed since the keys went.
     changed: bool,
 }
@@ -163,6 +193,7 @@ fn with_set<R>(f: impl FnOnce(&mut WorldSet) -> R) -> Option<R> {
     Some(f(guard.get_or_insert_with(|| WorldSet {
         lights: HashMap::default(),
         owners: Owners::default(),
+        shades: HashMap::default(),
         changed: true,
     })))
 }
@@ -297,18 +328,19 @@ pub unsafe fn send(t: &MainThread) {
                 changed = true;
             }
             // Read in each frame: a torch goes from the ground into a hand.
-            let node = if on { object_of(light) } else { 0 };
-            let owner = if node == 0 {
-                0
-            } else {
+            let object = if on { object_of(light) } else { None };
+            let owner = object.map_or(0, |(node, _)| {
                 let (number, new) = set.owners.number(node);
                 if new {
                     new_owners.push((node, number));
                 }
                 number
-            };
+            });
             if on && owner != sent.owner {
                 changed = true;
+                sent.shade = object.map_or(Shade::default(), |(node, reference)| {
+                    shade_of(&mut set.shades, node, reference, light)
+                });
             }
             sent.owner = owner;
             let revision: u32 = rd(light, L::revisionID);
@@ -330,8 +362,8 @@ pub unsafe fn send(t: &MainThread) {
             set.lights
                 .iter()
                 .filter(|(_, sent)| sent.on)
-                .map(|(&light, sent)| (rd::<u32>(light, L::index), sent.owner))
-                .unzip::<u32, u32, Vec<u32>, Vec<u32>>()
+                .map(|(&light, sent)| (rd::<u32>(light, L::index), (sent.owner, sent.shade.word())))
+                .unzip::<u32, (u32, u32), Vec<u32>, (Vec<u32>, Vec<u32>)>()
         })
     })
     .flatten();
@@ -342,8 +374,8 @@ pub unsafe fn send(t: &MainThread) {
     for (node, owner) in new_owners {
         crate::instance_stream::send_owner(t, node, owner);
     }
-    if let Some((keys, owners)) = keys {
-        crate::capture::world_lights(&keys, &owners);
+    if let Some((keys, (owners, shades))) = keys {
+        crate::capture::world_lights(&keys, &owners, &shades);
         KEY_RECORDS.fetch_add(1, Ordering::Relaxed);
         LAST_KEYS.store(keys.len() as u64, Ordering::Relaxed);
     }
@@ -351,7 +383,7 @@ pub unsafe fn send(t: &MainThread) {
 
 /// One line for each light of the set, for a check in a live session
 /// (`nirender.worldLights()`): the key, the position, the cell of the last placement with a
-/// cell, whether the last send had it on.
+/// cell, whether the last send had it on, and its shade when it has one.
 ///
 /// # Safety
 ///
@@ -376,13 +408,22 @@ pub unsafe fn describe() -> Vec<String> {
             .map(|(&light, sent)| {
                 let p: [f32; 3] = rd(light, L::worldTransform_translation);
                 format!(
-                    "{} {:.0} {:.0} {:.0} [{}] {}",
+                    "{} {:.0} {:.0} {:.0} [{}] {}{}",
                     rd::<u32>(light, L::index),
                     p[0],
                     p[1],
                     p[2],
                     name_of(sent.cell),
-                    if sent.on { "on" } else { "off" }
+                    if sent.on { "on" } else { "off" },
+                    if sent.shade == Shade::default() {
+                        String::new()
+                    } else {
+                        let shade = sent.shade;
+                        format!(
+                            ", shade {} from above, {} from below, {} units",
+                            shade.top, shade.bottom, shade.size
+                        )
+                    }
                 )
             })
             .collect()
