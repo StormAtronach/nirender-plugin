@@ -125,6 +125,7 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::objects::Create;
 
     /// Small and large writes to one buffer land in the order of the calls, also when a submit
     /// comes between them.
@@ -139,7 +140,7 @@ mod tests {
             .expect("a device");
         let size = LARGEST_COLLECTED + 1024;
         let buffer = |usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
+            device.counted_buffer(&wgpu::BufferDescriptor {
                 label: None,
                 size: size as u64,
                 usage,
