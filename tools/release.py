@@ -38,7 +38,7 @@ The steps:
    release.py, build_set.py and sets.py by name. Each check, its command, its numbers, its
    rule and its verdict (PASS, FAIL, NOT RUN, RECORD) go to `dist/checks-<tag>.txt`, written
    again after each check, so that a stop leaves the checks up to it; a FAIL stops the release.
-   The file goes up with the release as an asset, beside the archive and not in it (the
+   The file goes up with the release in the verify zip (below), and not in the archive (the
    archive's SHA-256 must not depend on it), and its count of each verdict goes into the
    notes in place of the token `{checks}`.
 3. The build ids of the binaries of the archive (akulakhan.dll, numidium.exe, d3d8.dll) must
@@ -107,21 +107,22 @@ The steps:
    files. The archive is then unpacked again, and its files must be those of MANIFEST.txt with
    their sizes and SHA-256, none missing and none extra (the check "MANIFEST.txt against the
    archive"). Then the SHA-256 of
-   the archive itself goes beside it as `<archive>.sha256` (the format of `sha256sum`), up
-   with the release as a second asset, and into the notes in place of the token `{sha256}`,
-   so that a player can check a download.
+   the archive itself goes into `<archive>.sha256` (the format of `sha256sum`) and into the
+   notes in place of the token `{sha256}`, so that a player can check a download.
    Then the signatures (W604 part D, the owner's D662): with `--sign-key <the release key's
    .pub>`, the Windows ssh-agent signs the archive and MANIFEST.txt (`ssh-keygen -Y sign -n
    nirender-release`, Windows' own OpenSSH by its path, `--ssh-keygen`; SSH_AUTH_SOCK out of
    its environment, so that it asks the Windows agent), and each signature is checked against
-   `tools/release-signers` (the check "the signatures"). `<archive>.sig` and `MANIFEST.txt.sig`
-   go up as assets, and the token `{signature}` of the notes gets the key's fingerprint, its line
+   `tools/release-signers` (the check "the signatures"). The token `{signature}` of the notes gets the key's fingerprint, its line
    of release-signers and the command that checks a download. The tool reads no private key.
    Before the build it stops when the .pub is not one ed25519 key, when release-signers does not
    name that key for the principal nirender-release, or when the agent does not hold it
    (`ssh-add -L`): so ssh-keygen never asks for a passphrase. A release names `--sign-key` or
    `--no-sign` (a test build; the notes say "not signed"). A dry run signs nothing and asks no
    agent. What is published names the key by its fingerprint only (D316).
+   The files that check a download go up as one asset beside the archive, the verify zip
+   `<archive's name>-verify.zip` (W658, the owner's D724): the `.sha256`, the checks file, and
+   with a signature `<archive>.sig`, `MANIFEST.txt.sig` and release-signers.
 4. All other releases of the repository are deleted, so that a tester finds one build only.
    Their tags stay. `--keep-old` leaves the releases.
 
@@ -140,6 +141,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
@@ -836,7 +839,7 @@ def signature_text(key, repo, tag, archive_name, reason=None):
     if key is None:
         return "not signed (%s)" % (reason or "a test build")
     return ("signed with the release key `%s` (principal `%s`): `<archive>.sig` and `MANIFEST.txt.sig`. To check the "
-            "download, save this line as the file `release-signers` beside it: `%s` (the same line is "
+            "download, unzip the verify zip beside it. Its file `release-signers` has the line `%s` (the same line is "
             "https://github.com/%s/blob/%s/tools/release-signers), then run in cmd or Git Bash `%s`, or in "
             "PowerShell `%s`" % (fingerprint(key), SIGN_PRINCIPAL, signers_line(key), repo, tag, player_command(archive_name),
                                  player_command_powershell(archive_name)))
@@ -893,6 +896,18 @@ def write_text(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as out:
         out.write(text)
+
+
+def verify_zip_of(asset):
+    """The path of the verify zip of an archive: beside it, with its name."""
+    return os.path.splitext(asset)[0] + "-verify.zip"
+
+
+def write_verify_zip(path, files):
+    """Packs the files that check a download into one zip, each at its root by its name."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as out:
+        for source in files:
+            out.write(source, os.path.basename(source))
 
 
 def add_to_archive(asset, additions, stage):
@@ -1024,7 +1039,6 @@ def player_doc_additions(plugin=PLUGIN):
 
 def test_player_docs():
     """W738: the three player docs go into one folder with their repository paths; a missing doc is named."""
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="release-docs-") as folder:
         for name in PLAYER_DOCS:
             os.makedirs(os.path.dirname(os.path.join(folder, name)) or folder, exist_ok=True)
@@ -1387,7 +1401,6 @@ def release_checks_self_test(gate_output, nvidia, amd):
         ("Data Files/b.dds", "not in the archive"), ("c.txt", "not in MANIFEST.txt"), ("a.dll", "another size or SHA-256")]
 
     # The build ids against the HEADs, on planted dist folders (common.parts_problems is the rule).
-    import tempfile
     with tempfile.TemporaryDirectory() as root:
         def plant(plugin, host, mge, d3d8):
             for path, text in ((os.path.join(root, "Data Files", "mwse", "lib", "akulakhan.dll"), b"x nirender v0.3.0 %s y" % plugin),
@@ -1471,7 +1484,6 @@ def test_signature_live():
     that is not there, so no agent can answer. The notes' command must pass (the null) and fail for a changed byte, for
     another principal and for another namespace. A failed call shows ssh-keygen's text (verdict 756 5.5)."""
     import shlex
-    import tempfile
     assert os.path.isfile(SSH_KEYGEN), "no ssh-keygen of Windows' OpenSSH at %s" % SSH_KEYGEN
     folder = tempfile.mkdtemp(prefix="release-sign-test-")
     try:
@@ -1618,6 +1630,14 @@ def self_test():
     assert gate_text(lines, [nvidia]) == "the capture gate on %s: 2 of 2 pictures equal to the accepted ones; 206 of 206 pictures equal to the accepted ones" % nvidia
     assert gate_text(lines[:1], ["a", "b"]).startswith("the capture gate on a and b: 2 of 2")
     assert gate_text(lines[:1], []).startswith("the capture gate on an adapter it did not name: ")
+    assert verify_zip_of("C:/d/MGE-XE-G7-v0.21.0-nirender-v1.2.3.7z") == "C:/d/MGE-XE-G7-v0.21.0-nirender-v1.2.3-verify.zip"
+    with tempfile.TemporaryDirectory() as folder:
+        files = [os.path.join(folder, name) for name in ("a.7z.sha256", "checks-v1.txt")]
+        for path in files:
+            write_text(path, os.path.basename(path))
+        write_verify_zip(os.path.join(folder, "a-verify.zip"), files)
+        with zipfile.ZipFile(os.path.join(folder, "a-verify.zip")) as packed:
+            assert packed.namelist() == ["a.7z.sha256", "checks-v1.txt"] and packed.read("checks-v1.txt") == b"checks-v1.txt"
     assert fill_tokens("- {gate}\n- SHA-256 `{sha256}`\n", {GATE_TOKEN: "g", SHA_TOKEN: "abc"}) == "- g\n- SHA-256 `abc`\n"
     assert fill_tokens("- the gate by hand\n", {GATE_TOKEN: "g"}) == "- the gate by hand\n"
     assert checksum_line("ab" * 32, "x.7z") == "ab" * 32 + "  x.7z\n"
@@ -1907,6 +1927,9 @@ def main():
     write_text(notes_path, fill_tokens(notes, values))
     print("the notes with the checksum, the gate's result and the release checks: %s" % notes_path)
     print("the release checks: %s" % record.path)
+    verify_zip = verify_zip_of(asset)
+    write_verify_zip(verify_zip, [checksum, record.path] + signed + ([SIGNERS] if signed else []))
+    print("the files that check a download: %s" % verify_zip)
 
     # The commit of each repository as its binaries log it, for the "Builds" block of the notes.
     ids, _ = part_ids(unpacked)
@@ -1917,7 +1940,7 @@ def main():
     if args.dry_run:
         print("dry run: the archive %s; not published (%s); no release deleted; the MGE XE tag %s not made" % (asset, title, mge_tag))
         return 0
-    print(run(["gh", "release", "create", tag, "--repo", args.repo, "--prerelease", "--title", title, "--notes-file", notes_path, asset, checksum, record.path] + signed, capture=True).strip())
+    print(run(["gh", "release", "create", tag, "--repo", args.repo, "--prerelease", "--title", title, "--notes-file", notes_path, asset, verify_zip], capture=True).strip())
     # The commit of MGE XE that the archive was built from gets the release's tag too; it
     # goes up with the release, never before it.
     run(["git", "-C", args.mge, "tag", mge_tag])
