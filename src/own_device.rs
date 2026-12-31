@@ -953,6 +953,14 @@ pub unsafe extern "C" fn nirender_place_borderless(
     ))
 }
 
+/// The setting `graphics.minimize_on_alt_tab` of MGE XE: 1 to minimise a game without a window
+/// frame when the player goes to another program (`resolution::minimise_when_left`), 0 not to. The
+/// `d3d8.dll` of MGE XE calls it before it asks for the Direct3D 8 of the plugin.
+#[no_mangle]
+pub extern "C" fn nirender_minimize_on_alt_tab(on: u32) {
+    crate::resolution::minimise_when_left(on != 0);
+}
+
 /// The build id of this plugin, zero-ended, for the log of the `d3d8.dll` of MGE XE at the
 /// plugin's load. A plugin without this export is from before the handshake.
 #[no_mangle]

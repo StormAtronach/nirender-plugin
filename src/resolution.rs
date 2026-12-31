@@ -30,6 +30,7 @@ extern "system" {
     fn SetWindowPos(window: usize, after: usize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
     fn GetWindowRect(window: usize, rect: *mut i32) -> i32;
     fn IsIconic(window: usize) -> i32;
+    fn ShowWindow(window: usize, show: i32) -> i32;
 }
 
 /// The size of the back buffer of the device, and whether the game is windowed: the
@@ -44,6 +45,8 @@ static WANTED: AtomicU32 = AtomicU32::new(0);
 /// The window procedure before the plugin's, and the window it is on.
 static PREVIOUS: AtomicUsize = AtomicUsize::new(0);
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
+/// The game minimises itself when the player goes to another program ([`minimise_when_left`]).
+static MINIMISE: AtomicBool = AtomicBool::new(false);
 /// The listener of the frame's start, once.
 static SUBSCRIBED: AtomicBool = AtomicBool::new(false);
 
@@ -51,6 +54,7 @@ const GWL_WNDPROC: i32 = -4;
 const GWL_STYLE: i32 = -16;
 const WM_MOVE: u32 = 0x0003;
 const WM_SIZE: u32 = 0x0005;
+const WM_ACTIVATEAPP: u32 = 0x001C;
 const WM_ENTERSIZEMOVE: u32 = 0x0231;
 const WM_EXITSIZEMOVE: u32 = 0x0232;
 const SIZE_RESTORED: usize = 0;
@@ -58,6 +62,10 @@ const SIZE_MAXIMIZED: usize = 2;
 const WS_THICKFRAME: u32 = 0x0004_0000;
 const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
 const WS_POPUP: u32 = 0x8000_0000;
+const WS_CAPTION: u32 = 0x00C0_0000;
+/// Minimised, with the activation left to the program that has it. SW_MINIMIZE would activate the
+/// next window behind the game in place of the one that the player chose.
+const SW_SHOWMINNOACTIVE: i32 = 7;
 
 /// The device took a back buffer of `width` x `height`, windowed or not. Called by
 /// `own_device::accept_parameters` under the state's guard: atomics only.
@@ -122,12 +130,26 @@ fn goes_to_the_game(message: u32) -> bool {
     message != WM_SIZE
 }
 
+/// The setting `graphics.minimize_on_alt_tab` of MGE XE: whether a game without a window frame
+/// (fullscreen or borderless) goes to the taskbar when another program gets the activation.
+pub fn minimise_when_left(on: bool) {
+    MINIMISE.store(on, Ordering::Relaxed);
+}
+
+/// Whether `message` minimises the game's window of `style`: the game loses the activation to
+/// another program, with the setting on. A window with a caption stays: it covers nothing that the
+/// player cannot reach.
+fn minimises(on: bool, message: u32, wparam: usize, style: u32) -> bool {
+    on && message == WM_ACTIVATEAPP && wparam == 0 && style & WS_CAPTION != WS_CAPTION
+}
+
 /// The plugin's window procedure on the game's top window, before the game's: the end of a
 /// drag, and a maximise or a restore outside a drag (no WM_EXITSIZEMOVE comes then), ask for
 /// a restart at the window's new size; a move notes the window's place. A WM_SIZE goes to
 /// `DefWindowProcA` after its note, not to the game ([`goes_to_the_game`]). A fullscreen window
 /// is kept at its place first (`window_place::keep_at_target`), and a move of a placed window is
-/// logged (`window_place::note_window_pos`).
+/// logged (`window_place::note_window_pos`). After the game's procedure has seen that another
+/// program is active, the window can minimise ([`minimise_when_left`]).
 unsafe extern "system" fn window_procedure(window: usize, message: u32, wparam: usize, lparam: isize) -> isize {
     // The keep first: the log then sees the request as the window gets it.
     let kept = crate::window_place::keep_at_target(window, message, lparam);
@@ -151,7 +173,16 @@ unsafe extern "system" fn window_procedure(window: usize, message: u32, wparam: 
     if !goes_to_the_game(message) {
         return DefWindowProcA(window, message, wparam, lparam);
     }
-    CallWindowProcA(PREVIOUS.load(Ordering::Relaxed), window, message, wparam, lparam)
+    let result = CallWindowProcA(PREVIOUS.load(Ordering::Relaxed), window, message, wparam, lparam);
+    if minimises(
+        MINIMISE.load(Ordering::Relaxed),
+        message,
+        wparam,
+        GetWindowLongA(window, GWL_STYLE),
+    ) {
+        ShowWindow(window, SW_SHOWMINNOACTIVE);
+    }
+    result
 }
 
 /// The plugin's window procedure on the game's top window `window`, and the listener of the
@@ -273,6 +304,17 @@ mod tests {
         assert!(!asks_restart((1600, 900), (1920, 1080), false));
         // A minimised window has no inside.
         assert!(!asks_restart((0, 0), (1920, 1080), true));
+    }
+
+    #[test]
+    fn only_a_game_without_a_frame_minimises_when_it_is_left() {
+        let (framed, bare) = (0x10CA_0000, 0x9000_0000);
+        assert!(minimises(true, WM_ACTIVATEAPP, 0, bare));
+        // The setting is off, the game gets the activation, a window with a frame, another message.
+        assert!(!minimises(false, WM_ACTIVATEAPP, 0, bare));
+        assert!(!minimises(true, WM_ACTIVATEAPP, 1, bare));
+        assert!(!minimises(true, WM_ACTIVATEAPP, 0, framed));
+        assert!(!minimises(true, WM_SIZE, 0, bare));
     }
 
     #[test]
