@@ -68,6 +68,14 @@ pub trait Replay {
         CastCount::default()
     }
 
+    /// Casts the table into several views of one pass, each into its own rectangle of the target
+    /// (x, y, width, height): the faces of a lamp. One pass with six views costs much less than six
+    /// passes: wgpu checks all bound resources for each pass. The views have one depth format and
+    /// one kind of view (all of a lamp, or none). The default casts nothing.
+    fn cast_table_views(&mut self, _pass: &mut wgpu::RenderPass<'static>, _views: &[(TableCast, [u32; 4])]) -> CastCount {
+        CastCount::default()
+    }
+
     /// A number for each lamp that changes when a shape of `classes` in its light moves, comes or
     /// goes: the lamp's map must then be drawn again. A person in the light changes it in each
     /// frame. The shapes that it finds are kept for the casts of these lamps in the same frame
@@ -284,6 +292,13 @@ impl Replay for Replayer<'_> {
     fn cast_table(&mut self, pass: &mut wgpu::RenderPass<'static>, cast: &TableCast) -> CastCount {
         match self.table.as_deref_mut() {
             Some(set) => crate::retained::cast_table(pass, self.renderer, set, cast),
+            None => CastCount::default(),
+        }
+    }
+
+    fn cast_table_views(&mut self, pass: &mut wgpu::RenderPass<'static>, views: &[(TableCast, [u32; 4])]) -> CastCount {
+        match self.table.as_deref_mut() {
+            Some(set) => crate::retained::cast_table_views(pass, self.renderer, set, views),
             None => CastCount::default(),
         }
     }

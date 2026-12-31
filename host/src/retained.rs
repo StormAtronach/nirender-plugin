@@ -29,7 +29,7 @@ use crate::objects::Create;
 use crate::player::{HeldGeometry, HeldPlace, SplitSlot, SPLIT_FAR};
 
 mod cast;
-pub(crate) use cast::cast_table;
+pub(crate) use cast::{cast_table, cast_table_views};
 
 /// The size of a `Scene` uniform, the step of the dynamic offset (a multiple of the
 /// alignment of a uniform offset, 256).

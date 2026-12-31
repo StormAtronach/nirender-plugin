@@ -196,7 +196,7 @@ pub struct FrameParameters {
     /// valid for the frame, and the extension writes the map before the draws of the game.
     pub shadow_map: Option<Rc<wgpu::TextureView>>,
     /// The shadow maps of the lamps for its shader functions: `extension_lamp_shadows`, an
-    /// array of depths, read with `extension_shadow_sampler`. [`None`]: depth 1 everywhere, no
+    /// array of depths with one layer for each lamp, read with `extension_shadow_sampler`. [`None`]: depth 1 everywhere, no
     /// shadow. The extension must not write it in the passes that draw the table.
     pub lamp_shadows: Option<Rc<wgpu::TextureView>>,
     /// The distances of the start and of the end of the fog for the draws of the world of
