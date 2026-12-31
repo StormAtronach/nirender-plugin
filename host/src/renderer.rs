@@ -413,6 +413,9 @@ pub fn shadow_compare_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
+/// The size in bytes of the immediates of a cast of the table: `cast_view` of the world shader.
+pub(crate) const CAST_VIEW_SIZE: u32 = 64;
+
 /// The room of the cast arguments at first ([`Renderer::cast_args_room`]).
 const CAST_ARGS_AT_FIRST: usize = 4096;
 
@@ -1018,12 +1021,18 @@ impl Renderer {
         let cast_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("table cast, opaque"),
             bind_group_layouts: &[Some(&frame_layout)],
-            immediate_size: 0,
+            immediate_size: CAST_VIEW_SIZE,
+        });
+        let cast_alpha_layout = device.counted_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("table cast, alpha"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&array_layout)],
+            immediate_size: CAST_VIEW_SIZE,
         });
         let maker = PipelineMaker {
             device: device.clone(),
             layout: pipeline_layout.clone(),
             cast_layout,
+            cast_alpha_layout,
             vertex: shader.clone(),
             scene_format,
             texture_format,
@@ -3402,6 +3411,8 @@ pub(crate) struct PipelineMaker {
     /// group layout object as the first of `layout`. The opaque cast reads no texture, so a cast
     /// pass that has no alpha cast sets no texture group (W866 4.B).
     cast_layout: wgpu::PipelineLayout,
+    /// The layout of an alpha cast: the groups of `layout`, and the immediates of a cast.
+    cast_alpha_layout: wgpu::PipelineLayout,
     vertex: wgpu::ShaderModule,
     /// The colour formats of [`TARGET_SCENE`] and [`TARGET_TEXTURE`] ([`Renderer::pass_format`]).
     scene_format: wgpu::TextureFormat,
@@ -3603,7 +3614,7 @@ impl PipelineMaker {
     /// another; the depth only. The draw's vertex layout and
     /// face cull; the depth test and write as the extension's own casters have them (less or
     /// equal), with no stencil and no blend. An opaque cast takes `cast_layout`, an alpha cast
-    /// `layout`. None for a vertex layout that has no pipeline.
+    /// `cast_alpha_layout`. None for a vertex layout that has no pipeline.
     pub(crate) fn build_cast(&self, key: CastPipelineKey, fragment: &wgpu::ShaderModule) -> Option<wgpu::RenderPipeline> {
         let topology = match key.topology {
             4 => wgpu::PrimitiveTopology::TriangleList,
@@ -3619,7 +3630,11 @@ impl PipelineMaker {
         };
         let pipeline = self.device.counted_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("table cast"),
-            layout: Some(if key.alpha { &self.layout } else { &self.cast_layout }),
+            layout: Some(if key.alpha {
+                &self.cast_alpha_layout
+            } else {
+                &self.cast_layout
+            }),
             vertex: wgpu::VertexState {
                 module: &self.vertex,
                 entry_point: Some("vs_cast"),

@@ -205,10 +205,10 @@ struct CastCall {
     args: std::ops::Range<usize>,
 }
 
-/// A view of a pass, ready to draw: its scene, its rectangle of the target ([`None`]: all of it)
-/// and its calls, the opaque ones first.
+/// A view of a pass, ready to draw: its matrix (`cast_view` of the shader), its rectangle of the
+/// target ([`None`]: all of it) and its calls, the opaque ones first.
 struct CastView {
-    scene_slot: u32,
+    matrix: [f32; 16],
     area: Option<[u32; 4]>,
     calls: Vec<CastCall>,
     opaque: usize,
@@ -297,37 +297,42 @@ fn cast_views(
         if order.is_empty() {
             continue;
         }
-        let Some(scene_slot) = crate::engine::views::take_slot(&mut renderer.scene_slots_used, SCENE_SLOTS) else {
-            count.no_slot = true;
-            continue;
-        };
-        renderer.scene_slots_most = renderer.scene_slots_most.max(renderer.scene_slots_used);
         // The box of the cast is the view, in the space of the set as the slots' matrices are.
-        let box_in_set = set.set_space(&cast.view_projection);
-        let mut scene: SceneData = bytemuck::Zeroable::zeroed();
-        scene.view = box_in_set.map(|v| v as f32);
-        scene.projection = IDENTITY;
-        renderer.write_scene(scene_slot, &scene);
+        let matrix = set.set_space(&cast.view_projection).map(|v| v as f32);
         let (calls, opaque) = cast_calls(set, &order, tier_c, &mut args, &mut count);
         count.calls += calls.len() as u32;
         views.push(CastView {
-            scene_slot,
+            matrix,
             area: *area,
             calls,
             opaque,
         });
     }
-    let Some((cast, _)) = casts.first().filter(|_| !views.is_empty()) else {
+    let (Some((cast, _)), Some(first_view)) = (casts.first(), views.first()) else {
         return count;
     };
+    // One scene for the pass, with no fact of the frame in it: a cast takes no light and no shade.
+    let Some(scene_slot) = crate::engine::views::take_slot(&mut renderer.scene_slots_used, SCENE_SLOTS) else {
+        return CastCount {
+            no_slot: true,
+            ..Default::default()
+        };
+    };
+    renderer.scene_slots_most = renderer.scene_slots_most.max(renderer.scene_slots_used);
+    let mut scene: SceneData = bytemuck::Zeroable::zeroed();
+    scene.view = first_view.matrix;
+    scene.projection = IDENTITY;
+    renderer.write_scene(scene_slot, &scene);
     let (buffer, first) = renderer.cast_args_room(&args);
 
-    // What every call shares goes on once in the pass: the defaults and the instances. The scene
-    // goes on for each view. A pipeline and the pools go on only when they change. At each set of
-    // a group, wgpu marks each of its textures for its init, and the texture arrays of tier A hold
-    // thousands: they go on once, at the first alpha cast. The two cast layouts share the
-    // frame's group layout, so the change from the opaque layout to the alpha layout keeps
-    // group 0 (`PipelineMaker::cast_layout`).
+    // What every call shares goes on once in the pass: the scene, the defaults and the instances. A
+    // pipeline and the pools go on only when they change. At each set of a group, wgpu marks each
+    // texture of it and of the groups after it for its init, and the texture arrays of tier A hold
+    // thousands: they go on once, at the first alpha cast, and the matrix of a view is an
+    // immediate, not a part of group 0. The two cast layouts share the frame's group layout and
+    // the size of the immediates, so the change from the opaque layout to the alpha layout
+    // keeps group 0 (`PipelineMaker::cast_layout`).
+    pass.set_bind_group(0, &*renderer.frame_group, &[scene_slot * SCENE_SIZE as u32]);
     pass.set_vertex_buffer(1, renderer.defaults.slice(..));
     pass.set_vertex_buffer(2, renderer.instance_buffer.slice(..));
 
@@ -335,17 +340,17 @@ fn cast_views(
     let mut bound_pools: Option<(Rc<wgpu::Buffer>, Rc<wgpu::Buffer>)> = None;
     let mut arrays_bound = false;
     let mut alpha_layout = false;
-    let mut bound_scene = None;
+    let mut bound_view = None;
     // The opaque casts of all views, then the alpha casts of all views: one change of the layout.
     for alpha_part in [false, true] {
-        for view in &views {
+        for (index, view) in views.iter().enumerate() {
             let (opaque, alpha) = view.calls.split_at(view.opaque);
             let calls = if alpha_part { alpha } else { opaque };
             if calls.is_empty() {
                 continue;
             }
-            if bound_scene.replace(view.scene_slot) != Some(view.scene_slot) {
-                pass.set_bind_group(0, &*renderer.frame_group, &[view.scene_slot * SCENE_SIZE as u32]);
+            if bound_view.replace(index) != Some(index) {
+                pass.set_immediates(0, bytemuck::cast_slice(&view.matrix));
                 if let Some([x, y, width, height]) = view.area {
                     pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
                     pass.set_scissor_rect(x, y, width, height);
