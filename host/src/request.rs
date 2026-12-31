@@ -35,9 +35,11 @@ pub fn required_features() -> wgpu::Features {
 
 /// The features that the request requires for a tier: the arrays only for tier A.
 pub fn required_features_of(tier: TextureTier) -> wgpu::Features {
+    // The immediates: the view of a cast of the table (`CAST_VIEW_SIZE`).
+    let every = wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::IMMEDIATES;
     match tier {
-        TextureTier::A => wgpu::Features::TEXTURE_COMPRESSION_BC | array_features(),
-        TextureTier::C => wgpu::Features::TEXTURE_COMPRESSION_BC,
+        TextureTier::A => every | array_features(),
+        TextureTier::C => every,
     }
 }
 
@@ -47,6 +49,7 @@ pub fn required_features_of(tier: TextureTier) -> wgpu::Features {
 pub fn fixed_limits() -> wgpu::Limits {
     wgpu::Limits {
         max_sampled_textures_per_shader_stage: SAMPLED_TEXTURES,
+        max_immediate_size: crate::renderer::CAST_VIEW_SIZE,
         ..wgpu::Limits::default()
     }
 }
@@ -89,12 +92,12 @@ impl OldGpu {
         profile.or_worse_values_from(adapter)
     }
 
-    /// The features of the profile: the BC compression and the line mode, which every Direct3D
-    /// 12 adapter of wgpu has, and a Vulkan adapter with `fillModeNonSolid`. No binding arrays
+    /// The features of the profile: those of every adapter ([`required_features`]) and the line
+    /// mode, which every Direct3D 12 adapter of wgpu has, and a Vulkan adapter with `fillModeNonSolid`. No binding arrays
     /// (texture tier C), no float depth, no time stamps, no first instance or count of indirect
     /// draws.
     fn features(self) -> wgpu::Features {
-        wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::POLYGON_MODE_LINE
+        required_features() | wgpu::Features::POLYGON_MODE_LINE
     }
 }
 
@@ -1609,7 +1612,10 @@ mod tests {
         assert!(required_features_of(TextureTier::A)
             .contains(wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::TEXTURE_COMPRESSION_BC));
         // Every adapter: tier C, without the arrays.
-        assert_eq!(required_features(), wgpu::Features::TEXTURE_COMPRESSION_BC);
+        assert_eq!(
+            required_features(),
+            wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::IMMEDIATES
+        );
         assert!(!required_features().contains(wgpu::Features::DEPTH32FLOAT_STENCIL8));
     }
 
@@ -1658,6 +1664,7 @@ mod tests {
             max_texture_dimension_2d: 32768,
             max_storage_buffer_binding_size: 1 << 32,
             max_sampled_textures_per_shader_stage: 1 << 20,
+            max_immediate_size: 128,
             ..wgpu::Limits::default()
         };
         let least = OldGpu::Least.limits(&large);
@@ -1683,7 +1690,7 @@ mod tests {
         );
         assert_eq!(
             OldGpu::Least.features(),
-            wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::POLYGON_MODE_LINE
+            required_features() | wgpu::Features::POLYGON_MODE_LINE
         );
     }
 

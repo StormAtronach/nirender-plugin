@@ -121,6 +121,8 @@ struct Frame {
 @group(0) @binding(18) var far_land_depth: texture_depth_2d;
 // The depth of the frame before the sorted draws: only a draw with SOFT_BIT reads it.
 @group(0) @binding(19) var soft_depth: texture_depth_2d;
+// The shadow maps of the point lights, one layer of depths for each: see `FrameParameters::point_light_shadows`.
+@group(0) @binding(20) var extension_point_light_shadows: texture_depth_2d_array;
 
 // The clusters of the lights of the frame: a grid of tiles of the screen by slices of
 // depth, each with the lights whose sphere touches it, as indexes into `lights`.
@@ -1807,15 +1809,20 @@ fn cast_world_position(in: VertexIn) -> vec4f {
     return position + last * (draws[record].world[weights] * local);
 }
 
+// From the space of the table to the clip space of the view of a cast: the box of a cascade, or a
+// face of a lamp. The renderer sets it for each view. A bind group cannot hold it: at each change
+// of group 0, wgpu goes through the texture arrays of group 1 again (`retained/cast.rs`).
+var<immediate> cast_view: mat4x4f;
+
 @vertex
 fn vs_cast(in: VertexIn) -> CastOut {
     record = in.record.x;
     let world_position = cast_world_position(in);
-    let view_position = scene.view * vec4f(world_position.xyz, 1.0);
+    let view_position = cast_view * vec4f(world_position.xyz, 1.0);
     // What is nearer to the sun than the near plane: with `TableCast::unclipped_depth` the
     // depth of each of its pixels is clamped to 0; else the extension's range reaches far
     // enough toward the sun.
-    let clip = scene.projection * view_position;
+    let clip = view_position;
 
     var out: CastOut;
     out.clip = clip;

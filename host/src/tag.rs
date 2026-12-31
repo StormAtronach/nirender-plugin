@@ -24,7 +24,7 @@ pub const CONTENT: [u32; 7] = [HEADER, SIZE, TEXTURE, TEXTURE_GONE, MATERIAL_GON
 
 /// Every tag of this build. A new tag goes here with its constant, read by the player or not:
 /// a test asks that each constant is here.
-pub const KNOWN: [u32; 50] = [
+pub const KNOWN: [u32; 51] = [
     TEXTURE,
     SCENE_BEGIN,
     SCENE_END,
@@ -75,6 +75,7 @@ pub const KNOWN: [u32; 50] = [
     LAND_GRID,
     MAP_MARKS,
     INSTANCE_CAST,
+    INSTANCE_OWNER,
 ];
 
 /// A tag that this build knows ([`KNOWN`]). A record of another tag comes from a plugin of
@@ -155,6 +156,8 @@ pub fn least_length(tag: u32) -> usize {
         // The origin and the mask.
         // The id and the state.
         INSTANCE_CAST => 8,
+        // The id and the object.
+        INSTANCE_OWNER => 8,
         _ => 0,
     }
 }
@@ -301,6 +304,7 @@ pub fn name(tag: u32) -> &'static str {
         LAND_GRID => "land grid",
         MAP_MARKS => "map marks",
         INSTANCE_CAST => "instance cast",
+        INSTANCE_OWNER => "instance owner",
         _ => "unknown",
     }
 }
@@ -310,7 +314,7 @@ mod tests {
     use super::*;
 
     /// Every tag the player reads: all the known tags.
-    const READ_TAGS: [u32; 50] = [
+    const READ_TAGS: [u32; 51] = [
         HEADER,
         TEXTURE,
         TEXTURE_UPDATE,
@@ -361,11 +365,12 @@ mod tests {
         LAND_GRID,
         MAP_MARKS,
         INSTANCE_CAST,
+        INSTANCE_OWNER,
     ];
 
     #[test]
     fn the_test_reads_every_known_tag() {
-        let known: Vec<u32> = (1..=INSTANCE_CAST).filter(|&tag| is_known(tag)).collect();
+        let known: Vec<u32> = (1..=INSTANCE_OWNER).filter(|&tag| is_known(tag)).collect();
         let mut read = READ_TAGS.to_vec();
         read.sort();
         assert_eq!(read, known);
@@ -545,6 +550,7 @@ mod tests {
             TEXTURE_COMPANIONS,
             LAND_GRID,
             INSTANCE_CAST,
+            INSTANCE_OWNER,
         ] {
             assert!(least_length(tag) > 0, "tag {tag} has no least length");
         }
@@ -593,7 +599,7 @@ mod tests {
         for tag in constants {
             assert!(is_known(tag), "tag {tag} is a constant but not in KNOWN");
         }
-        assert!(!is_known(0) && !is_known(INSTANCE_CAST + 1));
+        assert!(!is_known(0) && !is_known(INSTANCE_OWNER + 1));
     }
 
     #[test]

@@ -2525,10 +2525,23 @@ pub unsafe fn light_gone(key: u32) {
     write(tag::LIGHT_GONE, &[words(&[key])]);
 }
 
-/// The keys of the lights of the world. See [`tag::WORLD_LIGHTS`].
-pub unsafe fn world_lights(keys: &[u32]) {
+/// The keys of the lights of the world, the object of each and its shade. See [`tag::WORLD_LIGHTS`].
+pub unsafe fn world_lights(keys: &[u32], owners: &[u32], shades: &[u32]) {
     let _lock = crate::sync::device_lock();
-    write(tag::WORLD_LIGHTS, &[words(&[keys.len() as u32]), words(keys)]);
+    write(
+        tag::WORLD_LIGHTS,
+        &[words(&[keys.len() as u32]), words(keys), words(owners), words(shades)],
+    );
+}
+
+/// The object of an instance. See [`tag::INSTANCE_OWNER`].
+///
+/// # Safety
+///
+/// Called on the game's thread: a write into the ring can wait and answer its windows' messages.
+pub unsafe fn instance_owner(id: u32, owner: u32) {
+    let _lock = crate::sync::device_lock();
+    write(tag::INSTANCE_OWNER, &[words(&[id, owner])]);
 }
 
 /// The land grid, or "none" for `None`. See [`tag::LAND_GRID`].

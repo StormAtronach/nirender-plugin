@@ -211,6 +211,8 @@ impl Player {
             .write_buffer(&self.renderer.frame_uniform, 0, bytemuck::cast_slice(&values));
         let texture = texture.unwrap_or_else(|| self.renderer.white.clone());
         let shadow_map = shadow_map.unwrap_or_else(|| self.renderer.no_shadow_map.clone());
+        let point_light_shadows = self.parameters.as_ref().and_then(|p| p.point_light_shadows.clone());
+        let point_light_shadows = point_light_shadows.unwrap_or_else(|| self.renderer.no_shadow_map.clone());
         let clock = ticks::Clock::now();
         // The lights of the world (`MGE_XE_LIGHTS=world`): the table's lights shaded for the
         // main view before the clusters, which bin them; `draw_retained_main` takes the shade.
@@ -291,6 +293,7 @@ impl Player {
             &renderer.shadow_sampler,
             far_land_depth,
             soft_depth,
+            &point_light_shadows,
             &renderer.clusters,
             &renderer.light_buffer,
             &renderer.bone_buffer,

@@ -29,13 +29,13 @@ use crate::objects::Create;
 use crate::player::{HeldGeometry, HeldPlace, SplitSlot, SPLIT_FAR};
 
 mod cast;
-pub(crate) use cast::cast_table;
+pub(crate) use cast::{cast_table, cast_table_views};
 
 /// The size of a `Scene` uniform, the step of the dynamic offset (a multiple of the
 /// alignment of a uniform offset, 256).
 pub const SCENE_SIZE: usize = 512;
 /// The scenes a frame can have: the world, and the views of their own.
-pub const SCENE_SLOTS: usize = 32;
+pub const SCENE_SLOTS: usize = 160;
 /// The slots of the table that the records and the instances have room for at first
 /// ([`crate::data::records_at_first`]). The first outdoor frame has about 5000.
 pub const RETAINED_AT_FIRST: usize = 8192;
@@ -401,6 +401,9 @@ struct Slot {
     /// The cast into the sun's shadow map leaves the slot out ([`tag::INSTANCE_CAST`]): the
     /// engine does not draw its shape.
     no_cast: bool,
+    /// The number of the object that the shape is part of, when it holds a light of the world
+    /// ([`tag::INSTANCE_OWNER`]); 0 for none.
+    owner: u32,
     /// The stages of `data` before the step of its geometry's UV controller, while it has one
     /// (`RetainedSet::set_uv`).
     uv_base: Option<Box<crate::uv_animation::StageBase>>,
@@ -862,6 +865,8 @@ struct InstanceEntry {
 
 pub struct RetainedSet {
     slots: Vec<Option<Slot>>,
+    /// The slots in the light of each lamp of the last [`RetainedSet::lamp_casters`].
+    lamp_slots: Vec<(crate::Lamp, Vec<u32>)>,
     /// The cull's record of each slot (`refresh_cull`), and the draw ranges of all slots.
     cull: Vec<CullEntry>,
     ranges_total: usize,
@@ -972,6 +977,11 @@ pub struct RetainedSet {
     /// the state outlives the slots: a slot made again (a late texture, a geometry sent again)
     /// takes it from here.
     cast_off: FxHashSet<u32>,
+    /// The instances of the objects that hold a light of the world: the number of the object
+    /// ([`tag::INSTANCE_OWNER`]).
+    owners: FxHashMap<u32, u32>,
+    /// Those lights by their keys: the number of the object, and what it covers of the light.
+    light_holders: FxHashMap<u32, (u32, crate::LampShade)>,
     /// The texture effects that move in the play, by the id of the chain, and the chain each had
     /// before its last record (for the null test of the live check).
     effect_chains: FxHashMap<u32, crate::effect_turn::Chain>,
@@ -1006,6 +1016,8 @@ impl RetainedSet {
             main_drawn: Vec::new(),
             claimed: FxHashSet::default(),
             cast_off: FxHashSet::default(),
+            owners: FxHashMap::default(),
+            light_holders: FxHashMap::default(),
             effect_chains: FxHashMap::default(),
             chains_before: FxHashMap::default(),
             effect_entries: Vec::new(),
@@ -1018,6 +1030,7 @@ impl RetainedSet {
             shown: Vec::new(),
             shown_ids: FxHashSet::default(),
             slots: Vec::new(),
+            lamp_slots: Vec::new(),
             cull: Vec::new(),
             ranges_total: 0,
             free: Vec::new(),
@@ -1848,6 +1861,31 @@ impl RetainedSet {
         }
     }
 
+    /// The object that the instance is part of ([`tag::INSTANCE_OWNER`]), 0 for none: for its slots,
+    /// and for those that it gets later.
+    pub fn set_owner(&mut self, id: u32, owner: u32) {
+        if owner == 0 {
+            self.owners.remove(&id);
+        } else {
+            self.owners.insert(id, owner);
+        }
+        let Some(slots) = self.instances.get(&id).map(|held| &held.slots) else {
+            return;
+        };
+        for &slot in slots {
+            if let Some(s) = self.slots[slot as usize].as_mut() {
+                s.owner = owner;
+            }
+        }
+    }
+
+    /// The object that holds each light of the world and its shade, by the light's key
+    /// ([`tag::WORLD_LIGHTS`]).
+    pub fn set_light_holders(&mut self, holders: impl Iterator<Item = (u32, (u32, crate::LampShade))>) {
+        self.light_holders.clear();
+        self.light_holders.extend(holders);
+    }
+
     /// The instances whose cast is off now.
     pub fn cast_off_count(&self) -> usize {
         self.instances
@@ -1895,10 +1933,19 @@ impl RetainedSet {
     /// The slots of the point lights of the world in `light_values` (a directional light
     /// stays with the draws that have it).
     pub fn world_light_slots(&self) -> Vec<u32> {
+        self.world_light_slots_held().into_iter().map(|light| light.slot).collect()
+    }
+
+    /// The same, each with the object that holds the light ([`tag::WORLD_LIGHTS`]).
+    pub fn world_light_slots_held(&self) -> Vec<crate::WorldLightSlot> {
         self.world_keys
             .iter()
-            .filter_map(|key| self.light_slot_of.get(key).copied())
-            .filter(|&slot| self.is_point_light_slot(slot))
+            .filter_map(|key| {
+                let (owner, shade) = self.light_holders.get(key).copied().unwrap_or_default();
+                let slot = *self.light_slot_of.get(key)?;
+                Some(crate::WorldLightSlot { slot, owner, shade })
+            })
+            .filter(|light| self.is_point_light_slot(light.slot))
             .collect()
     }
 
@@ -3616,6 +3663,7 @@ impl Player {
         self.retained_remove_slots(id);
         self.retained.forget_bones(id);
         self.retained.cast_off.remove(&id);
+        self.retained.owners.remove(&id);
     }
 
     /// The slots that drew a stage from a slot of the frame (its pinned texture or sampler
@@ -3972,6 +4020,7 @@ impl Player {
                 claim,
                 held: false,
                 no_cast: set.cast_off.contains(&id),
+                owner: set.owners.get(&id).copied().unwrap_or(0),
                 uv_base: None,
                 effect_entries,
                 engine_run: [0; 2],
@@ -4159,7 +4208,11 @@ impl Player {
         let mut lights = self.retained.light_values.clone();
         let shade = self.parameters.as_ref().is_some_and(|p| p.shade).then(|| {
             // The kinds of a slot (`slot_kind`) are those of `TABLE_KINDS`.
-            extension.shade_table(view, &mut lights, &TABLE_KINDS)
+            let world = crate::WorldLightSlots {
+                origin: self.retained.set_to_scene(None),
+                slots: self.retained.world_light_slots_held(),
+            };
+            extension.shade_table(view, &mut lights, &TABLE_KINDS, &world)
         });
         (lights, shade)
     }
@@ -4788,6 +4841,7 @@ mod list_tests {
             claim: None,
             held: false,
             no_cast: false,
+            owner: 0,
             uv_base: None,
             effect_entries: Vec::new(),
             engine_run: [0; 2],

@@ -69,7 +69,8 @@ impl RetainedSet {
     /// call binds. Only the alpha casts need the texture group: one change of layout in the pass,
     /// and one set of the group ([`cast_table`]). `room` is the slots of the segment of the
     /// records ([`Slot::fits`]). A slot that would cast but whose cast is off ([`Slot::no_cast`]:
-    /// the engine does not draw its shape) is counted in `count` and left out.
+    /// the engine does not draw its shape) is counted in `count` and left out. The cast of a lamp
+    /// takes only the slots that [`RetainedSet::lamp_casters`] found in its light.
     fn cast_order(
         &self,
         cast: &TableCast,
@@ -82,33 +83,82 @@ impl RetainedSet {
         let planes = crate::matrix::toward_light(crate::matrix::planes64(&cast.view_projection), cast.toward_sun);
         let eye = cast.eye;
         let mut order = Vec::new();
-        for (index, (slot, cull)) in self.slots.iter().zip(&self.cull).enumerate() {
-            let Some(s) = slot else { continue };
+        let mut take = |index: usize| {
+            let Some(s) = &self.slots[index] else { return };
             // The shapes' own passes: a land variant is a view's, not a cast's.
             let taken = cast.classes & (1 << s.class.min(31)) != 0 && s.in_view(false) && s.fits(index as u32, room);
-            if !taken || slot_verdict(cull, true, &planes) != Verdict::Drawn {
-                continue;
+            if !taken || slot_verdict(&self.cull[index], true, &planes) != Verdict::Drawn {
+                return;
             }
             let key = &self.bucket_table.keys[s.bucket as usize].key;
             if !draw_casts(key) {
-                continue;
+                return;
             }
             // The rigid parts of an actor (a helmet, a weapon) go with its skinned ones.
             let actor = s.flags & INSTANCE_SKINNED != 0 || s.class == scene::CLASS_UNKNOWN;
             if actor && !within_reach(&s.bound, eye, cast.actor_distance) {
-                continue;
+                return;
+            }
+            if cast.lamp.is_some_and(|lamp| lamp.owns(s.owner)) {
+                return;
             }
             if s.no_cast {
                 count.withheld += 1;
                 count.withheld_triangles += s.ranges.iter().map(|&(_, n)| triangles(key.topology, n)).sum::<u64>();
-                continue;
+                return;
             }
             let alpha = self.cast_group_table.keys[s.cast_group as usize].alpha;
             let unit = if alpha && alpha_by_bucket { s.bucket } else { s.cast_group };
             order.push((unit, alpha, index as u32));
+        };
+        let of_lamp = cast
+            .lamp
+            .and_then(|lamp| self.lamp_slots.iter().find(|(held, _)| *held == lamp));
+        match of_lamp {
+            Some((_, slots)) => slots.iter().for_each(|&slot| take(slot as usize)),
+            None => (0..self.slots.len()).for_each(take),
         }
         order.sort_unstable_by_key(|&(unit, alpha, slot)| (alpha, unit, slot));
         order
+    }
+
+    /// See [`crate::Replay::lamp_casters`]. `frame` goes into the number of a lamp with a skinned
+    /// shape in its light: its bones move without a sign in the slot.
+    pub(crate) fn lamp_casters(&mut self, lamps: &[crate::Lamp], classes: u32, frame: u64) -> Vec<u64> {
+        use std::hash::Hasher;
+        let mut stamps: Vec<_> = lamps.iter().map(|_| rustc_hash::FxHasher::default()).collect();
+        // The lists keep their memory from frame to frame.
+        self.lamp_slots.resize_with(lamps.len(), || (lamps[0], Vec::new()));
+        for ((held, slots), lamp) in self.lamp_slots.iter_mut().zip(lamps) {
+            *held = *lamp;
+            slots.clear();
+        }
+        if lamps.is_empty() {
+            return Vec::new();
+        }
+        for (index, slot) in self.slots.iter().enumerate() {
+            let Some(s) = slot else { continue };
+            if classes & (1 << s.class.min(31)) == 0 || s.no_cast || !s.in_view(false) {
+                continue;
+            }
+            let skinned = s.flags & INSTANCE_SKINNED != 0;
+            for ((lamp, slots), stamp) in self.lamp_slots.iter_mut().zip(&mut stamps) {
+                if !lamp.reaches(&s.bound) || lamp.owns(s.owner) {
+                    continue;
+                }
+                slots.push(index as u32);
+                stamp.write_u32(index as u32);
+                stamp.write_u32(s.id);
+                stamp.write_u32(s.geometry);
+                if skinned {
+                    stamp.write_u64(frame);
+                } else {
+                    s.world[..12].iter().for_each(|v| stamp.write_u32(v.to_bits()));
+                    s.exact.iter().for_each(|v| stamp.write_u64(v.to_bits()));
+                }
+            }
+        }
+        stamps.iter().map(|stamp| stamp.finish()).collect()
     }
 }
 
@@ -122,7 +172,7 @@ pub(crate) fn cast_table(
     set: &mut RetainedSet,
     cast: &TableCast,
 ) -> CastCount {
-    let count = cast_counted(pass, renderer, set, cast);
+    let count = cast_views(pass, renderer, set, &[(*cast, None)]);
     if crate::switches().cast_frames {
         println!(
             "table cast: frame {}, cascade {}: {} casters, {} triangles{}",
@@ -136,39 +186,45 @@ pub(crate) fn cast_table(
     count
 }
 
-/// The work of [`cast_table`].
-fn cast_counted(
+/// Casts the table into the views of one pass ([`crate::Replay::cast_table_views`]).
+pub(crate) fn cast_table_views(
     pass: &mut wgpu::RenderPass<'static>,
     renderer: &mut Renderer,
     set: &mut RetainedSet,
-    cast: &TableCast,
+    views: &[(TableCast, [u32; 4])],
 ) -> CastCount {
-    let mut count = CastCount::default();
-    if set.instances.is_empty() {
-        return count;
-    }
-    let tier_c = renderer.tier == crate::request::TextureTier::C;
-    let order = set.cast_order(cast, renderer.retained_records, tier_c, &mut count);
-    if order.is_empty() {
-        return count;
-    }
-    let Some(scene_slot) = crate::engine::views::take_slot(&mut renderer.scene_slots_used, SCENE_SLOTS) else {
-        count.no_slot = true;
-        return count;
-    };
-    renderer.scene_slots_most = renderer.scene_slots_most.max(renderer.scene_slots_used);
-    // The cascade's box is the view, in the space of the set as the slots' matrices are.
-    let box_in_set = set.set_space(&cast.view_projection);
-    let mut scene: SceneData = bytemuck::Zeroable::zeroed();
-    scene.view = box_in_set.map(|v| v as f32);
-    scene.projection = IDENTITY;
-    renderer.write_scene(scene_slot, &scene);
+    let views: Vec<_> = views.iter().map(|&(cast, area)| (cast, Some(area))).collect();
+    cast_views(pass, renderer, set, &views)
+}
 
-    // The arguments of every call first: they go to the GPU in one write. A call is one unit of
-    // `cast_order`: its cast group (all the slots of a bucket with one alpha value are in one
-    // group), the bucket whose textures it binds (tier C's alpha casts), and its arguments.
-    let mut args = Vec::new();
-    let mut calls: Vec<(u32, Option<u32>, std::ops::Range<usize>)> = Vec::new();
+/// A call of a cast: its cast group, the bucket whose textures it binds (tier C's alpha casts),
+/// and its arguments.
+struct CastCall {
+    group: u32,
+    stage_bucket: Option<u32>,
+    args: std::ops::Range<usize>,
+}
+
+/// A view of a pass, ready to draw: its matrix (`cast_view` of the shader), its rectangle of the
+/// target ([`None`]: all of it) and its calls, the opaque ones first.
+struct CastView {
+    matrix: [f32; 16],
+    area: Option<[u32; 4]>,
+    calls: Vec<CastCall>,
+    opaque: usize,
+}
+
+/// The arguments and the calls of the casts in `order` ([`RetainedSet::cast_order`]). A call is one
+/// unit of the order. The arguments go behind those in `args`.
+fn cast_calls(
+    set: &RetainedSet,
+    order: &[(u32, bool, u32)],
+    tier_c: bool,
+    args: &mut Vec<IndirectArgs>,
+    count: &mut CastCount,
+) -> (Vec<CastCall>, usize) {
+    let mut calls = Vec::new();
+    let mut opaque = 0;
     let mut at = 0;
     while at < order.len() {
         let (unit, alpha, _) = order[at];
@@ -210,18 +266,72 @@ fn cast_counted(
         }
         if let Some(group) = group.filter(|_| args.len() > start) {
             let stage_bucket = (alpha && tier_c).then_some(unit);
-            calls.push((group, stage_bucket, start..args.len()));
+            opaque += usize::from(!alpha);
+            calls.push(CastCall {
+                group,
+                stage_bucket,
+                args: start..args.len(),
+            });
         }
     }
-    let (buffer, first) = renderer.cast_args_room(&args);
-    count.calls = calls.len() as u32;
+    (calls, opaque)
+}
 
-    // What every call shares goes on once in the pass: the cascade's scene, the defaults and the
-    // instances. A pipeline and the pools go on only when they change. At each set of a group,
-    // wgpu marks each of its textures for its init, and the texture arrays of tier A hold
-    // thousands: they go on once, at the first alpha cast. The two cast layouts share the
-    // frame's group layout, so the change from the opaque layout to the alpha layout keeps
-    // group 0 (`PipelineMaker::cast_layout`).
+/// The work of [`cast_table`] and [`cast_table_views`].
+fn cast_views(
+    pass: &mut wgpu::RenderPass<'static>,
+    renderer: &mut Renderer,
+    set: &mut RetainedSet,
+    casts: &[(TableCast, Option<[u32; 4]>)],
+) -> CastCount {
+    let mut count = CastCount::default();
+    if set.instances.is_empty() {
+        return count;
+    }
+    let tier_c = renderer.tier == crate::request::TextureTier::C;
+    // The arguments of every view first: they go to the GPU in one write.
+    let mut args = Vec::new();
+    let mut views = Vec::with_capacity(casts.len());
+    for (cast, area) in casts {
+        let order = set.cast_order(cast, renderer.retained_records, tier_c, &mut count);
+        if order.is_empty() {
+            continue;
+        }
+        // The box of the cast is the view, in the space of the set as the slots' matrices are.
+        let matrix = set.set_space(&cast.view_projection).map(|v| v as f32);
+        let (calls, opaque) = cast_calls(set, &order, tier_c, &mut args, &mut count);
+        count.calls += calls.len() as u32;
+        views.push(CastView {
+            matrix,
+            area: *area,
+            calls,
+            opaque,
+        });
+    }
+    let (Some((cast, _)), Some(first_view)) = (casts.first(), views.first()) else {
+        return count;
+    };
+    // One scene for the pass, with no fact of the frame in it: a cast takes no light and no shade.
+    let Some(scene_slot) = crate::engine::views::take_slot(&mut renderer.scene_slots_used, SCENE_SLOTS) else {
+        return CastCount {
+            no_slot: true,
+            ..Default::default()
+        };
+    };
+    renderer.scene_slots_most = renderer.scene_slots_most.max(renderer.scene_slots_used);
+    let mut scene: SceneData = bytemuck::Zeroable::zeroed();
+    scene.view = first_view.matrix;
+    scene.projection = IDENTITY;
+    renderer.write_scene(scene_slot, &scene);
+    let (buffer, first) = renderer.cast_args_room(&args);
+
+    // What every call shares goes on once in the pass: the scene, the defaults and the instances. A
+    // pipeline and the pools go on only when they change. At each set of a group, wgpu marks each
+    // texture of it and of the groups after it for its init, and the texture arrays of tier A hold
+    // thousands: they go on once, at the first alpha cast, and the matrix of a view is an
+    // immediate, not a part of group 0. The two cast layouts share the frame's group layout and
+    // the size of the immediates, so the change from the opaque layout to the alpha layout
+    // keeps group 0 (`PipelineMaker::cast_layout`).
     pass.set_bind_group(0, &*renderer.frame_group, &[scene_slot * SCENE_SIZE as u32]);
     pass.set_vertex_buffer(1, renderer.defaults.slice(..));
     pass.set_vertex_buffer(2, renderer.instance_buffer.slice(..));
@@ -230,59 +340,78 @@ fn cast_counted(
     let mut bound_pools: Option<(Rc<wgpu::Buffer>, Rc<wgpu::Buffer>)> = None;
     let mut arrays_bound = false;
     let mut alpha_layout = false;
-    for (group, stage_bucket, range) in calls {
-        let group = &set.cast_groups[group as usize];
-        let alpha = group.key.alpha;
-        let key = CastPipelineKey {
-            fvf: group.key.fvf,
-            stride: group.key.stride,
-            topology: group.key.topology,
-            cull: group.key.cull,
-            alpha,
-            depth: cast.depth_format,
-            bias: cast.depth_bias,
-            unclipped: cast.unclipped_depth,
-        };
-        let Some(pipeline) = renderer.cast_pipeline(key) else {
-            continue;
-        };
-        if !bound_pipeline.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &pipeline)) {
-            pass.set_pipeline(&pipeline);
-            bound_pipeline = Some(pipeline);
-            // wgpu flushes the texture group again at each change into the alpha layout, also
-            // with no new set of it: the count follows the changes.
-            if alpha && !alpha_layout && !tier_c {
-                count.array_binds += 1;
+    let mut bound_view = None;
+    // The opaque casts of all views, then the alpha casts of all views: one change of the layout.
+    for alpha_part in [false, true] {
+        for (index, view) in views.iter().enumerate() {
+            let (opaque, alpha) = view.calls.split_at(view.opaque);
+            let calls = if alpha_part { alpha } else { opaque };
+            if calls.is_empty() {
+                continue;
             }
-            alpha_layout = alpha;
-        }
-        if let Some(bucket) = stage_bucket {
-            // Tier C: each bucket's own textures of the stages.
-            let bucket = &set.buckets[bucket as usize];
-            let stages = renderer.stage_group(bucket.textures, bucket.samplers, None);
-            pass.set_bind_group(1, &*stages, &[]);
-        } else if alpha && !arrays_bound {
-            pass.set_bind_group(1, &*renderer.array_group_for(None), &[]);
-            arrays_bound = true;
-        }
-        let same_pools = bound_pools
-            .as_ref()
-            .is_some_and(|(vertices, indexes)| Rc::ptr_eq(vertices, &group.vertices) && Rc::ptr_eq(indexes, &group.indexes));
-        if !same_pools {
-            pass.set_vertex_buffer(0, group.vertices.slice(..));
-            pass.set_index_buffer(group.indexes.slice(..), wgpu::IndexFormat::Uint16);
-            bound_pools = Some((group.vertices.clone(), group.indexes.clone()));
-        }
-        if renderer.indirect {
-            let offset = ((first + range.start) * ARGS_SIZE) as u64;
-            pass.multi_draw_indexed_indirect(&buffer, offset, range.len() as u32);
-        } else {
-            for a in &args[range] {
-                pass.draw_indexed(
-                    a.first_index..a.first_index + a.index_count,
-                    a.base_vertex,
-                    a.first_instance..a.first_instance + 1,
-                );
+            if bound_view.replace(index) != Some(index) {
+                pass.set_immediates(0, bytemuck::cast_slice(&view.matrix));
+                if let Some([x, y, width, height]) = view.area {
+                    pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(x, y, width, height);
+                }
+            }
+            for call in calls {
+                let group = &set.cast_groups[call.group as usize];
+                let alpha = group.key.alpha;
+                let key = CastPipelineKey {
+                    fvf: group.key.fvf,
+                    stride: group.key.stride,
+                    topology: group.key.topology,
+                    // D3DCULL_NONE for a lamp.
+                    cull: if cast.lamp.is_some() { 1 } else { group.key.cull },
+                    alpha,
+                    depth: cast.depth_format,
+                    bias: cast.depth_bias,
+                    unclipped: cast.unclipped_depth,
+                };
+                let Some(pipeline) = renderer.cast_pipeline(key) else {
+                    continue;
+                };
+                if !bound_pipeline.as_ref().is_some_and(|bound| Rc::ptr_eq(bound, &pipeline)) {
+                    pass.set_pipeline(&pipeline);
+                    bound_pipeline = Some(pipeline);
+                    // wgpu flushes the texture group again at each change into the alpha layout, also
+                    // with no new set of it: the count follows the changes.
+                    if alpha && !alpha_layout && !tier_c {
+                        count.array_binds += 1;
+                    }
+                    alpha_layout = alpha;
+                }
+                if let Some(bucket) = call.stage_bucket {
+                    // Tier C: each bucket's own textures of the stages.
+                    let bucket = &set.buckets[bucket as usize];
+                    let stages = renderer.stage_group(bucket.textures, bucket.samplers, None);
+                    pass.set_bind_group(1, &*stages, &[]);
+                } else if alpha && !arrays_bound {
+                    pass.set_bind_group(1, &*renderer.array_group_for(None), &[]);
+                    arrays_bound = true;
+                }
+                let same_pools = bound_pools.as_ref().is_some_and(|(vertices, indexes)| {
+                    Rc::ptr_eq(vertices, &group.vertices) && Rc::ptr_eq(indexes, &group.indexes)
+                });
+                if !same_pools {
+                    pass.set_vertex_buffer(0, group.vertices.slice(..));
+                    pass.set_index_buffer(group.indexes.slice(..), wgpu::IndexFormat::Uint16);
+                    bound_pools = Some((group.vertices.clone(), group.indexes.clone()));
+                }
+                if renderer.indirect {
+                    let offset = ((first + call.args.start) * ARGS_SIZE) as u64;
+                    pass.multi_draw_indexed_indirect(&buffer, offset, call.args.len() as u32);
+                } else {
+                    for a in &args[call.args.clone()] {
+                        pass.draw_indexed(
+                            a.first_index..a.first_index + a.index_count,
+                            a.base_vertex,
+                            a.first_instance..a.first_instance + 1,
+                        );
+                    }
+                }
             }
         }
     }
@@ -313,6 +442,7 @@ mod tests {
             eye: [0.0; 3],
             actor_distance: 4000.0,
             cascade: 0,
+            lamp: None,
         }
     }
 
@@ -502,6 +632,75 @@ mod tests {
         set.slots[near].as_mut().unwrap().bones_first = NO_BONES;
         set.cull[near] = CullEntry::of(set.slots[near].as_ref());
         assert!(cast_slots(&set, &cast(ACTOR)).is_empty());
+    }
+
+    /// A lamp's own object casts no shadow of it: its lantern, or the person who carries it, of any
+    /// size. Another lamp's object does, and so does a shape beside the lamp.
+    #[test]
+    fn the_object_of_a_lamp_casts_no_shadow_of_it() {
+        let mut set = RetainedSet::new();
+        let bowl = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 500.0], OPAQUE);
+        let table = put(&mut set, 2, scene::CLASS_OBJECT, [0.0, 0.0, 510.0], OPAQUE);
+        set.set_owner(1, 7);
+        let of_lamp = |set: &RetainedSet, owner: u32| {
+            let mut cast = cast(OBJECT);
+            cast.lamp = Some(crate::Lamp {
+                place: [0.0, 0.0, 500.0],
+                reach: 200.0,
+                owner,
+            });
+            let mut casters = cast_slots(set, &cast);
+            casters.sort_unstable();
+            casters
+        };
+        let both = [bowl as u32, table as u32];
+        assert_eq!(of_lamp(&set, 7), [table as u32]);
+        assert_eq!(of_lamp(&set, 8), both);
+        // A light that no object holds, and shapes with no object.
+        assert_eq!(of_lamp(&set, 0), both);
+        // The sun's shadow has them all.
+        assert_eq!(cast_slots(&set, &cast(OBJECT)).len(), 2);
+        // The stamp of a map changes when a shape joins the lamp's object.
+        let lamp = crate::Lamp {
+            place: [0.0, 0.0, 500.0],
+            reach: 200.0,
+            owner: 7,
+        };
+        let before = set.lamp_casters(&[lamp], OBJECT, 0);
+        assert_eq!(before, set.lamp_casters(&[lamp], OBJECT, 1));
+        set.set_owner(2, 7);
+        assert_ne!(before, set.lamp_casters(&[lamp], OBJECT, 0));
+        // A record of the instance takes its object away.
+        set.set_owner(1, 0);
+        set.lamp_casters(&[lamp], OBJECT, 0);
+        assert_eq!(of_lamp(&set, 7), [bowl as u32]);
+    }
+
+    /// The casts of a lamp take the slots of the last walk, and find the same casters as a walk
+    /// of their own.
+    #[test]
+    fn the_faces_of_a_lamp_share_one_walk() {
+        let mut set = RetainedSet::new();
+        let near = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 510.0], OPAQUE);
+        put(&mut set, 2, scene::CLASS_OBJECT, [300.0, 0.0, 500.0], OPAQUE);
+        put(&mut set, 3, scene::CLASS_OBJECT, [0.0, 0.0, 520.0], OPAQUE);
+        set.slots[2].as_mut().unwrap().no_cast = true;
+        let lamp = |x: f64| crate::Lamp {
+            place: [x, 0.0, 500.0],
+            reach: 100.0,
+            owner: 0,
+        };
+        let mut of_lamp = cast(OBJECT);
+        of_lamp.lamp = Some(lamp(0.0));
+        let alone = cast_slots(&set, &of_lamp);
+        assert_eq!(alone, [near as u32]);
+        set.lamp_casters(&[lamp(300.0), lamp(0.0)], OBJECT, 0);
+        assert_eq!(cast_slots(&set, &of_lamp), alone);
+        // Out of the light of the walk's lamps: the list is what the cast reads.
+        assert!(set.lamp_slots[1].1.iter().eq(&[near as u32]));
+        // No lamp leaves no list behind.
+        set.lamp_casters(&[], OBJECT, 0);
+        assert!(set.lamp_slots.is_empty());
     }
 
     #[test]

@@ -68,6 +68,7 @@ pub mod geometry_stream;
 pub mod hook;
 pub mod install;
 pub mod instance_stream;
+pub mod lamp_shade;
 pub mod land_grid;
 pub mod light_stream;
 pub mod link;

@@ -67,6 +67,22 @@ pub trait Replay {
     fn cast_table(&mut self, _pass: &mut wgpu::RenderPass<'static>, _cast: &TableCast) -> CastCount {
         CastCount::default()
     }
+
+    /// Casts the table into several views of one pass, each into its own rectangle of the target
+    /// (x, y, width, height): the faces of a lamp. One pass with six views costs much less than six
+    /// passes: wgpu checks all bound resources for each pass. The views have one depth format and
+    /// one kind of view (all of a lamp, or none). The default casts nothing.
+    fn cast_table_views(&mut self, _pass: &mut wgpu::RenderPass<'static>, _views: &[(TableCast, [u32; 4])]) -> CastCount {
+        CastCount::default()
+    }
+
+    /// A number for each lamp that changes when a shape of `classes` in its light moves, comes or
+    /// goes: the lamp's map must then be drawn again. A person in the light changes it in each
+    /// frame. The shapes that it finds are kept for the casts of these lamps in the same frame
+    /// ([`TableCast::lamp`]), so that the six faces of a lamp do not walk the table again.
+    fn lamp_casters(&mut self, lamps: &[Lamp], _classes: u32) -> Vec<u64> {
+        vec![0; lamps.len()]
+    }
 }
 
 /// One cast of the table into a cascade of the extension's sun shadow map ([`Replay::cast_table`]).
@@ -101,6 +117,37 @@ pub struct TableCast {
     pub actor_distance: f32,
     /// The index of the cascade, for the line of each cast (`MGE_XE_CAST_FRAMES`).
     pub cascade: u32,
+    /// The cast of a lamp: a view in perspective from it. The casts then have no face cull, so
+    /// that a wall with one side stops the light from both, and the lamp's own object does not cast
+    /// ([`Lamp::owner`]).
+    pub lamp: Option<Lamp>,
+}
+
+/// A lamp whose light the table's shapes stop ([`TableCast::lamp`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lamp {
+    /// Its place in the world of the game, and how far its light goes.
+    pub place: [f64; 3],
+    pub reach: f32,
+    /// The number of the object that holds the lamp, 0 for none: its lantern, or the person who
+    /// carries it. The shapes of this object do not cast.
+    pub owner: u32,
+}
+
+impl Lamp {
+    /// The shape of the object `owner` is part of the lamp's own object.
+    pub(crate) fn owns(&self, owner: u32) -> bool {
+        owner != 0 && owner == self.owner
+    }
+
+    /// The light meets the bound.
+    pub(crate) fn reaches(&self, bound: &[f32; 4]) -> bool {
+        self.distance(bound) <= self.reach as f64 + bound[3] as f64
+    }
+
+    fn distance(&self, bound: &[f32; 4]) -> f64 {
+        (0..3).map(|i| (bound[i] as f64 - self.place[i]).powi(2)).sum::<f64>().sqrt()
+    }
 }
 
 /// What one cast drew ([`Replay::cast_table`]).
@@ -246,6 +293,20 @@ impl Replay for Replayer<'_> {
         match self.table.as_deref_mut() {
             Some(set) => crate::retained::cast_table(pass, self.renderer, set, cast),
             None => CastCount::default(),
+        }
+    }
+
+    fn cast_table_views(&mut self, pass: &mut wgpu::RenderPass<'static>, views: &[(TableCast, [u32; 4])]) -> CastCount {
+        match self.table.as_deref_mut() {
+            Some(set) => crate::retained::cast_table_views(pass, self.renderer, set, views),
+            None => CastCount::default(),
+        }
+    }
+
+    fn lamp_casters(&mut self, lamps: &[Lamp], classes: u32) -> Vec<u64> {
+        match self.table.as_deref_mut() {
+            Some(set) => set.lamp_casters(lamps, classes, self.renderer.counts.frames as u64),
+            None => vec![0; lamps.len()],
         }
     }
 

@@ -168,7 +168,11 @@ pub mod tag {
     pub const LIGHT_GONE: u32 = 33;
     /// The lights of the world that are on (`world_lights`): the number, then their keys. Sent
     /// at the start of a world scene when the set changed. The values of each light go as
-    /// [`LIGHT`] records before it. The helper: `RetainedSet::set_world_lights`.
+    /// [`LIGHT`] records before it. Then the object that holds each light, in the order of the keys
+    /// ([`INSTANCE_OWNER`]; 0: none); a capture of before 2026-12-30 ends after the keys. Then what each
+    /// object covers of its light (`lamp_shade`), a word with three bytes: the degrees from straight
+    /// up, the degrees from straight down, and the size of the covering parts in world units; 0 for
+    /// nothing. The helper: `RetainedSet::set_world_lights`, `set_light_holders`.
     pub const WORLD_LIGHTS: u32 = 34;
     /// The particles of a particle system's draw, before its [`INSTANCE_DRAW`]: the key of its
     /// geometry (the address of the particle data), the count, the radius, the camera's right
@@ -281,6 +285,12 @@ pub mod tag {
     /// `INSTANCE` record of the id sets the cast on, so after a reset the state goes again at the
     /// first test after the instance's record.
     pub const INSTANCE_CAST: u32 = 55;
+    /// The object that a retained instance is part of, when that object holds a light of the world
+    /// (a lantern, a brazier, a person with a torch): the instance's id, then the number of the
+    /// object, which its lights have in [`WORLD_LIGHTS`]. A number is not used again. The shape
+    /// casts no shadow of these lights. An `INSTANCE` record of the id takes the object away, so the
+    /// plugin sends this after it.
+    pub const INSTANCE_OWNER: u32 = 56;
 }
 
 /// The bits of the flags word of a [`tag::SHAPE`] record (`shape_stream`). An
