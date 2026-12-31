@@ -63,6 +63,7 @@ pub mod failure;
 #[cfg(feature = "rig")]
 pub mod frame;
 pub mod freed_fill;
+pub mod game_screenshot;
 pub mod geometry_stream;
 pub mod hook;
 pub mod install;

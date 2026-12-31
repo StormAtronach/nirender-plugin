@@ -296,6 +296,11 @@ pub unsafe fn install() -> Result<String, String> {
     // The shapes the engine destroys on another thread.
     crate::worker_events::install();
     crate::freed_fill::install();
+    // The lock of the back buffer fails without the setting on the game's own device alone.
+    #[cfg(not(test))]
+    if crate::link_client::own_d3d8() {
+        crate::game_screenshot::install();
+    }
 
     let mut failed = 0;
     // A port left uninstalled to measure its own cost (`NIRENDER_SKIP_PORT=<name>`). Only a
