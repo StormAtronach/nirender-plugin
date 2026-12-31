@@ -865,6 +865,8 @@ struct InstanceEntry {
 
 pub struct RetainedSet {
     slots: Vec<Option<Slot>>,
+    /// The slots in the light of each lamp of the last [`RetainedSet::lamp_casters`].
+    lamp_slots: Vec<(crate::Lamp, Vec<u32>)>,
     /// The cull's record of each slot (`refresh_cull`), and the draw ranges of all slots.
     cull: Vec<CullEntry>,
     ranges_total: usize,
@@ -1028,6 +1030,7 @@ impl RetainedSet {
             shown: Vec::new(),
             shown_ids: FxHashSet::default(),
             slots: Vec::new(),
+            lamp_slots: Vec::new(),
             cull: Vec::new(),
             ranges_total: 0,
             free: Vec::new(),

@@ -70,8 +70,9 @@ pub trait Replay {
 
     /// A number for each lamp that changes when a shape of `classes` in its light moves, comes or
     /// goes: the lamp's map must then be drawn again. A person in the light changes it in each
-    /// frame.
-    fn lamp_casters(&self, lamps: &[Lamp], _classes: u32) -> Vec<u64> {
+    /// frame. The shapes that it finds are kept for the casts of these lamps in the same frame
+    /// ([`TableCast::lamp`]), so that the six faces of a lamp do not walk the table again.
+    fn lamp_casters(&mut self, lamps: &[Lamp], _classes: u32) -> Vec<u64> {
         vec![0; lamps.len()]
     }
 }
@@ -287,8 +288,8 @@ impl Replay for Replayer<'_> {
         }
     }
 
-    fn lamp_casters(&self, lamps: &[Lamp], classes: u32) -> Vec<u64> {
-        match self.table.as_deref() {
+    fn lamp_casters(&mut self, lamps: &[Lamp], classes: u32) -> Vec<u64> {
+        match self.table.as_deref_mut() {
             Some(set) => set.lamp_casters(lamps, classes, self.renderer.counts.frames as u64),
             None => vec![0; lamps.len()],
         }

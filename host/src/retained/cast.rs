@@ -69,7 +69,8 @@ impl RetainedSet {
     /// call binds. Only the alpha casts need the texture group: one change of layout in the pass,
     /// and one set of the group ([`cast_table`]). `room` is the slots of the segment of the
     /// records ([`Slot::fits`]). A slot that would cast but whose cast is off ([`Slot::no_cast`]:
-    /// the engine does not draw its shape) is counted in `count` and left out.
+    /// the engine does not draw its shape) is counted in `count` and left out. The cast of a lamp
+    /// takes only the slots that [`RetainedSet::lamp_casters`] found in its light.
     fn cast_order(
         &self,
         cast: &TableCast,
@@ -82,33 +83,40 @@ impl RetainedSet {
         let planes = crate::matrix::toward_light(crate::matrix::planes64(&cast.view_projection), cast.toward_sun);
         let eye = cast.eye;
         let mut order = Vec::new();
-        for (index, (slot, cull)) in self.slots.iter().zip(&self.cull).enumerate() {
-            let Some(s) = slot else { continue };
+        let mut take = |index: usize| {
+            let Some(s) = &self.slots[index] else { return };
             // The shapes' own passes: a land variant is a view's, not a cast's.
             let taken = cast.classes & (1 << s.class.min(31)) != 0 && s.in_view(false) && s.fits(index as u32, room);
-            if !taken || slot_verdict(cull, true, &planes) != Verdict::Drawn {
-                continue;
+            if !taken || slot_verdict(&self.cull[index], true, &planes) != Verdict::Drawn {
+                return;
             }
             let key = &self.bucket_table.keys[s.bucket as usize].key;
             if !draw_casts(key) {
-                continue;
+                return;
             }
             // The rigid parts of an actor (a helmet, a weapon) go with its skinned ones.
             let actor = s.flags & INSTANCE_SKINNED != 0 || s.class == scene::CLASS_UNKNOWN;
             if actor && !within_reach(&s.bound, eye, cast.actor_distance) {
-                continue;
+                return;
             }
             if cast.lamp.is_some_and(|lamp| lamp.owns(s.owner)) {
-                continue;
+                return;
             }
             if s.no_cast {
                 count.withheld += 1;
                 count.withheld_triangles += s.ranges.iter().map(|&(_, n)| triangles(key.topology, n)).sum::<u64>();
-                continue;
+                return;
             }
             let alpha = self.cast_group_table.keys[s.cast_group as usize].alpha;
             let unit = if alpha && alpha_by_bucket { s.bucket } else { s.cast_group };
             order.push((unit, alpha, index as u32));
+        };
+        let of_lamp = cast
+            .lamp
+            .and_then(|lamp| self.lamp_slots.iter().find(|(held, _)| *held == lamp));
+        match of_lamp {
+            Some((_, slots)) => slots.iter().for_each(|&slot| take(slot as usize)),
+            None => (0..self.slots.len()).for_each(take),
         }
         order.sort_unstable_by_key(|&(unit, alpha, slot)| (alpha, unit, slot));
         order
@@ -116,9 +124,15 @@ impl RetainedSet {
 
     /// See [`crate::Replay::lamp_casters`]. `frame` goes into the number of a lamp with a skinned
     /// shape in its light: its bones move without a sign in the slot.
-    pub(crate) fn lamp_casters(&self, lamps: &[crate::Lamp], classes: u32, frame: u64) -> Vec<u64> {
+    pub(crate) fn lamp_casters(&mut self, lamps: &[crate::Lamp], classes: u32, frame: u64) -> Vec<u64> {
         use std::hash::Hasher;
         let mut stamps: Vec<_> = lamps.iter().map(|_| rustc_hash::FxHasher::default()).collect();
+        // The lists keep their memory from frame to frame.
+        self.lamp_slots.resize_with(lamps.len(), || (lamps[0], Vec::new()));
+        for ((held, slots), lamp) in self.lamp_slots.iter_mut().zip(lamps) {
+            *held = *lamp;
+            slots.clear();
+        }
         if lamps.is_empty() {
             return Vec::new();
         }
@@ -128,10 +142,11 @@ impl RetainedSet {
                 continue;
             }
             let skinned = s.flags & INSTANCE_SKINNED != 0;
-            for (lamp, stamp) in lamps.iter().zip(&mut stamps) {
+            for ((lamp, slots), stamp) in self.lamp_slots.iter_mut().zip(&mut stamps) {
                 if !lamp.reaches(&s.bound) || lamp.owns(s.owner) {
                     continue;
                 }
+                slots.push(index as u32);
                 stamp.write_u32(index as u32);
                 stamp.write_u32(s.id);
                 stamp.write_u32(s.geometry);
@@ -579,7 +594,35 @@ mod tests {
         assert_ne!(before, set.lamp_casters(&[lamp], OBJECT, 0));
         // A record of the instance takes its object away.
         set.set_owner(1, 0);
+        set.lamp_casters(&[lamp], OBJECT, 0);
         assert_eq!(of_lamp(&set, 7), [bowl as u32]);
+    }
+
+    /// The casts of a lamp take the slots of the last walk, and find the same casters as a walk
+    /// of their own.
+    #[test]
+    fn the_faces_of_a_lamp_share_one_walk() {
+        let mut set = RetainedSet::new();
+        let near = put(&mut set, 1, scene::CLASS_OBJECT, [0.0, 0.0, 510.0], OPAQUE);
+        put(&mut set, 2, scene::CLASS_OBJECT, [300.0, 0.0, 500.0], OPAQUE);
+        put(&mut set, 3, scene::CLASS_OBJECT, [0.0, 0.0, 520.0], OPAQUE);
+        set.slots[2].as_mut().unwrap().no_cast = true;
+        let lamp = |x: f64| crate::Lamp {
+            place: [x, 0.0, 500.0],
+            reach: 100.0,
+            owner: 0,
+        };
+        let mut of_lamp = cast(OBJECT);
+        of_lamp.lamp = Some(lamp(0.0));
+        let alone = cast_slots(&set, &of_lamp);
+        assert_eq!(alone, [near as u32]);
+        set.lamp_casters(&[lamp(300.0), lamp(0.0)], OBJECT, 0);
+        assert_eq!(cast_slots(&set, &of_lamp), alone);
+        // Out of the light of the walk's lamps: the list is what the cast reads.
+        assert!(set.lamp_slots[1].1.iter().eq(&[near as u32]));
+        // No lamp leaves no list behind.
+        set.lamp_casters(&[], OBJECT, 0);
+        assert!(set.lamp_slots.is_empty());
     }
 
     #[test]
