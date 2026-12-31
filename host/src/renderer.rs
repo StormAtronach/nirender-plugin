@@ -21,7 +21,7 @@ pub(crate) fn frame_group(
     shadow_sampler: &wgpu::Sampler,
     far_land_depth: &wgpu::TextureView,
     soft_depth: &wgpu::TextureView,
-    lamp_shadows: &wgpu::TextureView,
+    point_light_shadows: &wgpu::TextureView,
     clusters: &Clusters,
     lights: &wgpu::Buffer,
     bones: &wgpu::Buffer,
@@ -126,7 +126,7 @@ pub(crate) fn frame_group(
                 },
                 wgpu::BindGroupEntry {
                     binding: 20,
-                    resource: wgpu::BindingResource::TextureView(lamp_shadows),
+                    resource: wgpu::BindingResource::TextureView(point_light_shadows),
                 },
             ],
         },
