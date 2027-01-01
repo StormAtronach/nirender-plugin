@@ -198,5 +198,6 @@ Coordinator). -->
 
 ## License
 
-MIT. The text is in `LICENSE` on GitHub, at <https://github.com/StormAtronach/nirender-plugin/blob/master/LICENSE>,
-and in `LICENSE-nirender.txt` in the archive.
+Copyright (c) 2026 Storm Atronach. GNU General Public License, version 2. The text is in `LICENSE` on GitHub, at
+<https://github.com/StormAtronach/nirender-plugin/blob/master/LICENSE>, and in `COPYING-GPL-2.0.txt` in the archive.
+The versions up to 0.8.5 are under the MIT license.

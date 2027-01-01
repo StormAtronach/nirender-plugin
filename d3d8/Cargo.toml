@@ -2,7 +2,7 @@
 name = "nirender-d3d8"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "GPL-2.0-only"
 description = "The d3d8.dll for a game without a Direct3D device: it gives Direct3DCreate8 to the nirender plugin"
 
 [lib]

@@ -2,7 +2,7 @@
 name = "nirender"
 version = "0.9.0"
 edition = "2021"
-license = "MIT"
+license = "GPL-2.0-only"
 description = "Rust replica of the NiDX8Renderer subsystem of Morrowind.exe, with 1:1 tests against the game code"
 
 [lib]

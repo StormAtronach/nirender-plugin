@@ -74,7 +74,7 @@ The steps:
    not fit on the command line of Windows (v0.2.15).
    The license files go in with them: `COPYING-GPL-2.0.txt` (the text of the GNU General
    Public License, version 2, from the MGE XE repository: the license of MGE XE G7, of
-   MWSE.dll and of watervolumes.dll), `LICENSE-nirender.txt` (this repository's LICENSE),
+   this repository, of MWSE.dll and of watervolumes.dll),
    `THIRD-PARTY-NOTICES.txt` (the crates inside the programs, written by
    `tools/third_party_notices.py` from the MGE XE lock file), and `SOURCES.txt`, which names
    each part of the archive with its license and its source repository at its commit. The
@@ -981,8 +981,8 @@ def sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sou
         "",
         "Each part of the archive, its license, and its complete source at the commit it was",
         "built from. The license texts are in the archive: COPYING-GPL-2.0.txt (the GNU General",
-        "Public License, version 2), LICENSE-nirender.txt (MIT), THIRD-PARTY-NOTICES.txt (the",
-        "crates inside the programs)%s." % (", and the license files of " + outside if outside else ""),
+        "Public License, version 2), THIRD-PARTY-NOTICES.txt (the crates inside the",
+        "programs)%s." % (", and the license files of " + outside if outside else ""),
         "",
         "MGE XE G7 (d3d8.dll, dinput8.dll, MGEXEgui.exe, the MGE XE part of numidium.exe, the",
         "shaders, textures, meshes, the esp and the MGE XE Options mod): GNU General Public",
@@ -990,8 +990,7 @@ def sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sou
         "  %s at %s" % (mge_url, mge_commit),
         "",
         "nirender (Data Files/MWSE/lib/akulakhan.dll, Data Files/MWSE/mods/nirender, the host",
-        "crate of numidium.exe): MIT. numidium.exe as a whole is distributed under the GNU",
-        "General Public License, version 2, since it contains the code of MGE XE G7.",
+        "crate of numidium.exe): GNU General Public License, version 2.",
         "  %s at %s (the tag %s)" % (plugin_url, plugin_commit, plugin_tag),
         "",
     ] + packs_lines(packs)
@@ -1021,9 +1020,7 @@ def license_additions(mge, plugin_url, plugin_tag, sources, stage):
     run([sys.executable, "-I", os.path.join(HERE, "third_party_notices.py"), "--mge", mge, "--out", notices_path])
     gpl = os.path.join(mge, "license.txt")
     assert os.path.isfile(gpl), "the MGE XE repository has no license.txt"
-    plugin_license = os.path.join(PLUGIN, "LICENSE")
-    assert os.path.isfile(plugin_license), "this repository has no LICENSE"
-    return [(gpl, "COPYING-GPL-2.0.txt"), (plugin_license, "LICENSE-nirender.txt"), (notices_path, "THIRD-PARTY-NOTICES.txt"), (sources_path, "SOURCES.txt")]
+    return [(gpl, "COPYING-GPL-2.0.txt"), (notices_path, "THIRD-PARTY-NOTICES.txt"), (sources_path, "SOURCES.txt")]
 
 
 def player_doc_additions(plugin=PLUGIN):
