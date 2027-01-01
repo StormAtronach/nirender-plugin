@@ -1138,19 +1138,26 @@ fn tangent_frame_normal(turned: vec3f, normal: vec3f, tangent: vec4f) -> vec3f {
 }
 
 // The frame of the gradients on the screen: of the position (`position_dx`, `position_dy`) and
-// of the coordinate (`uv_dx`, `uv_dy`). It is constant in each 2 x 2 block of pixels.
-fn gradient_frame_normal(turned: vec3f, normal: vec3f, position_dx: vec3f, position_dy: vec3f, uv_dx: vec2f, uv_dy: vec2f) -> vec3f {
-    // The directions on the surface in which the coordinate's u and v grow, of one length.
+// of the coordinate (`uv_dx`, `uv_dy`). It is constant in each 2 x 2 block of pixels. The two
+// directions on the surface in which u and v grow, the longer of length 1; zeros where the
+// gradients give none. The sums have the sign of `turn`: below 0 for a face that the camera sees
+// in a right-handed space, as the world of the game is (the sign of MGE XES, `pbrTangentFrame`).
+fn gradient_frame(normal: vec3f, position_dx: vec3f, position_dy: vec3f, uv_dx: vec2f, uv_dy: vec2f) -> mat2x3f {
     let across_y = cross(position_dy, normal);
     let across_x = cross(normal, position_dx);
     let u_way = across_y * uv_dx.x + across_x * uv_dy.x;
     let v_way = across_y * uv_dx.y + across_x * uv_dy.y;
     let longest = max(dot(u_way, u_way), dot(v_way, v_way));
     if longest <= 1e-30 {
-        return normal;
+        return mat2x3f();
     }
-    let scale = inverseSqrt(longest);
-    let turned_normal = (u_way * turned.x + v_way * turned.y) * scale + normal * turned.z;
+    let turn = dot(position_dx, across_y);
+    let scale = select(1.0, -1.0, turn < 0.0) * inverseSqrt(longest);
+    return mat2x3f(u_way * scale, v_way * scale);
+}
+
+fn gradient_frame_normal(turned: vec3f, normal: vec3f, position_dx: vec3f, position_dy: vec3f, uv_dx: vec2f, uv_dy: vec2f) -> vec3f {
+    let turned_normal = gradient_frame(normal, position_dx, position_dy, uv_dx, uv_dy) * turned.xy + normal * turned.z;
     let length_now = length(turned_normal);
     if length_now <= 1e-6 {
         return normal;

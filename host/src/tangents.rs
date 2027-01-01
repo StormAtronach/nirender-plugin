@@ -1043,14 +1043,15 @@ struct Out {{
             let length = t.iter().map(|c| c * c).sum::<f32>().sqrt();
             t.map(|c| c / length)
         };
-        for mirrored in [false, true] {
-            // The quad faces the camera: its normal is -z, the way to the eye in the clip space.
+        // The space of the quad is left-handed for the eye (its normal is -z), or right-handed (+z), as
+        // the world of the game is.
+        for (mirrored, toward_eye) in [(false, -1.0), (true, -1.0), (false, 1.0), (true, 1.0)] {
             let corner = |x: f32, y: f32| {
                 let u = 0.8 * x + 0.6 * y;
                 FrameVertex {
                     world: [x, y, 0.0],
                     uv: [if mirrored { -u } else { u }, -0.6 * x + 0.8 * y],
-                    normal: [0.0, 0.0, -1.0],
+                    normal: [0.0, 0.0, toward_eye],
                     clip: [x, y, 0.5, 1.0],
                     tangent: [0.0; 4],
                 }
@@ -1065,12 +1066,19 @@ struct Out {{
                 let agree = largest_difference(&pictures[0], &pictures[1]);
                 let null = largest_difference(&pictures[2], &pictures[1]);
                 println!(
-                    "{backend:?}, mirrored u {mirrored}: tangent {tangent:?}; frames differ by {:.3} levels at most; the null by {:.1}",
+                    "{backend:?}, mirrored u {mirrored}, normal z {toward_eye}: tangent {tangent:?}; frames differ by {:.3} levels at most; the null by {:.1}",
                     agree / LEVEL,
                     null / LEVEL
                 );
-                assert!(agree <= LEVEL, "{backend:?}, mirrored u {mirrored}: {} levels", agree / LEVEL);
-                assert!(null > LEVEL, "{backend:?}, mirrored u {mirrored}: the null does not show");
+                assert!(
+                    agree <= LEVEL,
+                    "{backend:?}, mirrored u {mirrored}, normal z {toward_eye}: {} levels",
+                    agree / LEVEL
+                );
+                assert!(
+                    null > LEVEL,
+                    "{backend:?}, mirrored u {mirrored}, normal z {toward_eye}: the null does not show"
+                );
             }
         }
     }
