@@ -183,8 +183,11 @@ ROOT_FILES = {"d3d8.dll", "dinput8.dll", "MGEXEgui.exe", "numidium.exe", "MWSE.d
 # What an added folder can hold and no player needs: the texts for people, and the parts of MWSE for code editors
 # (core/meta), for its own tests and for the Construction Set.
 NOT_FUNCTIONAL = re.compile(r"(^|/)(readme[^/]*|[^/]*\.md|[^/]*copying-gpl[^/]*)$|^data files/mwse/core/(meta|core tests|csse)/", re.IGNORECASE)
-# MWSE saves the settings of the mods into this folder and does not make it: without the file no Lua runs.
-KEEPS_A_FOLDER = "data files/mwse/config/readme.txt"
+# Two files that NOT_FUNCTIONAL names and the game needs. MWSE saves the settings of the mods into the folder of the
+# first and does not make it: without the file no Lua runs. `core/startLuaMods.lua` loads the second at each start:
+# without it the game ends before the menu (2027-01-01, the first archive of 0.9.1).
+NEEDED = ("data files/mwse/config/readme.txt", "data files/mwse/core/csse/environment.lua")
+LUA_REQUIRE = re.compile(r"""^(?!\s*--).*?\b(?:require|include)\s*\(?\s*["']([^"'\n]+)["']""", re.MULTILINE)
 LICENSE_TEXT = re.compile(r"(^|/)[^/]*licen[sc]e[^/]*$", re.IGNORECASE)
 # The paths of each repository that the build reads or the archive takes: an untracked file
 # under one of them would go into the binaries or the archive without being in the tag.
@@ -995,7 +998,7 @@ def functional_additions(additions):
     NOT_FUNCTIONAL and without the license texts, which LICENSES_FILE takes in."""
     kept, licenses = [], []
     for source, path in additions:
-        if path.lower() == KEEPS_A_FOLDER:
+        if path.lower() in NEEDED:
             kept.append((source, path))
         elif NOT_FUNCTIONAL.search(path):
             continue
@@ -1027,10 +1030,23 @@ def license_additions(mge, plugin_url, plugin_tag, sources, licenses, stage):
     return [(target, LICENSES_FILE)]
 
 
+def missing_modules(texts, left_out):
+    """The Lua modules that a file of the archive asks for and that were left out: `texts` is {path: text} of the Lua
+    files that stay, `left_out` the paths of the additions that do not."""
+    modules = {}
+    for path in left_out:
+        found = re.match(r"data files/mwse/(?:core/lib|core|lib|mods)/(.+?)(?:/init)?\.lua$", path.lower())
+        if found:
+            modules[found.group(1).replace("/", ".")] = path
+    return sorted("%s asks for %s" % (path, modules[name.lower().replace("/", ".").replace("\\", ".")])
+                  for path, text in texts.items() for name in LUA_REQUIRE.findall(text)
+                  if name.lower().replace("/", ".").replace("\\", ".") in modules)
+
+
 def extra_files(paths):
     """The files of the archive that no player needs: what NOT_FUNCTIONAL names, and what is beside Data Files and not
     in ROOT_FILES."""
-    return sorted(path for path in paths if path.lower() != KEEPS_A_FOLDER
+    return sorted(path for path in paths if path.lower() not in NEEDED
                   and (NOT_FUNCTIONAL.search(path) or not path.startswith("Data Files/") and path not in ROOT_FILES))
 
 
@@ -1038,14 +1054,20 @@ def test_functional_additions():
     """Only what the game needs goes into the archive, and a license text goes into the one file for them."""
     paths = ["MWSE.dll", "lua51.dll", "Data Files/MWSE/core/initialize.lua", "Data Files/MWSE/config/readme.txt",
              "Data Files/MWSE/core/readme.txt", "Data Files/MWSE/core/meta/lib/tes3.lua", "Data Files/MWSE/core/core tests/main.lua",
-             "Data Files/MWSE/core/csse/main.lua", "Data Files/MWSE/core/lib/unitwind/unitwind.lua", "Data Files/Textures/mwse/Pelagiad License.txt",
+             "Data Files/MWSE/core/csse/main.lua", "Data Files/MWSE/core/csse/environment.lua", "Data Files/MWSE/core/lib/unitwind/unitwind.lua", "Data Files/Textures/mwse/Pelagiad License.txt",
              "Water Volumes Readme.md", "Water Volumes COPYING-GPL-2.0.txt", "Water Volumes LICENSE.txt", "notes.txt"]
     kept, licenses = functional_additions([("x", path) for path in paths])
-    assert [path for _, path in kept] == [paths[i] for i in (0, 1, 2, 3, 8, 13)], kept
+    assert [path for _, path in kept] == [paths[i] for i in (0, 1, 2, 3, 8, 9, 14)], kept
     assert [path for _, path in licenses] == ["Data Files/Textures/mwse/Pelagiad License.txt", "Water Volumes LICENSE.txt"], licenses
     assert extra_files([path for _, path in kept] + [LICENSES_FILE, "numidium.exe"]) == ["notes.txt"]
     assert extra_files(["MANIFEST.txt", "Numidium docs/README.md", "Data Files/shaders/core/README.txt", "d3d8.dll"]) == [
         "Data Files/shaders/core/README.txt", "MANIFEST.txt", "Numidium docs/README.md"]
+    start = "Data Files/MWSE/core/startLuaMods.lua"
+    out = ["Data Files/MWSE/core/csse/environment.lua", "Data Files/MWSE/core/meta/lib/tes3.lua"]
+    asks = 'local logger = require("logging.logger")\nlocal e = require("csse.environment").test_environment\n'
+    assert missing_modules({start: asks}, out) == [start + " asks for " + out[0]]
+    assert missing_modules({start: asks}, out[1:]) == []
+    assert missing_modules({start: '-- require("csse.environment")\n'}, out) == []
 
 
 # The parts that the packing takes from outside the two repositories (the owner's D1372 point 8, W328): the MWSE.dll of
@@ -1802,7 +1824,12 @@ def main():
 
     # The license texts, the notices of the crates and the sources of the parts: before the
     # build, so that a stop here costs no build.
-    additions, licenses = functional_additions(additions)
+    offered = additions
+    additions, licenses = functional_additions(offered)
+    missing = missing_modules({path: open(source, encoding="utf-8", errors="replace").read() for source, path in additions if path.lower().endswith(".lua")},
+                              [path for _, path in set(offered) - set(additions)])
+    if missing:
+        raise SystemExit("the archive leaves out a Lua file that it needs (see NEEDED): %s" % "; ".join(missing))
     additions += license_additions(args.mge, "https://github.com/" + args.repo, tag, sources, licenses, os.path.join(args.mge, "target", "release-licenses"))
 
     cargo = shutil.which("cargo") or os.path.join(os.path.expanduser("~"), ".cargo", "bin", "cargo.exe")
