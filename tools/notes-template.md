@@ -1,4 +1,4 @@
-Test build of MGE XE G7 with the wgpu renderer. Read `nirender docs\README.md` in the archive first.
+Test build of MGE XE G7 with the wgpu renderer. Read [the main page](https://github.com/StormAtronach/nirender-plugin#readme) first.
 
 ## Before you install
 
@@ -29,7 +29,7 @@ Test build of MGE XE G7 with the wgpu renderer. Read `nirender docs\README.md` i
 
 You do not need this to install or play. The files for it are in `<archive>-verify.zip`. Unzip that beside the archive.
 
-- **The hash.** The SHA-256 of the archive is `{sha256}`. The file `<archive>.sha256` holds the same (`sha256sum -c`, or `certutil -hashfile <archive> SHA256` on Windows). `MANIFEST.txt` inside the archive lists each file with its SHA-256.
+- **The hash.** The SHA-256 of the archive is `{sha256}`. The file `<archive>.sha256` holds the same (`sha256sum -c`, or `certutil -hashfile <archive> SHA256` on Windows). `MANIFEST.txt` in the verify zip lists each file of the archive with its SHA-256.
 - **The signature.** This build is {signature}.
   (release.py fills the token: with `--sign-key`, the key's fingerprint, its line of `release-signers` and the `ssh-keygen -Y verify` command; with `--no-sign`, "not signed (a test build)")
 
@@ -47,4 +47,4 @@ Windows 11, NVIDIA RTX 5070, 1920 x 1080, Vulkan, started from Mod Organizer, wi
 
 ### Sources
 
-MGE XE G7 `feature/wgpu-renderer` at the tag `nirender-vX.Y.Z` and nirender-plugin `master` at the tag `vX.Y.Z` of this release; MWSE `<branch>` at `<commit>` for the MWSE.dll; water-volumes-plugin `master` at `<commit>` for True Water. `SOURCES.txt` in the archive has the same.
+MGE XE G7 `feature/wgpu-renderer` at the tag `nirender-vX.Y.Z` and nirender-plugin `master` at the tag `vX.Y.Z` of this release; MWSE `<branch>` at `<commit>` for the MWSE.dll. `Numidium Licenses.txt` in the archive has the same.

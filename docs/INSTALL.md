@@ -26,21 +26,24 @@ The Morrowind folder, the one with `Morrowind.exe`, gets:
 
 - the five game-folder files: `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`;
 - the `mge3` folder;
-- the readme and license files, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt`, `MANIFEST.txt` (the list of the archive's
-  files), the `nirender docs` folder and the `Numidium docs` folder (the docs of Numidium and the shader packs). The
-  game does not need them. An install without a mod manager puts them into the Morrowind folder with the rest. The
-  Mod Organizer 2 steps leave them out.
+- the libraries of MWSE: `lua51.dll`, `libcrypto-1_1.dll` and `libssl-1_1.dll`;
+- `Numidium Licenses.txt`, the only text file. The game does not need it.
+
+The guides and the shader packs are on GitHub, not in the archive.
 
 `Data Files` gets:
 
 - the shaders of Numidium: `shaders\core`, `shaders\XEshaders` and `shaders\core-mods`;
 - the textures of Numidium, `textures\MGE`;
 - the meshes of Numidium: the `_dist.nif` files in `meshes\x`, `meshes\f` and `meshes\i`;
-- `XE Sky Variations.esp`;
 - the renderer plugin: `MWSE\lib\akulakhan.dll` and `MWSE\mods\nirender`;
 - the in-game settings menu of Numidium, `MWSE\mods\MGE XE Options`;
-- True Water: `MWSE\lib\watervolumes.dll`, `MWSE\mods\waterVolumes`, the `meshes\wv`, `meshes\wvs`, `meshes\wvm`
-  and `meshes\wvb` folders, and `Water Volumes Kit.esm`. True Water's own readme is in the archive.
+- the Lua files of MWSE, `MWSE\core`, with its textures and one mesh.
+
+### True Water
+
+True Water is not in the archive since v0.9.0. It lets other mods put ponds and rivers anywhere, and does nothing
+without such a mod. If a mod of yours needs it, keep the files of True Water from the older build.
 
 ### An old MGE XE in the Morrowind folder
 
@@ -67,10 +70,8 @@ see [Uninstall](#uninstall).
    into it.
 7. Check that the mod has the renderer plugin. See [Check the install](#check-the-install).
 8. Tick the mod. Your MWSE is in the Morrowind folder, so the order does not matter for `MWSE.dll`.
-9. Leave `Water Volumes Kit.esm` off in the list of content files (`.esp` and `.esm`), unless another content file
-   needs it. True Water itself does not need it.
-10. Add `MGEXEgui.exe` as an executable in Mod Organizer 2. Take the file in the Morrowind folder.
-11. Do steps 10 to 14 of [Install and first start](../README.md#install-and-first-start).
+9. Add `MGEXEgui.exe` as an executable in Mod Organizer 2. Take the file in the Morrowind folder.
+10. Do steps 9 to 13 of [Install and first start](../README.md#install-and-first-start).
 
 ## Install without a mod manager
 
@@ -81,15 +82,13 @@ see [Uninstall](#uninstall).
    first.
 4. Extract the whole archive into the Morrowind folder. Replace the old files when Windows asks.
 5. Check that `Data Files` has the renderer plugin. See [Check the install](#check-the-install).
-6. In the Data Files list of the Morrowind Launcher, leave `Water Volumes Kit.esm` off, unless another content file
-   needs it.
-7. Start `MGEXEgui.exe` from the Morrowind folder. It opens on the Distant land page. Pick your grass if
+6. Start `MGEXEgui.exe` from the Morrowind folder. It opens on the Distant land page. Pick your grass if
    you use any, then click "Generate". Do this one time, before the first start of the game.
-8. On the Settings page, set the resolution and the monitor. See
+7. On the Settings page, set the resolution and the monitor. See
    [On the Settings page](#on-the-settings-page-of-mgexeguiexe).
-9. Click "Save" in the bar at the bottom, then close `MGEXEgui.exe`. See [Save the settings](#save-the-settings).
-10. Start `Morrowind.exe` from the Morrowind folder.
-11. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. On the
+8. Click "Save" in the bar at the bottom, then close `MGEXEgui.exe`. See [Save the settings](#save-the-settings).
+9. Start `Morrowind.exe` from the Morrowind folder.
+10. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. On the
     Game and help page, "Fix a problem" shows "Last start: Numidium (wgpu)" and the time of that start.
 
 ## Check the install
@@ -98,11 +97,10 @@ The mod (or `Data Files`, without a mod manager) must have the renderer plugin, 
 it, the game runs without the new renderer, and a message box says so. `MWSE.log` then has the line
 `[nirender] akulakhan.dll not loaded. If you use a mod manager, check that it did not leave .dll files out.`
 
-`MWSE\lib\watervolumes.dll` is the DLL of True Water. The renderer does not need it.
-
 ## Shader packs
 
-The folder `Numidium docs\ports` of the archive has 26 shader packs. They are optional. A pack holds
+The [`ports` folder on GitHub](https://github.com/StormAtronach/MGE-XE-G7/tree/feature/wgpu-renderer/ports)
+has 26 shader packs. They are optional, and they are not in the archive. A pack holds
 the `.wgsl` files that port the shaders of one mod. Most packs port post shaders. Eight packs give a water, sky,
 grass or caustics shader: two water shader packs, two Watch the Skies packs, one grass pack, two True Water packs
 and zesterer's shader ports (the light under the water and the water line). Four of these eight give no post
@@ -110,7 +108,7 @@ shader.
 
 - Install each pack as its own mod, below the mod that it is for, and below Numidium.
 - Use only one water pack and only one Watch the Skies pack.
-- `Numidium docs\ports\README.md` names the mod for each pack.
+- [The readme of the packs](https://github.com/StormAtronach/MGE-XE-G7/blob/feature/wgpu-renderer/ports/README.md) names the mod for each pack.
 - Without its pack, that mod's post shader stays off on the new renderer. For example, Eternal Shine gives no glow
   without "Eternal Shine - wgpu shaders". A mod's shader with the name of a Numidium shader is different: without a
   pack, Numidium's own shader of that name runs. These names are Sunshafts, Eye Adaptation (HDR) and
@@ -257,19 +255,20 @@ Organizer 2.
   Without Root Builder, it is steps 5 and 6 of
   [Install with Mod Organizer 2, without Root Builder](#install-with-mod-organizer-2-without-root-builder).
 - From v0.2.11 or later, without a mod manager: extract the whole archive over the old files.
-- If you put the files into the Morrowind folder yourself, delete `MGE XE Renderer Readme.md` there. The
-  renderer's player text is now in the `nirender docs` folder.
 - From a build before v0.2.11: the plugin and the renderer had other names. Also delete `MWSE\lib\nirender.dll`
   and `mgeHost64.exe` from the mod or from the Morrowind folder.
-- From a build before v0.9.0: three readme files and a folder had other names. You can delete `MGE XE Readme.md`,
-  `MGE XE Renderer Reference.md`, `MGE XE Post Shaders Readme.md` and the folder `MGE XE docs` from the Morrowind
-  folder.
+- From a build before v0.9.0: the archive had many files that the game does not need. You can delete these from the
+  Morrowind folder:
+  - the folders `nirender docs`, `MGE XE docs` and `Numidium docs`;
+  - the `.md` files whose names start with `MGE XE`, `Numidium` or `Water Volumes`;
+  - `COPYING-GPL-2.0.txt`, `LICENSE-nirender.txt`, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt`, `MANIFEST.txt`,
+    `Water Volumes LICENSE.txt` and `Water Volumes COPYING-GPL-2.0.txt`.
 - Read the release notes of the new build. They say when to make the distant land again, when a setting changed,
   and whether `MWSE.dll` changed. Your `mgeXE.toml` keeps its values.
 
 ### From MGE XE 0.19 or an older MGE XE G7
 
-See "Upgrading from MGE XE" in `Numidium Readme.md` in the archive, or in
+See "Upgrading from MGE XE" in
 [the MGE XE G7 readme on GitHub](https://github.com/StormAtronach/MGE-XE-G7/blob/feature/wgpu-renderer/README.md).
 This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 
@@ -279,8 +278,7 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 
 1. Remove the mod in Mod Organizer 2. Without Root Builder, also delete these from the Morrowind folder:
    - the five game-folder files and `mge3\MGE XE Default Statics Classifiers.toml`;
-   - the readme and license files, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt`, `MANIFEST.txt`, the `nirender docs`
-     folder and the `Numidium docs` folder, if you copied them there.
+   - `Numidium Licenses.txt`, if you copied it there.
 2. If your MWSE is a mod, its `MWSE.dll` is used again. If your `MWSE.dll` was in the Morrowind folder, put your
    copy back.
 3. If your old MGE XE is a mod, tick it again. If it was in the Morrowind folder, put back the old files that you
@@ -293,9 +291,7 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
 1. From the Morrowind folder, delete:
    - `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `mgeXE.toml`;
    - `mge3\MGE XE Default Statics Classifiers.toml`;
-   - the readme and license files of the archive, `SOURCES.txt`, `THIRD-PARTY-NOTICES.txt` and `MANIFEST.txt`, also
-     `Numidium Renderer Reference.md` (in older builds, the names of the readme files start with `MGE XE`);
-   - the `nirender docs` folder and the `Numidium docs` folder (`MGE XE docs` in older builds);
+   - `Numidium Licenses.txt`, and the files that [the upgrade](#upgrade) names, if an older build left them;
    - the logs `mgeXE.log` and `nirender-host.log`, each with its `.1` file, the log of the run before;
    - `nirender.log` (from an older build), `mgeXE-shaders.txt`, `mgeXE-last-start.toml` and the
      `nirender-captures` folder.
@@ -306,8 +302,8 @@ This build does not need the `d3d9.dll` (DXVK) of older MGE XE G7 releases.
    - the archive's files in `shaders\core`, `shaders\XEshaders` and `shaders\core-mods` (keep shader mods of your
      own);
    - `textures\MGE`, and the `_dist.nif` meshes of `meshes\x`, `meshes\f` and `meshes\i`;
-   - `XE Sky Variations.esp` and the generated `distantland` folder;
-   - True Water: `MWSE\lib\watervolumes.dll`, `MWSE\mods\waterVolumes`, the `meshes\wv`, `meshes\wvs`,
+   - the generated `distantland` folder, and `XE Sky Variations.esp` if an older build put it there;
+   - True Water, if you installed it or an older build put it there: `MWSE\lib\watervolumes.dll`, `MWSE\mods\waterVolumes`, the `meshes\wv`, `meshes\wvs`,
      `meshes\wvm` and `meshes\wvb` folders, and `Water Volumes Kit.esm`.
 4. If you had an old MGE XE, put back the old files that you copied before the install.
 

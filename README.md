@@ -68,8 +68,8 @@ ways that Direct3D 9 cannot: in each frame, 5 compute shader passes do work on t
 - **Sun shadows** in 4 layers, to the normal view range, with edges that stay in place. The distant land and the
   distant statics cast them. The characters keep the game's own shadows.
 - MGE XE's grass and water reflections, and the game's sky with the sun, the moons and the weathers.
-- The ponds and rivers of True Water, which comes with this build. True Water is a mod that puts water anywhere,
-  for example a pond on a hill.
+- The ponds and rivers of True Water, a mod that lets other mods put water anywhere, for example a pond on a hill.
+  It is not in the archive.
 - **Post shaders**, the effects on the whole picture. Numidium's shaders run, and 3 new ones use several passes:
   Bloom, SSAO S_A and Depth of Field S_A. 26 shader packs port other mods' shaders.
 - No shimmer far from the world's centre, for example in province mods.
@@ -117,8 +117,8 @@ These steps use Mod Organizer 2 with Root Builder. [Before the steps](docs/INSTA
 Root Builder does and where to get it. Without Root Builder, or without a mod manager, use
 [the install guide](docs/INSTALL.md) instead.
 
-1. Download the archive from the release page. Its folder `Numidium docs\ports` has the shader packs, which are
-   optional. See [Shader packs](docs/INSTALL.md#shader-packs).
+1. Download the archive from the release page. The shader packs for other mods are optional, and they are not in the
+   archive. See [Shader packs](docs/INSTALL.md#shader-packs).
 2. Make a copy of your own `MWSE.dll`. It is in your MWSE mod's `Root` folder, or in the Morrowind folder if you
    installed MWSE there. Keep the copy outside the game and the mods.
 3. If your old MGE XE is a mod, untick it in the mod list. If it is in the Morrowind folder, see
@@ -127,19 +127,17 @@ Root Builder does and where to get it. Without Root Builder, or without a mod ma
    mod", and give the mod a name. Then right-click the new mod and select "Open in Explorer".
 5. Make a `Root` folder in the new mod. Put five files and the `mge3` folder of the archive into it: `d3d8.dll`,
    `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`. Put the contents of the archive's `Data Files`
-   folder into the mod's main folder, next to `Root`. The game does not need the readme and license files.
+   folder into the mod's main folder, next to `Root`. The game does not need `Numidium Licenses.txt`.
 6. Check that the mod has the renderer plugin. See [Check the install](docs/INSTALL.md#check-the-install).
 7. Tick the mod. Put it below your MWSE mod in the mod list, so that its `MWSE.dll` wins.
-8. Leave `Water Volumes Kit.esm` off in the list of content files (`.esp` and `.esm`), unless another content file
-   needs it. It holds True Water's water pieces for mod makers. True Water itself does not need it.
-9. Add `MGEXEgui.exe` as an executable in Mod Organizer 2. Take the file in the mod's `Root` folder.
-10. Start `MGEXEgui.exe` from Mod Organizer 2. It opens on the Distant land page. Pick your grass if you use any,
+8. Add `MGEXEgui.exe` as an executable in Mod Organizer 2. Take the file in the mod's `Root` folder.
+9. Start `MGEXEgui.exe` from Mod Organizer 2. It opens on the Distant land page. Pick your grass if you use any,
     then click "Generate". Do this one time, before the first start of the game.
-11. On the Settings page, set the resolution and the monitor. See
+10. On the Settings page, set the resolution and the monitor. See
     [On the Settings page](docs/INSTALL.md#on-the-settings-page-of-mgexeguiexe).
-12. Click "Save" in the bar at the bottom, then close `MGEXEgui.exe`.
-13. Start `Morrowind.exe` from Mod Organizer 2. Always start `MGEXEgui.exe` and the game from Mod Organizer 2.
-14. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. On the
+11. Click "Save" in the bar at the bottom, then close `MGEXEgui.exe`.
+12. Start `Morrowind.exe` from Mod Organizer 2. Always start `MGEXEgui.exe` and the game from Mod Organizer 2.
+13. To check that the new renderer is in use, close the game and start `MGEXEgui.exe` again. On the
     Game and help page, "Fix a problem" shows "Last start: Numidium (wgpu)" and the time of that start.
 
 [The first start: the details](docs/INSTALL.md#the-first-start-the-details) has the other checks, and the line that
@@ -199,5 +197,5 @@ Coordinator). -->
 ## License
 
 Copyright (c) 2026 Storm Atronach. GNU General Public License, version 2. The text is in `LICENSE` on GitHub, at
-<https://github.com/StormAtronach/nirender-plugin/blob/master/LICENSE>, and in `COPYING-GPL-2.0.txt` in the archive.
+<https://github.com/StormAtronach/nirender-plugin/blob/master/LICENSE>, and in `Numidium Licenses.txt` in the archive.
 The versions up to 0.8.5 are under the MIT license.

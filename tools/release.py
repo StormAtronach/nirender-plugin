@@ -53,17 +53,16 @@ The steps:
    owner's D1372 point 8), before the build:
    - `--set <sealed set>`: the MWSE.dll with the native ABI that the plugin needs, from a set
      of build_set.py (after the E: gate and `sets.verify`), at `MWSE.dll`. Its line of
-     SOURCES.txt names the set's MWSE commit, which must be on a branch of origin (a dry run
+     `Numidium Licenses.txt` names the set's MWSE commit, which must be on a branch of origin (a dry run
      only prints that stop, as the other checks of step 1).
    - `--true-water <commit>`: True Water from `water-volumes-plugin` beside the main checkout at the
      commit (on a branch of origin): the tracked files of its folder `Water Volumes` below
-     `Data Files`, its four docs at the root with unique names (TRUE_WATER_DOCS, as in
-     v0.6.0), and `watervolumes.dll` from a CMake build (preset win32-release) in a detached
+     `Data Files`, and `watervolumes.dll` from a CMake build (preset win32-release) in a detached
      worktree below `target/release-true-water`. The build reads the main checkout's
      `deps/mwse-upstream`, which must be at the commit's pin with its lua51.lib. The slot hook
      does not see that build, so the tool asks the slot tool first and refuses the build when
      it refuses or does not load (verdict 1206 R1). The worktree goes after the build, also
-     after a failure. Its line of SOURCES.txt names the commit.
+     after a failure. Its line of `Numidium Licenses.txt` names the commit.
    A release names each one, or leaves it out on purpose with `--no-mwse` or
    `--no-true-water`. Two parts with the same path in the archive stop the release.
    Each `--add SOURCE=PATH` puts a file into it first, at PATH
@@ -72,22 +71,20 @@ The steps:
    for the root) and their paths under SOURCE: for example a mod laid out as the game
    folder. One argument for a folder: 157 `--add` did
    not fit on the command line of Windows (v0.2.15).
-   The license files go in with them: `COPYING-GPL-2.0.txt` (the text of the GNU General
-   Public License, version 2, from the MGE XE repository: the license of MGE XE G7, of
-   this repository, of MWSE.dll and of watervolumes.dll),
-   `THIRD-PARTY-NOTICES.txt` (the crates inside the programs, written by
-   `tools/third_party_notices.py` from the MGE XE lock file), and `SOURCES.txt`, which names
-   each part of the archive with its license and its source repository at its commit. The
+   The archive has only what a player needs (`functional_additions`, `extra_files`): no docs, no
+   shader packs, and no part of MWSE for code editors, for its tests or for the Construction
+   Set. The check "only what the game needs" stops a release with another file beside Data Files.
+   One text goes in, `Numidium Licenses.txt`, since the licenses ask for it: each part of the
+   archive with its license and its source repository at its commit, the GNU General Public
+   License, version 2, the license texts of the added parts, and the notices of the crates inside
+   the programs (`tools/third_party_notices.py`, from the MGE XE lock file). The
    MGE XE and nirender commits come from the two repositories, the MWSE and True Water
    commits from `--set` and `--true-water`; each `--source NAME=URL@COMMIT`
    names a part whose files come from `--add` or `--add-dir`.
    A release stops when it has fewer `--source` than `--add` and `--add-dir` arguments:
-   SOURCES.txt is the written offer of the source of the GPL binaries in the archive, and no
-   later step would catch a part without one. The license files are made before the build,
-   so that a problem with them costs no build.
-   The player docs of this repository (W738: `README.md`, `docs/INSTALL.md`,
-   `docs/TROUBLESHOOTING.md`) go into the folder `nirender docs` with their repository paths,
-   so that their relative links work there; a missing doc stops the release before the build.
+   that file is the written offer of the source of the GPL binaries in the archive, and no
+   later step would catch a part without one. It is made before the build, so that a problem
+   with it costs no build.
    Then the gate: the archive is unpacked into `target/release-gate` of the MGE XE repository
    and `tools/validate_retained.py baseline` replays the captures of the baseline on the
    helper in it, the one that ships. A failed gate stops the release, and so does a gate
@@ -102,7 +99,7 @@ The steps:
    the gate's result line marked "run by hand") and the run folder of the live checks through the mwse-mcp
    bridge (`YYYYmmdd-HHMMSS-label` under `results`), written by hand; a release stops at
    the start without them. `--no-gate` skips the gate.
-   Before the gate, the archive gets `MANIFEST.txt`: the commits of the two repositories (as
+   Before the gate, the tool writes `MANIFEST.txt` for the verify zip: the commits of the two repositories (as
    the binaries name them), the compiler, and the SHA-256, the size and the path of each of its
    files. The archive is then unpacked again, and its files must be those of MANIFEST.txt with
    their sizes and SHA-256, none missing and none extra (the check "MANIFEST.txt against the
@@ -121,7 +118,7 @@ The steps:
    `--no-sign` (a test build; the notes say "not signed"). A dry run signs nothing and asks no
    agent. What is published names the key by its fingerprint only (D316).
    The files that check a download go up as one asset beside the archive, the verify zip
-   `<archive's name>-verify.zip` (W658, the owner's D724): the `.sha256`, the checks file, and
+   `<archive's name>-verify.zip` (W658, the owner's D724): the `.sha256`, MANIFEST.txt, the checks file, and
    with a signature `<archive>.sig`, `MANIFEST.txt.sig` and release-signers.
 4. All other releases of the repository are deleted, so that a tester finds one build only.
    Their tags stay. `--keep-old` leaves the releases.
@@ -177,19 +174,22 @@ def stop(text, dry_run):
     print("dry run, a release would stop here: " + text)
 
 
-# The player docs of nirender (W738), as repository paths. They ship in one folder of the archive with these paths,
-# so that their relative links work in the archive as on GitHub; the folder's name is unique in the game folder.
-PLAYER_DOCS = ("README.md", "docs/INSTALL.md", "docs/TROUBLESHOOTING.md")
-PLAYER_DOCS_FOLDER = "nirender docs"
-# The shader packs of MGE XE in the archive (xtask, W328): their folder, licence file and credits.
-PACKS_FOLDER = "Numidium docs/ports"
-PACKS_LICENSE = "LICENSE-shader-packs.txt"
-PACKS_CREDITS = "CREDITS.txt"
+# The one text file of the archive: the sources of its parts, and the licenses that must go with them.
+LICENSES_FILE = "Numidium Licenses.txt"
+# The files that the archive may have beside Data Files: the game does not start, or the renderer does not run, without
+# them. MGEXEgui.exe makes the distant land and its settings, and reads the list in mge3.
+ROOT_FILES = {"d3d8.dll", "dinput8.dll", "MGEXEgui.exe", "numidium.exe", "MWSE.dll", "lua51.dll", "libcrypto-1_1.dll", "libssl-1_1.dll",
+              "mge3/MGE XE Default Statics Classifiers.toml", LICENSES_FILE}
+# What an added folder can hold and no player needs: the texts for people, and the parts of MWSE for code editors
+# (core/meta), for its own tests and for the Construction Set.
+NOT_FUNCTIONAL = re.compile(r"(^|/)(readme[^/]*|[^/]*\.md|[^/]*copying-gpl[^/]*)$|^data files/mwse/core/(meta|core tests|csse)/", re.IGNORECASE)
+# MWSE saves the settings of the mods into this folder and does not make it: without the file no Lua runs.
+KEEPS_A_FOLDER = "data files/mwse/config/readme.txt"
+LICENSE_TEXT = re.compile(r"(^|/)[^/]*licen[sc]e[^/]*$", re.IGNORECASE)
 # The paths of each repository that the build reads or the archive takes: an untracked file
 # under one of them would go into the binaries or the archive without being in the tag.
-PLUGIN_SOURCES = ("src/", "host/", "d3d8/", "mod/", "contract/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE") + PLAYER_DOCS
-MGE_SOURCES = ("d3d8/", "dinput8/", "mgeHost64/", "mge-config/", "MGEXEgui/", "distantland/", "xtask/", "assets/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "license.txt",
-               "README.md", "RENDERER.md")
+PLUGIN_SOURCES = ("src/", "host/", "d3d8/", "mod/", "contract/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE")
+MGE_SOURCES = ("d3d8/", "dinput8/", "mgeHost64/", "mge-config/", "MGEXEgui/", "distantland/", "xtask/", "assets/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "license.txt")
 
 # The Cargo.lock files that a release packages: (the repository, the lock's path in it).
 PACKAGED_LOCKS = (("nirender-plugin", "Cargo.lock"), ("nirender-plugin", "host/Cargo.lock"), ("render-link", "Cargo.lock"))
@@ -959,30 +959,16 @@ def seven_zip():
     return usual if os.path.isfile(usual) else "7z"
 
 
-def packs_lines(packs):
-    """The lines of SOURCES.txt for the shader packs of MGE XE (the owner's D1374, W328), when the archive has them."""
-    if not packs:
-        return []
-    return [
-        "The shader packs (%s): GNU General Public License, version 2 (%s there). Each" % (PACKS_FOLDER, PACKS_LICENSE),
-        "pack's own LICENSE or NOTE file applies to its part; %s there names the source mods" % PACKS_CREDITS,
-        "and their authors. Their source is the folder ports/ of MGE XE G7 above.",
-        "",
-    ]
-
-
-def sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sources, packs=False):
-    """The text of SOURCES.txt: each part of the archive, its license and its source at its
+def sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sources):
+    """The first part of LICENSES_FILE: each part of the archive, its license and its source at its
     commit. `sources` is a list of (name, url, commit) for the parts added from outside the
-    two repositories; `packs` is true when the archive has the shader packs."""
-    outside = " and ".join(name for name, _, _ in sources)
+    two repositories."""
     lines = [
         "THE SOURCES OF THIS ARCHIVE",
         "",
         "Each part of the archive, its license, and its complete source at the commit it was",
-        "built from. The license texts are in the archive: COPYING-GPL-2.0.txt (the GNU General",
-        "Public License, version 2), THIRD-PARTY-NOTICES.txt (the crates inside the",
-        "programs)%s." % (", and the license files of " + outside if outside else ""),
+        "built from. The license texts follow: the GNU General Public License, version 2, then",
+        "those of other parts, then those of the crates inside the programs.",
         "",
         "MGE XE G7 (d3d8.dll, dinput8.dll, MGEXEgui.exe, the MGE XE part of numidium.exe, the",
         "shaders, textures, meshes, the esp and the MGE XE Options mod): GNU General Public",
@@ -993,65 +979,73 @@ def sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sou
         "crate of numidium.exe): GNU General Public License, version 2.",
         "  %s at %s (the tag %s)" % (plugin_url, plugin_commit, plugin_tag),
         "",
-    ] + packs_lines(packs)
+    ]
     for name, url, commit in sources:
-        lines += ["%s: see its license files in the archive, or its repository." % name, "  %s at %s" % (url, commit), ""]
+        lines += ["%s: the license is in its repository, and below when it is another one." % name, "  %s at %s" % (url, commit), ""]
     lines += [
-        "The crates inside numidium.exe, MGEXEgui.exe, d3d8.dll and dinput8.dll: see",
-        "THIRD-PARTY-NOTICES.txt.",
+        "The crates inside numidium.exe, MGEXEgui.exe, d3d8.dll and dinput8.dll: see the",
+        "third-party notices at the end.",
         "",
     ]
     return "\n".join(lines)
 
 
-def license_additions(mge, plugin_url, plugin_tag, sources, stage):
-    """Writes SOURCES.txt and THIRD-PARTY-NOTICES.txt into `stage` and returns the license
-    files to add to the archive, as (source, path) pairs."""
+def functional_additions(additions):
+    """The additions that a player needs, and the license texts among the others: `additions` without the files of
+    NOT_FUNCTIONAL and without the license texts, which LICENSES_FILE takes in."""
+    kept, licenses = [], []
+    for source, path in additions:
+        if path.lower() == KEEPS_A_FOLDER:
+            kept.append((source, path))
+        elif NOT_FUNCTIONAL.search(path):
+            continue
+        elif LICENSE_TEXT.search(path):
+            licenses.append((source, path))
+        else:
+            # A file with a name of no list stays, and the check of the archive names it.
+            kept.append((source, path))
+    return kept, licenses
+
+
+def license_additions(mge, plugin_url, plugin_tag, sources, licenses, stage):
+    """Writes LICENSES_FILE into `stage`: the sources, the GNU General Public License, the texts of `licenses` and the
+    notices of the crates. Returns it as a (source, path) pair in a list."""
     os.makedirs(stage, exist_ok=True)
     mge_url = run(["git", "-C", mge, "remote", "get-url", "origin"], capture=True).strip()
     mge_commit = run(["git", "-C", mge, "rev-parse", "HEAD"], capture=True).strip()
     plugin_commit = run(["git", "-C", PLUGIN, "rev-parse", "HEAD"], capture=True).strip()
-    sources_path = os.path.join(stage, "SOURCES.txt")
-    with open(sources_path, "w", encoding="utf-8", newline="\n") as out:
-        # The packs ship from the MGE XE commit whose xtask packs them, and that commit has their licence file.
-        packs = os.path.isfile(os.path.join(mge, "ports", PACKS_LICENSE))
-        out.write(sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sources, packs))
-    notices_path = os.path.join(stage, "THIRD-PARTY-NOTICES.txt")
-    run([sys.executable, "-I", os.path.join(HERE, "third_party_notices.py"), "--mge", mge, "--out", notices_path])
     gpl = os.path.join(mge, "license.txt")
     assert os.path.isfile(gpl), "the MGE XE repository has no license.txt"
-    return [(gpl, "COPYING-GPL-2.0.txt"), (notices_path, "THIRD-PARTY-NOTICES.txt"), (sources_path, "SOURCES.txt")]
+    notices = os.path.join(stage, "THIRD-PARTY-NOTICES.txt")
+    run([sys.executable, "-I", os.path.join(HERE, "third_party_notices.py"), "--mge", mge, "--out", notices])
+    parts = [sources_text(mge_url, mge_commit, plugin_url, plugin_tag, plugin_commit, sources)]
+    for name, path in [("GNU GENERAL PUBLIC LICENSE, VERSION 2", gpl)] + [(path, source) for source, path in licenses] + [("THIRD-PARTY NOTICES", notices)]:
+        with open(path, encoding="utf-8", errors="replace") as text:
+            parts.append("%s\n%s\n\n%s" % ("=" * 80, name, text.read().strip() + "\n"))
+    target = os.path.join(stage, LICENSES_FILE)
+    write_text(target, "\n".join(parts))
+    return [(target, LICENSES_FILE)]
 
 
-def player_doc_additions(plugin=PLUGIN):
-    """The player docs (PLAYER_DOCS) as (source, path) pairs for the archive, each under PLAYER_DOCS_FOLDER with its
-    repository path. A doc that is not a file of `plugin` stops the release before the build."""
-    additions = []
-    for name in PLAYER_DOCS:
-        source = os.path.join(plugin, *name.split("/"))
-        assert os.path.isfile(source), "the player doc %s is not in %s" % (name, plugin)
-        additions.append((source, PLAYER_DOCS_FOLDER + "/" + name))
-    return additions
+def extra_files(paths):
+    """The files of the archive that no player needs: what NOT_FUNCTIONAL names, and what is beside Data Files and not
+    in ROOT_FILES."""
+    return sorted(path for path in paths if path.lower() != KEEPS_A_FOLDER
+                  and (NOT_FUNCTIONAL.search(path) or not path.startswith("Data Files/") and path not in ROOT_FILES))
 
 
-def test_player_docs():
-    """W738: the three player docs go into one folder with their repository paths; a missing doc is named."""
-    with tempfile.TemporaryDirectory(prefix="release-docs-") as folder:
-        for name in PLAYER_DOCS:
-            os.makedirs(os.path.dirname(os.path.join(folder, name)) or folder, exist_ok=True)
-            write_text(os.path.join(folder, name), name)
-        paths = [path for _, path in player_doc_additions(folder)]
-        assert paths == ["nirender docs/README.md", "nirender docs/docs/INSTALL.md", "nirender docs/docs/TROUBLESHOOTING.md"], paths
-        os.remove(os.path.join(folder, "docs", "TROUBLESHOOTING.md"))
-        try:
-            player_doc_additions(folder)
-        except AssertionError as error:
-            assert "docs/TROUBLESHOOTING.md" in str(error), error
-        else:
-            raise AssertionError("a missing player doc did not stop the release")
-    # This repository has the three docs, and each ships as a path that an untracked file stops.
-    assert len(player_doc_additions()) == len(PLAYER_DOCS)
-    assert all(name in PLUGIN_SOURCES for name in PLAYER_DOCS)
+def test_functional_additions():
+    """Only what the game needs goes into the archive, and a license text goes into the one file for them."""
+    paths = ["MWSE.dll", "lua51.dll", "Data Files/MWSE/core/initialize.lua", "Data Files/MWSE/config/readme.txt",
+             "Data Files/MWSE/core/readme.txt", "Data Files/MWSE/core/meta/lib/tes3.lua", "Data Files/MWSE/core/core tests/main.lua",
+             "Data Files/MWSE/core/csse/main.lua", "Data Files/MWSE/core/lib/unitwind/unitwind.lua", "Data Files/Textures/mwse/Pelagiad License.txt",
+             "Water Volumes Readme.md", "Water Volumes COPYING-GPL-2.0.txt", "Water Volumes LICENSE.txt", "notes.txt"]
+    kept, licenses = functional_additions([("x", path) for path in paths])
+    assert [path for _, path in kept] == [paths[i] for i in (0, 1, 2, 3, 8, 13)], kept
+    assert [path for _, path in licenses] == ["Data Files/Textures/mwse/Pelagiad License.txt", "Water Volumes LICENSE.txt"], licenses
+    assert extra_files([path for _, path in kept] + [LICENSES_FILE, "numidium.exe"]) == ["notes.txt"]
+    assert extra_files(["MANIFEST.txt", "Numidium docs/README.md", "Data Files/shaders/core/README.txt", "d3d8.dll"]) == [
+        "Data Files/shaders/core/README.txt", "MANIFEST.txt", "Numidium docs/README.md"]
 
 
 # The parts that the packing takes from outside the two repositories (the owner's D1372 point 8, W328): the MWSE.dll of
@@ -1282,15 +1276,11 @@ def test_outside_parts():
     off = Slot(Refusal(), enforced=False)
     check_build_slot(lambda: off)
     assert off.asked == [], off.asked
-    # SOURCES.txt: the parts of --set and --true-water get their lines, and the packs theirs only when the archive has them.
+    # The parts of --set and --true-water get their lines.
     parts = [("MWSE.dll", "https://github.com/o/MWSE", "39bd507b"), (TRUE_WATER_NAME, "https://github.com/o/wv", "208499f")]
     text = sources_text("u", "m", "p", "v1", "c", parts)
-    assert "MWSE.dll: see its license files in the archive, or its repository.\n  https://github.com/o/MWSE at 39bd507b\n" in text, text
-    assert "True Water: see its license files" in text and "license files of MWSE.dll and True Water." in text, text
-    assert PACKS_FOLDER not in text
-    with_packs = sources_text("u", "m", "p", "v1", "c", parts, packs=True)
-    assert "The shader packs (Numidium docs/ports): GNU General Public License, version 2 (LICENSE-shader-packs.txt there)." in with_packs, with_packs
-    assert "CREDITS.txt there names the source mods" in with_packs and with_packs.index("shader packs") < with_packs.index("MWSE.dll: see"), with_packs
+    assert "MWSE.dll: the license is in its repository, and below when it is another one.\n  https://github.com/o/MWSE at 39bd507b\n" in text, text
+    assert "True Water: the license" in text, text
 
 
 def gate_steps_self_test(head, adapter):
@@ -1605,7 +1595,7 @@ def self_test():
     """The tests of the pure parts: no git, no cargo, no GitHub. The signature's live test runs Windows' ssh-keygen
     on a throwaway key in a temp folder."""
     test_git_source_guard()
-    test_player_docs()
+    test_functional_additions()
     test_outside_parts()
     test_signature_rules()
     test_signature_live()
@@ -1812,8 +1802,8 @@ def main():
 
     # The license texts, the notices of the crates and the sources of the parts: before the
     # build, so that a stop here costs no build.
-    additions += license_additions(args.mge, "https://github.com/" + args.repo, tag, sources, os.path.join(args.mge, "target", "release-licenses"))
-    additions += player_doc_additions()
+    additions, licenses = functional_additions(additions)
+    additions += license_additions(args.mge, "https://github.com/" + args.repo, tag, sources, licenses, os.path.join(args.mge, "target", "release-licenses"))
 
     cargo = shutil.which("cargo") or os.path.join(os.path.expanduser("~"), ".cargo", "bin", "cargo.exe")
     # Each release check keeps its numbers and its pass rule in dist/checks-<tag>.txt, an asset
@@ -1863,22 +1853,24 @@ def main():
     numbers, rule, passed = build_id_numbers(unpacked, plugin_head, mge_head)
     record.add("the build ids of the archive", "the build ids of akulakhan.dll, numidium.exe and d3d8.dll", numbers, rule, PASS if passed else FAIL)
 
-    # The manifest of the archive's files goes into it; the archive is unpacked again and must
-    # hold the files of the manifest and no other. Then the archive's own SHA-256 goes beside it
+    # The manifest of the archive's files goes into the verify zip; the archive is unpacked again and
+    # must hold the files of the manifest and no other. Then the archive's own SHA-256 goes beside it
     # and into the notes.
     manifest = os.path.join(args.mge, "target", "MANIFEST.txt")
     write_text(manifest, manifest_text(os.path.basename(asset), provenance(unpacked, args.mge, tag), file_digests(unpacked)))
-    add_to_archive(asset, [(manifest, "MANIFEST.txt")], os.path.join(args.mge, "target", "release-manifest"))
     unpacked = unpack(args.mge, asset)
     shipped = file_digests(unpacked)
-    shipped_manifest = os.path.join(unpacked, "MANIFEST.txt")
-    listed = open(shipped_manifest, encoding="utf-8").read() if os.path.isfile(shipped_manifest) else ""
+    listed = open(manifest, encoding="utf-8").read()
     differences = manifest_differences(listed, shipped)
-    record.add("MANIFEST.txt against the archive", "the files of the archive unpacked again, against its MANIFEST.txt",
-               "%d files in MANIFEST.txt, %d files unpacked besides it, %d differences%s" % (
-                   len(MANIFEST_LINE.findall(listed)), len([entry for entry in shipped if entry[0] != "MANIFEST.txt"]), len(differences),
+    record.add("MANIFEST.txt against the archive", "the files of the archive unpacked again, against MANIFEST.txt",
+               "%d files in MANIFEST.txt, %d files unpacked, %d differences%s" % (
+                   len(MANIFEST_LINE.findall(listed)), len(shipped), len(differences),
                    "".join("; %s: %s" % difference for difference in differences[:20])),
                "0 differences, and MANIFEST.txt lists > 0 files", PASS if listed and not differences and MANIFEST_LINE.search(listed) else FAIL)
+    extra = extra_files([path for path, _, _ in shipped])
+    record.add("only what the game needs", "the paths of the archive, against ROOT_FILES and NOT_FUNCTIONAL",
+               "%d files, %d that no player needs%s" % (len(shipped), len(extra), "".join("; " + path for path in extra[:20])),
+               "0 files that no player needs", FAIL if extra else PASS)
     digest = sha256_of(asset)
     checksum = asset + ".sha256"
     write_text(checksum, checksum_line(digest, os.path.basename(asset)))
@@ -1899,13 +1891,11 @@ def main():
     elif sign_key:
         results = []
         agent_check(args.ssh_keygen, sign_key, args.dry_run)
-        # The archive itself, and the MANIFEST.txt that went into it; the verify of the manifest reads the copy
-        # unpacked from the archive (verdict 757 4.3).
-        for path, shipped_copy in ((asset, asset), (manifest, shipped_manifest)):
+        for path in signed_files:
             code, text = sign_file(args.ssh_keygen, args.sign_key, path, agent_environment(ENVIRONMENT))
             if code != 0:
                 stop("ssh-keygen -Y sign of %s failed (%d): %s" % (os.path.basename(path), code, without_path(text, args.sign_key)), args.dry_run)
-            code, text = verify_file(verify_command(args.ssh_keygen, SIGNERS, path), shipped_copy)
+            code, text = verify_file(verify_command(args.ssh_keygen, SIGNERS, path), path)
             results.append((os.path.basename(path), code, text))
             signed.append(path + ".sig")
         numbers, rule, passed = signature_numbers(sign_key, results)
@@ -1925,7 +1915,7 @@ def main():
     print("the notes with the checksum, the gate's result and the release checks: %s" % notes_path)
     print("the release checks: %s" % record.path)
     verify_zip = verify_zip_of(asset)
-    write_verify_zip(verify_zip, [checksum, record.path] + signed + ([SIGNERS] if signed else []))
+    write_verify_zip(verify_zip, [checksum, manifest, record.path] + signed + ([SIGNERS] if signed else []))
     print("the files that check a download: %s" % verify_zip)
 
     # The commit of each repository as its binaries log it, for the "Builds" block of the notes.
