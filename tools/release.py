@@ -1,7 +1,7 @@
 """Makes a test build release on GitHub, and removes the releases before it.
 
     python tools/release.py --notes <file.md> [--max-perf] [--mge DIR] [--repo OWNER/NAME]
-        [--keep-old] [--no-build] [--dry-run] [--add SOURCE=PATH ...] [--add-dir SOURCE=PATH ...]
+        [--keep-old] [--no-build | --repack] [--dry-run] [--add SOURCE=PATH ...] [--add-dir SOURCE=PATH ...]
         [--source NAME=URL@COMMIT ...] (--set <sealed set> | --no-mwse) (--true-water <commit> | --no-true-water)
         (--sign-key <the release key's .pub> | --no-sign) [--ssh-keygen EXE]
     python -I tools/release.py --self-test    # the tests of the pure parts, no git, no cargo
@@ -10,7 +10,7 @@ The steps:
 
 1. The version is the one of Cargo.toml of this repository. A release with that version
    must not be there. The work of the two repositories must be committed and pushed: the
-   tag of the release goes on the head of the default branch on GitHub. An untracked file
+   tag of the release goes on the commit that the programs name. An untracked file
    under a path that the build reads or the archive takes (the source folders, the
    manifests, the assets: `PLUGIN_SOURCES`, `MGE_SOURCES`) stops the release with its name,
    since it would go into the binaries without being in the tag. The tool must run from the
@@ -30,6 +30,15 @@ The steps:
    in the MGE XE repository builds MGE XE and this plugin and packs the archive (`--max-perf`
    for the slow build of a final release). `--no-build` skips only the build and takes the
    archive that is in dist; the checks and the tests still run.
+   `--repack` is for a change of what goes INTO the archive and not of the programs: a part of
+   `--add-dir`, the file rules of this tool, the docs. It compiles nothing and runs no test. It
+   takes the archive of `cargo xtask dist` in dist, reads the commits that its programs name, and
+   stops when a path that a build can read changed since then (`NO_BUILD` has the paths that no
+   build reads; every other path needs a build). The release then names the commits of the programs,
+   also for its tags, and not the HEADs. The results of the docs, Clippy, the tests and the build
+   come from `dist/checks-<tag>.txt` of that build; a release stops without them. All checks of the
+   archive run again. So: keep the build tree with its `dist` until the release is out. On
+   2027-01-01 two full builds of 0.9.1 (W916) changed only which files the archive holds.
    Each check of this step and of step 3 is a release check: its numbers come from its
    summary line and are judged by a fixed pass rule (`checks_numbers`, `docs_numbers`,
    `clippy_numbers`, `test_numbers`, `core_files_numbers`, `gate_numbers`; W604). A check
@@ -44,7 +53,8 @@ The steps:
 3. The build ids of the binaries of the archive (akulakhan.dll, numidium.exe, d3d8.dll) must
    name the HEADs of the two trees, with no "-dirty" (the check "the build ids of the
    archive", `common.parts_problems`): the tag, MANIFEST.txt and the notes name the HEADs,
-   and with `--no-build` the archive in dist can be of older commits. The tool prints those
+   and with `--no-build` the archive in dist can be of older commits. With `--repack` they must
+   name the commits of the earlier build, which the release then names. The tool prints those
    build ids for the notes. The archive goes up as
    `MGE-XE-G7-v<MGE XE>-nirender-v<plugin>.7z`, as a pre-release with the text of `--notes`.
    The MGE XE repository then gets the tag `nirender-v<plugin>` on the commit the archive
@@ -146,7 +156,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
 MGE = os.path.join(os.path.dirname(PLUGIN), "MGE-XE-G7-render-link")
 sys.path.insert(0, HERE)
-from common import REPO, TEST_RESULT, local, main_checkout, part_ids, parts_problems  # noqa: E402
+from common import REPO, SHORTEST_ID, TEST_RESULT, local, main_checkout, part_ids, parts_problems  # noqa: E402
 from validate_retained import ADAPTER_LINE, ADAPTER_OTHER, ADAPTER_SAME, ADAPTER_UNKNOWN, adapter_note  # noqa: E402
 
 
@@ -188,8 +198,11 @@ NOT_FUNCTIONAL = re.compile(r"(^|/)(readme[^/]*|[^/]*\.md|[^/]*copying-gpl[^/]*)
 LICENSE_TEXT = re.compile(r"(^|/)[^/]*licen[sc]e[^/]*$", re.IGNORECASE)
 # The paths of each repository that the build reads or the archive takes: an untracked file
 # under one of them would go into the binaries or the archive without being in the tag.
-PLUGIN_SOURCES = ("src/", "host/", "d3d8/", "mod/", "contract/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE")
-MGE_SOURCES = ("d3d8/", "dinput8/", "mgeHost64/", "mge-config/", "MGEXEgui/", "distantland/", "xtask/", "assets/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "license.txt")
+PLUGIN_SOURCES = ("src/", "host/", "d3d8/", "mod/", "contract/", "build.rs", "build_support/", "third_party/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE")
+MGE_SOURCES = ("d3d8/", "dinput8/", "mgeHost64/", "mge-config/", "MGEXEgui/", "distantland/", "xtask/", "assets/", "build_support/", "third_party/", ".cargo/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "license.txt")
+# The paths of both repositories that no build of the programs reads. `--repack` needs a build for every other path, so
+# that a path which nobody put on a list costs a build and never ships an old program.
+NO_BUILD = re.compile(r"^(docs/|tools/|\.github/|[^/]+\.md$)")
 
 # The Cargo.lock files that a release packages: (the repository, the lock's path in it).
 PACKAGED_LOCKS = (("nirender-plugin", "Cargo.lock"), ("nirender-plugin", "host/Cargo.lock"), ("render-link", "Cargo.lock"))
@@ -538,14 +551,13 @@ def adapters_of(output):
     return sorted({re.sub(r", as the accepted pictures$", "", text) for word, text in ADAPTER_LINE.findall(output) if word == ADAPTER_SAME})
 
 
-def build_id_numbers(folder, plugin_head, mge_head):
-    """Judges the build ids of the binaries of the unpacked archive against the HEADs of the two
-    trees: the tag, MANIFEST.txt and the notes name the HEADs."""
-    rule = "each binary names the HEAD of its tree, one commit for each repository, no -dirty"
+def build_id_numbers(folder, plugin_commit, mge_commit):
+    """Judges the build ids of the binaries of the unpacked archive against the commits that the tag,
+    MANIFEST.txt and the notes name: the HEADs of the two trees, or those of the earlier build with `--repack`."""
+    rule = "each binary names the commit of its repository that the release names, one for each repository, no -dirty"
     ids, _ = part_ids(folder)
-    _, problems = parts_problems(folder, plugin_head, mge_head)
-    numbers = "%s; HEAD: nirender-plugin %s, render-link %s" % (
-        ", ".join("%s %s" % item for item in sorted(ids.items())) or "no build id", plugin_head, mge_head)
+    _, problems = parts_problems(folder, plugin_commit, mge_commit)
+    numbers = "%s; the release: nirender-plugin %s, render-link %s" % (ids_text(ids) or "no build id", plugin_commit, mge_commit)
     if problems:
         numbers += "; " + "; ".join(problems)
     return numbers, rule, not problems
@@ -562,6 +574,76 @@ def manifest_differences(manifest, entries):
     return ([(path, "not in the archive") for path in sorted(listed) if path not in found]
             + [(path, "not in MANIFEST.txt") for path in sorted(found) if path not in listed]
             + [(path, "another size or SHA-256") for path in sorted(listed) if path in found and listed[path] != found[path]])
+
+
+def packed_archive(mge, max_perf):
+    """The archive that `cargo xtask dist` left in dist, and the version of MGE XE in its name."""
+    kind = "" if max_perf else "-test"
+    dist = os.path.join(mge, "dist")
+    packed = [name for name in (os.listdir(dist) if os.path.isdir(dist) else []) if re.fullmatch(r"MGE-XE-G7-v[0-9.]+%s\.7z" % re.escape(kind), name)]
+    if len(packed) != 1:
+        raise SystemExit("one archive of this kind must be in dist, found: %s" % (packed or "none"))
+    return os.path.join(dist, packed[0]), re.match(r"MGE-XE-G7-v([0-9.]+)", packed[0]).group(1)
+
+
+def ids_text(ids):
+    """The build ids {program: commit} in one line."""
+    return ", ".join("%s %s" % item for item in sorted(ids.items()))
+
+
+def full_commit(repo, commit):
+    """The full hash of `commit` in `repo`, or None. A build id can have hex digits of the bytes after it (`same_commit`),
+    so the end goes digit by digit."""
+    for length in range(len(commit), SHORTEST_ID - 1, -1):
+        found = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", commit[:length] + "^{commit}"], capture_output=True, text=True)
+        if found.returncode == 0:
+            return found.stdout.strip()
+    return None
+
+
+def paths_that_need_a_build(changed_z):
+    """The paths of a `git diff --name-only -z` output that a build of the programs can read."""
+    return [path for path in changed_z.split("\0") if path and not NO_BUILD.search(path)]
+
+
+def earlier_build(mge, folder):
+    """For `--repack`: the full commits (nirender-plugin, MGE XE) that the programs of the unpacked archive `folder` name.
+    Stops, a dry run too, when they are not one clean build of an ancestor of each HEAD, or when a path that a build can
+    read changed since: then the programs are old, and no archive of them is a release."""
+    named, problems = parts_problems(folder)
+    commits = []
+    for label, repo, commit in (("nirender-plugin", PLUGIN, named[0]), ("render-link", mge, named[1])):
+        full = full_commit(repo, commit) if commit and not commit.endswith("-dirty") else None
+        commits.append(full)
+        if not full:
+            problems.append("the commit %s of the programs is not in %s" % (commit, label))
+        elif subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", full, "HEAD"]).returncode != 0:
+            problems.append("the commit %s of the programs is not in the history of the HEAD of %s" % (commit, label))
+        else:
+            # --no-renames: a file that moved out of a source folder counts with its old path too.
+            changed = paths_that_need_a_build(run(["git", "-C", repo, "diff", "--name-only", "--no-renames", "-z", full, "HEAD"], capture=True))
+            if changed:
+                problems.append("%s changed since %s in %d paths that a build can read: %s" % (label, commit, len(changed), ", ".join(changed[:10])))
+    if problems:
+        raise SystemExit("--repack cannot use the programs in dist, make a build: %s" % "; ".join(problems))
+    return tuple(commits)
+
+
+# The checks of a build that `--repack` takes from the checks file of that build. A test's name goes on with its compiler.
+BUILD_CHECKS = ("docs.py", "clippy_baseline.py --check", "cargo test, the plugin", "cargo test, the host crate", "cargo test, the helper", "cargo xtask dist")
+# The checks whose numbers start with the build ids, and so say which build a checks file is of.
+IDS_CHECK, REPACK_CHECK = "the build ids of the archive", "the programs of an earlier build"
+CHECK_ROW = re.compile(r"^== (.+): (PASS|FAIL|NOT RUN|RECORD)\ncommand: (.*)\nnumbers: (.*)\nrule: (.*)$", re.MULTILINE)
+
+
+def build_rows(text, ids):
+    """The passed checks of BUILD_CHECKS in the checks file `text`, as rows of a `CheckRecord`, and the names of those
+    that it does not have. A file of other programs than `ids` (`ids_text`) has none."""
+    rows = [(name, command, numbers, rule, verdict) for name, verdict, command, numbers, rule in CHECK_ROW.findall(text) if verdict == PASS]
+    if not any(row[0] in (IDS_CHECK, REPACK_CHECK) and row[2].split("; ")[0] == ids for row in rows):
+        rows = []
+    found = {check: row for check in BUILD_CHECKS for row in rows if row[0] == check or row[0].startswith(check + " (")}
+    return [found[check] for check in BUILD_CHECKS if check in found], [check for check in BUILD_CHECKS if check not in found]
 
 
 def compiler_version(folder):
@@ -878,15 +960,15 @@ def manifest_text(archive, provenance, entries):
     return "\n".join(lines) + "\n"
 
 
-def head_of(repo):
-    """The short hash of the HEAD of `repo`."""
-    return run(["git", "-C", repo, "rev-parse", "--short", "HEAD"], capture=True).strip()
+def short_of(repo, commit):
+    """The short hash of `commit` of `repo`."""
+    return run(["git", "-C", repo, "rev-parse", "--short", commit], capture=True).strip()
 
 
 def provenance(folder, mge, plugin_tag):
     """The commits that the binaries of the unpacked archive `folder` name (their build ids) and
     the compiler of the MGE XE tree, in one line. The release check of the build ids proved them
-    the HEADs of the two trees."""
+    the commits that the release names."""
     ids, _ = part_ids(folder)
     return "MGE XE G7 at %s; nirender at %s (the tag %s); built with %s." % (
         ids.get("numidium", "unknown"), ids.get("nirender", "unknown"), plugin_tag, compiler_version(mge))
@@ -1007,13 +1089,12 @@ def functional_additions(additions):
     return kept, licenses
 
 
-def license_additions(mge, plugin_url, plugin_tag, sources, licenses, stage):
+def license_additions(mge, plugin_url, plugin_tag, commits, sources, licenses, stage):
     """Writes LICENSES_FILE into `stage`: the sources, the GNU General Public License, the texts of `licenses` and the
-    notices of the crates. Returns it as a (source, path) pair in a list."""
+    notices of the crates. `commits` are those of nirender-plugin and MGE XE. Returns it as a (source, path) pair in a list."""
     os.makedirs(stage, exist_ok=True)
     mge_url = run(["git", "-C", mge, "remote", "get-url", "origin"], capture=True).strip()
-    mge_commit = run(["git", "-C", mge, "rev-parse", "HEAD"], capture=True).strip()
-    plugin_commit = run(["git", "-C", PLUGIN, "rev-parse", "HEAD"], capture=True).strip()
+    plugin_commit, mge_commit = commits
     gpl = os.path.join(mge, "license.txt")
     assert os.path.isfile(gpl), "the MGE XE repository has no license.txt"
     notices = os.path.join(stage, "THIRD-PARTY-NOTICES.txt")
@@ -1397,13 +1478,34 @@ def release_checks_self_test(gate_output, nvidia, amd):
                 open(path, "wb").write(text)
         plant(b"79c752d", b"79c752d", b"c610f3b", b"c610f3b")
         numbers, _, passed = build_id_numbers(root, "79c752d", "c610f3b")
-        assert passed and numbers == "MGE-XE G7 Fork c610f3b, nirender 79c752d, nirender-host 79c752d, numidium c610f3b; HEAD: nirender-plugin 79c752d, render-link c610f3b", numbers
+        assert passed and numbers == "MGE-XE G7 Fork c610f3b, nirender 79c752d, nirender-host 79c752d, numidium c610f3b; the release: nirender-plugin 79c752d, render-link c610f3b", numbers
         numbers, _, passed = build_id_numbers(root, "79c752d", "99c8b62")
         assert not passed and numbers.endswith("numidium is c610f3b, but the commit of render-link under test is 99c8b62"), numbers
         plant(b"79c752d", b"79c752d", b"c610f3b-dirty", b"c610f3b-dirty")
         assert not build_id_numbers(root, "79c752d", "c610f3b")[2]
         os.remove(os.path.join(root, "d3d8.dll"))
         assert "d3d8.dll is not in the build" in build_id_numbers(root, "79c752d", "c610f3b")[0]
+
+
+def test_repack():
+    """`--repack`: which changed paths need a build, and which results of the earlier build count."""
+    changed = "docs/INSTALL.md\0tools/release.py\0README.md\0.github/a.yml\0src/lib.rs\0third_party/x.wgsl\0host/README.md\0new/a.txt\0Cargo.toml\0"
+    assert paths_that_need_a_build(changed) == ["src/lib.rs", "third_party/x.wgsl", "host/README.md", "new/a.txt", "Cargo.toml"]
+    assert paths_that_need_a_build("docs/a.md\0tools/b.py\0") == paths_that_need_a_build("") == []
+    # No path that a release takes from the trees is among those that no build reads.
+    assert not [path for path in PLUGIN_SOURCES + MGE_SOURCES if NO_BUILD.search(path)]
+    ids = "nirender 79c752d, numidium c610f3b"
+    tests = [(check + (" (rustc 1.99)" if check.startswith("cargo test") else ""), "c", "1 of 1; x", "r", PASS) for check in BUILD_CHECKS]
+    proof = (IDS_CHECK, "c", ids + "; the release: x", "r", PASS)
+    build = checks_text("v1", [("checks.py all --strict", "c", "n", "r", PASS)] + tests + [proof])
+    assert build_rows(build, ids) == (tests, [])
+    # The file of a repack is enough for the next one.
+    assert build_rows(checks_text("v1", [(REPACK_CHECK,) + proof[1:]] + tests), ids) == (tests, [])
+    # Other programs, no proof of the programs, a proof that failed, and no file: no result counts.
+    for text in (build.replace("79c752d", "79c752e"), checks_text("v1", tests), checks_text("v1", tests + [proof[:4] + (FAIL,)]), ""):
+        assert build_rows(text, ids) == ([], list(BUILD_CHECKS)), text
+    failed = [row[:4] + (FAIL,) if row[0] == "docs.py" else row for row in tests]
+    assert build_rows(checks_text("v1", failed + [proof]), ids) == (tests[1:], ["docs.py"])
 
 
 def test_signature_rules():
@@ -1597,6 +1699,7 @@ def self_test():
     test_git_source_guard()
     test_functional_additions()
     test_outside_parts()
+    test_repack()
     test_signature_rules()
     test_signature_live()
     # W545: the gate names the unpacked archive with --archive, never with --mge-build, which replay.py refuses for a
@@ -1685,7 +1788,10 @@ def main():
     ap.add_argument("--mge", default=MGE, help="the MGE XE repository")
     ap.add_argument("--repo", default="StormAtronach/nirender-plugin", help="the GitHub repository of the releases")
     ap.add_argument("--keep-old", action="store_true", help="do not delete the releases before this one")
-    ap.add_argument("--no-build", action="store_true", help="use the archive that is in dist (it must be of this version)")
+    programs = ap.add_mutually_exclusive_group()
+    programs.add_argument("--no-build", action="store_true", help="use the archive that is in dist (it must be of the HEADs); the docs, Clippy and unit tests still compile")
+    programs.add_argument("--repack", action="store_true", help="compile nothing: pack the programs of the archive in dist again with other files, "
+                          "when no path that a build can read changed since their commits")
     ap.add_argument("--add", action="append", default=[], metavar="SOURCE=PATH", help="a file to put into the archive at PATH from its root")
     ap.add_argument("--add-dir", action="append", default=[], metavar="SOURCE=PATH", help="every file of the folder SOURCE, at PATH (. for the root) and their paths under SOURCE")
     ap.add_argument("--source", action="append", default=[], metavar="NAME=URL@COMMIT", help="the source of a part added with --add or --add-dir, for SOURCES.txt")
@@ -1802,14 +1908,36 @@ def main():
 
     # The license texts, the notices of the crates and the sources of the parts: before the
     # build, so that a stop here costs no build.
+    commits = tuple(full_commit(repo, "HEAD") for repo in (PLUGIN, args.mge))
+    if args.repack:
+        programs_folder = unpack(args.mge, packed_archive(args.mge, args.max_perf)[0])
+        commits = earlier_build(args.mge, programs_folder)
+        programs_ids = ids_text(part_ids(programs_folder)[0])
     additions, licenses = functional_additions(additions)
-    additions += license_additions(args.mge, "https://github.com/" + args.repo, tag, sources, licenses, os.path.join(args.mge, "target", "release-licenses"))
+    additions += license_additions(args.mge, "https://github.com/" + args.repo, tag, commits, sources, licenses, os.path.join(args.mge, "target", "release-licenses"))
 
     cargo = shutil.which("cargo") or os.path.join(os.path.expanduser("~"), ".cargo", "bin", "cargo.exe")
     # Each release check keeps its numbers and its pass rule in dist/checks-<tag>.txt, an asset
     # of the release beside the archive, not in it: the archive's SHA-256 must not depend on it.
     record = CheckRecord(os.path.join(args.mge, "dist", "checks-%s.txt" % tag), tag, args.dry_run,
                          {"nirender-plugin": PLUGIN, "render-link": args.mge})
+    # With --repack the programs are those of an earlier build, and so are the results of its checks: the file of that
+    # build has them, and this record writes the same file, so they are read first.
+    if args.repack:
+        earlier = ""
+        if os.path.isfile(record.path):
+            with open(record.path, encoding="utf-8") as file:
+                earlier = file.read()
+        rows, missing = build_rows(earlier, programs_ids)
+        if missing:
+            stop("--repack: %s of the build of these programs has no PASS of: %s" % (os.path.basename(record.path), ", ".join(missing)), args.dry_run)
+        record.add(REPACK_CHECK, "git diff --name-only --no-renames <the commit of the programs> HEAD, in both repositories",
+                   "%s; 0 changed paths that a build can read; %d checks of that build follow, not run again" % (programs_ids, len(rows)),
+                   "0 changed paths that a build can read", PASS)
+        for row in rows:
+            record.add(*row)
+        for name in missing:
+            record.add(name, "none", "--repack: no result of the build of these programs", "the check", NOT_RUN)
     # The content checks of both repositories, then the doc comments of the three crates (no
     # broken link), then no Clippy lint above its baseline, then the unit tests. They run with
     # --no-build too: the build ids below prove the archive a build of the HEADs, so the checks
@@ -1820,38 +1948,35 @@ def main():
         record.add("checks.py all --strict", command_text(checks_command, record.roots), "--no-checks", "the checks", NOT_RUN)
     else:
         record.run("checks.py all --strict", checks_command, None, lambda output, code: checks_numbers(output, code, checks.LISTS["all"]))
-    record.run("docs.py", [sys.executable, "-I", os.path.join(HERE, "docs.py"), "--mge", args.mge], None, docs_numbers)
-    baseline_commit = run(["git", "-C", PLUGIN, "log", "-1", "--format=%h %cs", "--", "tools/clippy.baseline"], capture=True).strip()
-    record.run("clippy_baseline.py --check", [sys.executable, "-I", os.path.join(HERE, "clippy_baseline.py"), "--check", "--mge", args.mge], None,
-               lambda output, code: clippy_numbers(output, code, baseline_commit or "no commit"))
-    unit_tests(args.mge, record)
-    dist_command = [cargo, "xtask", "dist"] + (["--max-perf"] if args.max_perf else [])
-    if args.no_build:
-        record.add("cargo xtask dist", command_text(dist_command, record.roots), "--no-build: the archive in dist", "the build", NOT_RUN)
-    else:
-        in_repo = len([name for name in os.listdir(os.path.join(args.mge, "assets", "Data Files", "shaders", "core")) if name.endswith(".wgsl")])
-        code, output = run_teed(dist_command, args.mge)
-        numbers, rule, passed = core_files_numbers(output, code, in_repo)
-        record.add("cargo xtask dist", command_text(dist_command, record.roots), numbers, rule, PASS if passed else FAIL)
-        if code != 0:
-            # No archive: nothing after this step can run, a dry run neither.
-            raise SystemExit("failed (%d): %s" % (code, " ".join(dist_command)))
-    # The version of MGE XE is in the name of the archive that xtask packs.
-    kind = "" if args.max_perf else "-test"
-    packed = [name for name in os.listdir(os.path.join(args.mge, "dist")) if re.fullmatch(r"MGE-XE-G7-v[0-9.]+%s\.7z" % re.escape(kind), name)]
-    assert len(packed) == 1, "one archive of this kind in dist, found: %s" % packed
-    mge_version = re.match(r"MGE-XE-G7-v([0-9.]+)", packed[0]).group(1)
+    if not args.repack:
+        record.run("docs.py", [sys.executable, "-I", os.path.join(HERE, "docs.py"), "--mge", args.mge], None, docs_numbers)
+        baseline_commit = run(["git", "-C", PLUGIN, "log", "-1", "--format=%h %cs", "--", "tools/clippy.baseline"], capture=True).strip()
+        record.run("clippy_baseline.py --check", [sys.executable, "-I", os.path.join(HERE, "clippy_baseline.py"), "--check", "--mge", args.mge], None,
+                   lambda output, code: clippy_numbers(output, code, baseline_commit or "no commit"))
+        unit_tests(args.mge, record)
+        dist_command = [cargo, "xtask", "dist"] + (["--max-perf"] if args.max_perf else [])
+        if args.no_build:
+            record.add("cargo xtask dist", command_text(dist_command, record.roots), "--no-build: the archive in dist", "the build", NOT_RUN)
+        else:
+            in_repo = len([name for name in os.listdir(os.path.join(args.mge, "assets", "Data Files", "shaders", "core")) if name.endswith(".wgsl")])
+            code, output = run_teed(dist_command, args.mge)
+            numbers, rule, passed = core_files_numbers(output, code, in_repo)
+            record.add("cargo xtask dist", command_text(dist_command, record.roots), numbers, rule, PASS if passed else FAIL)
+            if code != 0:
+                # No archive: nothing after this step can run, a dry run neither.
+                raise SystemExit("failed (%d): %s" % (code, " ".join(dist_command)))
+    packed, mge_version = packed_archive(args.mge, args.max_perf)
     asset = os.path.join(args.mge, "dist", "MGE-XE-G7-v%s-nirender-%s.7z" % (mge_version, tag))
-    shutil.copy2(os.path.join(args.mge, "dist", packed[0]), asset)
+    shutil.copy2(packed, asset)
     if additions:
         add_to_archive(asset, additions, os.path.join(args.mge, "target", "release-additions"))
 
-    # The commits of the archive are those its binaries name: they must be the HEADs, which the
-    # tag, MANIFEST.txt and the notes name (with --no-build the archive in dist can be older).
+    # The commits of the archive are those its binaries name: they must be the ones that the tag,
+    # MANIFEST.txt and the notes name (with --no-build the archive in dist can be older; an added
+    # part can have a program of the same name).
     unpacked = unpack(args.mge, asset)
-    plugin_head, mge_head = head_of(PLUGIN), head_of(args.mge)
-    numbers, rule, passed = build_id_numbers(unpacked, plugin_head, mge_head)
-    record.add("the build ids of the archive", "the build ids of akulakhan.dll, numidium.exe and d3d8.dll", numbers, rule, PASS if passed else FAIL)
+    numbers, rule, passed = build_id_numbers(unpacked, short_of(PLUGIN, commits[0]), short_of(args.mge, commits[1]))
+    record.add(IDS_CHECK, "the build ids of akulakhan.dll, numidium.exe and d3d8.dll", numbers, rule, PASS if passed else FAIL)
 
     # The manifest of the archive's files goes into the verify zip; the archive is unpacked again and
     # must hold the files of the manifest and no other. Then the archive's own SHA-256 goes beside it
@@ -1927,10 +2052,10 @@ def main():
     if args.dry_run:
         print("dry run: the archive %s; not published (%s); no release deleted; the MGE XE tag %s not made" % (asset, title, mge_tag))
         return 0
-    print(run(["gh", "release", "create", tag, "--repo", args.repo, "--prerelease", "--title", title, "--notes-file", notes_path, asset, verify_zip], capture=True).strip())
+    print(run(["gh", "release", "create", tag, "--repo", args.repo, "--target", commits[0], "--prerelease", "--title", title, "--notes-file", notes_path, asset, verify_zip], capture=True).strip())
     # The commit of MGE XE that the archive was built from gets the release's tag too; it
     # goes up with the release, never before it.
-    run(["git", "-C", args.mge, "tag", mge_tag])
+    run(["git", "-C", args.mge, "tag", mge_tag, commits[1]])
     pushed = subprocess.run(["git", "-C", args.mge, "push", "origin", mge_tag], env=ENVIRONMENT)
     if pushed.returncode != 0:
         # The release is out; the tag is here. Say what to run, instead of a silent miss.
