@@ -990,10 +990,11 @@ struct Out {{
         device.poll(wgpu::PollType::wait_indefinitely()).expect("the poll");
         let bytes = read.slice(..).get_mapped_range().expect("the range").to_vec();
         let texels: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
-        // As it is; the green turned and the blue left out.
-        let wanted = [[0.25, 0.5], [0.75, 1.0]];
+        // As it is; then the root of the alpha 0.9 - 0.875 * 0.25, with the blue left out.
+        let wanted = [[0.25, 0.5], [0.825_379, 1.0]];
         for (texel, [green, blue]) in texels.iter().zip(wanted) {
-            assert_eq!(*texel, [0.125, green, blue, 0.75]);
+            assert!((texel[1] - green).abs() < 1e-3, "{texel:?}");
+            assert_eq!([texel[0], texel[2], texel[3]], [0.125, blue, 0.75]);
         }
     }
 

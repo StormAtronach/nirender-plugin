@@ -1076,11 +1076,18 @@ fn pbr_base() -> vec4f {
 fn pbr_spec() -> vec4f {
     return pbr_layout(pbr_map(draws[record].pbr.y), draws[record].pbr.z);
 }
+// The maps of a PBR draw are of a set with a smoothness, made for zesterer's shaders.
+fn pbr_smoothness() -> bool {
+    return (draws[record].pbr.z & PBR_SMOOTHNESS) != 0u;
+}
 // PBR LAYOUT BEGIN
 // A texel of a spec map in the layout of `pbr_spec`. `how`: the flags of the draw (`pbr.z`).
+// The sets with a smoothness are made for a highlight whose GGX alpha goes from 0.9 (green 0) to
+// 0.025 (green 1) in a straight line. The light squares the roughness to get alpha, so the root
+// gives the highlight that width.
 fn pbr_layout(texel: vec4f, how: u32) -> vec4f {
     if (how & PBR_SMOOTHNESS) != 0u {
-        return vec4f(texel.r, 1.0 - texel.g, 1.0, texel.a);
+        return vec4f(texel.r, sqrt(mix(0.9, 0.025, texel.g)), 1.0, texel.a);
     }
     return texel;
 }
