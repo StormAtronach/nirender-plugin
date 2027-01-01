@@ -1532,11 +1532,11 @@ impl Player {
             .as_ref()
             .map(|depth| depth.texture().clone())
             .ok_or("no depth target")?;
-        // A multisampled depth cannot be copied: the resolve pass writes the nearest sample
-        // of each pixel (`multisample.rs`).
-        let resolve = source.sample_count() > 1;
-        if !resolve && !source.usage().contains(wgpu::TextureUsages::COPY_SRC) {
-            return Err("the depth target cannot be copied");
+        if !source.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
+            return Err("the depth target cannot be read");
+        }
+        if source.sample_count() != self.renderer.samples {
+            return Err("a depth with other samples than the frame");
         }
         self.close_pass();
         let encoder = self.encoder.as_mut().ok_or("no encoder (no frame in progress)")?;
@@ -1549,11 +1549,7 @@ impl Player {
             _ => &mut self.depth_copy,
         };
         if copy.as_ref().is_none_or(|copy| copy.texture.size() != size) {
-            // A target too: the resolve writes it, and the depth of the first person goes into
-            // the copy of the world (`merge_first_person_depth`).
-            let usage = wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_DST;
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
             *copy = Some(DepthTarget::new(target_texture(
                 &self.renderer.device,
                 size.width,
@@ -1562,26 +1558,19 @@ impl Player {
                 usage,
             )));
         }
-        const NO_RESOLVE: Skip = "a multisampled depth and no resolve pass";
-        if resolve && self.renderer.multisample.is_none() {
-            return Err(NO_RESOLVE);
+        if self.depth_read.as_ref().is_none_or(|(texture, _)| *texture != source) {
+            let view = source.counted_view(&wgpu::TextureViewDescriptor {
+                aspect: wgpu::TextureAspect::DepthOnly,
+                ..Default::default()
+            });
+            self.depth_read = Some((source, view));
         }
+        let read = &self.depth_read.as_ref().unwrap().1;
         let at = stamp(&self.renderer.stamps, encoder, StampKind::Outside, name);
         let copy = copy.as_ref().unwrap();
-        if resolve {
-            let multisample = self.renderer.multisample.as_mut().ok_or(NO_RESOLVE)?;
-            // The depth of the frame is the multisampled depth target, with its views.
-            let samples = match self.ms_depth.as_ref().filter(|ms| ms.texture == source) {
-                Some(ms) => ms.depth.clone(),
-                None => source.counted_view(&wgpu::TextureViewDescriptor {
-                    aspect: wgpu::TextureAspect::DepthOnly,
-                    ..Default::default()
-                }),
-            };
-            multisample.resolve_depth(&self.renderer.device, encoder, &samples, &copy.whole);
-        } else {
-            encoder.copy_texture_to_texture(source.as_image_copy(), copy.texture.as_image_copy(), size);
-        }
+        self.renderer
+            .depth_copy
+            .draw(&self.renderer.device, encoder, read, &copy.whole);
         stamp_end(&self.renderer.stamps, encoder, at);
         self.renderer.counts.depth_copies += 1;
         Ok(copy.depth.clone())

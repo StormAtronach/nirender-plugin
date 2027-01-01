@@ -864,7 +864,8 @@ impl Renderer {
         } = request;
         gpu::watch(&device, &info);
 
-        let multisample = (samples > 1).then(|| multisample::Multisample::new(&device, scene_format, depth_format, samples));
+        let multisample = (samples > 1).then(|| multisample::Multisample::new(&device, scene_format, samples));
+        let depth_copy = depth_copy::DepthCopy::new(&device, depth_format, samples);
         // The game reads its render textures and its pixel reads as bytes: they keep the 8-bit
         // format that the caller wants (Bgra8Unorm live, Rgba8Unorm in a replay), whatever the
         // window takes and whatever the scene is drawn in.
@@ -1088,6 +1089,7 @@ impl Renderer {
             samples,
             depth_format,
             multisample,
+            depth_copy,
             depth_merge: None,
             line_pass: None,
             line_list: debug_lines::LineList::default(),

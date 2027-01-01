@@ -75,6 +75,7 @@ impl Player {
             back_view: None,
             ms_color: None,
             ms_depth: None,
+            depth_read: None,
             back_kept: None,
             pass_samples: 1,
             sent_in_part: false,

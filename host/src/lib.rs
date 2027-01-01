@@ -37,6 +37,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 pub mod debug_lines;
 pub mod depth;
+mod depth_copy;
 mod depth_merge;
 pub mod draw_bits;
 mod glow;
@@ -795,13 +796,15 @@ struct Renderer {
     /// carries it, and the clamp of the scene is off with it.
     tone_at_end: bool,
     /// The samples for each pixel of the targets of the frame ([`ExtensionSettings::samples`], cut to
-    /// what the adapter has), and the pipelines of the resolves with more than one.
+    /// what the adapter has), and the pipeline of the colour load with more than one.
     samples: u32,
     /// The format of the depth of the frame: `Depth32FloatStencil8` when the adapter has it (the
     /// one depth of the world view, notes/depth/design.md), else `Depth24PlusStencil8`. The
     /// stencil is the engine's (its stencil shadows).
     depth_format: wgpu::TextureFormat,
     multisample: Option<multisample::Multisample>,
+    /// The copy of the depth of the frame for the readers of the depth.
+    depth_copy: depth_copy::DepthCopy,
     /// The pipeline that merges the depth of the first person into the depth of the world,
     /// made at its first use.
     depth_merge: Option<depth_merge::DepthMerge>,
@@ -1168,6 +1171,8 @@ struct Player {
     back_view: Option<Rc<wgpu::TextureView>>,
     ms_color: Option<(wgpu::Texture, Rc<wgpu::TextureView>)>,
     ms_depth: Option<DepthTarget>,
+    /// The depth of the frame and the view that its copies read, made once for a texture.
+    depth_read: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// The back buffer of the last frame and its view, made once: the next frame with the same
     /// back buffer takes the view again.
     back_kept: Option<(wgpu::Texture, Rc<wgpu::TextureView>)>,
