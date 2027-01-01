@@ -42,7 +42,7 @@ The guides and the shader packs are on GitHub, not in the archive.
 
 ### True Water
 
-True Water is not in the archive since v0.9.0. It lets other mods put ponds and rivers anywhere, and does nothing
+True Water is not in the archive since v0.9.1. It lets other mods put ponds and rivers anywhere, and does nothing
 without such a mod. If a mod of yours needs it, keep the files of True Water from the older build.
 
 ### An old MGE XE in the Morrowind folder
@@ -257,7 +257,7 @@ Organizer 2.
 - From v0.2.11 or later, without a mod manager: extract the whole archive over the old files.
 - From a build before v0.2.11: the plugin and the renderer had other names. Also delete `MWSE\lib\nirender.dll`
   and `mgeHost64.exe` from the mod or from the Morrowind folder.
-- From a build before v0.9.0: the archive had many files that the game does not need. You can delete these from the
+- From a build before v0.9.1: the archive had many files that the game does not need. You can delete these from the
   Morrowind folder:
   - the folders `nirender docs`, `MGE XE docs` and `Numidium docs`;
   - the `.md` files whose names start with `MGE XE`, `Numidium` or `Water Volumes`;
