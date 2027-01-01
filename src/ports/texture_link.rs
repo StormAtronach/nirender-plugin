@@ -40,11 +40,12 @@ const D3D_FORMAT_FOR_PIXEL_FORMAT: usize = 0x6B0E20;
 /// The argument is a record of 260 bytes and then the size.
 const TEXTURE_MADE: usize = 0x6ECA10;
 
-/// The place of the `CreateTexture` call in the game function, and the bytes that MGE XE
-/// writes there (`patchLoadTexture2D`): 4 pushes, `mov eax, function`, `call eax`, a jump.
+/// The place of the `CreateTexture` call in the game function, and the bytes that MWSE writes
+/// there for its override `SOURCE_TEXTURE_CREATE`: 4 pushes, `mov eax, function`, `call eax`, a
+/// jump. They are the bytes of MGE XE's old patch (`patchLoadTexture2D`).
 const CREATE_TEXTURE_CALL: usize = 0x6BFC4B;
-const MGE_CREATE_HEAD: [u8; 5] = [0x52, 0x55, 0x56, 0x53, 0xB8];
-const MGE_CREATE_TAIL: [u8; 4] = [0xFF, 0xD0, 0xEB, 0x0E];
+const CREATE_HEAD: [u8; 5] = [0x52, 0x55, 0x56, 0x53, 0xB8];
+const CREATE_TAIL: [u8; 4] = [0xFF, 0xD0, 0xEB, 0x0E];
 /// The place where the game function lets go of the converted pixel data, and the bytes
 /// that MGE XE writes there.
 const RELEASE_CONVERTED: usize = 0x6BFD3B;
@@ -88,7 +89,7 @@ unsafe fn d3d_format_of(this: usize, converted: usize) -> u32 {
 
 /// The `CreateTexture` call of `NiDX8SourceTextureData_static::Create`. The game function runs
 /// as it is on the cell worker, so its format comes from the engine's table there, which has no
-/// BC7. Its arguments are those of MGE XE's `patchLoadTexture2DCreate`.
+/// BC7. It is the owner of MWSE's override `SOURCE_TEXTURE_CREATE`.
 unsafe extern "system" fn create_texture_call(device: usize, this: usize, converted: usize, table_format: u32) -> u32 {
     let result = crate::d3d::device_create_texture(
         device,
@@ -110,36 +111,14 @@ unsafe extern "system" fn create_texture_call(device: usize, this: usize, conver
     result
 }
 
-/// The bytes that put `function` at [`CREATE_TEXTURE_CALL`]: the shape of MGE XE's patch, so that
-/// [`patched_call`] finds it. The jump lands past the call that it replaces.
-fn create_call_bytes(function: u32) -> [u8; 13] {
-    let mut bytes = [0u8; 13];
-    bytes[..5].copy_from_slice(&MGE_CREATE_HEAD);
-    bytes[5..9].copy_from_slice(&function.to_le_bytes());
-    bytes[9..].copy_from_slice(&MGE_CREATE_TAIL);
-    bytes
-}
-
-/// Puts `create_texture_call` in the game function, for a game without a Direct3D device: MGE XE
-/// patches this place only on Direct3D 9. True when the patch went in, or a patch of this shape is
-/// there already; false when another change holds the place.
+/// Takes MWSE's override of the `CreateTexture` call in the game function.
 ///
 /// # Safety
 ///
-/// The game's code is mapped at its address, and no thread runs the function yet.
-pub unsafe fn install_format_rule() -> bool {
-    /// `lea eax, [esi + d3dTexture]; mov ecx, [ebx]; push eax`
-    const GAME_CODE: [u8; 6] = [0x8D, 0x46, SD::d3dTexture as u8, 0x8B, 0x0B, 0x50];
-    if patched_call(CREATE_TEXTURE_CALL, &MGE_CREATE_HEAD, &MGE_CREATE_TAIL).is_some() {
-        return true;
-    }
-    if rd::<[u8; 6]>(CREATE_TEXTURE_CALL, 0) != GAME_CODE {
-        return false;
-    }
-    crate::win::patch(
-        CREATE_TEXTURE_CALL,
-        &create_call_bytes(create_texture_call as *const () as u32),
-    )
+/// On the main thread, and no thread runs the game function yet.
+pub unsafe fn install_format_rule() -> Result<(), String> {
+    let function = create_texture_call as unsafe extern "system" fn(usize, usize, usize, u32) -> u32 as usize;
+    crate::mwse_native::claim(crate::mwse_native::NATIVE_OVERRIDE_SOURCE_TEXTURE_CREATE, function).map(|_| ())
 }
 
 /// Makes the D3D8 texture of `this` on the device and copies each level of `converted` into
@@ -151,8 +130,8 @@ unsafe fn make_on_device(this: usize, converted: usize) -> u32 {
         wr::<u32>(this, SD::levels, rd(converted, PD::mipmapLevels));
         let device: usize = rd(rd::<usize>(this, SD::renderer), R::d3dDevice);
         critical_section_lock(CREATE_CRITICAL_SECTION, NAME_CREATE_SURFACE);
-        let result = match patched_call(CREATE_TEXTURE_CALL, &MGE_CREATE_HEAD, &MGE_CREATE_TAIL) {
-            // `patchLoadTexture2DCreate` of MGE XE: device, texture data, pixel data, format.
+        let result = match patched_call(CREATE_TEXTURE_CALL, &CREATE_HEAD, &CREATE_TAIL) {
+            // The dispatcher of MWSE: device, texture data, pixel data, format.
             Some(function) => {
                 let function: unsafe extern "system" fn(usize, usize, usize, u32) -> u32 = core::mem::transmute(function);
                 function(device, this, converted, d3d_format)

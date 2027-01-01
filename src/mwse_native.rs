@@ -26,6 +26,8 @@ pub const NATIVE_EVENT_PLAYER_CELL_CHANGED: u32 = 5;
 pub const NATIVE_EVENT_LIGHT_PLACED: u32 = 6;
 pub const NATIVE_EVENT_LIGHT_REMOVED: u32 = 7;
 pub const NATIVE_EVENT_FRAME_STARTED: u32 = 8;
+pub const NATIVE_EVENT_CAMERA_DESTROYED: u32 = 9;
+pub const NATIVE_EVENT_RENDERED_TEXTURE_DESTROYED: u32 = 10;
 pub const NATIVE_OVERRIDE_CAMERA_ROOT_CULL_SHOW: u32 = 2;
 pub const NATIVE_OVERRIDE_MAP_TILE_READ: u32 = 3;
 pub const NATIVE_OVERRIDE_TEXTURE_PURGE: u32 = 4;
@@ -37,6 +39,12 @@ pub const NATIVE_OVERRIDE_FOG_RENDER: u32 = 9;
 pub const NATIVE_OVERRIDE_FOG_BLOB: u32 = 10;
 pub const NATIVE_OVERRIDE_LIGHT_ATTACH_RADIUS: u32 = 11;
 pub const NATIVE_OVERRIDE_FRAME_TIMER: u32 = 12;
+pub const NATIVE_OVERRIDE_MAP_TILE_SOURCE: u32 = 13;
+pub const NATIVE_OVERRIDE_LOADING_SCREEN_CLICK: u32 = 14;
+pub const NATIVE_OVERRIDE_SCREENSHOT: u32 = 15;
+pub const NATIVE_OVERRIDE_SOURCE_TEXTURE_CREATE: u32 = 16;
+pub const NATIVE_OVERRIDE_DDS_READ_FILE: u32 = 17;
+pub const NATIVE_OVERRIDE_DDS_DECODE_HEADER: u32 = 18;
 pub const NATIVE_REQUEST_UI_SCALE: u32 = 1;
 pub const NATIVE_REQUEST_LIGHT_LIMIT: u32 = 2;
 pub const NATIVE_REQUEST_RIPPLES: u32 = 3;
@@ -78,6 +86,18 @@ pub struct LightPlacedV1 {
 pub struct LightRemovedV1 {
     pub struct_size: u32,
     pub light: u32,
+}
+
+#[repr(C)]
+pub struct CameraDestroyedV1 {
+    pub struct_size: u32,
+    pub camera: u32,
+}
+
+#[repr(C)]
+pub struct RenderedTextureDestroyedV1 {
+    pub struct_size: u32,
+    pub texture: u32,
 }
 
 #[repr(C)]
@@ -294,5 +314,7 @@ mod tests {
     fn the_packets_have_the_sizes_of_the_header() {
         assert_eq!(core::mem::size_of::<CameraTransformsUpdatedV1>(), 8);
         assert_eq!(core::mem::size_of::<UIScaleV1>(), 20);
+        assert_eq!(core::mem::size_of::<CameraDestroyedV1>(), 8);
+        assert_eq!(core::mem::size_of::<RenderedTextureDestroyedV1>(), 8);
     }
 }

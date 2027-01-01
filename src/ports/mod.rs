@@ -367,17 +367,17 @@ static FOLLOWED: &[Followed] = &[
     Followed::Operand { at: 0x6A9B38, len: 4 },
     Followed::Operand { at: 0x6A9B7E, len: 4 },
     Followed::Operand { at: 0x6A9BC4, len: 4 },
-    // `NiDX8SourceTextureData_static::Create`: the two calls and the three stack offsets of
-    // MGE XE (`patchLoadTexture2D`). `texture_link::create` calls the two functions.
-    // The two functions are in MGE XE's d3d8.dll, or in this plugin when it writes the same patch
-    // itself (`texture_link`).
+    // `NiDX8SourceTextureData_static::Create`: MWSE's override `SOURCE_TEXTURE_CREATE`, in the
+    // place of the `CreateTexture` call. `texture_link::create` calls the function.
     Followed::CallOfPatch {
         at: 0x6BFC4B,
-        by: Owner::Other,
+        by: Owner::Mwse,
         head: &[0x52, 0x55, 0x56, 0x53, 0xB8],
         tail: &[0xFF, 0xD0, 0xEB, 0x0E],
-        callee: Callee::Address(&["d3d8.dll", THIS_PLUGIN]),
+        callee: Callee::Address(&["MWSE.dll"]),
     },
+    // The second call and the three stack offsets of MGE XE (`patchLoadTexture2D`).
+    // `texture_link::create` calls the function.
     Followed::CallOfPatch {
         at: 0x6BFD3B,
         by: Owner::Other,
@@ -679,13 +679,13 @@ mod tests {
 
     #[test]
     fn the_call_of_a_known_patch_must_name_a_function_of_the_module_of_the_patch() {
-        // The two calls of MGE XE: the address in the 4 bytes.
+        // The override of MWSE: the address in the 4 bytes.
         let (head, tail) = (&[0x52, 0x55, 0x56, 0x53, 0xB8][..], &[0xFF, 0xD0, 0xEB, 0x0E][..]);
         let at = 0x6BFC4B;
         for (target, wanted, what) in [
-            (0x1000_1000u32, true, "a function of d3d8.dll (the case does not matter)"),
-            (0x3000_1000, true, "a function of this plugin (it writes the same patch)"),
-            (0x2000_1000, false, "a function of MWSE.dll is not the patch of MGE XE"),
+            (0x2000_1000u32, true, "a function of MWSE.dll"),
+            (0x1000_1000, false, "a function of d3d8.dll is not the patch of MWSE"),
+            (0x3000_1000, false, "a function of this plugin is not the patch of MWSE"),
             (0x0040_1000, false, "the right opcode and a target in the game itself"),
             (0, false, "a null target"),
             (0x0010_0000, false, "a target in no module"),
@@ -696,7 +696,7 @@ mod tests {
                 "{what}"
             );
         }
-        // The second call has its own head.
+        // The second call, of MGE XE, has its own head (the case of the module does not matter).
         let (head, tail) = (
             &[0x8B, 0x54, 0x24, 0x10, 0x52, 0x55, 0x56, 0xB8][..],
             &[0xFF, 0xD0, 0xEB, 0x08][..],

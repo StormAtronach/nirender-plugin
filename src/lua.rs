@@ -413,15 +413,14 @@ unsafe extern "C" fn port_times(l: LuaState) -> i32 {
 }
 
 /// `nirender.gameScreenshot()` makes the game take its own screenshot, as its screenshot
-/// key does: `WorldControllerRenderTarget::takeScreenshot` 0x42E620 of
+/// key does ([`crate::game_screenshot::take_screenshot`]), of
 /// `WorldController::characterRenderTarget`. The game draws the scene again, reads the back
-/// buffer and writes a BMP file into its folder.
+/// buffer and writes a BMP file into its folder. With `Screen Shot Enable` off nothing happens.
 unsafe extern "C" fn game_screenshot(_l: LuaState) -> i32 {
-    const TAKE_SCREENSHOT: usize = 0x42E620;
     const CHARACTER_RENDER_TARGET: usize = crate::gen::layouts::WorldController::characterRenderTarget;
     let world_controller: usize = crate::mem::rd(crate::engine::WORLD_CONTROLLER, 0);
     if world_controller != 0 {
-        crate::engine::thiscall0(TAKE_SCREENSHOT, world_controller + CHARACTER_RENDER_TARGET);
+        crate::game_screenshot::take_screenshot(world_controller + CHARACTER_RENDER_TARGET, 0);
     }
     0
 }

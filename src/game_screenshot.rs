@@ -7,38 +7,36 @@
 //! game wrote its BMP file with the setting off too. Here the setting is tested first: with it off,
 //! nothing of the game's screenshot runs, and no message shows beside MGE XE's own screenshot.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
-
 use crate::gen::layouts::TES3Game;
-use crate::hook::{self, Cleanup};
 use crate::mem::rd;
+use crate::mwse_native;
 
 const TAKE_SCREENSHOT: usize = 0x42E620;
-/// push -1; push the address of the function's exception handler.
-const TAKE_SCREENSHOT_HEAD: [u8; 7] = [0x6A, 0xFF, 0x68, 0xA4, 0x94, 0x72, 0x00];
 /// The address of the `TES3Game`.
 const GAME: usize = 0x7C6CDC;
 
-/// The engine's function, through the trampoline of the hook.
-static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-
-/// `takeScreenshot` with the setting on, nothing with it off.
-unsafe extern "C" fn take_screenshot(target: usize) {
-    let game: usize = rd(GAME, 0);
-    if game != 0 && rd::<u8>(game, TES3Game::screenShotEnabled) != 0 {
-        crate::engine::thiscall0(ORIGINAL.load(Ordering::Relaxed), target);
-    }
-}
-
-/// Puts the hook on the game's function. When it fails, the game writes its file at each screenshot.
+/// `takeScreenshot` with the setting on, nothing with it off. MWSE calls it at the screenshot key of
+/// the game.
 ///
 /// # Safety
 ///
-/// As for [`hook::install_raw`], once.
+/// `target` is the `WorldControllerRenderTarget` of the game's `WorldController`. On the main thread.
+pub unsafe extern "fastcall" fn take_screenshot(target: usize, _unused: usize) {
+    let game: usize = rd(GAME, 0);
+    if game != 0 && rd::<u8>(game, TES3Game::screenShotEnabled) != 0 {
+        crate::engine::thiscall0(TAKE_SCREENSHOT, target);
+    }
+}
+
+/// Takes MWSE's override of the game's screenshot. When it fails, the game writes its file at each
+/// screenshot.
+///
+/// # Safety
+///
+/// Called once, on the main thread.
 pub unsafe fn install() {
-    let detour = take_screenshot as unsafe extern "C" fn(usize) as usize;
-    match hook::install_raw(TAKE_SCREENSHOT, &TAKE_SCREENSHOT_HEAD, &[], detour, 0, Cleanup::Callee) {
-        Ok(original) => ORIGINAL.store(original, Ordering::Relaxed),
-        Err(error) => crate::log!("the game's screenshot: {error}: it saves a BMP file with Screen Shot Enable off too"),
+    let function = take_screenshot as unsafe extern "fastcall" fn(usize, usize) as usize;
+    if let Err(error) = mwse_native::claim(mwse_native::NATIVE_OVERRIDE_SCREENSHOT, function) {
+        crate::log!("the game's screenshot: {error}: it saves a BMP file with Screen Shot Enable off too");
     }
 }

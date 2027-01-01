@@ -4,18 +4,18 @@
 //! [`nirender_view_options`]. The plugin keeps the parts by the address of the key's object: a
 //! `NiRenderedTexture` for a view into that texture, a `NiCamera` for that camera into the back
 //! buffer, and a `NiCamera` for the default of every texture that camera draws into (D93,
-//! `intoTextures`). The options last until changed, cleared, or until the object is freed: the
-//! destructors of both classes drop them ([`install`]). They do not end with the view's slot.
+//! `intoTextures`). The options last until changed, cleared, or until the object is freed: two
+//! events of MWSE drop them ([`install`]). They do not end with the view's slot.
 //!
 //! The helper learns the parts of a view from the frame event `link::EVENT_VIEW_OPTIONS`: the
 //! plugin writes it when a scene of a view opens (`view_slots`) and the parts differ from those
 //! that the helper has for the slot, so at the change only.
 
 use crate::ptr_hash::HashMap;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::ffi::c_void;
 use std::sync::Mutex;
 
-use crate::hook::{self, Cleanup};
+use crate::mwse_native::{self, CameraDestroyedV1, RenderedTextureDestroyedV1};
 use crate::view_slots::{Click, MAIN_VIEW, VIEW_SLOTS};
 
 /// The key is a `NiRenderedTexture`.
@@ -27,13 +27,6 @@ pub const KIND_CAMERA: u32 = 2;
 pub const KIND_CAMERA_TEXTURES: u32 = 3;
 /// The bits of the parts that the API knows (`MGEApi.h`, `ViewPart`).
 pub const PARTS_ALL: u32 = (1 << 6) - 1;
-
-/// 0x6DC5A0 `NiRenderedTexture::dtor`, and 0x6CC510 `NiCamera::dtor`. Both begin with
-/// `push -1; push <SEH handler>`: seven bytes of whole instructions, no relative target.
-const RENDERED_TEXTURE_DTOR: usize = 0x6DC5A0;
-const RENDERED_TEXTURE_DTOR_HEAD: [u8; 7] = [0x6A, 0xFF, 0x68, 0x38, 0x38, 0x73, 0x00];
-const CAMERA_DTOR: usize = 0x6CC510;
-const CAMERA_DTOR_HEAD: [u8; 7] = [0x6A, 0xFF, 0x68, 0x80, 0x2C, 0x73, 0x00];
 
 /// The parts of the keys that have options.
 #[derive(Default)]
@@ -165,12 +158,10 @@ pub unsafe extern "C" fn nirender_view_options_get(kind: u32, key: usize, parts:
     }
 }
 
-static RENDERED_TEXTURE_DTOR_CALL: AtomicUsize = AtomicUsize::new(0);
-static CAMERA_DTOR_CALL: AtomicUsize = AtomicUsize::new(0);
-
-unsafe extern "C" fn rendered_texture_dtor(this: usize) {
-    forget(KIND_RENDERED_TEXTURE, this);
-    crate::engine::thiscall0(RENDERED_TEXTURE_DTOR_CALL.load(Ordering::Relaxed), this);
+/// The listener of `NATIVE_EVENT_RENDERED_TEXTURE_DESTROYED`, on the thread that frees the texture.
+unsafe extern "C" fn on_rendered_texture_destroyed(_user: *mut c_void, packet: *const c_void) {
+    let packet = &*(packet as *const RenderedTextureDestroyedV1);
+    forget(KIND_RENDERED_TEXTURE, packet.texture as usize);
 }
 
 /// A camera is freed: its options for the back buffer and its default for its textures go.
@@ -179,47 +170,35 @@ fn forget_camera(camera: usize) {
     forget(KIND_CAMERA_TEXTURES, camera);
 }
 
-unsafe extern "C" fn camera_dtor(this: usize) {
-    forget_camera(this);
-    crate::engine::thiscall0(CAMERA_DTOR_CALL.load(Ordering::Relaxed), this);
+/// The listener of `NATIVE_EVENT_CAMERA_DESTROYED`, on the thread that frees the camera.
+unsafe extern "C" fn on_camera_destroyed(_user: *mut c_void, packet: *const c_void) {
+    let packet = &*(packet as *const CameraDestroyedV1);
+    forget_camera(packet.camera as usize);
 }
 
-/// Puts the hooks on the destructors of `NiRenderedTexture` and `NiCamera`. Without them an
+/// Subscribes to the events of a freed `NiRenderedTexture` and a freed `NiCamera`. Without them an
 /// address that the engine reuses would give its new object the old options.
 ///
 /// # Safety
 ///
-/// Called once, on the main thread, at the plugin's start: the entry bytes are checked against
-/// the heads above, and the other threads do not run these functions at that time.
+/// Called on the main thread, as every call of MWSE's table.
 pub unsafe fn install() {
     static INSTALLED: crate::sync::InstallState = crate::sync::InstallState::new();
     if !INSTALLED.begin() {
         return;
     }
-    let hooks = [
+    let events: [(u32, mwse_native::Listener); 2] = [
         (
-            "NiRenderedTexture::dtor",
-            RENDERED_TEXTURE_DTOR,
-            &RENDERED_TEXTURE_DTOR_HEAD,
-            rendered_texture_dtor as unsafe extern "C" fn(usize),
-            &RENDERED_TEXTURE_DTOR_CALL,
+            mwse_native::NATIVE_EVENT_RENDERED_TEXTURE_DESTROYED,
+            on_rendered_texture_destroyed,
         ),
-        (
-            "NiCamera::dtor",
-            CAMERA_DTOR,
-            &CAMERA_DTOR_HEAD,
-            camera_dtor as unsafe extern "C" fn(usize),
-            &CAMERA_DTOR_CALL,
-        ),
+        (mwse_native::NATIVE_EVENT_CAMERA_DESTROYED, on_camera_destroyed),
     ];
-    for (name, address, head, detour, call) in hooks {
-        match hook::install_raw(address, head, &[], detour as usize, 0, Cleanup::Callee) {
-            Ok(original) => call.store(original, Ordering::Relaxed),
-            Err(error) => {
-                crate::log!("view options: {name}: {error}: options of a freed object stay until its address is used again");
-                INSTALLED.finish(false);
-                return;
-            }
+    for (event, listener) in events {
+        if let Err(error) = mwse_native::subscribe(event, listener) {
+            crate::log!("view options: {error}: options of a freed object stay until its address is used again");
+            INSTALLED.finish(false);
+            return;
         }
     }
     INSTALLED.finish(true);

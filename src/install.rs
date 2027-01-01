@@ -281,8 +281,10 @@ pub unsafe fn install() -> Result<String, String> {
     ports::ct_pipeline_state::log_base_texcoord_call(module_name_of);
     CODE_CHANGED.store(true, Ordering::Relaxed);
     #[cfg(not(test))]
-    if crate::link_client::own_d3d8() && !crate::ports::texture_link::install_format_rule() {
-        crate::log!("textures: the CreateTexture call of the game function is not the game's code: a BC7 texture made on the cell worker can take the wrong format");
+    if crate::link_client::own_d3d8() {
+        if let Err(error) = crate::ports::texture_link::install_format_rule() {
+            crate::log!("textures: {error}: a BC7 texture made on the cell worker can take the wrong format");
+        }
     }
 
     #[cfg(feature = "rig")]
