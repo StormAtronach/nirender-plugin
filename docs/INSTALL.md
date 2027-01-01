@@ -26,10 +26,13 @@ The Morrowind folder, the one with `Morrowind.exe`, gets:
 
 - the five game-folder files: `d3d8.dll`, `dinput8.dll`, `MGEXEgui.exe`, `numidium.exe` and `MWSE.dll`;
 - the `mge3` folder;
-- the libraries of MWSE: `lua51.dll`, `libcrypto-1_1.dll` and `libssl-1_1.dll`;
-- `Numidium Licenses.txt`, the only text file. The game does not need it.
+- the other files of MWSE: `lua51.dll`, `libcrypto-1_1.dll`, `libssl-1_1.dll`, and for the authors of mods
+  `CSSE.dll`, `Morrowind.pdb` and the `mwedit` folder;
+- `Numidium Licenses.txt`. The game does not need it.
 
-The guides and the shader packs are on GitHub, not in the archive.
+The archive has the whole of MWSE, as its own download has it, but not `MWSE-Update.exe`: that program replaces
+`MWSE.dll` with one that does not work with Numidium. Our guides and the shader packs are on GitHub, not in the
+archive.
 
 `Data Files` gets:
 
@@ -38,7 +41,7 @@ The guides and the shader packs are on GitHub, not in the archive.
 - the meshes of Numidium: the `_dist.nif` files in `meshes\x`, `meshes\f` and `meshes\i`;
 - the renderer plugin: `MWSE\lib\akulakhan.dll` and `MWSE\mods\nirender`;
 - the in-game settings menu of Numidium, `MWSE\mods\MGE XE Options`;
-- the Lua files of MWSE, `MWSE\core`, with its textures and one mesh.
+- the Lua files of MWSE, `MWSE\core`, with its textures and one mesh, and its settings for code editors, `MWSE\.vscode`.
 
 ### True Water
 
