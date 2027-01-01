@@ -35,6 +35,8 @@ pub(crate) struct TileCopy {
     /// The rendered texture that the game drew the tile into, and the texture of the tile.
     pub(crate) target: u32,
     pub(crate) texture: u32,
+    /// The cell of a tile that the extension draws ([`crate::Extension::take_map_tile`]).
+    cell: Option<[i32; 2]>,
     source: wgpu::Texture,
     tile: wgpu::Texture,
     view: Rc<wgpu::TextureView>,
@@ -141,6 +143,7 @@ impl Player {
     /// texture `target` with alpha 1, with the frame's items and in their order. With a ticket
     /// other than 0 and a game to answer, the pixels of the copy go to the game later.
     pub(crate) fn copy_tile(&mut self, ticket: u32, target: u32, texture: u32) {
+        let cell = self.extension.as_mut().and_then(|extension| extension.take_map_tile());
         let source = self.renderer.targets.get(&target).map(|target| target.texture.clone());
         let d3d_format = self.renderer.texture_objects.get(&texture).map(|(_, format)| *format);
         let format = d3d_format.and_then(d3d::texture_format).filter(|&(format, block, bytes)| {
@@ -185,6 +188,7 @@ impl Player {
             ticket: if self.tile_out.is_some() { ticket } else { 0 },
             target,
             texture,
+            cell,
             source,
             tile,
             view,
@@ -222,15 +226,35 @@ impl Player {
         self.open_pass(None, None, None);
     }
 
+    /// The picture of a tile that the extension draws, or [`None`].
+    fn tile_of_extension(&mut self, encoder: &mut wgpu::CommandEncoder, copy: &TileCopy) -> Option<wgpu::TextureView> {
+        let cell = copy.cell?;
+        let mut extension = self.extension.take()?;
+        let facts = self.world_facts(false);
+        let (device, queue) = (self.renderer.device.clone(), self.renderer.queue.clone());
+        let commands = self.renderer.commands.clone();
+        let scene = facts.view(&device, &queue, &commands);
+        let picture = extension.draw_map_tile(&scene, cell, (copy.source.width(), copy.source.height()), encoder);
+        self.extension = Some(extension);
+        match picture {
+            Some(_) => self.renderer.counts.tiles_of_extension += 1,
+            None => self.renderer.counts.tiles_not_drawn += 1,
+        }
+        picture
+    }
+
     /// The commands of a tile's copy, and of the read of its pixels when the game asked for one.
     fn record_tile_copy(&mut self, encoder: &mut wgpu::CommandEncoder, copy: &TileCopy) {
+        let source = self
+            .tile_of_extension(encoder, copy)
+            .unwrap_or_else(|| copy.source.counted_view(&Default::default()));
         let device = &self.renderer.device;
         let group = device.counted_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("map tile copy"),
             layout: &copy.pipeline.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::TextureView(&copy.source.counted_view(&Default::default())),
+                resource: wgpu::BindingResource::TextureView(&source),
             }],
         });
         crate::gpu::note_other_pass(TILE_COPY);
@@ -508,6 +532,88 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// An extension that draws the tile of one cell in blue, and no other.
+    struct Tiles {
+        /// The cell of the next tile record, as the stream gave it.
+        cell: Option<[i32; 2]>,
+    }
+
+    const DRAWN: [i32; 2] = [3, -4];
+
+    impl Extension for Tiles {
+        fn before_world(&mut self, _: &SceneView, _: &mut wgpu::RenderPass<'static>, _: &mut dyn Replay) -> bool {
+            false
+        }
+
+        fn data(&mut self, _id: u32, bytes: &[u8]) {
+            self.cell = Some([bytes[0] as i8 as i32, bytes[1] as i8 as i32]);
+        }
+
+        fn take_map_tile(&mut self) -> Option<[i32; 2]> {
+            self.cell.take()
+        }
+
+        fn draw_map_tile(
+            &mut self,
+            scene: &SceneView,
+            cell: [i32; 2],
+            size: (u32, u32),
+            encoder: &mut wgpu::CommandEncoder,
+        ) -> Option<wgpu::TextureView> {
+            assert_eq!(size, (64, 64));
+            if cell != DRAWN {
+                return None;
+            }
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            let texture = crate::target_texture(scene.device, 64, 64, wgpu::TextureFormat::Rgba8Unorm, usage);
+            let view = texture.counted_view(&Default::default());
+            let [r, g, b] = BLUE;
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 0.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            Some(view)
+        }
+    }
+
+    /// Of three tiles in a frame the extension draws one; the one that it does not draw and the
+    /// one that it was not asked for have the picture of the game. Needs a GPU.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_tiles_of_a_frame_can_be_of_the_extension() {
+        let (mut player, answers) = player_with_a_target(true);
+        player.extension = Some(Box::new(Tiles { cell: None }));
+        let record = |player: &mut Player, cell: [i32; 2]| {
+            let bytes = cell.map(|c| c as i8 as u8);
+            player.extension.as_mut().expect("the extension").data(0, &bytes);
+        };
+        record(&mut player, DRAWN);
+        tile(&mut player, 1, RED);
+        record(&mut player, [0, 0]);
+        tile(&mut player, 2, GREEN);
+        tile(&mut player, 3, RED);
+        player.end_frame(|_| ());
+        wait_and_deliver(&mut player);
+        assert_eq!(
+            *answers.borrow(),
+            [
+                (1, Some([255, 0, 0, 255])),
+                (2, Some([0, 255, 0, 255])),
+                (3, Some([0, 0, 255, 255]))
+            ]
+        );
+        assert_eq!(player.renderer.counts.tiles_of_extension, 1);
+        assert_eq!(player.renderer.counts.tiles_not_drawn, 1);
     }
 
     /// The game waits for a tile before the frame's end: after the plugin's flush the pixels come.

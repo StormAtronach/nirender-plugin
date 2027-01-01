@@ -817,6 +817,29 @@ pub trait Extension {
     /// number that names its kind.
     fn data(&mut self, _id: u32, _bytes: &[u8]) {}
 
+    /// The cell of the map tile that the next tile record (`COPY_TILE`) is for, when the extension
+    /// draws that tile itself; its part in the game process said so in the stream. The renderer
+    /// asks once for each tile record, in the order of the stream, and the answer is used up.
+    /// [`None`] by default: the game drew the tile.
+    fn take_map_tile(&mut self) -> Option<[i32; 2]> {
+        None
+    }
+
+    /// Draws the map tile of the exterior cell `cell` ([`Extension::take_map_tile`]) with passes
+    /// of its own in `encoder`: the cell from above, north at the top, `size` pixels. The renderer
+    /// copies the returned picture into the texture of the tile, in the same encoder and before
+    /// the next call. `scene` has the facts of the last world draw. [`None`]: not drawn, and the
+    /// tile gets what the game drew.
+    fn draw_map_tile(
+        &mut self,
+        _scene: &SceneView,
+        _cell: [i32; 2],
+        _size: (u32, u32),
+        _encoder: &mut wgpu::CommandEncoder,
+    ) -> Option<wgpu::TextureView> {
+        None
+    }
+
     /// Lines of text for the debug overlay, under the numbers of the renderer: for example
     /// the parameters that a person can change while the game runs. The overlay asks in
     /// each frame in which it shows.

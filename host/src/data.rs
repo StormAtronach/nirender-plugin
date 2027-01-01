@@ -758,6 +758,9 @@ pub(crate) struct Counts {
     pub(crate) tile_copies: u32,
     pub(crate) tile_reads: u32,
     pub(crate) tiles_lost: u32,
+    /// The map tiles that the extension drew, and those that it was asked for and did not draw.
+    pub(crate) tiles_of_extension: u32,
+    pub(crate) tiles_not_drawn: u32,
     /// The copies of the picture and of the depth for the calls of the extension.
     pub(crate) picture_copies: u32,
     pub(crate) depth_copies: u32,

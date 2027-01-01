@@ -455,8 +455,8 @@ impl Player {
             c.flush_splits, c.flush_runs_ahead, c.flush_runs_held_kind, c.flush_runs_held_textures, c.flush_operation_waits
         );
         println!(
-            "map tiles copied {}, tile reads given to the game {}, tiles not copied {}",
-            c.tile_copies, c.tile_reads, c.tiles_lost
+            "map tiles copied {} (drawn by the extension {}, asked of it and not drawn {}), tile reads given to the game {}, tiles not copied {}",
+            c.tile_copies, c.tiles_of_extension, c.tiles_not_drawn, c.tile_reads, c.tiles_lost
         );
         println!(
             "draw records: room for {} in one binding; draws not drawn past it {}, retained slots past it {}",
