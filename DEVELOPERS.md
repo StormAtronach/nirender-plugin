@@ -385,8 +385,8 @@ folder of the pass, never in the user's). `tools/replay.py --core-mods` sets the
   texture with a file (`<name>_nh.dds` or `<name>_n.dds`, and `<name>_spec.dds`, as the PBR
   texture packs name them; `src/pbr_maps.rs`) and sends them in `TEXTURE_COMPANIONS` records.
   The helper lights a draw whose base texture has a spec map with the PBR path of the extension
-  (`PBR_BIT`). A spec map of the old kind, the colour of a shine, is left
-  out (`src/pbr_kind.rs`), and `render.pbr_green` gives the layout of the others. Both the game and a replay
+  (`PBR_BIT`). A spec map of the old kind, OpenMW's own
+  (the specular colour), is left out (`src/pbr_kind.rs`), and `render.pbr_green` gives the layout of the others. Both the game and a replay
   read the switch: a replay of a capture with the maps and without the switch draws as before.
   With PBR materials, a shadow removes the sun's light; the shadow colour of a shadow shader mod
   acts only on draws without PBR maps.
