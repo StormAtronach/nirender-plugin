@@ -43,6 +43,20 @@ pub fn required_features_of(tier: TextureTier) -> wgpu::Features {
     }
 }
 
+/// The blocks of GPU memory that hold many small objects: 8 MiB for the first, then 16 MiB (half
+/// of that for uploads). An object that is larger than a block gets memory of its own size, and
+/// that memory goes back to the system with the object. In the large blocks that wgpu takes by
+/// default (128 to 256 MiB) the pools of the distant statics, the atlases and the uploads of a load
+/// leave holes, and one small texture in a block holds all of it: 1530 MiB of 5440 were empty after
+/// a tour of eight places with a large mod list, and 490 of 4390 are with these. The frame times
+/// were the same.
+fn memory_blocks() -> wgpu::MemoryHints {
+    const MIB: u64 = 1 << 20;
+    wgpu::MemoryHints::Manual {
+        suballocated_device_memory_block_size: 8 * MIB..16 * MIB,
+    }
+}
+
 /// The limits of the request that do not depend on the adapter: what a check of a shader
 /// without a GPU compares. The request takes the sizes (the largest texture, the buffers,
 /// the room of the arrays) from the adapter.
@@ -850,6 +864,7 @@ fn try_backend(
             max_binding_array_sampler_elements_per_shader_stage: sampler_cap,
             ..fixed_limits()
         },
+        memory_hints: memory_blocks(),
         ..Default::default()
     }));
     step.end();
